@@ -1,0 +1,1171 @@
+/**
+ * FundingSignalCarryTradeBot v1.0.0
+ * Керри-трейдинг по CSV-сигналам от FundingArbitrageSignalsBot.
+ *
+ * Настройка:
+ * 1. Screener Count = число бирж; Exchange Id 1..N = binance, bybit, okx, bitget.
+ * 2. На каждом Screener заранее добавить монеты (EventsIsOn = Off по умолчанию).
+ * 3. Signals Path = C:\FundingArbitrageSignalsBot\data\signals\current.csv
+ * 4. FundingArbitrageSignalsBot формирует CSV → бот Connect монет → вход за 5 мин до funding → выход → Disconnect.
+ *
+ * Торговая логика open/close/PnL — по образцу DynamicCarryTradeBot.cs.
+ */
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Windows.Forms;
+using System.Windows.Forms.Integration;
+using OsEngine;
+using OsEngine.Entity;
+using OsEngine.Logging;
+using OsEngine.OsTrader.Panels;
+using OsEngine.OsTrader.Panels.Attributes;
+using OsEngine.OsTrader.Panels.Tab;
+
+namespace OsEngine.Robots.Arbitrage
+{
+    [Bot("FundingSignalCarryTradeBot")]
+    public class FundingSignalCarryTradeBot : BotPanel
+    {
+        #region Fields
+
+        private const int MinConnections = 2;
+        private const int MaxScreeners = 10;
+        private static readonly TimeSpan HandleCandleThrottle = TimeSpan.FromSeconds(5);
+        private static readonly TimeSpan MemoryCleanupInterval = TimeSpan.FromMinutes(5);
+
+        private readonly List<BotTabScreener> _screeners = new List<BotTabScreener>();
+        private readonly List<StrategyParameterString> _exchangeIds = new List<StrategyParameterString>();
+        private readonly List<StrategyParameterDecimal> _commissionPercents = new List<StrategyParameterDecimal>();
+        private readonly List<Dictionary<string, OsEngine.Entity.Funding>> _fundingCaches = new List<Dictionary<string, OsEngine.Entity.Funding>>();
+        private readonly List<Dictionary<string, BotTabSimple>> _tabCaches = new List<Dictionary<string, BotTabSimple>>();
+        private readonly List<BotTabSimple> _connectedTabs = new List<BotTabSimple>();
+        private readonly List<CarryTradePair> _tradePairs = new List<CarryTradePair>();
+        private readonly List<bool> _isReady = new List<bool>();
+        private readonly object _sync = new object();
+
+        private StrategyParameterInt _screenerCount;
+        private StrategyParameterString _regime;
+        private StrategyParameterString _signalsPath;
+        private StrategyParameterInt _signalPollIntervalSec;
+        private StrategyParameterDecimal _minPnlPercent;
+        private StrategyParameterInt _checkBeforeFundingMinutes;
+        private StrategyParameterInt _exitAfterHourMinutes;
+        private StrategyParameterString _volumeType;
+        private StrategyParameterDecimal _volume;
+        private StrategyParameterDecimal _slippagePct;
+        private StrategyParameterBool _usePaperTrading;
+        private StrategyParameterDecimal _maxPoses;
+        private StrategyParameterInt _apiRequestDelayMs;
+        private StrategyParameterString _suffixesToStrip;
+        private StrategyParameterBool _enableDebugLogs;
+
+        private DataGridView _grid;
+        private WindowsFormsHost _host;
+        private System.Threading.Timer _pollTimer;
+        private FileSystemWatcher _signalWatcher;
+        private SignalBotState _state = SignalBotState.Idle;
+        private string _lastSignalFingerprint = string.Empty;
+        private string _activeSignalCreatedAt = string.Empty;
+        private DateTime _lastHandleCandleCall = DateTime.MinValue;
+        private DateTime _lastMemoryCleanup = DateTime.MinValue;
+        private DateTime _lastCacheUpdate = DateTime.MinValue;
+        private DateTime _lastApiCallTime = DateTime.MinValue;
+        private DateTime _positionOpenTime = DateTime.MinValue;
+        private bool _positionsOpened;
+        private bool _positionsClosed;
+        private bool _isDisposed;
+        private bool _initialDisconnectDone;
+        private int _apiCallCount;
+        private DateTime _apiCallCountResetTime = DateTime.MinValue;
+        private int _totalTrades;
+        private int _successfulTrades;
+        private readonly string _statsFilePath;
+
+        #endregion
+
+        #region Constructor
+
+        public FundingSignalCarryTradeBot(string name, StartProgram startProgram) : base(name, startProgram)
+        {
+            if (startProgram is StartProgram.IsOsOptimizer or StartProgram.IsTester)
+            {
+                return;
+            }
+
+            _statsFilePath = $@"Engine\{name}_Stats.txt";
+            InitializeParameters();
+
+            int count = _screenerCount.ValueInt;
+            for (int i = 0; i < count; i++)
+            {
+                TabCreate(BotTabType.Screener);
+                _screeners.Add(TabsScreener[i]);
+            }
+
+            for (int i = 0; i < count; i++)
+            {
+                _fundingCaches.Add(new Dictionary<string, OsEngine.Entity.Funding>());
+                _tabCaches.Add(new Dictionary<string, BotTabSimple>());
+                _isReady.Add(false);
+                _exchangeIds.Add(CreateParameter($"Exchange Id {i + 1}", DefaultExchangeId(i), "Exchange Mapping"));
+                _commissionPercents.Add(CreateParameter($"Commission Ex{i + 1}%", 0.1m, 0m, 1m, 0.01m, "Commissions"));
+            }
+
+            CreateServiceTable();
+            LoadStats();
+            SubscribeCandleEvents(count);
+            StartSignalMonitoring();
+
+            DeleteEvent += DeleteBot;
+
+            SendLog($"✅ {FundingSignalBotVersion.BotName} v{FundingSignalBotVersion.Version} инициализирован", LogMessageType.System);
+            SendLog($"📁 Signals Path: {_signalsPath.ValueString}", LogMessageType.System);
+            SendLog($"⏱️ Вход за {_checkBeforeFundingMinutes.ValueInt} мин до funding, выход через {_exitAfterHourMinutes.ValueInt} мин после часа", LogMessageType.System);
+        }
+
+        #endregion
+
+        #region Parameters
+
+        private void InitializeParameters()
+        {
+            ParamGuiSettings.Title = "Funding Signal Carry Trade Bot";
+            ParamGuiSettings.Height = 950;
+            ParamGuiSettings.Width = 800;
+            const string tab = "Settings";
+
+            _screenerCount = CreateParameter("Screener Count", 4, 2, MaxScreeners, 1, tab);
+            _regime = CreateParameter("Regime", "Off", new[] { "Off", "On" }, tab);
+            _signalsPath = CreateParameter("Signals Path", @"C:\FundingArbitrageSignalsBot\data\signals\current.csv", tab);
+            _signalPollIntervalSec = CreateParameter("Signal Poll Interval (sec)", 10, 5, 120, 5, tab);
+            _minPnlPercent = CreateParameter("Min PNL % (after fees)", 0.02m, 0.01m, 5m, 0.01m, tab);
+            _checkBeforeFundingMinutes = CreateParameter("Check Before Funding (min)", 5, 1, 30, 1, tab);
+            _exitAfterHourMinutes = CreateParameter("Exit After Hour (min)", 10, 1, 60, 1, tab);
+            _volumeType = CreateParameter("Volume Type", "Contract currency", new[] { "Contracts", "Contract currency", "Deposit percent" }, tab);
+            _volume = CreateParameter("Volume", 100m, 0.0001m, 1000000m, 0.0001m, tab);
+            _slippagePct = CreateParameter("Slippage %", 0.05m, 0.01m, 1m, 0.01m, tab);
+            _usePaperTrading = CreateParameter("Paper Trading", true, tab);
+            _maxPoses = CreateParameter("Max Portfolio Exposure %", 70m, 1m, 100m, 0.1m, tab);
+            _apiRequestDelayMs = CreateParameter("API Request Delay (ms)", 500, 100, 5000, 100, "Advanced");
+            _suffixesToStrip = CreateParameter("Suffixes to Strip", ".P, -USDT-SWAP, USDT, /USDT", tab);
+            _enableDebugLogs = CreateParameter("Enable Debug Logs", false, tab);
+        }
+
+        private static string DefaultExchangeId(int index)
+        {
+            return index switch
+            {
+                0 => "binance",
+                1 => "bybit",
+                2 => "okx",
+                3 => "bitget",
+                _ => string.Empty
+            };
+        }
+
+        #endregion
+
+        #region Signal Monitoring
+
+        private void StartSignalMonitoring()
+        {
+            string path = _signalsPath.ValueString;
+            string dir = Path.GetDirectoryName(path);
+
+            if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
+            {
+                _signalWatcher = new FileSystemWatcher(dir)
+                {
+                    Filter = Path.GetFileName(path),
+                    NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.FileName
+                };
+                _signalWatcher.Changed += (_, __) => OnSignalFileChanged();
+                _signalWatcher.Created += (_, __) => OnSignalFileChanged();
+                _signalWatcher.EnableRaisingEvents = true;
+            }
+
+            _pollTimer = new System.Threading.Timer(_ => OnPollTick(), null, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(_signalPollIntervalSec.ValueInt));
+        }
+
+        private void OnSignalFileChanged()
+        {
+            Thread.Sleep(300);
+            OnPollTick();
+        }
+
+        private void OnPollTick()
+        {
+            if (_isDisposed || _regime.ValueString != "On")
+            {
+                return;
+            }
+
+            try
+            {
+                if (!_initialDisconnectDone)
+                {
+                    DisconnectAllCoins();
+                    _initialDisconnectDone = true;
+                    _state = SignalBotState.Idle;
+                }
+
+                ProcessSignalFile();
+                CheckFundingCycle();
+            }
+            catch (Exception ex)
+            {
+                SendLog($"⚠️ Ошибка poll tick: {ex.Message}", LogMessageType.Error);
+            }
+        }
+
+        private void ProcessSignalFile()
+        {
+            if (_state != SignalBotState.Idle && _state != SignalBotState.Cooldown)
+            {
+                return;
+            }
+
+            if (_positionsOpened)
+            {
+                return;
+            }
+
+            var records = SignalCsvParser.ParseFile(_signalsPath.ValueString);
+            if (records.Count == 0)
+            {
+                return;
+            }
+
+            string fingerprint = SignalCsvParser.BuildFingerprint(records);
+            if (string.IsNullOrEmpty(fingerprint) || fingerprint == _lastSignalFingerprint)
+            {
+                return;
+            }
+
+            LoadPairsFromSignals(records);
+            if (_tradePairs.Count == 0)
+            {
+                SendLog("⚠️ CSV получен, но валидные пары не созданы", LogMessageType.System);
+                return;
+            }
+
+            _lastSignalFingerprint = fingerprint;
+            _activeSignalCreatedAt = records.FirstOrDefault()?.CreatedAt?.ToUniversalTime().ToString("O") ?? DateTime.UtcNow.ToString("O");
+            _state = SignalBotState.SignalLoaded;
+
+            ConnectCoinsForCurrentPairs();
+            _state = SignalBotState.WaitingFunding;
+
+            SendLog($"📥 Загружено {_tradePairs.Count} пар из CSV (created_at={_activeSignalCreatedAt})", LogMessageType.System);
+            UpdatePairsTable();
+        }
+
+        private void LoadPairsFromSignals(IReadOnlyList<SignalCsvRecord> records)
+        {
+            _tradePairs.Clear();
+            var exchangeIds = _exchangeIds.Select(p => p.ValueString).ToList();
+            var tabNames = _screeners.Select(s => s.TabName).ToList();
+
+            foreach (var record in records)
+            {
+                int longIdx = ExchangeIndexResolver.Resolve(record.LegLongExchange, exchangeIds, tabNames);
+                int shortIdx = ExchangeIndexResolver.Resolve(record.LegShortExchange, exchangeIds, tabNames);
+
+                if (longIdx < 0 || shortIdx < 0)
+                {
+                    SendLog($"⚠️ Биржа не смаплена: {record.Symbol} long={record.LegLongExchange} short={record.LegShortExchange}", LogMessageType.System);
+                    continue;
+                }
+
+                if (longIdx == shortIdx)
+                {
+                    SendLog($"⚠️ Long и Short на одной бирже: {record.Symbol}", LogMessageType.System);
+                    continue;
+                }
+
+                string coin = CoinNameNormalizer.GetBaseCoinFromSignalSymbol(record.Symbol, _suffixesToStrip.ValueString);
+                DateTime nextLong = record.NextFundingLongTime ?? DateTime.UtcNow.AddHours(8);
+                DateTime nextShort = record.NextFundingShortTime ?? nextLong;
+
+                var pair = new CarryTradePair
+                {
+                    SecurityName = coin,
+                    LongExIdx = longIdx,
+                    ShortExIdx = shortIdx,
+                    LongExName = _screeners[longIdx].TabName,
+                    ShortExName = _screeners[shortIdx].TabName,
+                    FundingLong = record.FundingRateLong,
+                    FundingShort = record.FundingRateShort,
+                    NextFundingTimeLong = nextLong,
+                    NextFundingTimeShort = nextShort,
+                    EstimatedPnl = record.PnlPct,
+                    IsActive = true,
+                    HasOpenPosition = false,
+                    UniqueComment = $"{coin}_{record.CreatedAt?.ToUniversalTime():yyyyMMdd_HHmmss}"
+                };
+
+                _tradePairs.Add(pair);
+                SeedFundingCacheFromPair(pair);
+            }
+        }
+
+        private void SeedFundingCacheFromPair(CarryTradePair pair)
+        {
+            if (!_fundingCaches[pair.LongExIdx].ContainsKey(pair.SecurityName))
+            {
+                _fundingCaches[pair.LongExIdx][pair.SecurityName] = new OsEngine.Entity.Funding
+                {
+                    SecurityNameCode = pair.SecurityName,
+                    CurrentValue = pair.FundingLong,
+                    NextFundingTime = pair.NextFundingTimeLong,
+                    TimeUpdate = DateTime.UtcNow
+                };
+            }
+
+            if (!_fundingCaches[pair.ShortExIdx].ContainsKey(pair.SecurityName))
+            {
+                _fundingCaches[pair.ShortExIdx][pair.SecurityName] = new OsEngine.Entity.Funding
+                {
+                    SecurityNameCode = pair.SecurityName,
+                    CurrentValue = pair.FundingShort,
+                    NextFundingTime = pair.NextFundingTimeShort,
+                    TimeUpdate = DateTime.UtcNow
+                };
+            }
+        }
+
+        #endregion
+
+        #region Connect / Disconnect
+
+        private void DisconnectAllCoins()
+        {
+            _connectedTabs.Clear();
+
+            foreach (var screener in _screeners)
+            {
+                foreach (var tab in screener.Tabs ?? Enumerable.Empty<BotTabSimple>())
+                {
+                    if (tab != null && tab.EventsIsOn)
+                    {
+                        tab.EventsIsOn = false;
+                    }
+                }
+            }
+
+            for (int i = 0; i < _tabCaches.Count; i++)
+            {
+                _tabCaches[i].Clear();
+            }
+
+            SendLog("🔌 Все монеты переведены в Disconnect (EventsIsOn=false)", LogMessageType.System);
+        }
+
+        private void ConnectCoinsForCurrentPairs()
+        {
+            _connectedTabs.Clear();
+
+            foreach (var pair in _tradePairs)
+            {
+                ConnectCoinOnScreener(pair.LongExIdx, pair.SecurityName);
+                ConnectCoinOnScreener(pair.ShortExIdx, pair.SecurityName);
+            }
+
+            RebuildTabCaches();
+            SendLog($"🔌 Connect выполнен для {_connectedTabs.Count} табов", LogMessageType.System);
+        }
+
+        private void DisconnectCoinsForCurrentPairs()
+        {
+            foreach (var tab in _connectedTabs.ToList())
+            {
+                if (tab != null)
+                {
+                    tab.EventsIsOn = false;
+                }
+            }
+
+            _connectedTabs.Clear();
+
+            for (int i = 0; i < _tabCaches.Count; i++)
+            {
+                _tabCaches[i].Clear();
+            }
+
+            SendLog("🔌 Монеты сигнала отключены (Disconnect)", LogMessageType.System);
+        }
+
+        private void ConnectCoinOnScreener(int screenerIdx, string baseCoin)
+        {
+            if (screenerIdx < 0 || screenerIdx >= _screeners.Count)
+            {
+                return;
+            }
+
+            foreach (var tab in _screeners[screenerIdx].Tabs ?? Enumerable.Empty<BotTabSimple>())
+            {
+                if (tab?.Connector == null)
+                {
+                    continue;
+                }
+
+                string tabCoin = CoinNameNormalizer.GetBaseCoinName(tab.Connector.SecurityName, _suffixesToStrip.ValueString);
+                if (!string.Equals(tabCoin, baseCoin, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (!tab.EventsIsOn)
+                {
+                    tab.EventsIsOn = true;
+                }
+
+                if (!_connectedTabs.Contains(tab))
+                {
+                    _connectedTabs.Add(tab);
+                }
+
+                SendLog($"✅ Connect: {baseCoin} на {_screeners[screenerIdx].TabName} ({tab.Connector.SecurityName})", LogMessageType.System);
+                return;
+            }
+
+            SendLog($"❌ Монета {baseCoin} не найдена на Screener {_screeners[screenerIdx].TabName}", LogMessageType.Error);
+        }
+
+        private void RebuildTabCaches()
+        {
+            for (int i = 0; i < _tabCaches.Count; i++)
+            {
+                _tabCaches[i].Clear();
+            }
+
+            foreach (var tab in _connectedTabs)
+            {
+                if (tab?.Connector == null || !tab.EventsIsOn)
+                {
+                    continue;
+                }
+
+                for (int i = 0; i < _screeners.Count; i++)
+                {
+                    if (_screeners[i].Tabs == null || !_screeners[i].Tabs.Contains(tab))
+                    {
+                        continue;
+                    }
+
+                    string baseName = CoinNameNormalizer.GetBaseCoinName(tab.Connector.SecurityName, _suffixesToStrip.ValueString);
+                    _tabCaches[i][baseName] = tab;
+                }
+            }
+        }
+
+        #endregion
+
+        #region Candle Events
+
+        private void SubscribeCandleEvents(int count)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                switch (i)
+                {
+                    case 0: _screeners[i].CandleFinishedEvent += HandleCandle0; break;
+                    case 1: _screeners[i].CandleFinishedEvent += HandleCandle1; break;
+                    case 2: _screeners[i].CandleFinishedEvent += HandleCandle2; break;
+                    case 3: _screeners[i].CandleFinishedEvent += HandleCandle3; break;
+                    case 4: _screeners[i].CandleFinishedEvent += HandleCandle4; break;
+                    case 5: _screeners[i].CandleFinishedEvent += HandleCandle5; break;
+                    case 6: _screeners[i].CandleFinishedEvent += HandleCandle6; break;
+                    case 7: _screeners[i].CandleFinishedEvent += HandleCandle7; break;
+                    case 8: _screeners[i].CandleFinishedEvent += HandleCandle8; break;
+                    case 9: _screeners[i].CandleFinishedEvent += HandleCandle9; break;
+                }
+            }
+        }
+
+        private void HandleCandle0(List<Candle> c, BotTabSimple t) => HandleCandle(c, t, 0);
+        private void HandleCandle1(List<Candle> c, BotTabSimple t) => HandleCandle(c, t, 1);
+        private void HandleCandle2(List<Candle> c, BotTabSimple t) => HandleCandle(c, t, 2);
+        private void HandleCandle3(List<Candle> c, BotTabSimple t) => HandleCandle(c, t, 3);
+        private void HandleCandle4(List<Candle> c, BotTabSimple t) => HandleCandle(c, t, 4);
+        private void HandleCandle5(List<Candle> c, BotTabSimple t) => HandleCandle(c, t, 5);
+        private void HandleCandle6(List<Candle> c, BotTabSimple t) => HandleCandle(c, t, 6);
+        private void HandleCandle7(List<Candle> c, BotTabSimple t) => HandleCandle(c, t, 7);
+        private void HandleCandle8(List<Candle> c, BotTabSimple t) => HandleCandle(c, t, 8);
+        private void HandleCandle9(List<Candle> c, BotTabSimple t) => HandleCandle(c, t, 9);
+
+        private void HandleCandle(List<Candle> candles, BotTabSimple tab, int idx)
+        {
+            if (_isDisposed || _regime.ValueString == "Off" || candles == null || candles.Count == 0)
+            {
+                return;
+            }
+
+            if ((DateTime.UtcNow - _lastHandleCandleCall) < HandleCandleThrottle)
+            {
+                return;
+            }
+
+            _lastHandleCandleCall = DateTime.UtcNow;
+            UpdateReadyStatus();
+
+            if (tab?.Connector != null && tab.EventsIsOn)
+            {
+                WaitForApiRateLimit();
+                string securityName = CoinNameNormalizer.GetBaseCoinName(tab.Connector.SecurityName, _suffixesToStrip.ValueString);
+                UpdateFundingFromOsEngine(tab, securityName, idx);
+            }
+
+            if ((DateTime.UtcNow - _lastMemoryCleanup) >= MemoryCleanupInterval)
+            {
+                _lastMemoryCleanup = DateTime.UtcNow;
+            }
+
+            if (_lastCacheUpdate == DateTime.MinValue || (DateTime.UtcNow - _lastCacheUpdate).TotalSeconds >= 5)
+            {
+                UpdatePairsTable();
+                _lastCacheUpdate = DateTime.UtcNow;
+            }
+        }
+
+        #endregion
+
+        #region Funding Cycle
+
+        private void CheckFundingCycle()
+        {
+            if (_isDisposed || _tradePairs.Count == 0)
+            {
+                return;
+            }
+
+            var now = DateTime.UtcNow;
+
+            if (!_positionsOpened && (_state == SignalBotState.WaitingFunding || _state == SignalBotState.SignalLoaded))
+            {
+                foreach (var pair in _tradePairs)
+                {
+                    RefreshPairFundingTimes(pair);
+
+                    if (FundingTimingLogic.ShouldOpenEntry(
+                            now,
+                            pair.NextFundingTimeLong,
+                            pair.NextFundingTimeShort,
+                            _checkBeforeFundingMinutes.ValueInt,
+                            _positionsOpened))
+                    {
+                        double mins = FundingTimingLogic.MinutesToNearestFunding(now, pair.NextFundingTimeLong, pair.NextFundingTimeShort);
+                        SendLog($"⏰ {now:HH:mm} — до funding {pair.SecurityName} осталось {mins:F0} мин. Открытие...", LogMessageType.System);
+                        OpenCarryTradePositions();
+                        _positionsOpened = true;
+                        _positionOpenTime = now;
+                        _state = SignalBotState.PositionsOpen;
+                        break;
+                    }
+                }
+            }
+
+            if (FundingTimingLogic.ShouldCloseExit(now, _exitAfterHourMinutes.ValueInt, _positionsOpened, _positionsClosed))
+            {
+                SendLog($"🎯 {now:HH:mm} — закрытие позиций (прошло {now.Minute} мин после часа)", LogMessageType.System);
+                _state = SignalBotState.Closing;
+                CloseCarryTradePositions();
+                _positionsClosed = true;
+                _totalTrades++;
+
+                _positionsOpened = false;
+                _positionsClosed = false;
+                _tradePairs.Clear();
+
+                _state = SignalBotState.Cooldown;
+                DisconnectCoinsForCurrentPairs();
+                SaveStats();
+                _state = SignalBotState.Idle;
+
+                SendLog("✅ Цикл завершён. Ожидание нового CSV-сигнала", LogMessageType.System);
+            }
+        }
+
+        private void RefreshPairFundingTimes(CarryTradePair pair)
+        {
+            if (_fundingCaches[pair.LongExIdx].TryGetValue(pair.SecurityName, out var longFunding) &&
+                longFunding.NextFundingTime.Year > 1970)
+            {
+                pair.NextFundingTimeLong = longFunding.NextFundingTime;
+                pair.FundingLong = longFunding.CurrentValue;
+            }
+
+            if (_fundingCaches[pair.ShortExIdx].TryGetValue(pair.SecurityName, out var shortFunding) &&
+                shortFunding.NextFundingTime.Year > 1970)
+            {
+                pair.NextFundingTimeShort = shortFunding.NextFundingTime;
+                pair.FundingShort = shortFunding.CurrentValue;
+            }
+        }
+
+        #endregion
+
+        #region Funding Data
+
+        private void UpdateFundingFromOsEngine(BotTabSimple tab, string securityName, int screenerIdx)
+        {
+            try
+            {
+                if (!_fundingCaches[screenerIdx].ContainsKey(securityName))
+                {
+                    _fundingCaches[screenerIdx][securityName] = new OsEngine.Entity.Funding
+                    {
+                        SecurityNameCode = securityName,
+                        TimeUpdate = DateTime.UtcNow
+                    };
+                }
+
+                var cache = _fundingCaches[screenerIdx][securityName];
+
+                if (tab?.Funding != null &&
+                    tab.Funding.NextFundingTime.Year > 1970 &&
+                    tab.Funding.FundingIntervalHours > 0)
+                {
+                    var funding = tab.Funding;
+                    cache.CurrentValue = funding.CurrentValue;
+                    cache.NextFundingTime = funding.NextFundingTime;
+                    cache.FundingIntervalHours = funding.FundingIntervalHours;
+                    cache.PreviousValue = funding.PreviousValue;
+                    cache.TimeUpdate = DateTime.UtcNow;
+
+                    if (_enableDebugLogs.ValueBool)
+                    {
+                        SendLog($"💰 {securityName}: funding={funding.CurrentValue:F4}, next={funding.NextFundingTime:HH:mm}", LogMessageType.System);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                SendLog($"⚠️ Funding update error {securityName}: {ex.Message}", LogMessageType.Error);
+            }
+        }
+
+        #endregion
+
+        #region Trading Logic
+
+        private void OpenCarryTradePositions()
+        {
+            if (_isDisposed)
+            {
+                return;
+            }
+
+            lock (_sync)
+            {
+                if (!CanTrade)
+                {
+                    SendLog("⚠️ Недостаточно подключённых бирж для торговли", LogMessageType.System);
+                    return;
+                }
+
+                RebuildTabCaches();
+                var pairsToTrade = new List<CarryTradePair>();
+
+                foreach (var pair in _tradePairs)
+                {
+                    if (!_fundingCaches[pair.LongExIdx].ContainsKey(pair.SecurityName))
+                    {
+                        continue;
+                    }
+
+                    var lastUpdate = _fundingCaches[pair.LongExIdx][pair.SecurityName].TimeUpdate;
+                    if ((DateTime.UtcNow - lastUpdate).TotalMinutes > 30 && !_usePaperTrading.ValueBool)
+                    {
+                        SendLog($"⚠️ {pair.SecurityName}: funding устарел (>30 мин)", LogMessageType.System);
+                        continue;
+                    }
+
+                    var volume = GetVolume(GetTab(pair.LongExIdx, pair.SecurityName));
+                    if (volume <= 0)
+                    {
+                        continue;
+                    }
+
+                    var pnl = CalculatePairPnlWithFees(pair, volume);
+                    pair.EstimatedPnl = pnl;
+
+                    if (pnl >= _minPnlPercent.ValueDecimal)
+                    {
+                        pairsToTrade.Add(pair);
+                        SendLog($"✅ {pair.SecurityName} PNL {pnl:F3}% — готова", LogMessageType.System);
+                    }
+                    else
+                    {
+                        SendLog($"❌ {pair.SecurityName} PNL {pnl:F3}% < {_minPnlPercent.ValueDecimal}%", LogMessageType.System);
+                    }
+                }
+
+                if (pairsToTrade.Count > 0)
+                {
+                    ExecuteOpenPositions(pairsToTrade);
+                }
+            }
+        }
+
+        private void ExecuteOpenPositions(List<CarryTradePair> pairs)
+        {
+            decimal slip = _slippagePct.ValueDecimal / 100m;
+
+            foreach (var pair in pairs)
+            {
+                try
+                {
+                    var tLong = GetTab(pair.LongExIdx, pair.SecurityName);
+                    var tShort = GetTab(pair.ShortExIdx, pair.SecurityName);
+
+                    if (tLong == null || tShort == null)
+                    {
+                        continue;
+                    }
+
+                    decimal volume = GetVolume(tLong);
+
+                    if (IsBalanceFiltered(tLong) || IsBalanceFiltered(tShort))
+                    {
+                        continue;
+                    }
+
+                    pair.EntryPriceLong = tLong.PriceBestAsk;
+                    pair.EntryPriceShort = tShort.PriceBestBid;
+                    pair.EntryTime = DateTime.UtcNow;
+
+                    if (_usePaperTrading.ValueBool)
+                    {
+                        pair.HasOpenPosition = true;
+                        SendLog($"[PAPER] LONG {pair.SecurityName} @ {pair.LongExName} | SHORT @ {pair.ShortExName}", LogMessageType.Trade);
+                    }
+                    else
+                    {
+                        var posLong = tLong.BuyAtLimit(volume, pair.EntryPriceLong * (1m + slip), pair.UniqueComment);
+                        var posShort = tShort.SellAtLimit(volume, pair.EntryPriceShort * (1m - slip), pair.UniqueComment);
+
+                        if (posLong != null && posShort != null)
+                        {
+                            pair.HasOpenPosition = true;
+                            pair.PosLong = posLong.Number;
+                            pair.PosShort = posShort.Number;
+                            SendLog($"EXECUTE: {pair.SecurityName}", LogMessageType.Trade);
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    SendLog($"Ошибка открытия {pair.SecurityName}: {ex.Message}", LogMessageType.Error);
+                }
+            }
+
+            UpdatePairsTable();
+            SavePairsTable();
+        }
+
+        private void CloseCarryTradePositions()
+        {
+            lock (_sync)
+            {
+                foreach (var pair in _tradePairs.Where(p => p.HasOpenPosition).ToList())
+                {
+                    try
+                    {
+                        if (_usePaperTrading.ValueBool)
+                        {
+                            pair.HasOpenPosition = false;
+                            _successfulTrades++;
+                            SendLog($"[PAPER] CLOSED {pair.SecurityName}", LogMessageType.Trade);
+                        }
+                        else
+                        {
+                            var tLong = GetTab(pair.LongExIdx, pair.SecurityName);
+                            var tShort = GetTab(pair.ShortExIdx, pair.SecurityName);
+
+                            if (tLong == null || tShort == null)
+                            {
+                                continue;
+                            }
+
+                            if (pair.PosLong > 0)
+                            {
+                                var pos1 = tLong.PositionsAll?.FirstOrDefault(x => x.Number == pair.PosLong);
+                                if (pos1 != null)
+                                {
+                                    tLong.CloseAtMarket(pos1, pos1.OpenVolume, "CarryTradeClose");
+                                }
+                            }
+
+                            if (pair.PosShort > 0)
+                            {
+                                var pos2 = tShort.PositionsAll?.FirstOrDefault(x => x.Number == pair.PosShort);
+                                if (pos2 != null)
+                                {
+                                    tShort.CloseAtMarket(pos2, pos2.OpenVolume, "CarryTradeClose");
+                                }
+                            }
+
+                            pair.HasOpenPosition = false;
+                            _successfulTrades++;
+                            SendLog($"CLOSED {pair.SecurityName}", LogMessageType.Trade);
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        SendLog($"Ошибка закрытия {pair.SecurityName}: {ex.Message}", LogMessageType.Error);
+                    }
+                }
+
+                UpdatePairsTable();
+                SavePairsTable();
+            }
+        }
+
+        private decimal CalculatePairPnlWithFees(CarryTradePair pair, decimal volume)
+        {
+            var tLong = GetTab(pair.LongExIdx, pair.SecurityName);
+            var tShort = GetTab(pair.ShortExIdx, pair.SecurityName);
+
+            if (tLong == null || tShort == null)
+            {
+                return 0m;
+            }
+
+            decimal askLong = tLong.PriceBestAsk;
+            decimal bidShort = tShort.PriceBestBid;
+            decimal bidLong = tLong.PriceBestBid;
+            decimal askShort = tShort.PriceBestAsk;
+
+            if (askLong == 0 || bidShort == 0 || bidLong == 0 || askShort == 0)
+            {
+                return pair.EstimatedPnl;
+            }
+
+            decimal commissionLong = _commissionPercents[pair.LongExIdx].ValueDecimal / 100m;
+            decimal commissionShort = _commissionPercents[pair.ShortExIdx].ValueDecimal / 100m;
+
+            decimal fundingLong = _fundingCaches[pair.LongExIdx].TryGetValue(pair.SecurityName, out var fl) ? fl.CurrentValue : pair.FundingLong;
+            decimal fundingShort = _fundingCaches[pair.ShortExIdx].TryGetValue(pair.SecurityName, out var fs) ? fs.CurrentValue : pair.FundingShort;
+
+            decimal fundingProfit = fundingLong * volume * askLong;
+
+            if (Math.Abs((pair.NextFundingTimeLong - pair.NextFundingTimeShort).TotalHours) < 2.0)
+            {
+                fundingProfit -= fundingShort * volume * bidShort;
+            }
+
+            decimal totalCommissions =
+                askLong * volume * commissionLong +
+                bidShort * volume * commissionShort +
+                bidLong * volume * commissionLong +
+                askShort * volume * commissionShort;
+
+            decimal totalTrade = (askLong + bidLong) * volume;
+            decimal netProfit = fundingProfit - totalCommissions;
+
+            return totalTrade > 0 ? (netProfit / totalTrade) * 100m : 0m;
+        }
+
+        private bool IsBalanceFiltered(BotTabSimple tab)
+        {
+            if (tab == null || !tab.IsConnected || !tab.IsReadyToTrade)
+            {
+                return true;
+            }
+
+            if (_usePaperTrading.ValueBool || tab.EmulatorIsOn)
+            {
+                return false;
+            }
+
+            try
+            {
+                var poses = tab.Portfolio.GetPositionOnBoard();
+                var usdt = poses?.FirstOrDefault(p => p.SecurityNameCode == "USDT");
+                if (usdt == null || usdt.ValueCurrent == 0)
+                {
+                    return true;
+                }
+
+                decimal exposure = 100m * usdt.ValueBlocked / usdt.ValueCurrent;
+                return exposure >= _maxPoses.ValueDecimal;
+            }
+            catch
+            {
+                return true;
+            }
+        }
+
+        #endregion
+
+        #region Helpers
+
+        private void WaitForApiRateLimit()
+        {
+            if ((DateTime.UtcNow - _apiCallCountResetTime).TotalMinutes >= 1)
+            {
+                _apiCallCount = 0;
+                _apiCallCountResetTime = DateTime.UtcNow;
+            }
+
+            var elapsed = DateTime.UtcNow - _lastApiCallTime;
+            if (elapsed.TotalMilliseconds < _apiRequestDelayMs.ValueInt)
+            {
+                Thread.Sleep((int)(_apiRequestDelayMs.ValueInt - elapsed.TotalMilliseconds));
+            }
+
+            _lastApiCallTime = DateTime.UtcNow;
+            _apiCallCount++;
+        }
+
+        private void UpdateReadyStatus()
+        {
+            for (int i = 0; i < _screeners.Count; i++)
+            {
+                var tab = _screeners[i].Tabs?.FirstOrDefault(t => t != null && t.EventsIsOn);
+                _isReady[i] = tab != null && tab.IsConnected && tab.IsReadyToTrade && tab.Connector != null;
+            }
+        }
+
+        private int ReadyCount => _isReady.Count(b => b);
+        private bool CanTrade => ReadyCount >= MinConnections;
+
+        private BotTabSimple GetTab(int idx, string coin)
+        {
+            return _tabCaches[idx].TryGetValue(coin, out var tab) ? tab : null;
+        }
+
+        private decimal GetVolume(BotTabSimple tab)
+        {
+            if (tab == null)
+            {
+                return 0m;
+            }
+
+            return _volumeType.ValueString switch
+            {
+                "Contracts" => _volume.ValueDecimal,
+                "Contract currency" => _volume.ValueDecimal / (tab.PriceBestAsk > 0 ? tab.PriceBestAsk : 1m),
+                "Deposit percent" => (tab.Portfolio?.ValueCurrent ?? 0m) * _volume.ValueDecimal / 100m / (tab.PriceBestAsk > 0 ? tab.PriceBestAsk : 1m),
+                _ => 0m
+            };
+        }
+
+        #endregion
+
+        #region UI Table
+
+        private void CreateServiceTable()
+        {
+            if (!MainWindow.GetDispatcher.CheckAccess())
+            {
+                MainWindow.GetDispatcher.Invoke(CreateServiceTable);
+                return;
+            }
+
+            try
+            {
+                _host = new WindowsFormsHost();
+                _grid = DataGridFactory.GetDataGridView(DataGridViewSelectionMode.FullRowSelect, DataGridViewAutoSizeRowsMode.AllCellsExceptHeaders);
+                _host.Child = _grid;
+                BuildTableColumns();
+                ParamGuiSettings.CreateCustomTab("Signal Carry Pairs").AddChildren(_host);
+            }
+            catch (Exception ex)
+            {
+                SendLog($"Ошибка создания таблицы: {ex.Message}", LogMessageType.Error);
+            }
+        }
+
+        private void BuildTableColumns()
+        {
+            if (_grid == null)
+            {
+                return;
+            }
+
+            _grid.Columns.Clear();
+            foreach (var col in new[] { "Coin", "Status", "Position", "LongEx", "ShortEx", "PNL%", "NextFunding", "SignalAt", "Comment" })
+            {
+                _grid.Columns.Add(new DataGridViewColumn
+                {
+                    CellTemplate = new DataGridViewTextBoxCell(),
+                    HeaderText = col,
+                    AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill
+                });
+            }
+        }
+
+        private void UpdatePairsTable()
+        {
+            if (_grid == null)
+            {
+                return;
+            }
+
+            if (_grid.InvokeRequired)
+            {
+                _grid.Invoke(UpdatePairsTable);
+                return;
+            }
+
+            try
+            {
+                _grid.Rows.Clear();
+                foreach (var p in _tradePairs.Where(x => x.IsActive))
+                {
+                    var row = new DataGridViewRow();
+                    row.CreateCells(_grid,
+                        p.SecurityName,
+                        _state.ToString(),
+                        p.HasOpenPosition ? "Open" : "Closed",
+                        p.LongExName,
+                        p.ShortExName,
+                        p.EstimatedPnl.ToString("F3"),
+                        p.NextFundingTimeLong.ToString("HH:mm:ss"),
+                        _activeSignalCreatedAt,
+                        p.UniqueComment);
+                    row.DefaultCellStyle.BackColor = p.HasOpenPosition ? System.Drawing.Color.LightGreen : System.Drawing.Color.White;
+                    _grid.Rows.Add(row);
+                }
+
+                var statusRow = new DataGridViewRow();
+                statusRow.CreateCells(_grid,
+                    "STATUS",
+                    _state.ToString(),
+                    _positionsOpened ? "Open" : "Waiting",
+                    $"Connected tabs: {_connectedTabs.Count}",
+                    $"Version: {FundingSignalBotVersion.Version}",
+                    $"Trades: {_totalTrades}",
+                    $"Success: {_successfulTrades}",
+                    _regime.ValueString,
+                    _signalsPath.ValueString);
+                statusRow.DefaultCellStyle.BackColor = System.Drawing.Color.LightBlue;
+                _grid.Rows.Add(statusRow);
+            }
+            catch (Exception ex)
+            {
+                SendLog($"Ошибка таблицы: {ex.Message}", LogMessageType.Error);
+            }
+        }
+
+        #endregion
+
+        #region Persistence
+
+        private void SavePairsTable()
+        {
+            try
+            {
+                lock (_sync)
+                {
+                    File.WriteAllLines($@"Engine\{NameStrategyUniq}_PairsTable.txt", _tradePairs.Select(p => p.SaveStr()));
+                }
+            }
+            catch (Exception ex)
+            {
+                SendLog($"Ошибка сохранения пар: {ex.Message}", LogMessageType.Error);
+            }
+        }
+
+        private void SaveStats()
+        {
+            try
+            {
+                File.WriteAllLines(_statsFilePath, new[]
+                {
+                    $"BotVersion={FundingSignalBotVersion.Version}",
+                    $"TotalTrades={_totalTrades}",
+                    $"SuccessfulTrades={_successfulTrades}",
+                    $"LastUpdate={DateTime.UtcNow:yyyy-MM-dd HH:mm:ss}"
+                });
+            }
+            catch (Exception ex)
+            {
+                SendLog($"Ошибка сохранения статистики: {ex.Message}", LogMessageType.Error);
+            }
+        }
+
+        private void LoadStats()
+        {
+            if (!File.Exists(_statsFilePath))
+            {
+                return;
+            }
+
+            try
+            {
+                foreach (var line in File.ReadAllLines(_statsFilePath))
+                {
+                    var parts = line.Split('=');
+                    if (parts.Length != 2)
+                    {
+                        continue;
+                    }
+
+                    switch (parts[0])
+                    {
+                        case "TotalTrades": _totalTrades = int.Parse(parts[1]); break;
+                        case "SuccessfulTrades": _successfulTrades = int.Parse(parts[1]); break;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                SendLog($"Ошибка загрузки статистики: {ex.Message}", LogMessageType.Error);
+            }
+        }
+
+        #endregion
+
+        #region Lifecycle
+
+        private void UnsubscribeFromEvents()
+        {
+            for (int i = 0; i < _screeners.Count; i++)
+            {
+                switch (i)
+                {
+                    case 0: _screeners[i].CandleFinishedEvent -= HandleCandle0; break;
+                    case 1: _screeners[i].CandleFinishedEvent -= HandleCandle1; break;
+                    case 2: _screeners[i].CandleFinishedEvent -= HandleCandle2; break;
+                    case 3: _screeners[i].CandleFinishedEvent -= HandleCandle3; break;
+                    case 4: _screeners[i].CandleFinishedEvent -= HandleCandle4; break;
+                    case 5: _screeners[i].CandleFinishedEvent -= HandleCandle5; break;
+                    case 6: _screeners[i].CandleFinishedEvent -= HandleCandle6; break;
+                    case 7: _screeners[i].CandleFinishedEvent -= HandleCandle7; break;
+                    case 8: _screeners[i].CandleFinishedEvent -= HandleCandle8; break;
+                    case 9: _screeners[i].CandleFinishedEvent -= HandleCandle9; break;
+                }
+            }
+
+            DeleteEvent -= DeleteBot;
+        }
+
+        private void DeleteBot()
+        {
+            if (_isDisposed)
+            {
+                return;
+            }
+
+            _isDisposed = true;
+            _pollTimer?.Dispose();
+            _signalWatcher?.Dispose();
+            UnsubscribeFromEvents();
+            DisconnectAllCoins();
+            SaveStats();
+            SendLog("🛑 FundingSignalCarryTradeBot остановлен", LogMessageType.System);
+        }
+
+        public override string GetNameStrategyType() => FundingSignalBotVersion.BotName;
+        public override void ShowIndividualSettingsDialog() { }
+        private void SendLog(string msg, LogMessageType t) => SendNewLogMessage(msg, t);
+
+        #endregion
+    }
+}

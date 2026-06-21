@@ -1,0 +1,5 @@
+FundingSignalCarryTradeBot
+Version: 1.0.0
+Date: 2026-06-21
+Signal source: C:\FundingArbitrageSignalsBot\data\signals\current.csv
+Reference bot: DynamicCarryTradeBot.cs

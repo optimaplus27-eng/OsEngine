@@ -1,0 +1,132 @@
+using OsEngine.Robots.Arbitrage;
+using Xunit;
+
+namespace OsEngine.Tests;
+
+public class FundingSignalCarryTradeSupportTests
+{
+    private const string SampleCsvHeader =
+        "symbol,leg_long_exchange,leg_short_exchange,funding_rate_long,funding_rate_short,spread_fund,net_profit,pnl_pct,capital,total_commissions,liquidity_score,funding_interval_minutes,long_funding_in,short_funding_in,next_funding_long_time,next_funding_short_time,created_at";
+
+    private const string SampleCsvRow =
+        "BTC/USDT,binance,bybit,0.0,0.001,0.001,10.0,0.05,20000.0,0.0,2.0,480,7h 18m,7h 18m,2026-06-21T16:00:00+00:00,2026-06-21T16:00:00+00:00,2026-06-21T08:41:22.844014+00:00";
+
+    [Fact]
+    public void Version_IsSet()
+    {
+        Assert.Equal("1.0.0", FundingSignalBotVersion.Version);
+        Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
+    }
+
+    [Fact]
+    public void ParseLines_ValidCsv_ReturnsOneRecord()
+    {
+        var records = SignalCsvParser.ParseLines(new[] { SampleCsvHeader, SampleCsvRow });
+
+        Assert.Single(records);
+        Assert.Equal("BTC/USDT", records[0].Symbol);
+        Assert.Equal("binance", records[0].LegLongExchange);
+        Assert.Equal("bybit", records[0].LegShortExchange);
+        Assert.Equal(0.05m, records[0].PnlPct);
+        Assert.NotNull(records[0].NextFundingLongTime);
+        Assert.NotNull(records[0].CreatedAt);
+    }
+
+    [Fact]
+    public void ParseLines_EmptyFile_ReturnsEmpty()
+    {
+        var records = SignalCsvParser.ParseLines(Array.Empty<string>());
+        Assert.Empty(records);
+    }
+
+    [Fact]
+    public void BuildFingerprint_ChangesWhenCreatedAtChanges()
+    {
+        var records = SignalCsvParser.ParseLines(new[] { SampleCsvHeader, SampleCsvRow });
+        string fp1 = SignalCsvParser.BuildFingerprint(records);
+
+        string row2 = SampleCsvRow.Replace("08:41:22", "09:00:00");
+        var records2 = SignalCsvParser.ParseLines(new[] { SampleCsvHeader, row2 });
+        string fp2 = SignalCsvParser.BuildFingerprint(records2);
+
+        Assert.NotEqual(fp1, fp2);
+    }
+
+    [Fact]
+    public void CoinNameNormalizer_StripsSuffixes()
+    {
+        string result = CoinNameNormalizer.GetBaseCoinName("BTC-USDT-SWAP", ".P, -USDT-SWAP, USDT, /USDT");
+        Assert.Equal("BTC", result);
+    }
+
+    [Fact]
+    public void CoinNameNormalizer_SignalSymbol()
+    {
+        string result = CoinNameNormalizer.GetBaseCoinFromSignalSymbol("ETH/USDT", "/USDT");
+        Assert.Equal("ETH", result);
+    }
+
+    [Fact]
+    public void ExchangeIndexResolver_MatchesConfiguredId()
+    {
+        var ids = new[] { "binance", "bybit", "okx", "bitget" };
+        var tabs = new[] { "Binance Futures", "Bybit", "OKX", "BitGet" };
+
+        Assert.Equal(0, ExchangeIndexResolver.Resolve("binance", ids, tabs));
+        Assert.Equal(1, ExchangeIndexResolver.Resolve("BYBIT", ids, tabs));
+        Assert.Equal(-1, ExchangeIndexResolver.Resolve("unknown", ids, tabs));
+    }
+
+    [Fact]
+    public void ExchangeIndexResolver_FallbackToTabName()
+    {
+        var ids = new[] { "", "", "", "" };
+        var tabs = new[] { "Binance Futures", "Bybit Perp", "OKX Swap", "BitGet" };
+
+        Assert.Equal(2, ExchangeIndexResolver.Resolve("okx", ids, tabs));
+    }
+
+    [Fact]
+    public void ShouldOpenEntry_TriggersWithinWindow()
+    {
+        var now = new DateTime(2026, 6, 21, 15, 56, 0, DateTimeKind.Utc);
+        var longTime = new DateTime(2026, 6, 21, 16, 0, 0, DateTimeKind.Utc);
+        var shortTime = new DateTime(2026, 6, 21, 16, 0, 0, DateTimeKind.Utc);
+
+        Assert.True(FundingTimingLogic.ShouldOpenEntry(now, longTime, shortTime, 5, false));
+    }
+
+    [Fact]
+    public void ShouldOpenEntry_DoesNotTriggerTooEarly()
+    {
+        var now = new DateTime(2026, 6, 21, 14, 0, 0, DateTimeKind.Utc);
+        var funding = new DateTime(2026, 6, 21, 16, 0, 0, DateTimeKind.Utc);
+
+        Assert.False(FundingTimingLogic.ShouldOpenEntry(now, funding, funding, 5, false));
+    }
+
+    [Fact]
+    public void ShouldOpenEntry_UsesNearestLeg()
+    {
+        var now = new DateTime(2026, 6, 21, 15, 58, 0, DateTimeKind.Utc);
+        var longTime = new DateTime(2026, 6, 21, 20, 0, 0, DateTimeKind.Utc);
+        var shortTime = new DateTime(2026, 6, 21, 16, 0, 0, DateTimeKind.Utc);
+
+        Assert.True(FundingTimingLogic.ShouldOpenEntry(now, longTime, shortTime, 5, false));
+    }
+
+    [Fact]
+    public void ShouldCloseExit_AfterConfiguredMinutes()
+    {
+        var now = new DateTime(2026, 6, 21, 16, 12, 0, DateTimeKind.Utc);
+        Assert.True(FundingTimingLogic.ShouldCloseExit(now, 10, true, false));
+        Assert.False(FundingTimingLogic.ShouldCloseExit(now, 10, false, false));
+    }
+
+    [Fact]
+    public void ParseFile_MissingFile_ReturnsEmpty()
+    {
+        var records = SignalCsvParser.ParseFile(@"C:\nonexistent\path\current.csv");
+        Assert.Empty(records);
+    }
+}

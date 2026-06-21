@@ -1,0 +1,345 @@
+/**
+ * Вспомогательная логика для FundingSignalCarryTradeBot.
+ * Вынесена в отдельный файл для unit-тестирования без UI OsEngine.
+ */
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text;
+
+namespace OsEngine.Robots.Arbitrage
+{
+    public static class FundingSignalBotVersion
+    {
+        public const string Version = "1.0.0";
+        public const string BotName = "FundingSignalCarryTradeBot";
+    }
+
+    public enum SignalBotState
+    {
+        Idle,
+        SignalLoaded,
+        WaitingFunding,
+        PositionsOpen,
+        Closing,
+        Cooldown
+    }
+
+    public sealed class SignalCsvRecord
+    {
+        public string Symbol { get; set; } = string.Empty;
+        public string LegLongExchange { get; set; } = string.Empty;
+        public string LegShortExchange { get; set; } = string.Empty;
+        public decimal FundingRateLong { get; set; }
+        public decimal FundingRateShort { get; set; }
+        public decimal SpreadFund { get; set; }
+        public decimal NetProfit { get; set; }
+        public decimal PnlPct { get; set; }
+        public decimal Capital { get; set; }
+        public decimal TotalCommissions { get; set; }
+        public decimal LiquidityScore { get; set; }
+        public int FundingIntervalMinutes { get; set; }
+        public DateTime? NextFundingLongTime { get; set; }
+        public DateTime? NextFundingShortTime { get; set; }
+        public DateTime? CreatedAt { get; set; }
+    }
+
+    public static class CoinNameNormalizer
+    {
+        public static string GetBaseCoinName(string securityName, string suffixesToStrip)
+        {
+            if (string.IsNullOrEmpty(securityName))
+            {
+                return securityName;
+            }
+
+            string name = securityName;
+
+            if (!string.IsNullOrEmpty(suffixesToStrip))
+            {
+                string[] suffixes = suffixesToStrip.Split(',');
+                Array.Sort(suffixes, (a, b) => b.Length.CompareTo(a.Length));
+
+                foreach (string suffix in suffixes)
+                {
+                    string s = suffix.Trim();
+                    if (!string.IsNullOrEmpty(s))
+                    {
+                        name = name.Replace(s, "");
+                    }
+                }
+            }
+
+            name = name.TrimEnd('-', '_', '.', '/');
+
+            if (name.Contains('/'))
+            {
+                name = name.Split('/')[0];
+            }
+
+            return name;
+        }
+
+        public static string GetBaseCoinFromSignalSymbol(string symbol, string suffixesToStrip)
+        {
+            if (string.IsNullOrWhiteSpace(symbol))
+            {
+                return symbol;
+            }
+
+            return GetBaseCoinName(symbol.Trim().ToUpperInvariant(), suffixesToStrip);
+        }
+    }
+
+    public static class SignalCsvParser
+    {
+        public static readonly string[] RequiredColumns =
+        {
+            "symbol", "leg_long_exchange", "leg_short_exchange",
+            "funding_rate_long", "funding_rate_short", "spread_fund",
+            "net_profit", "pnl_pct", "capital", "total_commissions",
+            "liquidity_score", "funding_interval_minutes",
+            "next_funding_long_time", "next_funding_short_time", "created_at"
+        };
+
+        public static List<SignalCsvRecord> ParseFile(string path)
+        {
+            if (!File.Exists(path))
+            {
+                return new List<SignalCsvRecord>();
+            }
+
+            return ParseLines(File.ReadAllLines(path, Encoding.UTF8));
+        }
+
+        public static List<SignalCsvRecord> ParseLines(IReadOnlyList<string> lines)
+        {
+            var result = new List<SignalCsvRecord>();
+
+            if (lines == null || lines.Count < 2)
+            {
+                return result;
+            }
+
+            var header = SplitCsvLine(lines[0]);
+            var columnIndex = BuildColumnIndex(header);
+
+            for (int i = 1; i < lines.Count; i++)
+            {
+                if (string.IsNullOrWhiteSpace(lines[i]))
+                {
+                    continue;
+                }
+
+                var fields = SplitCsvLine(lines[i]);
+                var record = ParseRecord(fields, columnIndex);
+
+                if (record != null)
+                {
+                    result.Add(record);
+                }
+            }
+
+            return result;
+        }
+
+        public static string BuildFingerprint(IReadOnlyList<SignalCsvRecord> records)
+        {
+            if (records == null || records.Count == 0)
+            {
+                return string.Empty;
+            }
+
+            var sb = new StringBuilder();
+            foreach (var r in records.OrderBy(x => x.Symbol).ThenBy(x => x.LegLongExchange))
+            {
+                sb.Append(r.Symbol).Append('|')
+                    .Append(r.LegLongExchange).Append('|')
+                    .Append(r.LegShortExchange).Append('|')
+                    .Append(r.CreatedAt?.ToUniversalTime().ToString("O") ?? string.Empty)
+                    .Append(';');
+            }
+
+            return sb.ToString();
+        }
+
+        private static Dictionary<string, int> BuildColumnIndex(IReadOnlyList<string> header)
+        {
+            var map = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < header.Count; i++)
+            {
+                map[header[i].Trim()] = i;
+            }
+
+            return map;
+        }
+
+        private static SignalCsvRecord? ParseRecord(IReadOnlyList<string> fields, IReadOnlyDictionary<string, int> columnIndex)
+        {
+            string symbol = GetField(fields, columnIndex, "symbol");
+            string longEx = GetField(fields, columnIndex, "leg_long_exchange");
+            string shortEx = GetField(fields, columnIndex, "leg_short_exchange");
+
+            if (string.IsNullOrWhiteSpace(symbol) ||
+                string.IsNullOrWhiteSpace(longEx) ||
+                string.IsNullOrWhiteSpace(shortEx))
+            {
+                return null;
+            }
+
+            return new SignalCsvRecord
+            {
+                Symbol = symbol.Trim(),
+                LegLongExchange = longEx.Trim().ToLowerInvariant(),
+                LegShortExchange = shortEx.Trim().ToLowerInvariant(),
+                FundingRateLong = ParseDecimal(GetField(fields, columnIndex, "funding_rate_long")),
+                FundingRateShort = ParseDecimal(GetField(fields, columnIndex, "funding_rate_short")),
+                SpreadFund = ParseDecimal(GetField(fields, columnIndex, "spread_fund")),
+                NetProfit = ParseDecimal(GetField(fields, columnIndex, "net_profit")),
+                PnlPct = ParseDecimal(GetField(fields, columnIndex, "pnl_pct")),
+                Capital = ParseDecimal(GetField(fields, columnIndex, "capital")),
+                TotalCommissions = ParseDecimal(GetField(fields, columnIndex, "total_commissions")),
+                LiquidityScore = ParseDecimal(GetField(fields, columnIndex, "liquidity_score")),
+                FundingIntervalMinutes = ParseInt(GetField(fields, columnIndex, "funding_interval_minutes"), 480),
+                NextFundingLongTime = ParseDateTime(GetField(fields, columnIndex, "next_funding_long_time")),
+                NextFundingShortTime = ParseDateTime(GetField(fields, columnIndex, "next_funding_short_time")),
+                CreatedAt = ParseDateTime(GetField(fields, columnIndex, "created_at"))
+            };
+        }
+
+        private static string GetField(IReadOnlyList<string> fields, IReadOnlyDictionary<string, int> columnIndex, string name)
+        {
+            if (!columnIndex.TryGetValue(name, out int idx) || idx >= fields.Count)
+            {
+                return string.Empty;
+            }
+
+            return fields[idx]?.Trim() ?? string.Empty;
+        }
+
+        private static decimal ParseDecimal(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                return 0m;
+            }
+
+            return decimal.TryParse(value, NumberStyles.Any, CultureInfo.InvariantCulture, out decimal result)
+                ? result
+                : 0m;
+        }
+
+        private static int ParseInt(string value, int defaultValue)
+        {
+            return int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int result)
+                ? result
+                : defaultValue;
+        }
+
+        private static DateTime? ParseDateTime(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                return null;
+            }
+
+            if (DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out DateTimeOffset dto))
+            {
+                return dto.UtcDateTime;
+            }
+
+            if (DateTime.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out DateTime dt))
+            {
+                return DateTime.SpecifyKind(dt, DateTimeKind.Utc);
+            }
+
+            return null;
+        }
+
+        private static string[] SplitCsvLine(string line)
+        {
+            return line.Split(',');
+        }
+    }
+
+    public static class ExchangeIndexResolver
+    {
+        public static int Resolve(string exchangeId, IReadOnlyList<string> configuredExchangeIds, IReadOnlyList<string> screenerTabNames)
+        {
+            if (string.IsNullOrWhiteSpace(exchangeId))
+            {
+                return -1;
+            }
+
+            string normalized = exchangeId.Trim().ToLowerInvariant();
+
+            for (int i = 0; i < configuredExchangeIds.Count; i++)
+            {
+                if (string.Equals(configuredExchangeIds[i]?.Trim(), normalized, StringComparison.OrdinalIgnoreCase))
+                {
+                    return i;
+                }
+            }
+
+            if (screenerTabNames != null)
+            {
+                for (int i = 0; i < screenerTabNames.Count; i++)
+                {
+                    string tabName = screenerTabNames[i] ?? string.Empty;
+                    if (tabName.IndexOf(normalized, StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        return i;
+                    }
+                }
+            }
+
+            return -1;
+        }
+    }
+
+    public static class FundingTimingLogic
+    {
+        public static double MinutesToNearestFunding(DateTime nowUtc, DateTime? longFundingUtc, DateTime? shortFundingUtc)
+        {
+            double minMinutes = double.MaxValue;
+
+            if (longFundingUtc.HasValue)
+            {
+                minMinutes = Math.Min(minMinutes, (longFundingUtc.Value - nowUtc).TotalMinutes);
+            }
+
+            if (shortFundingUtc.HasValue)
+            {
+                minMinutes = Math.Min(minMinutes, (shortFundingUtc.Value - nowUtc).TotalMinutes);
+            }
+
+            return minMinutes == double.MaxValue ? -1 : minMinutes;
+        }
+
+        public static bool ShouldOpenEntry(DateTime nowUtc, DateTime longFundingUtc, DateTime shortFundingUtc, int checkBeforeMinutes, bool positionsOpened)
+        {
+            if (positionsOpened)
+            {
+                return false;
+            }
+
+            double minsToLong = (longFundingUtc - nowUtc).TotalMinutes;
+            double minsToShort = (shortFundingUtc - nowUtc).TotalMinutes;
+            double nearest = Math.Min(minsToLong, minsToShort);
+
+            return nearest > 0 && nearest <= checkBeforeMinutes;
+        }
+
+        public static bool ShouldCloseExit(DateTime nowUtc, int exitAfterHourMinutes, bool positionsOpened, bool positionsClosed)
+        {
+            if (!positionsOpened || positionsClosed)
+            {
+                return false;
+            }
+
+            return nowUtc.Minute >= exitAfterHourMinutes;
+        }
+    }
+}
