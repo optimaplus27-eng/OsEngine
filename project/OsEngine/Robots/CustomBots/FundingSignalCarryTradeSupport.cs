@@ -8,12 +8,13 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.0.0";
+        public const string Version = "1.1.0";
         public const string BotName = "FundingSignalCarryTradeBot";
     }
 
@@ -90,6 +91,108 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return GetBaseCoinName(symbol.Trim().ToUpperInvariant(), suffixesToStrip);
+        }
+    }
+
+    /// <summary>
+    /// Шаблон имени инструмента на бирже. Пример: BTCUSDT → для ETH будет ETHUSDT.
+    /// Поддерживает явный placeholder {COIN}, например {COIN}-USDT-SWAP.
+    /// </summary>
+    public static class ExchangeSymbolTemplate
+    {
+        public static string BuildSymbolFromExample(string baseCoin, string example)
+        {
+            if (string.IsNullOrWhiteSpace(baseCoin))
+            {
+                return string.Empty;
+            }
+
+            if (string.IsNullOrWhiteSpace(example))
+            {
+                return baseCoin.Trim().ToUpperInvariant();
+            }
+
+            string template = example.Trim();
+            string coin = baseCoin.Trim().ToUpperInvariant();
+
+            if (template.Contains("{COIN}", StringComparison.OrdinalIgnoreCase))
+            {
+                return template.Replace("{COIN}", coin, StringComparison.OrdinalIgnoreCase);
+            }
+
+            string referenceCoin = ExtractReferenceCoinFromExample(template);
+            if (string.IsNullOrEmpty(referenceCoin))
+            {
+                return template;
+            }
+
+            int idx = template.IndexOf(referenceCoin, StringComparison.OrdinalIgnoreCase);
+            if (idx < 0)
+            {
+                return template;
+            }
+
+            return template.Remove(idx, referenceCoin.Length).Insert(idx, coin);
+        }
+
+        public static string ExtractReferenceCoinFromExample(string example)
+        {
+            if (string.IsNullOrWhiteSpace(example))
+            {
+                return "BTC";
+            }
+
+            string template = example.Trim();
+
+            if (template.Contains("{COIN}", StringComparison.OrdinalIgnoreCase))
+            {
+                return "BTC";
+            }
+
+            int sepIdx = template.IndexOfAny(new[] { '-', '/', '_', '.' });
+            if (sepIdx > 0)
+            {
+                return template.Substring(0, sepIdx).Trim().ToUpperInvariant();
+            }
+
+            var match = Regex.Match(template, @"^([A-Za-z0-9]+)", RegexOptions.CultureInvariant);
+            if (!match.Success)
+            {
+                return "BTC";
+            }
+
+            string leading = match.Groups[1].Value.ToUpperInvariant();
+            string[] quoteSuffixes = { "USDT", "USDC", "BUSD", "USD" };
+
+            foreach (string quote in quoteSuffixes)
+            {
+                if (leading.EndsWith(quote, StringComparison.OrdinalIgnoreCase) && leading.Length > quote.Length)
+                {
+                    return leading.Substring(0, leading.Length - quote.Length);
+                }
+            }
+
+            return leading;
+        }
+
+        public static bool SecurityMatchesCoin(string securityName, string baseCoin, string example, string suffixesToStrip)
+        {
+            if (string.IsNullOrWhiteSpace(securityName) || string.IsNullOrWhiteSpace(baseCoin))
+            {
+                return false;
+            }
+
+            if (!string.IsNullOrWhiteSpace(example))
+            {
+                string expected = BuildSymbolFromExample(baseCoin, example);
+                if (string.Equals(securityName.Trim(), expected, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            string tabCoin = CoinNameNormalizer.GetBaseCoinName(securityName, suffixesToStrip);
+            return string.Equals(tabCoin, baseCoin.Trim(), StringComparison.OrdinalIgnoreCase);
         }
     }
 
@@ -176,7 +279,7 @@ namespace OsEngine.Robots.Arbitrage
             return map;
         }
 
-        private static SignalCsvRecord? ParseRecord(IReadOnlyList<string> fields, IReadOnlyDictionary<string, int> columnIndex)
+        private static SignalCsvRecord ParseRecord(IReadOnlyList<string> fields, IReadOnlyDictionary<string, int> columnIndex)
         {
             string symbol = GetField(fields, columnIndex, "symbol");
             string longEx = GetField(fields, columnIndex, "leg_long_exchange");

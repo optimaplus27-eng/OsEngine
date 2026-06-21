@@ -17,6 +17,7 @@ alwaysApply: false
 - Connect/Disconnect монеты = `BotTabSimple.EventsIsOn` (true/false).
 - По умолчанию и после цикла: **все монеты EventsIsOn=false**.
 - При новом CSV: Connect только монеты из сигнала на нужных Screener.
+- **Symbol Example Ex N** (вкладка Exchange Mapping): пример имени инструмента на бирже (`BTCUSDT`, `BTC-USDT-SWAP`). Бот подставляет монету из CSV вместо BTC.
 
 ## Тайминг
 

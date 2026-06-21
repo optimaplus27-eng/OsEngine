@@ -1,5 +1,5 @@
 /**
- * FundingSignalCarryTradeBot v1.0.0
+ * FundingSignalCarryTradeBot v1.1.0
  * Керри-трейдинг по CSV-сигналам от FundingArbitrageSignalsBot.
  *
  * Настройка:
@@ -38,6 +38,7 @@ namespace OsEngine.Robots.Arbitrage
 
         private readonly List<BotTabScreener> _screeners = new List<BotTabScreener>();
         private readonly List<StrategyParameterString> _exchangeIds = new List<StrategyParameterString>();
+        private readonly List<StrategyParameterString> _symbolExamples = new List<StrategyParameterString>();
         private readonly List<StrategyParameterDecimal> _commissionPercents = new List<StrategyParameterDecimal>();
         private readonly List<Dictionary<string, OsEngine.Entity.Funding>> _fundingCaches = new List<Dictionary<string, OsEngine.Entity.Funding>>();
         private readonly List<Dictionary<string, BotTabSimple>> _tabCaches = new List<Dictionary<string, BotTabSimple>>();
@@ -66,6 +67,9 @@ namespace OsEngine.Robots.Arbitrage
         private WindowsFormsHost _host;
         private System.Threading.Timer _pollTimer;
         private FileSystemWatcher _signalWatcher;
+        private readonly object _pollSync = new object();
+        private DateTime _lastWatcherSignalUtc = DateTime.MinValue;
+        private static readonly TimeSpan WatcherDebounce = TimeSpan.FromMilliseconds(500);
         private SignalBotState _state = SignalBotState.Idle;
         private string _lastSignalFingerprint = string.Empty;
         private string _activeSignalCreatedAt = string.Empty;
@@ -111,6 +115,10 @@ namespace OsEngine.Robots.Arbitrage
                 _tabCaches.Add(new Dictionary<string, BotTabSimple>());
                 _isReady.Add(false);
                 _exchangeIds.Add(CreateParameter($"Exchange Id {i + 1}", DefaultExchangeId(i), "Exchange Mapping"));
+                _symbolExamples.Add(CreateParameter(
+                    $"Symbol Example Ex {i + 1}",
+                    DefaultSymbolExample(i),
+                    "Exchange Mapping"));
                 _commissionPercents.Add(CreateParameter($"Commission Ex{i + 1}%", 0.1m, 0m, 1m, 0.01m, "Commissions"));
             }
 
@@ -166,12 +174,26 @@ namespace OsEngine.Robots.Arbitrage
             };
         }
 
+        private static string DefaultSymbolExample(int index)
+        {
+            return index switch
+            {
+                0 => "BTCUSDT",
+                1 => "BTCUSDT",
+                2 => "BTC-USDT-SWAP",
+                3 => "BTCUSDT",
+                _ => "BTCUSDT"
+            };
+        }
+
         #endregion
 
         #region Signal Monitoring
 
         private void StartSignalMonitoring()
         {
+            StopSignalMonitoring();
+
             string path = _signalsPath.ValueString;
             string dir = Path.GetDirectoryName(path);
 
@@ -182,18 +204,48 @@ namespace OsEngine.Robots.Arbitrage
                     Filter = Path.GetFileName(path),
                     NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.FileName
                 };
-                _signalWatcher.Changed += (_, __) => OnSignalFileChanged();
-                _signalWatcher.Created += (_, __) => OnSignalFileChanged();
+                _signalWatcher.Changed += SignalWatcher_OnChanged;
+                _signalWatcher.Created += SignalWatcher_OnChanged;
                 _signalWatcher.EnableRaisingEvents = true;
             }
 
             _pollTimer = new System.Threading.Timer(_ => OnPollTick(), null, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(_signalPollIntervalSec.ValueInt));
+
+            if (_regime.ValueString == "On")
+            {
+                DisconnectAllCoins();
+                _initialDisconnectDone = true;
+                _state = SignalBotState.Idle;
+            }
         }
 
-        private void OnSignalFileChanged()
+        private void SignalWatcher_OnChanged(object sender, FileSystemEventArgs e)
         {
-            Thread.Sleep(300);
-            OnPollTick();
+            if (_isDisposed)
+            {
+                return;
+            }
+
+            _lastWatcherSignalUtc = DateTime.UtcNow;
+        }
+
+        private void StopSignalMonitoring()
+        {
+            if (_pollTimer != null)
+            {
+                _pollTimer.Change(System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
+                _pollTimer.Dispose();
+                _pollTimer = null;
+            }
+
+            if (_signalWatcher != null)
+            {
+                _signalWatcher.EnableRaisingEvents = false;
+                _signalWatcher.Changed -= SignalWatcher_OnChanged;
+                _signalWatcher.Created -= SignalWatcher_OnChanged;
+                _signalWatcher.Dispose();
+                _signalWatcher = null;
+            }
         }
 
         private void OnPollTick()
@@ -203,21 +255,36 @@ namespace OsEngine.Robots.Arbitrage
                 return;
             }
 
-            try
+            if (_lastWatcherSignalUtc != DateTime.MinValue &&
+                (DateTime.UtcNow - _lastWatcherSignalUtc) < WatcherDebounce)
             {
-                if (!_initialDisconnectDone)
+                return;
+            }
+
+            lock (_pollSync)
+            {
+                if (_isDisposed)
                 {
-                    DisconnectAllCoins();
-                    _initialDisconnectDone = true;
-                    _state = SignalBotState.Idle;
+                    return;
                 }
 
-                ProcessSignalFile();
-                CheckFundingCycle();
-            }
-            catch (Exception ex)
-            {
-                SendLog($"⚠️ Ошибка poll tick: {ex.Message}", LogMessageType.Error);
+                try
+                {
+                    if (!_initialDisconnectDone)
+                    {
+                        DisconnectAllCoins();
+                        _initialDisconnectDone = true;
+                        _state = SignalBotState.Idle;
+                    }
+
+                    ProcessSignalFile();
+                    CheckFundingCycle();
+                    TrimFundingCaches();
+                }
+                catch (Exception ex)
+                {
+                    SendLog($"⚠️ Ошибка poll tick: {ex.Message}", LogMessageType.Error);
+                }
             }
         }
 
@@ -405,6 +472,12 @@ namespace OsEngine.Robots.Arbitrage
                 return;
             }
 
+            string symbolExample = screenerIdx < _symbolExamples.Count
+                ? _symbolExamples[screenerIdx].ValueString
+                : string.Empty;
+            string expectedSymbol = ExchangeSymbolTemplate.BuildSymbolFromExample(baseCoin, symbolExample);
+            var available = new List<string>();
+
             foreach (var tab in _screeners[screenerIdx].Tabs ?? Enumerable.Empty<BotTabSimple>())
             {
                 if (tab?.Connector == null)
@@ -412,8 +485,13 @@ namespace OsEngine.Robots.Arbitrage
                     continue;
                 }
 
-                string tabCoin = CoinNameNormalizer.GetBaseCoinName(tab.Connector.SecurityName, _suffixesToStrip.ValueString);
-                if (!string.Equals(tabCoin, baseCoin, StringComparison.OrdinalIgnoreCase))
+                available.Add(tab.Connector.SecurityName);
+
+                if (!ExchangeSymbolTemplate.SecurityMatchesCoin(
+                        tab.Connector.SecurityName,
+                        baseCoin,
+                        symbolExample,
+                        _suffixesToStrip.ValueString))
                 {
                     continue;
                 }
@@ -428,11 +506,16 @@ namespace OsEngine.Robots.Arbitrage
                     _connectedTabs.Add(tab);
                 }
 
-                SendLog($"✅ Connect: {baseCoin} на {_screeners[screenerIdx].TabName} ({tab.Connector.SecurityName})", LogMessageType.System);
+                SendLog(
+                    $"✅ Connect: {baseCoin} на {_screeners[screenerIdx].TabName} ({tab.Connector.SecurityName}), шаблон: {symbolExample}",
+                    LogMessageType.System);
                 return;
             }
 
-            SendLog($"❌ Монета {baseCoin} не найдена на Screener {_screeners[screenerIdx].TabName}", LogMessageType.Error);
+            string availableList = available.Count > 0 ? string.Join(", ", available.Take(5)) : "нет вкладок";
+            SendLog(
+                $"❌ Монета {baseCoin} не найдена на Screener {_screeners[screenerIdx].TabName}. Ожидалось: {expectedSymbol}. Доступно: {availableList}",
+                LogMessageType.Error);
         }
 
         private void RebuildTabCaches()
@@ -458,6 +541,38 @@ namespace OsEngine.Robots.Arbitrage
 
                     string baseName = CoinNameNormalizer.GetBaseCoinName(tab.Connector.SecurityName, _suffixesToStrip.ValueString);
                     _tabCaches[i][baseName] = tab;
+                }
+            }
+        }
+
+        private void TrimFundingCaches()
+        {
+            if ((DateTime.UtcNow - _lastMemoryCleanup) < MemoryCleanupInterval)
+            {
+                return;
+            }
+
+            _lastMemoryCleanup = DateTime.UtcNow;
+
+            var activeCoins = new HashSet<string>(_tradePairs.Select(p => p.SecurityName), StringComparer.OrdinalIgnoreCase);
+            if (activeCoins.Count == 0)
+            {
+                for (int i = 0; i < _fundingCaches.Count; i++)
+                {
+                    _fundingCaches[i].Clear();
+                }
+
+                return;
+            }
+
+            for (int i = 0; i < _fundingCaches.Count; i++)
+            {
+                foreach (string key in _fundingCaches[i].Keys.ToList())
+                {
+                    if (!activeCoins.Contains(key))
+                    {
+                        _fundingCaches[i].Remove(key);
+                    }
                 }
             }
         }
@@ -1154,10 +1269,29 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             _isDisposed = true;
-            _pollTimer?.Dispose();
-            _signalWatcher?.Dispose();
+            StopSignalMonitoring();
             UnsubscribeFromEvents();
             DisconnectAllCoins();
+
+            lock (_sync)
+            {
+                _tradePairs.Clear();
+                _connectedTabs.Clear();
+                for (int i = 0; i < _fundingCaches.Count; i++)
+                {
+                    _fundingCaches[i].Clear();
+                    _tabCaches[i].Clear();
+                }
+            }
+
+            if (_host != null && _host.Child != null)
+            {
+                _host.Child = null;
+            }
+
+            _grid = null;
+            _host = null;
+
             SaveStats();
             SendLog("🛑 FundingSignalCarryTradeBot остановлен", LogMessageType.System);
         }

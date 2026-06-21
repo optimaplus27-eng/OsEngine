@@ -14,7 +14,7 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.0.0", FundingSignalBotVersion.Version);
+        Assert.Equal("1.1.0", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
@@ -128,5 +128,21 @@ public class FundingSignalCarryTradeSupportTests
     {
         var records = SignalCsvParser.ParseFile(@"C:\nonexistent\path\current.csv");
         Assert.Empty(records);
+    }
+
+    [Fact]
+    public void BuildSymbolFromExample_BtcUsdtTemplate()
+    {
+        Assert.Equal("ETHUSDT", ExchangeSymbolTemplate.BuildSymbolFromExample("ETH", "BTCUSDT"));
+        Assert.Equal("BTC-USDT-SWAP", ExchangeSymbolTemplate.BuildSymbolFromExample("BTC", "BTC-USDT-SWAP"));
+        Assert.Equal("SOL-USDT-SWAP", ExchangeSymbolTemplate.BuildSymbolFromExample("SOL", "{COIN}-USDT-SWAP"));
+    }
+
+    [Fact]
+    public void SecurityMatchesCoin_UsesExampleFirst()
+    {
+        Assert.True(ExchangeSymbolTemplate.SecurityMatchesCoin("BTCUSDT", "BTC", "BTCUSDT", "/USDT"));
+        Assert.True(ExchangeSymbolTemplate.SecurityMatchesCoin("ETH-USDT-SWAP", "ETH", "BTC-USDT-SWAP", "/USDT"));
+        Assert.False(ExchangeSymbolTemplate.SecurityMatchesCoin("XRPUSDT", "BTC", "BTCUSDT", "/USDT"));
     }
 }
