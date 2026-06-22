@@ -1,10 +1,10 @@
 /**
- * FundingSignalCarryTradeBot v1.1.0 — тонкий EXECUTOR (вариант 3: гибридная схема).
+ * FundingSignalCarryTradeBot v1.1.1 — EXECUTOR (reader only).
  *
- * Читает CSV от FundingSignalScannerBot (или внешнего FundingArbitrageSignalsBot).
+ * Читает CSV от FundingShortListSignalCarryTradeBot (production scanner).
  * Не сканирует рынки — только Connect → вход → выход → Disconnect.
  *
- * Пара: FundingSignalScannerBot / FundingShortListSignalCarryTradeBot → current.csv → FundingSignalCarryTradeBot
+ * Пара: FundingShortListSignalCarryTradeBot → current.csv → FundingSignalCarryTradeBot
  *
  * Настройка:
  * 1. Screener Count = число бирж; Exchange Id 1..N = binance, bybit, okx, bitget.

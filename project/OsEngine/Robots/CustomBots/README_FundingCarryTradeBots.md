@@ -9,6 +9,8 @@
 
 Один бот **не торгует**, другой **не сканирует**. Связь — только через CSV-файл.
 
+> **Production — только два бота:** `FundingShortListSignalCarryTradeBot` + `FundingSignalCarryTradeBot`.
+
 ---
 
 ## Архитектура (production)
@@ -65,7 +67,7 @@ CoinGlass (топ-N монет)
 
 ## Основные боты
 
-### 1. Scanner — `FundingShortListSignalCarryTradeBot` v1.3.0 *(рекомендуется)*
+### 1. Scanner — `FundingShortListSignalCarryTradeBot` v1.3.0
 
 **Роль:** единственный источник сигналов в production-паре.
 
@@ -108,24 +110,6 @@ Chromium устанавливается **автоматически** при п
 Торговая логика (open/close/PnL/комиссии) — по образцу `DynamicCarryTradeBot.cs`.
 
 **Состояния:** `Idle` → `SignalLoaded` → `WaitingFunding` → `PositionsOpen` → `Closing` → `Cooldown`
-
----
-
-## Альтернативный scanner (опционально)
-
-### `FundingSignalScannerBot` v1.0.1
-
-Тот же executor, **другой источник shortlist** — все монеты на Screener, без CoinGlass.
-
-| | ShortList Bot v1.3 | Scanner Bot |
-|---|-------------------|-------------|
-| Shortlist | CoinGlass FrArbitrage | Все монеты на Screener |
-| Funding data | REST API (shortlist) | OsEngine Screener batch-scan |
-| Playwright | Да | Нет |
-| Скорость | Быстрее (~60 REST/цикл) | Медленнее (полный обход) |
-| Когда использовать | Production, топ с CoinGlass | Нет CoinGlass / полный контроль списка |
-
-> **Не запускайте оба scanner в один `current.csv` одновременно.**
 
 ---
 
@@ -348,7 +332,6 @@ T-30min   Scanner: следующий цикл (Scan Interval)
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.3.0** |
 | FundingSignalCarryTradeBot | **1.1.1** |
-| FundingSignalScannerBot | 1.0.1 |
 | FundingSignalsService | 1.1.0 |
 | Microsoft.Playwright | 1.50.0 |
 
@@ -360,7 +343,6 @@ T-30min   Scanner: следующий цикл (Scan Interval)
 CustomBots/
 ├── FundingShortListSignalCarryTradeBot.cs   # Scanner (CoinGlass + REST)
 ├── FundingSignalCarryTradeBot.cs            # Executor
-├── FundingSignalScannerBot.cs               # Альтернативный scanner
 ├── FundingSignalCarryTradeSupport.cs        # CSV parser, timing
 ├── DynamicCarryTradeBot.cs                  # Эталон торговли
 ├── FundingSignals/

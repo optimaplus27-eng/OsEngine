@@ -1,7 +1,7 @@
 /**
  * Funding Signals Service — общая логика генерации CSV-сигналов.
  * Порт Python: signal_engine, pnl_calculator, signal_filters, csv_exporter, funding_time, pipeline.
- * Используется FundingSignalScannerBot (writer) и unit-тестами.
+ * Используется FundingShortListSignalCarryTradeBot (scanner) и unit-тестами.
  * FundingSignalCarryTradeBot (executor) читает CSV через SignalCsvParser.
  */
 using System;
