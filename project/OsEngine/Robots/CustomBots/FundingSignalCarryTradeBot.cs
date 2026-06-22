@@ -1,5 +1,5 @@
 /**
- * FundingSignalCarryTradeBot v1.2.4 — EXECUTOR (reader only).
+ * FundingSignalCarryTradeBot v1.2.5 — EXECUTOR (reader only).
  *
  * Читает CSV от FundingShortListSignalCarryTradeBot (production scanner).
  * Не сканирует рынки — только Connect → вход → выход → Disconnect.
@@ -471,7 +471,7 @@ namespace OsEngine.Robots.Arbitrage
 
             foreach (var screener in _screeners)
             {
-                foreach (var tab in screener.Tabs ?? Enumerable.Empty<BotTabSimple>())
+                foreach (var tab in SnapshotScreenerTabs(screener))
                 {
                     if (tab != null && tab.EventsIsOn)
                     {
@@ -495,7 +495,7 @@ namespace OsEngine.Robots.Arbitrage
 
             foreach (var screener in _screeners)
             {
-                foreach (var tab in screener.Tabs ?? Enumerable.Empty<BotTabSimple>())
+                foreach (var tab in SnapshotScreenerTabs(screener))
                 {
                     if (tab == null)
                     {
@@ -600,6 +600,33 @@ namespace OsEngine.Robots.Arbitrage
             _screeners[screenerIdx].TryLoadTabs();
         }
 
+        private List<BotTabSimple> SnapshotScreenerTabs(BotTabScreener screener)
+        {
+            if (screener?.Tabs == null)
+            {
+                return new List<BotTabSimple>();
+            }
+
+            try
+            {
+                return screener.Tabs.ToList();
+            }
+            catch (InvalidOperationException)
+            {
+                return new List<BotTabSimple>();
+            }
+        }
+
+        private List<BotTabSimple> SnapshotScreenerTabs(int screenerIdx)
+        {
+            if (screenerIdx < 0 || screenerIdx >= _screeners.Count)
+            {
+                return new List<BotTabSimple>();
+            }
+
+            return SnapshotScreenerTabs(_screeners[screenerIdx]);
+        }
+
         private void QueuePendingConnect(int screenerIdx, string baseCoin)
         {
             if (IsSessionCoinExcluded(screenerIdx, baseCoin))
@@ -665,7 +692,7 @@ namespace OsEngine.Robots.Arbitrage
                 ? _symbolExamples[screenerIdx].ValueString
                 : string.Empty;
 
-            foreach (var tab in _screeners[screenerIdx].Tabs ?? Enumerable.Empty<BotTabSimple>())
+            foreach (var tab in SnapshotScreenerTabs(screenerIdx))
             {
                 if (tab?.Connector == null)
                 {
@@ -693,6 +720,11 @@ namespace OsEngine.Robots.Arbitrage
 
             MainWindow.GetDispatcher.BeginInvoke(() =>
             {
+                if (_isDisposed)
+                {
+                    return;
+                }
+
                 DisconnectAllCoins();
                 EnforceSelectiveConnection();
                 UpdateConnectionsTable(force: true);
@@ -708,6 +740,11 @@ namespace OsEngine.Robots.Arbitrage
                 _startupEnforceTicks++;
                 MainWindow.GetDispatcher.BeginInvoke(() =>
                 {
+                    if (_isDisposed)
+                    {
+                        return;
+                    }
+
                     EnforceSelectiveConnection();
                     UpdateConnectionsTable(force: true);
                 });
@@ -830,7 +867,7 @@ namespace OsEngine.Robots.Arbitrage
             var expectedSymbols = ExchangeSymbolTemplate.BuildSymbolCandidates(baseCoin, exchangeId, symbolExample);
             var available = new List<string>();
 
-            foreach (var tab in _screeners[screenerIdx].Tabs ?? Enumerable.Empty<BotTabSimple>())
+            foreach (var tab in SnapshotScreenerTabs(screenerIdx))
             {
                 if (tab?.Connector == null)
                 {
@@ -899,7 +936,7 @@ namespace OsEngine.Robots.Arbitrage
 
                 for (int i = 0; i < _screeners.Count; i++)
                 {
-                    if (_screeners[i].Tabs == null || !_screeners[i].Tabs.Contains(tab))
+                    if (!SnapshotScreenerTabs(i).Contains(tab))
                     {
                         continue;
                     }
@@ -1411,7 +1448,7 @@ namespace OsEngine.Robots.Arbitrage
         {
             for (int i = 0; i < _screeners.Count; i++)
             {
-                var tab = _screeners[i].Tabs?.FirstOrDefault(t => t != null && t.EventsIsOn);
+                var tab = SnapshotScreenerTabs(i).FirstOrDefault(t => t != null && t.EventsIsOn);
                 _isReady[i] = tab != null && tab.IsConnected && tab.IsReadyToTrade && tab.Connector != null;
             }
         }
@@ -1506,7 +1543,7 @@ namespace OsEngine.Robots.Arbitrage
             int count = 0;
             foreach (var screener in _screeners)
             {
-                count += screener.Tabs?.Count ?? 0;
+                count += SnapshotScreenerTabs(screener).Count;
             }
 
             return count;
@@ -1600,7 +1637,7 @@ namespace OsEngine.Robots.Arbitrage
                 for (int i = 0; i < _screeners.Count; i++)
                 {
                     string exchangeName = _screeners[i].TabName;
-                    foreach (var tab in _screeners[i].Tabs ?? Enumerable.Empty<BotTabSimple>())
+                    foreach (var tab in SnapshotScreenerTabs(i))
                     {
                         if (tab?.Connector == null)
                         {
@@ -1682,7 +1719,7 @@ namespace OsEngine.Robots.Arbitrage
 
                 for (int i = 0; i < _screeners.Count; i++)
                 {
-                    foreach (var tab in _screeners[i].Tabs ?? Enumerable.Empty<BotTabSimple>())
+                    foreach (var tab in SnapshotScreenerTabs(i))
                     {
                         if (tab?.Connector == null)
                         {

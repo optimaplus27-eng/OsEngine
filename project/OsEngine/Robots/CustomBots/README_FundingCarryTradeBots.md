@@ -28,7 +28,7 @@ flowchart LR
 
     CSV[(current.csv)]
 
-    subgraph Executor["FundingSignalCarryTradeBot v1.2.4"]
+    subgraph Executor["FundingSignalCarryTradeBot v1.2.5"]
         CSVR[SignalCsvParser\nFileSystemWatcher]
         CON[Connect монет]
         OPEN[Open LONG + SHORT]
@@ -92,7 +92,7 @@ Chromium устанавливается **автоматически** при п
 
 ---
 
-### 2. Executor — `FundingSignalCarryTradeBot` v1.2.4
+### 2. Executor — `FundingSignalCarryTradeBot` v1.2.5
 
 **Роль:** тонкий исполнитель carry-сделок по CSV.
 
@@ -112,6 +112,8 @@ Chromium устанавливается **автоматически** при п
 **UI:** вкладка **Coin Connect** — чекбокс Connect/Disconnect по каждой монете на Screener. При **>200 инструментах** — инкрементальное обновление таблицы (60 с), иначе полная пересборка (15 с).
 
 **Память:** `_fundingCaches` очищается сразу после завершения торгового цикла; при `Regime=Off` таймер и watcher не работают.
+
+**Потокобезопасность Screener:** обход `Tabs` только через `SnapshotScreenerTabs()` (копия списка) — защита от `Collection was modified` при загрузке вкладок.
 
 **Маппинг имён:** CSV даёт базовую монету (`H`, `FIDA`); executor строит имя инструмента по **Symbol Example Ex N** и маске биржи (`Exchange Id`):
 
@@ -277,7 +279,7 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 **Ожидаемый лог:**
 
 ```
-✅ FundingSignalCarryTradeBot v1.2.4 инициализирован
+✅ FundingSignalCarryTradeBot v1.2.5 инициализирован
 🔌 Старт: все монеты Disconnect — Connect только по сигналу из CSV
 📥 Загружено 8 пар из CSV
 ✅ Connect: H на binance (HUSDT), биржа=binance, маска=BTCUSDT
@@ -330,6 +332,7 @@ T-30min   Scanner: следующий цикл (Scan Interval)
 | Монета не найдена | Нет инструмента на Screener / неверная маска | Добавить `HUSDT` / `H-USDT-SWAP`; проверить Symbol Example |
 | Повтор `❌ RE на bybit` | Монета уже в сессионном исключении | Норма для v1.2.3+; перезапуск OsEngine сбросит список |
 | «нет вкладок» в логе | Screener пуст или вкладки ещё грузятся | Добавить инструменты; бот повторит Connect до 10 мин |
+| Ошибка `Collection was modified` | Перечисление `Tabs` во время загрузки Screener | Обновите до v1.2.5+ |
 | Ошибка таблицы Connect | Баг при 800+ инструментах | Обновите до v1.2.2+ |
 | PNL < min, сделка не открыта | Фильтр executor | Снизить `Min PNL %` или проверить комиссии |
 | Два scanner | Конфликт записи | Один scanner на один CSV |
@@ -353,7 +356,7 @@ T-30min   Scanner: следующий цикл (Scan Interval)
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.3.0** |
-| FundingSignalCarryTradeBot | **1.2.4** |
+| FundingSignalCarryTradeBot | **1.2.5** |
 | FundingSignalsService | 1.1.0 |
 | Microsoft.Playwright | 1.50.0 |
 
