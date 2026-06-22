@@ -1,5 +1,5 @@
 /**
- * FundingSignalCarryTradeBot v1.2.1 — EXECUTOR (reader only).
+ * FundingSignalCarryTradeBot v1.2.2 — EXECUTOR (reader only).
  *
  * Читает CSV от FundingShortListSignalCarryTradeBot (production scanner).
  * Не сканирует рынки — только Connect → вход → выход → Disconnect.
@@ -82,6 +82,9 @@ namespace OsEngine.Robots.Arbitrage
         private DataGridView _connectionsGrid;
         private WindowsFormsHost _connectionsHost;
         private bool _suppressConnectionsGridUpdate;
+        private DateTime _lastConnectionsTableUpdateUtc = DateTime.MinValue;
+        private static readonly TimeSpan ConnectionsTableRefreshInterval = TimeSpan.FromSeconds(15);
+        private const string ConnectColumnName = "Connect";
         private System.Threading.Timer _pollTimer;
         private FileSystemWatcher _signalWatcher;
         private readonly object _pollSync = new object();
@@ -290,7 +293,7 @@ namespace OsEngine.Robots.Arbitrage
                 {
                     EnforceSelectiveConnection();
                     RetryPendingConnects();
-                    UpdateConnectionsTable();
+                    UpdateConnectionsTableIfDue();
                     ProcessSignalFile();
                     CheckFundingCycle();
                     TrimFundingCaches();
@@ -344,7 +347,7 @@ namespace OsEngine.Robots.Arbitrage
 
             SendLog($"📥 Загружено {_tradePairs.Count} пар из CSV (created_at={_activeSignalCreatedAt})", LogMessageType.System);
             UpdatePairsTable();
-            UpdateConnectionsTable();
+            UpdateConnectionsTable(force: true);
         }
 
         private void LoadPairsFromSignals(IReadOnlyList<SignalCsvRecord> records)
@@ -446,7 +449,7 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             SendLog("🔌 Все монеты переведены в Disconnect (EventsIsOn=false)", LogMessageType.System);
-            UpdateConnectionsTable();
+            UpdateConnectionsTable(force: true);
         }
 
         private void EnforceSelectiveConnection()
@@ -613,7 +616,7 @@ namespace OsEngine.Robots.Arbitrage
             {
                 DisconnectAllCoins();
                 EnforceSelectiveConnection();
-                UpdateConnectionsTable();
+                UpdateConnectionsTable(force: true);
             });
 
             _startupEnforceTimer = new System.Threading.Timer(_ =>
@@ -627,7 +630,7 @@ namespace OsEngine.Robots.Arbitrage
                 MainWindow.GetDispatcher.BeginInvoke(() =>
                 {
                     EnforceSelectiveConnection();
-                    UpdateConnectionsTable();
+                    UpdateConnectionsTable(force: true);
                 });
 
                 if (_startupEnforceTicks >= 20)
@@ -674,7 +677,7 @@ namespace OsEngine.Robots.Arbitrage
 
             var allowed = GetAllowedSignalTabs();
             tab.EventsIsOn = allowed.Contains(tab) && !_manuallyDisconnectedTabs.Contains(tab);
-            UpdateConnectionsTable();
+            UpdateConnectionsTable(force: true);
         }
 
         private void ConnectCoinsForCurrentPairs()
@@ -690,7 +693,7 @@ namespace OsEngine.Robots.Arbitrage
             RebuildTabCaches();
             EnforceSelectiveConnection();
             SendLog($"🔌 Connect выполнен для {_connectedTabs.Count} табов", LogMessageType.System);
-            UpdateConnectionsTable();
+            UpdateConnectionsTable(force: true);
         }
 
         private void DisconnectCoinsForCurrentPairs()
@@ -711,7 +714,7 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             SendLog("🔌 Монеты сигнала отключены (Disconnect)", LogMessageType.System);
-            UpdateConnectionsTable();
+            UpdateConnectionsTable(force: true);
         }
 
         private void ConnectCoinOnScreener(int screenerIdx, string baseCoin)
@@ -1359,7 +1362,7 @@ namespace OsEngine.Robots.Arbitrage
                 BuildConnectionsTableColumns();
                 _connectionsGrid.CellValueChanged += OnConnectionsCellValueChanged;
                 ParamGuiSettings.CreateCustomTab("Coin Connect").AddChildren(_connectionsHost);
-                UpdateConnectionsTable();
+                UpdateConnectionsTable(force: true);
             }
             catch (Exception ex)
             {
@@ -1381,6 +1384,7 @@ namespace OsEngine.Robots.Arbitrage
                 {
                     _connectionsGrid.Columns.Add(new DataGridViewCheckBoxColumn
                     {
+                        Name = ConnectColumnName,
                         HeaderText = col,
                         AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill
                     });
@@ -1397,7 +1401,17 @@ namespace OsEngine.Robots.Arbitrage
             }
         }
 
-        private void UpdateConnectionsTable()
+        private void UpdateConnectionsTableIfDue()
+        {
+            if ((DateTime.UtcNow - _lastConnectionsTableUpdateUtc) < ConnectionsTableRefreshInterval)
+            {
+                return;
+            }
+
+            UpdateConnectionsTable(force: true);
+        }
+
+        private void UpdateConnectionsTable(bool force = false)
         {
             if (_connectionsGrid == null)
             {
@@ -1406,13 +1420,28 @@ namespace OsEngine.Robots.Arbitrage
 
             if (_connectionsGrid.InvokeRequired)
             {
-                _connectionsGrid.Invoke(UpdateConnectionsTable);
+                _connectionsGrid.Invoke(() => UpdateConnectionsTable(force));
                 return;
             }
+
+            if (!force &&
+                (DateTime.UtcNow - _lastConnectionsTableUpdateUtc) < ConnectionsTableRefreshInterval)
+            {
+                return;
+            }
+
+            int connectColumnIndex = GetConnectColumnIndex();
+            if (connectColumnIndex < 0)
+            {
+                return;
+            }
+
+            _connectionsGrid.CellValueChanged -= OnConnectionsCellValueChanged;
 
             try
             {
                 _suppressConnectionsGridUpdate = true;
+                _connectionsGrid.SuspendLayout();
                 _connectionsGrid.Rows.Clear();
 
                 var signalCoins = new HashSet<string>(
@@ -1434,19 +1463,23 @@ namespace OsEngine.Robots.Arbitrage
                             _suffixesToStrip.ValueString);
                         bool inSignal = signalCoins.Contains(coin) && allowed.Contains(tab);
 
-                        var row = new DataGridViewRow();
-                        row.CreateCells(
-                            _connectionsGrid,
+                        int rowIndex = _connectionsGrid.Rows.Add(
                             _screeners[i].TabName,
                             tab.Connector.SecurityName,
                             coin,
                             inSignal ? "CSV" : "",
                             tab.EventsIsOn);
+
+                        DataGridViewRow row = _connectionsGrid.Rows[rowIndex];
                         row.Tag = tab;
-                        row.Cells[4].ReadOnly = _positionsOpened;
-                        _connectionsGrid.Rows.Add(row);
+                        if (connectColumnIndex < row.Cells.Count)
+                        {
+                            row.Cells[connectColumnIndex].ReadOnly = _positionsOpened;
+                        }
                     }
                 }
+
+                _lastConnectionsTableUpdateUtc = DateTime.UtcNow;
             }
             catch (Exception ex)
             {
@@ -1454,28 +1487,53 @@ namespace OsEngine.Robots.Arbitrage
             }
             finally
             {
+                _connectionsGrid.ResumeLayout();
                 _suppressConnectionsGridUpdate = false;
+                _connectionsGrid.CellValueChanged += OnConnectionsCellValueChanged;
             }
+        }
+
+        private int GetConnectColumnIndex()
+        {
+            if (_connectionsGrid == null)
+            {
+                return -1;
+            }
+
+            DataGridViewColumn column = _connectionsGrid.Columns[ConnectColumnName];
+            return column?.Index ?? -1;
         }
 
         private void OnConnectionsCellValueChanged(object sender, DataGridViewCellEventArgs e)
         {
-            if (_suppressConnectionsGridUpdate || _connectionsGrid == null || e.RowIndex < 0)
+            if (_suppressConnectionsGridUpdate || _connectionsGrid == null || e.RowIndex < 0 || e.ColumnIndex < 0)
             {
                 return;
             }
 
-            if (e.ColumnIndex != 4)
+            int connectColumnIndex = GetConnectColumnIndex();
+            if (connectColumnIndex < 0 || e.ColumnIndex != connectColumnIndex)
             {
                 return;
             }
 
-            if (!(_connectionsGrid.Rows[e.RowIndex].Tag is BotTabSimple tab))
+            if (e.RowIndex >= _connectionsGrid.Rows.Count)
             {
                 return;
             }
 
-            bool connect = _connectionsGrid.Rows[e.RowIndex].Cells[4].Value is true;
+            DataGridViewRow row = _connectionsGrid.Rows[e.RowIndex];
+            if (!(row.Tag is BotTabSimple tab))
+            {
+                return;
+            }
+
+            if (connectColumnIndex >= row.Cells.Count)
+            {
+                return;
+            }
+
+            bool connect = row.Cells[connectColumnIndex].Value is true;
 
             if (connect)
             {

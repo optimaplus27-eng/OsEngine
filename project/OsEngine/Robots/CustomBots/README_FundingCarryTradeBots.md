@@ -28,7 +28,7 @@ flowchart LR
 
     CSV[(current.csv)]
 
-    subgraph Executor["FundingSignalCarryTradeBot v1.2.1"]
+    subgraph Executor["FundingSignalCarryTradeBot v1.2.2"]
         CSVR[SignalCsvParser\nFileSystemWatcher]
         CON[Connect монет]
         OPEN[Open LONG + SHORT]
@@ -92,7 +92,7 @@ Chromium устанавливается **автоматически** при п
 
 ---
 
-### 2. Executor — `FundingSignalCarryTradeBot` v1.2.1
+### 2. Executor — `FundingSignalCarryTradeBot` v1.2.2
 
 **Роль:** тонкий исполнитель carry-сделок по CSV.
 
@@ -109,7 +109,7 @@ Chromium устанавливается **автоматически** при п
 
 Торговая логика (open/close/PnL/комиссии) — по образцу `DynamicCarryTradeBot.cs`.
 
-**UI:** вкладка **Coin Connect** — чекбокс Connect/Disconnect по каждой монете на Screener.
+**UI:** вкладка **Coin Connect** — чекбокс Connect/Disconnect по каждой монете на Screener (безопасное обновление при 500+ инструментах).
 
 **Маппинг имён:** CSV даёт базовую монету (`H`, `FIDA`); executor строит имя инструмента по **Symbol Example Ex N** и маске биржи (`Exchange Id`):
 
@@ -273,7 +273,7 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 **Ожидаемый лог:**
 
 ```
-✅ FundingSignalCarryTradeBot v1.2.1 инициализирован
+✅ FundingSignalCarryTradeBot v1.2.2 инициализирован
 🔌 Старт: все монеты Disconnect — Connect только по сигналу из CSV
 📥 Загружено 8 пар из CSV
 ✅ Connect: H на binance (HUSDT), биржа=binance, маска=BTCUSDT
@@ -325,6 +325,7 @@ T-30min   Scanner: следующий цикл (Scan Interval)
 | Executor не видит сигнал | Разные пути к CSV | Сверить `Signals Path` = `Signals Output Path` |
 | Монета не найдена | Нет инструмента на Screener / неверная маска | Добавить `HUSDT` / `H-USDT-SWAP`; проверить Symbol Example |
 | «нет вкладок» в логе | Screener пуст или вкладки ещё грузятся | Добавить инструменты; бот повторит Connect до 10 мин |
+| Ошибка таблицы Connect | Старый баг при 800+ инструментах | Обновите до v1.2.2+ |
 | PNL < min, сделка не открыта | Фильтр executor | Снизить `Min PNL %` или проверить комиссии |
 | Два scanner | Конфликт записи | Один scanner на один CSV |
 
@@ -347,7 +348,7 @@ T-30min   Scanner: следующий цикл (Scan Interval)
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.3.0** |
-| FundingSignalCarryTradeBot | **1.2.1** |
+| FundingSignalCarryTradeBot | **1.2.2** |
 | FundingSignalsService | 1.1.0 |
 | Microsoft.Playwright | 1.50.0 |
 
