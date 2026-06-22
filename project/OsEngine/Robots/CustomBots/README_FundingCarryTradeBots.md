@@ -28,7 +28,7 @@ flowchart LR
 
     CSV[(current.csv)]
 
-    subgraph Executor["FundingSignalCarryTradeBot v1.2.3"]
+    subgraph Executor["FundingSignalCarryTradeBot v1.2.4"]
         CSVR[SignalCsvParser\nFileSystemWatcher]
         CON[Connect монет]
         OPEN[Open LONG + SHORT]
@@ -92,13 +92,13 @@ Chromium устанавливается **автоматически** при п
 
 ---
 
-### 2. Executor — `FundingSignalCarryTradeBot` v1.2.3
+### 2. Executor — `FundingSignalCarryTradeBot` v1.2.4
 
 **Роль:** тонкий исполнитель carry-сделок по CSV.
 
 | # | Этап | Что происходит |
 |---|------|----------------|
-| 1 | Мониторинг | `FileSystemWatcher` + poll каждые N сек на `current.csv` |
+| 1 | Мониторинг | `FileSystemWatcher` + poll — **только при Regime=On** |
 | 2 | Загрузка | Парсит CSV → создаёт `CarryTradePair` |
 | 3 | Connect | Включает `EventsIsOn` **только** для монет из CSV (остальные Disconnect) |
 | 4 | Вход | За `Check Before Funding` мин до funding — LONG + SHORT |
@@ -109,7 +109,9 @@ Chromium устанавливается **автоматически** при п
 
 Торговая логика (open/close/PnL/комиссии) — по образцу `DynamicCarryTradeBot.cs`.
 
-**UI:** вкладка **Coin Connect** — чекбокс Connect/Disconnect по каждой монете на Screener (безопасное обновление при 500+ инструментах).
+**UI:** вкладка **Coin Connect** — чекбокс Connect/Disconnect по каждой монете на Screener. При **>200 инструментах** — инкрементальное обновление таблицы (60 с), иначе полная пересборка (15 с).
+
+**Память:** `_fundingCaches` очищается сразу после завершения торгового цикла; при `Regime=Off` таймер и watcher не работают.
 
 **Маппинг имён:** CSV даёт базовую монету (`H`, `FIDA`); executor строит имя инструмента по **Symbol Example Ex N** и маске биржи (`Exchange Id`):
 
@@ -275,7 +277,7 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 **Ожидаемый лог:**
 
 ```
-✅ FundingSignalCarryTradeBot v1.2.3 инициализирован
+✅ FundingSignalCarryTradeBot v1.2.4 инициализирован
 🔌 Старт: все монеты Disconnect — Connect только по сигналу из CSV
 📥 Загружено 8 пар из CSV
 ✅ Connect: H на binance (HUSDT), биржа=binance, маска=BTCUSDT
@@ -351,7 +353,7 @@ T-30min   Scanner: следующий цикл (Scan Interval)
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.3.0** |
-| FundingSignalCarryTradeBot | **1.2.3** |
+| FundingSignalCarryTradeBot | **1.2.4** |
 | FundingSignalsService | 1.1.0 |
 | Microsoft.Playwright | 1.50.0 |
 

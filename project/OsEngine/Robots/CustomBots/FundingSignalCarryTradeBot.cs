@@ -1,5 +1,5 @@
 /**
- * FundingSignalCarryTradeBot v1.2.3 — EXECUTOR (reader only).
+ * FundingSignalCarryTradeBot v1.2.4 — EXECUTOR (reader only).
  *
  * Читает CSV от FundingShortListSignalCarryTradeBot (production scanner).
  * Не сканирует рынки — только Connect → вход → выход → Disconnect.
@@ -84,8 +84,11 @@ namespace OsEngine.Robots.Arbitrage
         private WindowsFormsHost _connectionsHost;
         private bool _suppressConnectionsGridUpdate;
         private DateTime _lastConnectionsTableUpdateUtc = DateTime.MinValue;
-        private static readonly TimeSpan ConnectionsTableRefreshInterval = TimeSpan.FromSeconds(15);
+        private const int ConnectionsTableLargeThreshold = 200;
+        private static readonly TimeSpan ConnectionsTableFastRefreshInterval = TimeSpan.FromSeconds(15);
+        private static readonly TimeSpan ConnectionsTableSlowRefreshInterval = TimeSpan.FromSeconds(60);
         private const string ConnectColumnName = "Connect";
+        private bool _signalMonitoringActive;
         private System.Threading.Timer _pollTimer;
         private FileSystemWatcher _signalWatcher;
         private readonly object _pollSync = new object();
@@ -150,7 +153,8 @@ namespace OsEngine.Robots.Arbitrage
             SubscribeCandleEvents(count);
             SubscribeScreenerTabEvents(count);
             StartStartupConnectionEnforcement();
-            StartSignalMonitoring();
+            ParametrsChangeByUser += OnParametersChangedByUser;
+            ApplyRegimeMonitoring();
 
             DeleteEvent += DeleteBot;
 
@@ -210,6 +214,38 @@ namespace OsEngine.Robots.Arbitrage
                 3 => "BTCUSDT",
                 _ => "BTCUSDT"
             };
+        }
+
+        private void OnParametersChangedByUser()
+        {
+            ApplyRegimeMonitoring();
+        }
+
+        private void ApplyRegimeMonitoring()
+        {
+            if (_isDisposed)
+            {
+                return;
+            }
+
+            bool shouldRun = _regime.ValueString == "On";
+            if (shouldRun == _signalMonitoringActive)
+            {
+                return;
+            }
+
+            if (shouldRun)
+            {
+                StartSignalMonitoring();
+                SendLog("▶️ Regime On — мониторинг CSV запущен", LogMessageType.System);
+            }
+            else
+            {
+                StopSignalMonitoring();
+                SendLog("⏸️ Regime Off — мониторинг CSV остановлен", LogMessageType.System);
+            }
+
+            _signalMonitoringActive = shouldRun;
         }
 
         #endregion
@@ -874,6 +910,14 @@ namespace OsEngine.Robots.Arbitrage
             }
         }
 
+        private void ClearFundingCaches()
+        {
+            for (int i = 0; i < _fundingCaches.Count; i++)
+            {
+                _fundingCaches[i].Clear();
+            }
+        }
+
         private void TrimFundingCaches()
         {
             if ((DateTime.UtcNow - _lastMemoryCleanup) < MemoryCleanupInterval)
@@ -886,11 +930,7 @@ namespace OsEngine.Robots.Arbitrage
             var activeCoins = new HashSet<string>(_tradePairs.Select(p => p.SecurityName), StringComparer.OrdinalIgnoreCase);
             if (activeCoins.Count == 0)
             {
-                for (int i = 0; i < _fundingCaches.Count; i++)
-                {
-                    _fundingCaches[i].Clear();
-                }
-
+                ClearFundingCaches();
                 return;
             }
 
@@ -1023,6 +1063,7 @@ namespace OsEngine.Robots.Arbitrage
                 _positionsOpened = false;
                 _positionsClosed = false;
                 _tradePairs.Clear();
+                ClearFundingCaches();
 
                 _state = SignalBotState.Cooldown;
                 DisconnectCoinsForCurrentPairs();
@@ -1460,9 +1501,27 @@ namespace OsEngine.Robots.Arbitrage
             }
         }
 
+        private int CountScreenerTabs()
+        {
+            int count = 0;
+            foreach (var screener in _screeners)
+            {
+                count += screener.Tabs?.Count ?? 0;
+            }
+
+            return count;
+        }
+
+        private TimeSpan GetConnectionsTableRefreshInterval()
+        {
+            return CountScreenerTabs() > ConnectionsTableLargeThreshold
+                ? ConnectionsTableSlowRefreshInterval
+                : ConnectionsTableFastRefreshInterval;
+        }
+
         private void UpdateConnectionsTableIfDue()
         {
-            if ((DateTime.UtcNow - _lastConnectionsTableUpdateUtc) < ConnectionsTableRefreshInterval)
+            if ((DateTime.UtcNow - _lastConnectionsTableUpdateUtc) < GetConnectionsTableRefreshInterval())
             {
                 return;
             }
@@ -1484,13 +1543,126 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             if (!force &&
-                (DateTime.UtcNow - _lastConnectionsTableUpdateUtc) < ConnectionsTableRefreshInterval)
+                (DateTime.UtcNow - _lastConnectionsTableUpdateUtc) < GetConnectionsTableRefreshInterval())
             {
                 return;
             }
 
             int connectColumnIndex = GetConnectColumnIndex();
             if (connectColumnIndex < 0)
+            {
+                return;
+            }
+
+            if (TryUpdateConnectionsTableIncremental(connectColumnIndex))
+            {
+                _lastConnectionsTableUpdateUtc = DateTime.UtcNow;
+                return;
+            }
+
+            RebuildConnectionsTableFull(connectColumnIndex);
+        }
+
+        private bool TryUpdateConnectionsTableIncremental(int connectColumnIndex)
+        {
+            if (_connectionsGrid == null || CountScreenerTabs() <= ConnectionsTableLargeThreshold)
+            {
+                return false;
+            }
+
+            var rowByTab = new Dictionary<BotTabSimple, DataGridViewRow>();
+            foreach (DataGridViewRow row in _connectionsGrid.Rows)
+            {
+                if (row.Tag is BotTabSimple tab)
+                {
+                    rowByTab[tab] = row;
+                }
+            }
+
+            if (rowByTab.Count == 0)
+            {
+                return false;
+            }
+
+            var signalCoins = new HashSet<string>(
+                _tradePairs.Where(p => p.IsActive).Select(p => p.SecurityName),
+                StringComparer.OrdinalIgnoreCase);
+            var allowed = GetAllowedSignalTabs();
+            var seenTabs = new HashSet<BotTabSimple>();
+
+            _connectionsGrid.CellValueChanged -= OnConnectionsCellValueChanged;
+
+            try
+            {
+                _suppressConnectionsGridUpdate = true;
+                _connectionsGrid.SuspendLayout();
+
+                for (int i = 0; i < _screeners.Count; i++)
+                {
+                    string exchangeName = _screeners[i].TabName;
+                    foreach (var tab in _screeners[i].Tabs ?? Enumerable.Empty<BotTabSimple>())
+                    {
+                        if (tab?.Connector == null)
+                        {
+                            continue;
+                        }
+
+                        seenTabs.Add(tab);
+                        string coin = CoinNameNormalizer.GetBaseCoinName(
+                            tab.Connector.SecurityName,
+                            _suffixesToStrip.ValueString);
+                        bool inSignal = signalCoins.Contains(coin) && allowed.Contains(tab);
+
+                        if (rowByTab.TryGetValue(tab, out DataGridViewRow row))
+                        {
+                            ApplyConnectionsRowValues(
+                                row,
+                                connectColumnIndex,
+                                exchangeName,
+                                tab.Connector.SecurityName,
+                                coin,
+                                inSignal,
+                                tab.EventsIsOn);
+                        }
+                        else
+                        {
+                            AddConnectionsTableRow(
+                                connectColumnIndex,
+                                exchangeName,
+                                tab,
+                                coin,
+                                inSignal);
+                        }
+                    }
+                }
+
+                for (int rowIndex = _connectionsGrid.Rows.Count - 1; rowIndex >= 0; rowIndex--)
+                {
+                    DataGridViewRow row = _connectionsGrid.Rows[rowIndex];
+                    if (row.Tag is BotTabSimple tab && !seenTabs.Contains(tab))
+                    {
+                        _connectionsGrid.Rows.RemoveAt(rowIndex);
+                    }
+                }
+
+                return true;
+            }
+            catch (Exception ex)
+            {
+                SendLog($"Ошибка инкрементального обновления Connect: {ex.Message}", LogMessageType.Error);
+                return false;
+            }
+            finally
+            {
+                _connectionsGrid.ResumeLayout();
+                _suppressConnectionsGridUpdate = false;
+                _connectionsGrid.CellValueChanged += OnConnectionsCellValueChanged;
+            }
+        }
+
+        private void RebuildConnectionsTableFull(int connectColumnIndex)
+        {
+            if (_connectionsGrid == null)
             {
                 return;
             }
@@ -1522,19 +1694,12 @@ namespace OsEngine.Robots.Arbitrage
                             _suffixesToStrip.ValueString);
                         bool inSignal = signalCoins.Contains(coin) && allowed.Contains(tab);
 
-                        int rowIndex = _connectionsGrid.Rows.Add(
+                        AddConnectionsTableRow(
+                            connectColumnIndex,
                             _screeners[i].TabName,
-                            tab.Connector.SecurityName,
+                            tab,
                             coin,
-                            inSignal ? "CSV" : "",
-                            tab.EventsIsOn);
-
-                        DataGridViewRow row = _connectionsGrid.Rows[rowIndex];
-                        row.Tag = tab;
-                        if (connectColumnIndex < row.Cells.Count)
-                        {
-                            row.Cells[connectColumnIndex].ReadOnly = _positionsOpened;
-                        }
+                            inSignal);
                     }
                 }
 
@@ -1549,6 +1714,68 @@ namespace OsEngine.Robots.Arbitrage
                 _connectionsGrid.ResumeLayout();
                 _suppressConnectionsGridUpdate = false;
                 _connectionsGrid.CellValueChanged += OnConnectionsCellValueChanged;
+            }
+        }
+
+        private void AddConnectionsTableRow(
+            int connectColumnIndex,
+            string exchangeName,
+            BotTabSimple tab,
+            string coin,
+            bool inSignal)
+        {
+            int rowIndex = _connectionsGrid.Rows.Add(
+                exchangeName,
+                tab.Connector.SecurityName,
+                coin,
+                inSignal ? "CSV" : "",
+                tab.EventsIsOn);
+
+            DataGridViewRow row = _connectionsGrid.Rows[rowIndex];
+            row.Tag = tab;
+            if (connectColumnIndex < row.Cells.Count)
+            {
+                row.Cells[connectColumnIndex].ReadOnly = _positionsOpened;
+            }
+        }
+
+        private void ApplyConnectionsRowValues(
+            DataGridViewRow row,
+            int connectColumnIndex,
+            string exchangeName,
+            string symbol,
+            string coin,
+            bool inSignal,
+            bool eventsIsOn)
+        {
+            SetConnectionsCellIfChanged(row, 0, exchangeName);
+            SetConnectionsCellIfChanged(row, 1, symbol);
+            SetConnectionsCellIfChanged(row, 2, coin);
+            SetConnectionsCellIfChanged(row, 3, inSignal ? "CSV" : "");
+
+            if (connectColumnIndex >= 0 && connectColumnIndex < row.Cells.Count)
+            {
+                DataGridViewCell connectCell = row.Cells[connectColumnIndex];
+                if (!Equals(connectCell.Value, eventsIsOn))
+                {
+                    connectCell.Value = eventsIsOn;
+                }
+
+                connectCell.ReadOnly = _positionsOpened;
+            }
+        }
+
+        private static void SetConnectionsCellIfChanged(DataGridViewRow row, int columnIndex, object value)
+        {
+            if (columnIndex < 0 || columnIndex >= row.Cells.Count)
+            {
+                return;
+            }
+
+            DataGridViewCell cell = row.Cells[columnIndex];
+            if (!Equals(cell.Value, value))
+            {
+                cell.Value = value;
             }
         }
 
@@ -1815,6 +2042,7 @@ namespace OsEngine.Robots.Arbitrage
                 }
             }
 
+            ParametrsChangeByUser -= OnParametersChangedByUser;
             DeleteEvent -= DeleteBot;
         }
 
@@ -1826,6 +2054,7 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             _isDisposed = true;
+            _signalMonitoringActive = false;
             StopSignalMonitoring();
             UnsubscribeFromEvents();
             DisconnectAllCoins();
@@ -1834,9 +2063,9 @@ namespace OsEngine.Robots.Arbitrage
             {
                 _tradePairs.Clear();
                 _connectedTabs.Clear();
-                for (int i = 0; i < _fundingCaches.Count; i++)
+                ClearFundingCaches();
+                for (int i = 0; i < _tabCaches.Count; i++)
                 {
-                    _fundingCaches[i].Clear();
                     _tabCaches[i].Clear();
                 }
             }
