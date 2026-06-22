@@ -13,5 +13,8 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="..\OsEngine\Robots\CustomBots\FundingSignalCarryTradeSupport.cs" Link="FundingSignalCarryTradeSupport.cs" />
+    <Compile Include="..\OsEngine\Robots\CustomBots\FundingSignals\FundingSignalsService.cs" Link="FundingSignals\FundingSignalsService.cs" />
+    <Compile Include="..\OsEngine\Robots\CustomBots\FundingSignals\CoinGlassShortlistClient.cs" Link="FundingSignals\CoinGlassShortlistClient.cs" />
+    <Compile Include="..\OsEngine\Robots\CustomBots\FundingSignals\PlaywrightBootstrap.cs" Link="FundingSignals\PlaywrightBootstrap.cs" />
   </ItemGroup>
 </Project>

@@ -1,12 +1,16 @@
 /**
- * FundingSignalCarryTradeBot v1.1.0
- * Керри-трейдинг по CSV-сигналам от FundingArbitrageSignalsBot.
+ * FundingSignalCarryTradeBot v1.1.0 — тонкий EXECUTOR (вариант 3: гибридная схема).
+ *
+ * Читает CSV от FundingSignalScannerBot (или внешнего FundingArbitrageSignalsBot).
+ * Не сканирует рынки — только Connect → вход → выход → Disconnect.
+ *
+ * Пара: FundingSignalScannerBot / FundingShortListSignalCarryTradeBot → current.csv → FundingSignalCarryTradeBot
  *
  * Настройка:
  * 1. Screener Count = число бирж; Exchange Id 1..N = binance, bybit, okx, bitget.
  * 2. На каждом Screener заранее добавить монеты (EventsIsOn = Off по умолчанию).
- * 3. Signals Path = C:\FundingArbitrageSignalsBot\data\signals\current.csv
- * 4. FundingArbitrageSignalsBot формирует CSV → бот Connect монет → вход за 5 мин до funding → выход → Disconnect.
+ * 3. Signals Path = тот же файл, что Signals Output Path у Scanner (default: current.csv)
+ * 4. Scanner пишет CSV → бот Connect монет → вход за 5 мин до funding → выход → Disconnect.
  *
  * Торговая логика open/close/PnL — по образцу DynamicCarryTradeBot.cs.
  */

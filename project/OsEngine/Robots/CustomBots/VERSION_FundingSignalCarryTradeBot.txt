@@ -1,6 +1,8 @@
 FundingSignalCarryTradeBot
-Version: 1.1.0
-Date: 2026-06-21
+Version: 1.1.1
+Date: 2026-06-22
 Signal source: C:\FundingArbitrageSignalsBot\data\signals\current.csv
+Scanners: FundingShortListSignalCarryTradeBot v1.1.0, FundingSignalScannerBot v1.0.0
 Reference bot: DynamicCarryTradeBot.cs
-Changes: per-exchange Symbol Example in Exchange Mapping tab, memory leak fixes
+Docs: README_FundingCarryTradeBots.md
+Changes: hybrid pair documentation, ShortList scanner integration

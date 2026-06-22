@@ -1,0 +1,249 @@
+using System.Globalization;
+using OsEngine.Robots.Arbitrage;
+using OsEngine.Robots.Arbitrage.FundingSignals;
+using Xunit;
+
+namespace OsEngine.Tests;
+
+public class FundingSignalsServiceTests
+{
+    [Fact]
+    public void FundingSignalsVersion_IsSet()
+    {
+        Assert.Equal("1.1.0", FundingSignalsVersion.Version);
+        Assert.Equal("FundingSignalsService", FundingSignalsVersion.ServiceName);
+    }
+
+    [Fact]
+    public void PnlCalculator_AssignsLongShortByRate()
+    {
+        var legA = new PnlLegInput
+        {
+            ExchangeId = "binance",
+            FundingRate = 0.0001m,
+            MarkPrice = 50000m,
+            Commission = 0.0001m
+        };
+        var legB = new PnlLegInput
+        {
+            ExchangeId = "bybit",
+            FundingRate = 0.001m,
+            MarkPrice = 50000m,
+            Commission = 0.0001m
+        };
+
+        Assert.True(FundingPnlCalculator.TryCalculatePnl(10000m, legA, legB, out var signal, "BTC/USDT"));
+        Assert.Equal("binance", signal.LegLongExchange);
+        Assert.Equal("bybit", signal.LegShortExchange);
+        Assert.Equal(0.0009m, signal.SpreadFund);
+        Assert.True(signal.PnlPct > 0);
+    }
+
+    [Fact]
+    public void PnlCalculator_ZeroSpread_ReturnsFalse()
+    {
+        var leg = new PnlLegInput
+        {
+            ExchangeId = "binance",
+            FundingRate = 0.001m,
+            MarkPrice = 100m,
+            Commission = 0.001m
+        };
+
+        Assert.False(FundingPnlCalculator.TryCalculatePnl(10000m, leg, leg, out _, "ETH/USDT"));
+    }
+
+    [Fact]
+    public void SignalEngine_BestSignalPerSymbol()
+    {
+        var metrics = new List<FundingMetricsRow>
+        {
+            Row("binance", "BTC", 0.0m, 50000m),
+            Row("bybit", "BTC", 0.001m, 50000m),
+            Row("okx", "BTC", 0.0005m, 50000m),
+            Row("binance", "ETH", 0.0002m, 3000m),
+            Row("bybit", "ETH", 0.0008m, 3000m)
+        };
+
+        var config = new SignalEngineConfig { TradeAmountPerLeg = 10000m, LiquidityThreshold = 0m };
+        var signals = FundingSignalEngine.GenerateAllSymbolSignals(metrics, config);
+
+        Assert.Equal(2, signals.Count);
+        Assert.Contains(signals, s => s.Symbol == "BTC/USDT");
+        Assert.Contains(signals, s => s.Symbol == "ETH/USDT");
+    }
+
+    [Fact]
+    public void SignalFilters_RequirePositivePnl()
+    {
+        var signals = new List<ArbitrageSignalRecord>
+        {
+            new() { PnlPct = 0.05m, NetProfit = 10m },
+            new() { PnlPct = -0.01m, NetProfit = -2m }
+        };
+
+        var filtered = FundingSignalFilters.FilterPositivePnl(signals, true);
+        Assert.Single(filtered);
+        Assert.Equal(0.05m, filtered[0].PnlPct);
+    }
+
+    [Fact]
+    public void SignalFilters_FundingTimeFilter_1h()
+    {
+        var now = new DateTime(2026, 6, 22, 7, 0, 0, DateTimeKind.Utc);
+        var signals = new List<ArbitrageSignalRecord>
+        {
+            new()
+            {
+                PnlPct = 0.1m,
+                NextFundingLongTime = now.AddMinutes(30),
+                NextFundingShortTime = now.AddMinutes(40)
+            },
+            new()
+            {
+                PnlPct = 0.2m,
+                NextFundingLongTime = now.AddHours(5),
+                NextFundingShortTime = now.AddHours(5)
+            }
+        };
+
+        var filtered = FundingSignalFilters.FilterByFundingTime(signals, 1, now);
+        Assert.Single(filtered);
+        Assert.Equal(0.1m, filtered[0].PnlPct);
+    }
+
+    [Fact]
+    public void ShortlistBuilder_RequiresTwoExchangesAndFundingWindow()
+    {
+        var now = new DateTime(2026, 6, 22, 6, 0, 0, DateTimeKind.Utc);
+        var metrics = new List<FundingMetricsRow>
+        {
+            Row("binance", "BTC", 0.0m, 50000m, now.AddHours(2)),
+            Row("bybit", "BTC", 0.002m, 50000m, now.AddHours(2)),
+            Row("binance", "SOL", 0.001m, 100m, now.AddHours(12)),
+            Row("bybit", "SOL", 0.001m, 100m, now.AddHours(12))
+        };
+
+        var options = new ShortlistOptions { ShortlistSize = 5, ScanFundingWindowHours = 8 };
+        var shortlist = FundingShortlistBuilder.BuildShortlist(metrics, options, now);
+
+        Assert.Single(shortlist);
+        Assert.Equal("BTC", shortlist[0].BaseCoin);
+        Assert.True(shortlist[0].SpreadFund > 0);
+    }
+
+    [Fact]
+    public void CsvWriter_RoundTrip_CompatibleWithParser()
+    {
+        var now = new DateTime(2026, 6, 22, 6, 50, 33, DateTimeKind.Utc);
+        var signals = new List<ArbitrageSignalRecord>
+        {
+            new()
+            {
+                Symbol = "BTC/USDT",
+                LegLongExchange = "binance",
+                LegShortExchange = "bybit",
+                FundingRateLong = 0m,
+                FundingRateShort = 0.001m,
+                SpreadFund = 0.001m,
+                NetProfit = 10m,
+                PnlPct = 0.05m,
+                Capital = 20000m,
+                TotalCommissions = 0m,
+                LiquidityScore = 2m,
+                FundingIntervalMinutes = 480,
+                NextFundingLongTime = new DateTime(2026, 6, 22, 8, 0, 0, DateTimeKind.Utc),
+                NextFundingShortTime = new DateTime(2026, 6, 22, 8, 0, 0, DateTimeKind.Utc),
+                CreatedAt = now
+            }
+        };
+
+        var lines = SignalCsvWriter.BuildLines(signals, now);
+        var records = SignalCsvParser.ParseLines(lines);
+
+        Assert.Single(records);
+        Assert.Equal("BTC/USDT", records[0].Symbol);
+        Assert.Equal("binance", records[0].LegLongExchange);
+        Assert.Equal(0.05m, records[0].PnlPct);
+        Assert.NotNull(records[0].NextFundingLongTime);
+    }
+
+    [Fact]
+    public void SymbolNormalizer_UnifiesFormats()
+    {
+        Assert.Equal("BTC/USDT", FundingSymbolNormalizer.ToStandardSymbol("BTCUSDT"));
+        Assert.Equal("ETH/USDT", FundingSymbolNormalizer.ToStandardSymbol("ETH/USDT"));
+        Assert.Equal("SOL", FundingSymbolNormalizer.BaseCoinFromSymbol("SOL/USDT"));
+    }
+
+    [Fact]
+    public void FormatTimeToFunding_MatchesPythonStyle()
+    {
+        var now = new DateTime(2026, 6, 22, 6, 0, 0, DateTimeKind.Utc);
+        var funding = now.AddHours(1).AddMinutes(9);
+        Assert.Equal("1h 9m", FundingTimeHelper.FormatTimeToFunding(funding, now));
+    }
+
+    [Fact]
+    public async Task PlaywrightBootstrap_ReturnsErrorWhenAutoInstallDisabledAndMissing()
+    {
+        var result = await PlaywrightBootstrap.EnsureReadyAsync(new PlaywrightBootstrapOptions
+        {
+            PythonExecutable = "python_nonexistent_xyz",
+            AutoInstall = false,
+            TimeoutSeconds = 5
+        });
+
+        Assert.False(result.IsReady);
+        Assert.False(string.IsNullOrWhiteSpace(result.Message));
+    }
+
+    [Fact]
+    public void CoinGlassShortlist_IntersectWithAvailable()
+    {
+        var shortlist = new List<string> { "BTC", "ETH", "SOL", "DOGE" };
+        var available = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "BTC", "SOL", "XRP" };
+
+        var result = CoinGlassShortlistClient.IntersectShortlistWithAvailable(shortlist, available);
+
+        Assert.Equal(2, result.Count);
+        Assert.Contains("BTC", result);
+        Assert.Contains("SOL", result);
+    }
+
+    [Fact]
+    public void CoinGlassShortlist_BuildPerExchangeShortlist()
+    {
+        var baseCoins = new List<string> { "BTC", "ETH", "SOL" };
+        var perExchange = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["binance"] = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "BTC", "ETH", "XRP" },
+            ["bybit"] = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "BTC", "SOL" }
+        };
+
+        var result = CoinGlassShortlistClient.BuildPerExchangeShortlist(baseCoins, perExchange);
+
+        Assert.Equal(2, result.Count);
+        Assert.Equal(new[] { "BTC", "ETH" }, result["binance"]);
+        Assert.Equal(new[] { "BTC", "SOL" }, result["bybit"]);
+    }
+
+    private static FundingMetricsRow Row(
+        string exchangeId,
+        string baseCoin,
+        decimal fundingRate,
+        decimal markPrice,
+        DateTime? nextFunding = null)
+    {
+        return new FundingMetricsRow
+        {
+            ExchangeId = exchangeId,
+            BaseCoin = baseCoin,
+            Symbol = $"{baseCoin}/USDT",
+            FundingRate = fundingRate,
+            MarkPrice = markPrice,
+            Commission = 0.0005m,
+            NextFundingTime = nextFunding ?? DateTime.UtcNow.AddHours(2)
+        };
+    }
+}

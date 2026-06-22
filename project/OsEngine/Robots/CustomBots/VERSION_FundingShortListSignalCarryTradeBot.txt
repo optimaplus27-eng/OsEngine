@@ -1,0 +1,9 @@
+FundingShortListSignalCarryTradeBot
+Version: 1.1.0
+Date: 2026-06-22
+Signal output: C:\FundingArbitrageSignalsBot\data\signals\current.csv
+Executor: FundingSignalCarryTradeBot v1.1.1
+CoinGlass: Python + Playwright (scripts/coinglass_scraper.py)
+Setup script: scripts\install_coinglass_playwright.ps1
+Docs: README_FundingCarryTradeBots.md
+Changes: Playwright auto-install, README for hybrid bot pair
