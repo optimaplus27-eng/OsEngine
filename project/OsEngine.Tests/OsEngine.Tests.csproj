@@ -8,6 +8,7 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.12.0" />
+    <PackageReference Include="Microsoft.Playwright" Version="1.50.0" />
     <PackageReference Include="xunit" Version="2.9.2" />
     <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
   </ItemGroup>
@@ -15,6 +16,7 @@
     <Compile Include="..\OsEngine\Robots\CustomBots\FundingSignalCarryTradeSupport.cs" Link="FundingSignalCarryTradeSupport.cs" />
     <Compile Include="..\OsEngine\Robots\CustomBots\FundingSignals\FundingSignalsService.cs" Link="FundingSignals\FundingSignalsService.cs" />
     <Compile Include="..\OsEngine\Robots\CustomBots\FundingSignals\CoinGlassShortlistClient.cs" Link="FundingSignals\CoinGlassShortlistClient.cs" />
+    <Compile Include="..\OsEngine\Robots\CustomBots\FundingSignals\CoinGlassPlaywrightScraper.cs" Link="FundingSignals\CoinGlassPlaywrightScraper.cs" />
     <Compile Include="..\OsEngine\Robots\CustomBots\FundingSignals\PlaywrightBootstrap.cs" Link="FundingSignals\PlaywrightBootstrap.cs" />
   </ItemGroup>
 </Project>

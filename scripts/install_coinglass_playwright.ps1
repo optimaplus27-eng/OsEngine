@@ -1,65 +1,66 @@
-# Установка Playwright для FundingShortListSignalCarryTradeBot (CoinGlass scraper).
-# Запуск: powershell -ExecutionPolicy Bypass -File scripts\install_coinglass_playwright.ps1
+# Установка Microsoft.Playwright + Chromium для CoinGlass scraper (.NET).
+# Запуск из корня репозитория после сборки OsEngine:
+#   powershell -ExecutionPolicy Bypass -File scripts\install_coinglass_playwright.ps1
 
 param(
-    [string]$PythonExe = "python",
-    [string]$ProjectPath = "C:\FundingArbitrageSignalsBot"
+    [string]$BuildDir = "C:\OsEngine-master\project\OsEngine\bin\Debug"
 )
 
 $ErrorActionPreference = "Stop"
 
-Write-Host "=== CoinGlass Playwright Setup ===" -ForegroundColor Cyan
-Write-Host "Python: $PythonExe"
-Write-Host "Project: $ProjectPath"
+Write-Host "=== CoinGlass Playwright .NET Setup ===" -ForegroundColor Cyan
+Write-Host "Build dir: $BuildDir"
 Write-Host ""
 
-& $PythonExe --version
-if ($LASTEXITCODE -ne 0) {
-    throw "Python not found: $PythonExe"
+$playwrightScript = Join-Path $BuildDir "playwright.ps1"
+if (-not (Test-Path $playwrightScript)) {
+    Write-Host "playwright.ps1 not found. Building OsEngine..." -ForegroundColor Yellow
+    dotnet build "C:\OsEngine-master\project\OsEngine\OsEngine.csproj" -c Debug
+    if ($LASTEXITCODE -ne 0) { throw "dotnet build failed" }
 }
 
-Write-Host ""
-Write-Host "[1/3] Installing playwright package..." -ForegroundColor Yellow
-& $PythonExe -m pip install --upgrade playwright
-if ($LASTEXITCODE -ne 0) {
-    throw "pip install playwright failed"
+if (-not (Test-Path $playwrightScript)) {
+    throw "playwright.ps1 not found at $playwrightScript — build OsEngine first"
 }
 
-Write-Host ""
-Write-Host "[2/3] Installing Chromium browser..." -ForegroundColor Yellow
-& $PythonExe -m playwright install chromium
-if ($LASTEXITCODE -ne 0) {
-    throw "playwright install chromium failed"
-}
+Write-Host "[1/2] Installing Chromium via Microsoft.Playwright..." -ForegroundColor Yellow
+& $playwrightScript install chromium
+if ($LASTEXITCODE -ne 0) { throw "playwright install chromium failed" }
 
 Write-Host ""
-Write-Host "[3/3] Verifying CoinGlass scraper..." -ForegroundColor Yellow
-$verifyScript = @"
-import asyncio
-import sys
-sys.path.insert(0, r'$($ProjectPath.Replace('\', '\\'))')
-from scripts.coinglass_scraper import parse_coinglass_frarbitrage
-
-async def main():
-    symbols = await parse_coinglass_frarbitrage(top_n=3)
-    print('OK:', symbols)
-
-asyncio.run(main())
+Write-Host "[2/2] Verifying Chromium launch..." -ForegroundColor Yellow
+$verifyCs = @"
+using Microsoft.Playwright;
+var pw = await Playwright.CreateAsync();
+await using var browser = await pw.Chromium.LaunchAsync(new() { Headless = true });
+await browser.CloseAsync();
+Console.WriteLine("OK");
 "@
-
-$tempPy = [System.IO.Path]::Combine([System.IO.Path]::GetTempPath(), "coinglass_verify_$([guid]::NewGuid().ToString('N')).py")
-Set-Content -Path $tempPy -Value $verifyScript -Encoding UTF8
+$verifyDir = Join-Path $env:TEMP "pw_verify_$([guid]::NewGuid().ToString('N'))"
+New-Item -ItemType Directory -Path $verifyDir | Out-Null
+Set-Content (Join-Path $verifyDir "Program.cs") -Value $verifyCs
+Set-Content (Join-Path $verifyDir "pw_verify.csproj") -Value @"
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net9.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Playwright" Version="1.50.0" />
+  </ItemGroup>
+</Project>
+"@
+Push-Location $verifyDir
 try {
-    Push-Location $ProjectPath
-    & $PythonExe $tempPy
-    if ($LASTEXITCODE -ne 0) {
-        throw "CoinGlass scraper verification failed"
-    }
+    dotnet run -c Release
+    if ($LASTEXITCODE -ne 0) { throw "Chromium verification failed" }
 }
 finally {
     Pop-Location
-    if (Test-Path $tempPy) { Remove-Item $tempPy -Force }
+    Remove-Item $verifyDir -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 Write-Host ""
-Write-Host "=== Playwright setup complete ===" -ForegroundColor Green
+Write-Host "=== Playwright .NET setup complete ===" -ForegroundColor Green
+Write-Host "Python is NOT required for CoinGlass scraping." -ForegroundColor Green

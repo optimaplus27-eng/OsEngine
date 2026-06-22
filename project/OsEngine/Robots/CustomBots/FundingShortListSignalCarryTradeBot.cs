@@ -1,10 +1,10 @@
 /**
- * FundingShortListSignalCarryTradeBot v1.1.0 — SCANNER (writer only).
+ * FundingShortListSignalCarryTradeBot v1.2.0 — SCANNER (writer only).
  *
  * Гибридная схема:
  *   FundingShortListSignalCarryTradeBot  →  current.csv  →  FundingSignalCarryTradeBot
  *
- * 1. Парсит CoinGlass FrArbitrage (через Python/playwright из FundingArbitrageSignalsBot).
+ * 1. Парсит CoinGlass FrArbitrage (Microsoft.Playwright .NET, headless Chromium).
  * 2. Строит короткий нормализованный список монет по подключённым биржам (Screener).
  * 3. Батч-сканирует funding только по shortlist через OsEngine.
  * 4. Формирует арбитражные пары и пишет CSV (формат FundingArbitrageSignalsBot).
@@ -31,6 +31,7 @@ namespace OsEngine.Robots.Arbitrage
     public class FundingShortListSignalCarryTradeBot : BotPanel
     {
         private const int MaxScreeners = 10;
+        private const bool AutoInstallPlaywrightEnabled = true;
         private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(5);
 
         private readonly List<BotTabScreener> _screeners = new List<BotTabScreener>();
@@ -59,11 +60,9 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterString _fundingTimeFilter;
         private StrategyParameterBool _sortByFundingFirst;
         private StrategyParameterString _fallbackCoinList;
-        private StrategyParameterString _pythonExecutable;
-        private StrategyParameterString _pythonProjectPath;
+        private StrategyParameterString _coinGlassUrl;
         private StrategyParameterInt _coinGlassCacheTtlMin;
         private StrategyParameterInt _coinGlassTimeoutSec;
-        private StrategyParameterBool _autoInstallPlaywright;
         private StrategyParameterString _suffixesToStrip;
         private StrategyParameterInt _apiRequestDelayMs;
         private StrategyParameterBool _enableDebugLogs;
@@ -111,7 +110,7 @@ namespace OsEngine.Robots.Arbitrage
             SendLog($"📁 CSV Output: {_signalsOutputPath.ValueString}", LogMessageType.System);
             SendLog("🔗 Executor: FundingSignalCarryTradeBot (Signals Path = тот же файл)", LogMessageType.System);
             SendLog("📡 Shortlist: CoinGlass FrArbitrage → batch scan → CSV", LogMessageType.System);
-            SendLog("🎭 Playwright: auto-install при первом запросе CoinGlass (вкладка CoinGlass)", LogMessageType.System);
+            SendLog("🎭 Playwright .NET: Chromium auto-install при первом запросе CoinGlass (всегда включено)", LogMessageType.System);
         }
 
         private void InitializeParameters()
@@ -148,14 +147,12 @@ namespace OsEngine.Robots.Arbitrage
                 filters);
             _sortByFundingFirst = CreateParameter("Sort By Funding First", true, filters);
             _fallbackCoinList = CreateParameter("Fallback Coin List", "BTC,ETH,SOL", coinglass);
-            _pythonExecutable = CreateParameter("Python Executable", "python", coinglass);
-            _pythonProjectPath = CreateParameter(
-                "Python Project Path",
-                @"C:\FundingArbitrageSignalsBot",
+            _coinGlassUrl = CreateParameter(
+                "CoinGlass URL",
+                CoinGlassScrapeOptions.DefaultUrl,
                 coinglass);
             _coinGlassCacheTtlMin = CreateParameter("CoinGlass Cache TTL (min)", 30, 5, 240, 5, coinglass);
             _coinGlassTimeoutSec = CreateParameter("CoinGlass Timeout (sec)", 120, 30, 300, 10, coinglass);
-            _autoInstallPlaywright = CreateParameter("Auto Install Playwright", true, coinglass);
             _suffixesToStrip = CreateParameter("Suffixes to Strip", ".P, -USDT-SWAP, USDT, /USDT", tab);
             _apiRequestDelayMs = CreateParameter("API Request Delay (ms)", 500, 100, 5000, 100, "Advanced");
             _enableDebugLogs = CreateParameter("Enable Debug Logs", false, "Advanced");
@@ -273,14 +270,13 @@ namespace OsEngine.Robots.Arbitrage
             {
                 var options = new CoinGlassShortlistOptions
                 {
-                    PythonExecutable = _pythonExecutable.ValueString,
-                    PythonProjectPath = _pythonProjectPath.ValueString,
+                    CoinGlassUrl = _coinGlassUrl.ValueString,
                     TopN = _shortlistSize.ValueInt,
                     CacheTtlMinutes = _coinGlassCacheTtlMin.ValueInt,
                     TimeoutSeconds = _coinGlassTimeoutSec.ValueInt,
                     FallbackCoins = ParseFallbackCoins(),
                     UseFallbackOnError = true,
-                    AutoInstallPlaywright = _autoInstallPlaywright.ValueBool
+                    AutoInstallPlaywright = AutoInstallPlaywrightEnabled
                 };
 
                 var result = CoinGlassShortlistClient.FetchShortlist(options);
@@ -824,7 +820,7 @@ namespace OsEngine.Robots.Arbitrage
 
     public static class ShortListScannerVersion
     {
-        public const string Version = "1.1.0";
+        public const string Version = "1.2.0";
         public const string BotName = "FundingShortListSignalCarryTradeBot";
     }
 

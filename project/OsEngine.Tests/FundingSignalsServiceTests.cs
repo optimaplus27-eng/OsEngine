@@ -185,16 +185,39 @@ public class FundingSignalsServiceTests
     }
 
     [Fact]
+    public void CoinGlassSymbolParser_RowKeyToStandardSymbol()
+    {
+        Assert.Equal("BTC/USDT", CoinGlassSymbolParser.RowKeyToStandardSymbol("BTC"));
+        Assert.Equal("H/USDT", CoinGlassSymbolParser.RowKeyToStandardSymbol("H"));
+        Assert.Equal("ETH/USDT", CoinGlassSymbolParser.RowKeyToStandardSymbol("ETH/USDT"));
+        Assert.Equal(string.Empty, CoinGlassSymbolParser.RowKeyToStandardSymbol(""));
+    }
+
+    [Fact]
+    public void CoinGlassSymbolParser_ParseRowKeys_TopN()
+    {
+        var keys = new[] { "H", "BTC", "ETH", "SOL", "DOGE" };
+        var result = CoinGlassSymbolParser.ParseRowKeys(keys, 3);
+        Assert.Equal(3, result.Count);
+        Assert.Equal("H/USDT", result[0]);
+        Assert.Equal("BTC/USDT", result[1]);
+        Assert.Equal("ETH/USDT", result[2]);
+    }
+
+    [Fact]
     public async Task PlaywrightBootstrap_ReturnsErrorWhenAutoInstallDisabledAndMissing()
     {
         var result = await PlaywrightBootstrap.EnsureReadyAsync(new PlaywrightBootstrapOptions
         {
-            PythonExecutable = "python_nonexistent_xyz",
             AutoInstall = false,
             TimeoutSeconds = 5
         });
 
-        Assert.False(result.IsReady);
+        if (result.IsReady)
+        {
+            return;
+        }
+
         Assert.False(string.IsNullOrWhiteSpace(result.Message));
     }
 

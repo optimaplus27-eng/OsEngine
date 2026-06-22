@@ -19,19 +19,19 @@
 
 ## Основные боты (production)
 
-### 1. Scanner — `FundingShortListSignalCarryTradeBot` v1.1.0 *(рекомендуется)*
+### 1. Scanner — `FundingShortListSignalCarryTradeBot` v1.2.0 *(рекомендуется)*
 
 **Роль:** источник сигналов на базе короткого списка монет с CoinGlass.
 
 | Этап | Действие |
 |------|----------|
-| 1 | Парсит [CoinGlass FrArbitrage](https://www.coinglass.com/ru/FrArbitrage) через Python + Playwright |
-| 2 | Строит shortlist (топ-N монет), нормализует по биржам на Screener |
+| 1 | Парсит [CoinGlass FrArbitrage](https://www.coinglass.com/ru/FrArbitrage) через **Microsoft.Playwright .NET** (headless Chromium) |
+| 2 | Читает `tr[data-row-key]` → нормализует в `BTC/USDT` |
 | 3 | Батч-сканирует funding только по shortlist через OsEngine |
 | 4 | Формирует арбитражные пары, считает PnL, применяет фильтры |
 | 5 | Пишет `current.csv` (формат совместим с FundingArbitrageSignalsBot) |
 
-**Не торгует.** Только CSV.
+**Не торгует.** Только CSV. **Python не требуется.**
 
 ### 2. Executor — `FundingSignalCarryTradeBot` v1.1.1
 
@@ -60,7 +60,7 @@
 | | ShortList Bot | Scanner Bot |
 |---|---------------|-------------|
 | Shortlist | CoinGlass FrArbitrage | Все монеты на Screener |
-| Внешние зависимости | Python + Playwright | Нет |
+| Внешние зависимости | Microsoft.Playwright (.NET) | Нет |
 | Скорость цикла | Быстрее (меньше монет) | Медленнее (полный обход) |
 
 Оба пишут один и тот же формат CSV. **Не запускайте два scanner одновременно** в один файл.
@@ -86,8 +86,9 @@
 | Модуль | Файл | Роль |
 |--------|------|------|
 | FundingSignalsService | `FundingSignals/FundingSignalsService.cs` | PnL, фильтры, shortlist, запись CSV (порт Python signal_engine) |
-| CoinGlassShortlistClient | `FundingSignals/CoinGlassShortlistClient.cs` | Вызов Python scraper, кэш, fallback-монеты |
-| PlaywrightBootstrap | `FundingSignals/PlaywrightBootstrap.cs` | Автоустановка `playwright` + Chromium |
+| CoinGlassShortlistClient | `FundingSignals/CoinGlassShortlistClient.cs` | Кэш, fallback, оркестрация scrape |
+| CoinGlassPlaywrightScraper | `FundingSignals/CoinGlassPlaywrightScraper.cs` | Headless Chromium → `data-row-key` |
+| PlaywrightBootstrap | `FundingSignals/PlaywrightBootstrap.cs` | Автоустановка Chromium (Microsoft.Playwright) |
 | SignalCsvParser | `FundingSignalCarryTradeSupport.cs` | Чтение CSV executor-ом |
 
 ---
@@ -110,15 +111,16 @@ BTC/USDT,binance,bybit,0.0,0.001,0.001,10.0,0.05,20000.0,0.0,2.0,480,1h 9m,1h 9m
 ### Предварительные требования
 
 1. **OsEngine** с подключёнными коннекторами: Binance, Bybit, OKX, Bitget (futures/swap).
-2. **Python 3.11+** в PATH (`python`).
-3. **FundingArbitrageSignalsBot** по пути `C:\FundingArbitrageSignalsBot` (для CoinGlass scraper).
-4. **Playwright** (устанавливается автоматически или вручную):
+2. **Microsoft.Playwright** (NuGet в OsEngine) + Chromium — **устанавливается автоматически** при первом запросе CoinGlass (вручную, при необходимости):
 
 ```powershell
+# Соберите OsEngine, затем:
 powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coinglass_playwright.ps1
 ```
 
-5. Папка для CSV существует (создаётся автоматически при первом экспорте).
+3. Папка для CSV (создаётся автоматически при первом экспорте).
+
+**Python не требуется** — CoinGlass парсится средствами C# (headless Chromium).
 
 ---
 
@@ -157,13 +159,14 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | Scan Interval (min) | `30` | Scan |
 | Shortlist Size | `15` | Scan |
 | Top Signals To Export | `10` | Filters |
-| Python Project Path | `C:\FundingArbitrageSignalsBot` | CoinGlass |
-| Auto Install Playwright | `true` | CoinGlass |
+| CoinGlass URL | `https://www.coinglass.com/ru/FrArbitrage` | CoinGlass |
 | Fallback Coin List | `BTC,ETH,SOL` | CoinGlass |
+
+Chromium устанавливается **автоматически** при первом запросе CoinGlass (параметр всегда включён).
 
 Запустите бота. В логе должно появиться:
 ```
-✅ FundingShortListSignalCarryTradeBot v1.1.0 инициализирован
+✅ FundingShortListSignalCarryTradeBot v1.2.0 инициализирован
 📡 Запрос shortlist из CoinGlass FrArbitrage...
 📤 CSV экспорт: N сигналов → ...\current.csv
 ```
@@ -215,7 +218,7 @@ T+10min   Executor: Close позиции, Disconnect
 
 | Симптом | Решение |
 |---------|---------|
-| CSV не обновляется | Scanner Regime=On, проверьте Python/Playwright, смотрите лог CoinGlass |
+| CSV не обновляется | Scanner Regime=On, проверьте Playwright/Chromium, смотрите лог CoinGlass |
 | Executor не видит сигнал | Одинаковый путь к CSV, проверьте права на файл |
 | Монета не найдена на Screener | Добавьте инструмент на нужный Screener, проверьте Symbol Example |
 | CoinGlass timeout | Увеличьте CoinGlass Timeout (sec), запустите install script |
@@ -227,10 +230,11 @@ T+10min   Executor: Close позиции, Disconnect
 
 | Компонент | Версия |
 |-----------|--------|
-| FundingShortListSignalCarryTradeBot | 1.1.0 |
+| FundingShortListSignalCarryTradeBot | 1.2.0 |
 | FundingSignalCarryTradeBot | 1.1.1 |
 | FundingSignalScannerBot | 1.0.0 |
 | FundingSignalsService | 1.1.0 |
+| Microsoft.Playwright | 1.50.0 |
 
 ---
 
@@ -246,6 +250,7 @@ CustomBots/
 ├── FundingSignals/
 │   ├── FundingSignalsService.cs
 │   ├── CoinGlassShortlistClient.cs
+│   ├── CoinGlassPlaywrightScraper.cs
 │   └── PlaywrightBootstrap.cs
 └── README_FundingCarryTradeBots.md          # этот файл
 
