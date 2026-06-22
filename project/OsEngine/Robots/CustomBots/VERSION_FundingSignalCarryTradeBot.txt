@@ -1,8 +1,8 @@
 FundingSignalCarryTradeBot
-Version: 1.2.5
+Version: 1.2.6
 Date: 2026-06-22
 Signal source: C:\FundingArbitrageSignalsBot\data\signals\current.csv
 Scanners: FundingShortListSignalCarryTradeBot v1.3.0 (production)
 Reference bot: DynamicCarryTradeBot.cs
 Docs: README_FundingCarryTradeBots.md
-Changes: fix Collection was modified crash when enumerating Screener.Tabs during load (SnapshotScreenerTabs)
+Changes: RiskManager SetNewJournal thread-safety fix (NullReferenceException on bot start)
