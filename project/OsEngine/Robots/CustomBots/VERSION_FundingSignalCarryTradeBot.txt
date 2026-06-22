@@ -1,8 +1,8 @@
 FundingSignalCarryTradeBot
-Version: 1.1.1
+Version: 1.2.0
 Date: 2026-06-22
 Signal source: C:\FundingArbitrageSignalsBot\data\signals\current.csv
 Scanners: FundingShortListSignalCarryTradeBot v1.3.0 (production)
 Reference bot: DynamicCarryTradeBot.cs
 Docs: README_FundingCarryTradeBots.md
-Changes: hybrid pair documentation, ShortList scanner integration
+Changes: selective Connect by CSV only; Coin Connect UI tab with disconnect checkbox; startup enforce disconnect

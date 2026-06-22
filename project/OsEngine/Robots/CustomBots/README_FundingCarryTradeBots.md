@@ -28,7 +28,7 @@ flowchart LR
 
     CSV[(current.csv)]
 
-    subgraph Executor["FundingSignalCarryTradeBot v1.1.1"]
+    subgraph Executor["FundingSignalCarryTradeBot v1.2.0"]
         CSVR[SignalCsvParser\nFileSystemWatcher]
         CON[Connect монет]
         OPEN[Open LONG + SHORT]
@@ -92,7 +92,7 @@ Chromium устанавливается **автоматически** при п
 
 ---
 
-### 2. Executor — `FundingSignalCarryTradeBot` v1.1.1
+### 2. Executor — `FundingSignalCarryTradeBot` v1.2.0
 
 **Роль:** тонкий исполнитель carry-сделок по CSV.
 
@@ -100,7 +100,7 @@ Chromium устанавливается **автоматически** при п
 |---|------|----------------|
 | 1 | Мониторинг | `FileSystemWatcher` + poll каждые N сек на `current.csv` |
 | 2 | Загрузка | Парсит CSV → создаёт `CarryTradePair` |
-| 3 | Connect | Включает `EventsIsOn` только для монет из сигнала |
+| 3 | Connect | Включает `EventsIsOn` **только** для монет из CSV (остальные Disconnect) |
 | 4 | Вход | За `Check Before Funding` мин до funding — LONG + SHORT |
 | 5 | Выход | Через `Exit After Hour` мин после часа — закрытие, Disconnect |
 | 6 | Ожидание | `Idle` → ждёт новый fingerprint CSV |
@@ -108,6 +108,8 @@ Chromium устанавливается **автоматически** при п
 **Не делает:** сканирование CoinGlass, формирование shortlist, запись CSV.
 
 Торговая логика (open/close/PnL/комиссии) — по образцу `DynamicCarryTradeBot.cs`.
+
+**UI:** вкладка **Coin Connect** — чекбокс Connect/Disconnect по каждой монете на Screener.
 
 **Состояния:** `Idle` → `SignalLoaded` → `WaitingFunding` → `PositionsOpen` → `Closing` → `Cooldown`
 
@@ -259,7 +261,7 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 **Ожидаемый лог:**
 
 ```
-✅ FundingSignalCarryTradeBot v1.1.1 инициализирован
+✅ FundingSignalCarryTradeBot v1.2.0 инициализирован
 📥 Загружено 8 пар из CSV
 🔌 Connect выполнен для 16 табов
 ⏰ до funding BTC осталось 4 мин. Открытие...
@@ -331,7 +333,7 @@ T-30min   Scanner: следующий цикл (Scan Interval)
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.3.0** |
-| FundingSignalCarryTradeBot | **1.1.1** |
+| FundingSignalCarryTradeBot | **1.2.0** |
 | FundingSignalsService | 1.1.0 |
 | Microsoft.Playwright | 1.50.0 |
 
