@@ -28,7 +28,7 @@ flowchart LR
 
     CSV[(current.csv)]
 
-    subgraph Executor["FundingSignalCarryTradeBot v1.2.0"]
+    subgraph Executor["FundingSignalCarryTradeBot v1.2.1"]
         CSVR[SignalCsvParser\nFileSystemWatcher]
         CON[Connect монет]
         OPEN[Open LONG + SHORT]
@@ -92,7 +92,7 @@ Chromium устанавливается **автоматически** при п
 
 ---
 
-### 2. Executor — `FundingSignalCarryTradeBot` v1.2.0
+### 2. Executor — `FundingSignalCarryTradeBot` v1.2.1
 
 **Роль:** тонкий исполнитель carry-сделок по CSV.
 
@@ -110,6 +110,17 @@ Chromium устанавливается **автоматически** при п
 Торговая логика (open/close/PnL/комиссии) — по образцу `DynamicCarryTradeBot.cs`.
 
 **UI:** вкладка **Coin Connect** — чекбокс Connect/Disconnect по каждой монете на Screener.
+
+**Маппинг имён:** CSV даёт базовую монету (`H`, `FIDA`); executor строит имя инструмента по **Symbol Example Ex N** и маске биржи (`Exchange Id`):
+
+| Exchange Id | Symbol Example | Монета `H` → инструмент |
+|-------------|----------------|---------------------------|
+| binance | `BTCUSDT` | `HUSDT` |
+| bybit | `BTCUSDT` | `HUSDT` |
+| okx | `BTC-USDT-SWAP` | `H-USDT-SWAP` |
+| bitget | `BTCUSDT` | `HUSDT` |
+
+Инструменты должны быть **заранее добавлены** на вкладки Screener executor (бот не создаёт вкладки сам).
 
 **Состояния:** `Idle` → `SignalLoaded` → `WaitingFunding` → `PositionsOpen` → `Closing` → `Cooldown`
 
@@ -201,15 +212,16 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 
 ### Executor — монеты + Symbol Example
 
-Добавьте инструменты, которые могут появиться в CSV (BTC, ETH, SOL, и т.д.).  
-**EventsIsOn = Off** — executor сам включит Connect для монет из сигнала.
+Добавьте на каждый Screener инструменты, которые могут появиться в CSV (например `HUSDT` на binance, `H-USDT-SWAP` на okx).  
+**EventsIsOn = Off** — executor сам включит Connect только для монет из сигнала.
 
-| Параметр | Пример |
-|----------|--------|
-| Symbol Example Ex 1 | `BTCUSDT` |
-| Symbol Example Ex 2 | `BTCUSDT` |
-| Symbol Example Ex 3 | `BTC-USDT-SWAP` |
-| Symbol Example Ex 4 | `BTCUSDT` |
+| Параметр | Пример | Назначение |
+|----------|--------|------------|
+| Exchange Id 1–4 | `binance`, `bybit`, `okx`, `bitget` | Маска биржи, если Symbol Example пуст |
+| Symbol Example Ex 1 | `BTCUSDT` | Шаблон для binance: `H` → `HUSDT` |
+| Symbol Example Ex 2 | `BTCUSDT` | Шаблон для bybit |
+| Symbol Example Ex 3 | `BTC-USDT-SWAP` | Шаблон для okx: `H` → `H-USDT-SWAP` |
+| Symbol Example Ex 4 | `BTCUSDT` | Шаблон для bitget |
 
 ---
 
@@ -261,9 +273,10 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 **Ожидаемый лог:**
 
 ```
-✅ FundingSignalCarryTradeBot v1.2.0 инициализирован
+✅ FundingSignalCarryTradeBot v1.2.1 инициализирован
+🔌 Старт: все монеты Disconnect — Connect только по сигналу из CSV
 📥 Загружено 8 пар из CSV
-🔌 Connect выполнен для 16 табов
+✅ Connect: H на binance (HUSDT), биржа=binance, маска=BTCUSDT
 ⏰ до funding BTC осталось 4 мин. Открытие...
 🎯 закрытие позиций
 ✅ Цикл завершён. Ожидание нового CSV-сигнала
@@ -310,7 +323,8 @@ T-30min   Scanner: следующий цикл (Scan Interval)
 | REST funding 0 строк | Символ не на бирже / rate limit | Лог `REST funding`, увеличить `API Request Delay` |
 | Chromium не установился | Нет интернета / нет прав | `install_coinglass_playwright.ps1` |
 | Executor не видит сигнал | Разные пути к CSV | Сверить `Signals Path` = `Signals Output Path` |
-| Монета не найдена | Нет на **executor** Screener | Добавить инструмент, проверить Symbol Example |
+| Монета не найдена | Нет инструмента на Screener / неверная маска | Добавить `HUSDT` / `H-USDT-SWAP`; проверить Symbol Example |
+| «нет вкладок» в логе | Screener пуст или вкладки ещё грузятся | Добавить инструменты; бот повторит Connect до 10 мин |
 | PNL < min, сделка не открыта | Фильтр executor | Снизить `Min PNL %` или проверить комиссии |
 | Два scanner | Конфликт записи | Один scanner на один CSV |
 
@@ -333,7 +347,7 @@ T-30min   Scanner: следующий цикл (Scan Interval)
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.3.0** |
-| FundingSignalCarryTradeBot | **1.2.0** |
+| FundingSignalCarryTradeBot | **1.2.1** |
 | FundingSignalsService | 1.1.0 |
 | Microsoft.Playwright | 1.50.0 |
 

@@ -14,7 +14,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.2.0";
+        public const string Version = "1.2.1";
         public const string BotName = "FundingSignalCarryTradeBot";
     }
 
@@ -95,11 +95,124 @@ namespace OsEngine.Robots.Arbitrage
     }
 
     /// <summary>
+    /// Маски имён инструментов по биржам (шаблон от примера BTC).
+    /// </summary>
+    public static class ExchangeSymbolMasks
+    {
+        private static readonly Dictionary<string, string> DefaultTemplates = new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["binance"] = "BTCUSDT",
+            ["bybit"] = "BTCUSDT",
+            ["okx"] = "BTC-USDT-SWAP",
+            ["bitget"] = "BTCUSDT",
+        };
+
+        private static readonly Dictionary<string, string> CoinAliases = new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["MATIC"] = "POLYGON",
+        };
+
+        public static string GetDefaultTemplate(string exchangeId)
+        {
+            if (string.IsNullOrWhiteSpace(exchangeId))
+            {
+                return "BTCUSDT";
+            }
+
+            return DefaultTemplates.TryGetValue(exchangeId.Trim(), out string template)
+                ? template
+                : "BTCUSDT";
+        }
+
+        public static string NormalizeCoinForExchange(string baseCoin, string exchangeId)
+        {
+            string coin = baseCoin?.Trim().ToUpperInvariant() ?? string.Empty;
+            if (string.IsNullOrEmpty(coin))
+            {
+                return coin;
+            }
+
+            if (CoinAliases.TryGetValue(coin, out string alias) &&
+                string.Equals(exchangeId?.Trim(), "bybit", StringComparison.OrdinalIgnoreCase))
+            {
+                return alias;
+            }
+
+            return coin;
+        }
+    }
+
+    /// <summary>
     /// Шаблон имени инструмента на бирже. Пример: BTCUSDT → для ETH будет ETHUSDT.
     /// Поддерживает явный placeholder {COIN}, например {COIN}-USDT-SWAP.
     /// </summary>
     public static class ExchangeSymbolTemplate
     {
+        public static string GetEffectiveTemplate(string exchangeId, string symbolExample)
+        {
+            if (!string.IsNullOrWhiteSpace(symbolExample))
+            {
+                return symbolExample.Trim();
+            }
+
+            return ExchangeSymbolMasks.GetDefaultTemplate(exchangeId);
+        }
+
+        public static List<string> BuildSymbolCandidates(string baseCoin, string exchangeId, string symbolExample)
+        {
+            var candidates = new List<string>();
+            string coin = ExchangeSymbolMasks.NormalizeCoinForExchange(baseCoin, exchangeId);
+            if (string.IsNullOrEmpty(coin))
+            {
+                return candidates;
+            }
+
+            void AddCandidate(string value)
+            {
+                if (string.IsNullOrWhiteSpace(value))
+                {
+                    return;
+                }
+
+                if (!candidates.Contains(value, StringComparer.OrdinalIgnoreCase))
+                {
+                    candidates.Add(value);
+                }
+            }
+
+            AddCandidate(BuildSymbolFromExample(coin, GetEffectiveTemplate(exchangeId, symbolExample)));
+
+            if (!string.IsNullOrWhiteSpace(symbolExample))
+            {
+                AddCandidate(BuildSymbolFromExample(coin, symbolExample.Trim()));
+            }
+
+            string defaultTemplate = ExchangeSymbolMasks.GetDefaultTemplate(exchangeId);
+            AddCandidate(BuildSymbolFromExample(coin, defaultTemplate));
+
+            switch (exchangeId?.Trim().ToLowerInvariant())
+            {
+                case "okx":
+                    AddCandidate($"{coin}-USDT-SWAP");
+                    AddCandidate($"{coin}-USD-SWAP");
+                    break;
+                case "binance":
+                case "bybit":
+                case "bitget":
+                    AddCandidate($"{coin}USDT");
+                    AddCandidate($"{coin}USDC");
+                    break;
+            }
+
+            AddCandidate($"{coin}/USDT");
+            return candidates;
+        }
+
+        public static string BuildPrimarySymbol(string baseCoin, string exchangeId, string symbolExample)
+        {
+            var candidates = BuildSymbolCandidates(baseCoin, exchangeId, symbolExample);
+            return candidates.Count > 0 ? candidates[0] : string.Empty;
+        }
         public static string BuildSymbolFromExample(string baseCoin, string example)
         {
             if (string.IsNullOrWhiteSpace(baseCoin))
@@ -177,22 +290,34 @@ namespace OsEngine.Robots.Arbitrage
 
         public static bool SecurityMatchesCoin(string securityName, string baseCoin, string example, string suffixesToStrip)
         {
+            return SecurityMatchesCoin(securityName, baseCoin, string.Empty, example, suffixesToStrip);
+        }
+
+        public static bool SecurityMatchesCoin(
+            string securityName,
+            string baseCoin,
+            string exchangeId,
+            string example,
+            string suffixesToStrip)
+        {
             if (string.IsNullOrWhiteSpace(securityName) || string.IsNullOrWhiteSpace(baseCoin))
             {
                 return false;
             }
 
-            if (!string.IsNullOrWhiteSpace(example))
+            string trimmedSecurity = securityName.Trim();
+
+            foreach (string candidate in BuildSymbolCandidates(baseCoin, exchangeId, example))
             {
-                string expected = BuildSymbolFromExample(baseCoin, example);
-                if (string.Equals(securityName.Trim(), expected, StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(trimmedSecurity, candidate, StringComparison.OrdinalIgnoreCase))
                 {
                     return true;
                 }
             }
 
-            string tabCoin = CoinNameNormalizer.GetBaseCoinName(securityName, suffixesToStrip);
-            return string.Equals(tabCoin, baseCoin.Trim(), StringComparison.OrdinalIgnoreCase);
+            string normalizedCoin = ExchangeSymbolMasks.NormalizeCoinForExchange(baseCoin, exchangeId);
+            string tabCoin = CoinNameNormalizer.GetBaseCoinName(trimmedSecurity, suffixesToStrip);
+            return string.Equals(tabCoin, normalizedCoin, StringComparison.OrdinalIgnoreCase);
         }
     }
 

@@ -1,5 +1,5 @@
 /**
- * FundingSignalCarryTradeBot v1.2.0 — EXECUTOR (reader only).
+ * FundingSignalCarryTradeBot v1.2.1 — EXECUTOR (reader only).
  *
  * Читает CSV от FundingShortListSignalCarryTradeBot (production scanner).
  * Не сканирует рынки — только Connect → вход → выход → Disconnect.
@@ -68,6 +68,14 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterBool _enableDebugLogs;
 
         private readonly HashSet<BotTabSimple> _manuallyDisconnectedTabs = new HashSet<BotTabSimple>();
+        private readonly List<PendingCoinConnect> _pendingConnects = new List<PendingCoinConnect>();
+
+        private sealed class PendingCoinConnect
+        {
+            public int ScreenerIdx { get; set; }
+            public string BaseCoin { get; set; } = string.Empty;
+            public DateTime AddedUtc { get; set; }
+        }
 
         private DataGridView _grid;
         private WindowsFormsHost _host;
@@ -281,6 +289,7 @@ namespace OsEngine.Robots.Arbitrage
                 try
                 {
                     EnforceSelectiveConnection();
+                    RetryPendingConnects();
                     UpdateConnectionsTable();
                     ProcessSignalFile();
                     CheckFundingCycle();
@@ -327,6 +336,7 @@ namespace OsEngine.Robots.Arbitrage
             _lastSignalFingerprint = fingerprint;
             _activeSignalCreatedAt = records.FirstOrDefault()?.CreatedAt?.ToUniversalTime().ToString("O") ?? DateTime.UtcNow.ToString("O");
             _manuallyDisconnectedTabs.Clear();
+            _pendingConnects.Clear();
             _state = SignalBotState.SignalLoaded;
 
             ConnectCoinsForCurrentPairs();
@@ -503,6 +513,62 @@ namespace OsEngine.Robots.Arbitrage
             return allowed;
         }
 
+        private string GetExchangeId(int screenerIdx)
+        {
+            return screenerIdx >= 0 && screenerIdx < _exchangeIds.Count
+                ? _exchangeIds[screenerIdx].ValueString.Trim().ToLowerInvariant()
+                : string.Empty;
+        }
+
+        private void EnsureScreenerTabsLoaded(int screenerIdx)
+        {
+            if (screenerIdx < 0 || screenerIdx >= _screeners.Count)
+            {
+                return;
+            }
+
+            _screeners[screenerIdx].TryLoadTabs();
+        }
+
+        private void QueuePendingConnect(int screenerIdx, string baseCoin)
+        {
+            if (_pendingConnects.Any(p => p.ScreenerIdx == screenerIdx &&
+                                          string.Equals(p.BaseCoin, baseCoin, StringComparison.OrdinalIgnoreCase)))
+            {
+                return;
+            }
+
+            _pendingConnects.Add(new PendingCoinConnect
+            {
+                ScreenerIdx = screenerIdx,
+                BaseCoin = baseCoin,
+                AddedUtc = DateTime.UtcNow
+            });
+        }
+
+        private void RetryPendingConnects()
+        {
+            if (_pendingConnects.Count == 0)
+            {
+                return;
+            }
+
+            for (int i = _pendingConnects.Count - 1; i >= 0; i--)
+            {
+                PendingCoinConnect pending = _pendingConnects[i];
+                if ((DateTime.UtcNow - pending.AddedUtc).TotalMinutes > 10)
+                {
+                    _pendingConnects.RemoveAt(i);
+                    continue;
+                }
+
+                if (TryConnectCoinOnScreener(pending.ScreenerIdx, pending.BaseCoin))
+                {
+                    _pendingConnects.RemoveAt(i);
+                }
+            }
+        }
+
         private BotTabSimple FindTabForCoin(int screenerIdx, string baseCoin)
         {
             if (screenerIdx < 0 || screenerIdx >= _screeners.Count)
@@ -510,6 +576,9 @@ namespace OsEngine.Robots.Arbitrage
                 return null;
             }
 
+            EnsureScreenerTabsLoaded(screenerIdx);
+
+            string exchangeId = GetExchangeId(screenerIdx);
             string symbolExample = screenerIdx < _symbolExamples.Count
                 ? _symbolExamples[screenerIdx].ValueString
                 : string.Empty;
@@ -524,6 +593,7 @@ namespace OsEngine.Robots.Arbitrage
                 if (ExchangeSymbolTemplate.SecurityMatchesCoin(
                         tab.Connector.SecurityName,
                         baseCoin,
+                        exchangeId,
                         symbolExample,
                         _suffixesToStrip.ValueString))
                 {
@@ -646,15 +716,26 @@ namespace OsEngine.Robots.Arbitrage
 
         private void ConnectCoinOnScreener(int screenerIdx, string baseCoin)
         {
+            if (!TryConnectCoinOnScreener(screenerIdx, baseCoin))
+            {
+                QueuePendingConnect(screenerIdx, baseCoin);
+            }
+        }
+
+        private bool TryConnectCoinOnScreener(int screenerIdx, string baseCoin)
+        {
             if (screenerIdx < 0 || screenerIdx >= _screeners.Count)
             {
-                return;
+                return false;
             }
 
+            EnsureScreenerTabsLoaded(screenerIdx);
+
+            string exchangeId = GetExchangeId(screenerIdx);
             string symbolExample = screenerIdx < _symbolExamples.Count
                 ? _symbolExamples[screenerIdx].ValueString
                 : string.Empty;
-            string expectedSymbol = ExchangeSymbolTemplate.BuildSymbolFromExample(baseCoin, symbolExample);
+            var expectedSymbols = ExchangeSymbolTemplate.BuildSymbolCandidates(baseCoin, exchangeId, symbolExample);
             var available = new List<string>();
 
             foreach (var tab in _screeners[screenerIdx].Tabs ?? Enumerable.Empty<BotTabSimple>())
@@ -669,6 +750,7 @@ namespace OsEngine.Robots.Arbitrage
                 if (!ExchangeSymbolTemplate.SecurityMatchesCoin(
                         tab.Connector.SecurityName,
                         baseCoin,
+                        exchangeId,
                         symbolExample,
                         _suffixesToStrip.ValueString))
                 {
@@ -686,15 +768,21 @@ namespace OsEngine.Robots.Arbitrage
                 }
 
                 SendLog(
-                    $"✅ Connect: {baseCoin} на {_screeners[screenerIdx].TabName} ({tab.Connector.SecurityName}), шаблон: {symbolExample}",
+                    $"✅ Connect: {baseCoin} на {_screeners[screenerIdx].TabName} ({tab.Connector.SecurityName}), " +
+                    $"биржа={exchangeId}, маска={ExchangeSymbolTemplate.GetEffectiveTemplate(exchangeId, symbolExample)}",
                     LogMessageType.System);
-                return;
+                return true;
             }
 
-            string availableList = available.Count > 0 ? string.Join(", ", available.Take(5)) : "нет вкладок";
+            string expectedList = expectedSymbols.Count > 0
+                ? string.Join(" | ", expectedSymbols.Take(4))
+                : ExchangeSymbolTemplate.BuildPrimarySymbol(baseCoin, exchangeId, symbolExample);
+            string availableList = available.Count > 0 ? string.Join(", ", available.Take(8)) : "нет вкладок (добавьте инструмент на Screener)";
             SendLog(
-                $"❌ Монета {baseCoin} не найдена на Screener {_screeners[screenerIdx].TabName}. Ожидалось: {expectedSymbol}. Доступно: {availableList}",
+                $"❌ Монета {baseCoin} не найдена на Screener {_screeners[screenerIdx].TabName} ({exchangeId}). " +
+                $"Ожидалось: {expectedList}. Доступно: {availableList}",
                 LogMessageType.Error);
+            return false;
         }
 
         private void RebuildTabCaches()
@@ -1656,6 +1744,7 @@ namespace OsEngine.Robots.Arbitrage
             _connectionsGrid = null;
             _connectionsHost = null;
             _manuallyDisconnectedTabs.Clear();
+            _pendingConnects.Clear();
 
             SaveStats();
             SendLog("🛑 FundingSignalCarryTradeBot остановлен", LogMessageType.System);

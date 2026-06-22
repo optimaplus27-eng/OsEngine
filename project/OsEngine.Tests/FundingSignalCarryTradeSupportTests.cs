@@ -14,7 +14,7 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.2.0", FundingSignalBotVersion.Version);
+        Assert.Equal("1.2.1", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
@@ -144,5 +144,31 @@ public class FundingSignalCarryTradeSupportTests
         Assert.True(ExchangeSymbolTemplate.SecurityMatchesCoin("BTCUSDT", "BTC", "BTCUSDT", "/USDT"));
         Assert.True(ExchangeSymbolTemplate.SecurityMatchesCoin("ETH-USDT-SWAP", "ETH", "BTC-USDT-SWAP", "/USDT"));
         Assert.False(ExchangeSymbolTemplate.SecurityMatchesCoin("XRPUSDT", "BTC", "BTCUSDT", "/USDT"));
+    }
+
+    [Fact]
+    public void BuildSymbolCandidates_UsesExchangeMask()
+    {
+        var binance = ExchangeSymbolTemplate.BuildSymbolCandidates("H", "binance", "BTCUSDT");
+        Assert.Contains("HUSDT", binance, StringComparer.OrdinalIgnoreCase);
+
+        var okx = ExchangeSymbolTemplate.BuildSymbolCandidates("FIDA", "okx", "BTC-USDT-SWAP");
+        Assert.Contains("FIDA-USDT-SWAP", okx, StringComparer.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void SecurityMatchesCoin_UsesExchangeMaskForOkx()
+    {
+        Assert.True(ExchangeSymbolTemplate.SecurityMatchesCoin(
+            "H-USDT-SWAP", "H", "okx", "BTC-USDT-SWAP", "-USDT-SWAP, USDT"));
+        Assert.True(ExchangeSymbolTemplate.SecurityMatchesCoin(
+            "FIDAUSDT", "FIDA", "bybit", "BTCUSDT", "USDT"));
+    }
+
+    [Fact]
+    public void BuildPrimarySymbol_FallsBackToExchangeDefault()
+    {
+        Assert.Equal("SOLUSDT", ExchangeSymbolTemplate.BuildPrimarySymbol("SOL", "binance", string.Empty));
+        Assert.Equal("SOL-USDT-SWAP", ExchangeSymbolTemplate.BuildPrimarySymbol("SOL", "okx", string.Empty));
     }
 }
