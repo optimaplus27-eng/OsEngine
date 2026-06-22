@@ -2,7 +2,7 @@ FundingSignalCarryTradeBot
 Version: 1.1.1
 Date: 2026-06-22
 Signal source: C:\FundingArbitrageSignalsBot\data\signals\current.csv
-Scanners: FundingShortListSignalCarryTradeBot v1.1.0, FundingSignalScannerBot v1.0.0
+Scanners: FundingShortListSignalCarryTradeBot v1.3.0, FundingSignalScannerBot v1.0.1
 Reference bot: DynamicCarryTradeBot.cs
 Docs: README_FundingCarryTradeBots.md
 Changes: hybrid pair documentation, ShortList scanner integration

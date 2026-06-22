@@ -18,5 +18,6 @@
     <Compile Include="..\OsEngine\Robots\CustomBots\FundingSignals\CoinGlassShortlistClient.cs" Link="FundingSignals\CoinGlassShortlistClient.cs" />
     <Compile Include="..\OsEngine\Robots\CustomBots\FundingSignals\CoinGlassPlaywrightScraper.cs" Link="FundingSignals\CoinGlassPlaywrightScraper.cs" />
     <Compile Include="..\OsEngine\Robots\CustomBots\FundingSignals\PlaywrightBootstrap.cs" Link="FundingSignals\PlaywrightBootstrap.cs" />
+    <Compile Include="..\OsEngine\Robots\CustomBots\FundingSignals\FundingRestFetcher.cs" Link="FundingSignals\FundingRestFetcher.cs" />
   </ItemGroup>
 </Project>
