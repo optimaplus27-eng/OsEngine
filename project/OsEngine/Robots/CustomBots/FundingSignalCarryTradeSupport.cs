@@ -14,7 +14,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.2.2";
+        public const string Version = "1.2.3";
         public const string BotName = "FundingSignalCarryTradeBot";
     }
 
@@ -568,6 +568,19 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return nowUtc.Minute >= exitAfterHourMinutes;
+        }
+    }
+
+    /// <summary>
+    /// Ключ временного списка исключений: монета не найдена на бирже в текущей сессии OsEngine.
+    /// </summary>
+    public static class SessionCoinExclusionKey
+    {
+        public static string Build(string exchangeId, string baseCoin)
+        {
+            string exchange = exchangeId?.Trim().ToLowerInvariant() ?? string.Empty;
+            string coin = baseCoin?.Trim().ToUpperInvariant() ?? string.Empty;
+            return $"{exchange}|{coin}";
         }
     }
 }

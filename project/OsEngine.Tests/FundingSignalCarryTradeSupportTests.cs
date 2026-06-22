@@ -14,7 +14,7 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.2.2", FundingSignalBotVersion.Version);
+        Assert.Equal("1.2.3", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
@@ -170,5 +170,12 @@ public class FundingSignalCarryTradeSupportTests
     {
         Assert.Equal("SOLUSDT", ExchangeSymbolTemplate.BuildPrimarySymbol("SOL", "binance", string.Empty));
         Assert.Equal("SOL-USDT-SWAP", ExchangeSymbolTemplate.BuildPrimarySymbol("SOL", "okx", string.Empty));
+    }
+
+    [Fact]
+    public void SessionCoinExclusionKey_NormalizesExchangeAndCoin()
+    {
+        Assert.Equal("bybit|RE", SessionCoinExclusionKey.Build("BYBIT", "re"));
+        Assert.Equal("binance|FIDA", SessionCoinExclusionKey.Build("binance", "FIDA"));
     }
 }

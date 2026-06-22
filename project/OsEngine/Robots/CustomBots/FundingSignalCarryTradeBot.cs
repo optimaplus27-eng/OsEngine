@@ -1,5 +1,5 @@
 /**
- * FundingSignalCarryTradeBot v1.2.2 — EXECUTOR (reader only).
+ * FundingSignalCarryTradeBot v1.2.3 — EXECUTOR (reader only).
  *
  * Читает CSV от FundingShortListSignalCarryTradeBot (production scanner).
  * Не сканирует рынки — только Connect → вход → выход → Disconnect.
@@ -69,6 +69,7 @@ namespace OsEngine.Robots.Arbitrage
 
         private readonly HashSet<BotTabSimple> _manuallyDisconnectedTabs = new HashSet<BotTabSimple>();
         private readonly List<PendingCoinConnect> _pendingConnects = new List<PendingCoinConnect>();
+        private readonly HashSet<string> _sessionCoinExclusions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         private sealed class PendingCoinConnect
         {
@@ -523,6 +524,36 @@ namespace OsEngine.Robots.Arbitrage
                 : string.Empty;
         }
 
+        private string BuildSessionExclusionKey(int screenerIdx, string baseCoin)
+        {
+            return SessionCoinExclusionKey.Build(GetExchangeId(screenerIdx), baseCoin);
+        }
+
+        private bool IsSessionCoinExcluded(int screenerIdx, string baseCoin)
+        {
+            string key = BuildSessionExclusionKey(screenerIdx, baseCoin);
+            return !string.IsNullOrEmpty(key) && _sessionCoinExclusions.Contains(key);
+        }
+
+        private void AddSessionCoinExclusion(int screenerIdx, string baseCoin, string reason)
+        {
+            string key = BuildSessionExclusionKey(screenerIdx, baseCoin);
+            if (string.IsNullOrEmpty(key) || !_sessionCoinExclusions.Add(key))
+            {
+                return;
+            }
+
+            string exchangeId = GetExchangeId(screenerIdx);
+            SendLog(
+                $"⏭️ {baseCoin} на {exchangeId}: добавлена в список исключений до перезапуска OsEngine ({reason})",
+                LogMessageType.System);
+        }
+
+        private void ClearSessionCoinExclusions()
+        {
+            _sessionCoinExclusions.Clear();
+        }
+
         private void EnsureScreenerTabsLoaded(int screenerIdx)
         {
             if (screenerIdx < 0 || screenerIdx >= _screeners.Count)
@@ -535,6 +566,11 @@ namespace OsEngine.Robots.Arbitrage
 
         private void QueuePendingConnect(int screenerIdx, string baseCoin)
         {
+            if (IsSessionCoinExcluded(screenerIdx, baseCoin))
+            {
+                return;
+            }
+
             if (_pendingConnects.Any(p => p.ScreenerIdx == screenerIdx &&
                                           string.Equals(p.BaseCoin, baseCoin, StringComparison.OrdinalIgnoreCase)))
             {
@@ -560,6 +596,13 @@ namespace OsEngine.Robots.Arbitrage
             {
                 PendingCoinConnect pending = _pendingConnects[i];
                 if ((DateTime.UtcNow - pending.AddedUtc).TotalMinutes > 10)
+                {
+                    AddSessionCoinExclusion(pending.ScreenerIdx, pending.BaseCoin, "таймаут ожидания Screener");
+                    _pendingConnects.RemoveAt(i);
+                    continue;
+                }
+
+                if (IsSessionCoinExcluded(pending.ScreenerIdx, pending.BaseCoin))
                 {
                     _pendingConnects.RemoveAt(i);
                     continue;
@@ -719,7 +762,12 @@ namespace OsEngine.Robots.Arbitrage
 
         private void ConnectCoinOnScreener(int screenerIdx, string baseCoin)
         {
-            if (!TryConnectCoinOnScreener(screenerIdx, baseCoin))
+            if (IsSessionCoinExcluded(screenerIdx, baseCoin))
+            {
+                return;
+            }
+
+            if (!TryConnectCoinOnScreener(screenerIdx, baseCoin) && !IsSessionCoinExcluded(screenerIdx, baseCoin))
             {
                 QueuePendingConnect(screenerIdx, baseCoin);
             }
@@ -728,6 +776,11 @@ namespace OsEngine.Robots.Arbitrage
         private bool TryConnectCoinOnScreener(int screenerIdx, string baseCoin)
         {
             if (screenerIdx < 0 || screenerIdx >= _screeners.Count)
+            {
+                return false;
+            }
+
+            if (IsSessionCoinExcluded(screenerIdx, baseCoin))
             {
                 return false;
             }
@@ -785,6 +838,12 @@ namespace OsEngine.Robots.Arbitrage
                 $"❌ Монета {baseCoin} не найдена на Screener {_screeners[screenerIdx].TabName} ({exchangeId}). " +
                 $"Ожидалось: {expectedList}. Доступно: {availableList}",
                 LogMessageType.Error);
+
+            if (available.Count > 0)
+            {
+                AddSessionCoinExclusion(screenerIdx, baseCoin, "инструмент отсутствует на Screener");
+            }
+
             return false;
         }
 
@@ -1803,6 +1862,7 @@ namespace OsEngine.Robots.Arbitrage
             _connectionsHost = null;
             _manuallyDisconnectedTabs.Clear();
             _pendingConnects.Clear();
+            ClearSessionCoinExclusions();
 
             SaveStats();
             SendLog("🛑 FundingSignalCarryTradeBot остановлен", LogMessageType.System);

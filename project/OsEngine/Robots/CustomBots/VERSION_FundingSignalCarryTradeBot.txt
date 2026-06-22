@@ -1,8 +1,8 @@
 FundingSignalCarryTradeBot
-Version: 1.2.2
+Version: 1.2.3
 Date: 2026-06-22
 Signal source: C:\FundingArbitrageSignalsBot\data\signals\current.csv
 Scanners: FundingShortListSignalCarryTradeBot v1.3.0 (production)
 Reference bot: DynamicCarryTradeBot.cs
 Docs: README_FundingCarryTradeBots.md
-Changes: fix Coin Connect grid race on Rows.Clear with 800+ instruments (detach CellValueChanged, bounds checks, refresh throttle)
+Changes: session exclusion list for coins not found on exchange (cleared on OsEngine restart)
