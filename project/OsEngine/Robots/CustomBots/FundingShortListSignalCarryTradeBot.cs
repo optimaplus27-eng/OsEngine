@@ -1,5 +1,5 @@
 /**
- * FundingShortListSignalCarryTradeBot v1.2.0 — SCANNER (writer only).
+ * FundingShortListSignalCarryTradeBot v1.2.1 — SCANNER (writer only).
  *
  * Гибридная схема:
  *   FundingShortListSignalCarryTradeBot  →  current.csv  →  FundingSignalCarryTradeBot
@@ -79,7 +79,9 @@ namespace OsEngine.Robots.Arbitrage
         private int _scanBatchIndex;
         private List<string> _pendingScanCoins = new List<string>();
         private DateTime _batchConnectStarted = DateTime.MinValue;
+        private DateTime _batchDelayUntilUtc = DateTime.MinValue;
         private volatile bool _coinGlassFetchInProgress;
+        private CancellationTokenSource _scanCts;
 
         private DataGridView _grid;
         private WindowsFormsHost _host;
@@ -259,15 +261,21 @@ namespace OsEngine.Robots.Arbitrage
 
             _state = ShortListScannerState.FetchingCoinGlass;
             _coinGlassFetchInProgress = true;
+            _scanCts?.Cancel();
+            _scanCts?.Dispose();
+            _scanCts = new CancellationTokenSource();
+            var scanToken = _scanCts.Token;
             SendLog("📡 Запрос shortlist из CoinGlass FrArbitrage...", LogMessageType.System);
 
-            Task.Run(FetchCoinGlassAndStartScan);
+            Task.Run(() => FetchCoinGlassAndStartScan(scanToken), scanToken);
         }
 
-        private void FetchCoinGlassAndStartScan()
+        private void FetchCoinGlassAndStartScan(CancellationToken cancellationToken)
         {
             try
             {
+                cancellationToken.ThrowIfCancellationRequested();
+
                 var options = new CoinGlassShortlistOptions
                 {
                     CoinGlassUrl = _coinGlassUrl.ValueString,
@@ -279,7 +287,9 @@ namespace OsEngine.Robots.Arbitrage
                     AutoInstallPlaywright = AutoInstallPlaywrightEnabled
                 };
 
-                var result = CoinGlassShortlistClient.FetchShortlist(options);
+                var result = CoinGlassShortlistClient.FetchShortlist(options, cancellationToken);
+
+                cancellationToken.ThrowIfCancellationRequested();
 
                 lock (_pollSync)
                 {
@@ -346,6 +356,10 @@ namespace OsEngine.Robots.Arbitrage
                     ConnectNextBatch();
                 }
             }
+            catch (OperationCanceledException)
+            {
+                // бот остановлен или начат новый цикл сканирования
+            }
             catch (Exception ex)
             {
                 lock (_pollSync)
@@ -400,6 +414,18 @@ namespace OsEngine.Robots.Arbitrage
 
         private void ProcessScanBatch()
         {
+            if (_batchDelayUntilUtc != DateTime.MinValue)
+            {
+                if (DateTime.UtcNow < _batchDelayUntilUtc)
+                {
+                    return;
+                }
+
+                _batchDelayUntilUtc = DateTime.MinValue;
+                ConnectNextBatch();
+                return;
+            }
+
             if (_batchConnectStarted == DateTime.MinValue)
             {
                 return;
@@ -422,7 +448,13 @@ namespace OsEngine.Robots.Arbitrage
                 return;
             }
 
-            Thread.Sleep(_scanBatchDelaySec.ValueInt * 1000);
+            int delaySec = _scanBatchDelaySec.ValueInt;
+            if (delaySec > 0)
+            {
+                _batchDelayUntilUtc = DateTime.UtcNow.AddSeconds(delaySec);
+                return;
+            }
+
             ConnectNextBatch();
         }
 
@@ -524,6 +556,7 @@ namespace OsEngine.Robots.Arbitrage
             _lastScanUtc = DateTime.UtcNow;
             _state = ShortListScannerState.Cooldown;
             _batchConnectStarted = DateTime.MinValue;
+            _batchDelayUntilUtc = DateTime.MinValue;
             SendLog($"✅ Цикл shortlist-сканера завершён. Следующий через {_scanIntervalMin.ValueInt} мин", LogMessageType.System);
         }
 
@@ -532,6 +565,7 @@ namespace OsEngine.Robots.Arbitrage
             DisconnectAllTabs();
             _state = ShortListScannerState.Idle;
             _batchConnectStarted = DateTime.MinValue;
+            _batchDelayUntilUtc = DateTime.MinValue;
             _coinGlassFetchInProgress = false;
         }
 
@@ -799,9 +833,21 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             _isDisposed = true;
+            _scanCts?.Cancel();
+            _scanCts?.Dispose();
+            _scanCts = null;
             StopPolling();
             DeleteEvent -= DeleteBot;
             DisconnectAllTabs();
+
+            lock (_sync)
+            {
+                _scanMetrics.Clear();
+                _shortlist.Clear();
+                _lastSignals.Clear();
+                _perExchangeShortlist.Clear();
+                _pendingScanCoins.Clear();
+            }
 
             if (_host?.Child != null)
             {
@@ -820,7 +866,7 @@ namespace OsEngine.Robots.Arbitrage
 
     public static class ShortListScannerVersion
     {
-        public const string Version = "1.2.0";
+        public const string Version = "1.2.1";
         public const string BotName = "FundingShortListSignalCarryTradeBot";
     }
 

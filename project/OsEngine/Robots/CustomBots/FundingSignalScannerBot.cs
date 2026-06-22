@@ -1,5 +1,5 @@
 /**
- * FundingSignalScannerBot v1.0.0
+ * FundingSignalScannerBot v1.0.1
  * Сканер сигналов: батч-сбор funding с Screener → shortlist → пары → CSV.
  * Пишет current.csv для FundingSignalCarryTradeBot (тонкий executor).
  *
@@ -69,6 +69,7 @@ namespace OsEngine.Robots.Arbitrage
         private int _scanBatchIndex;
         private List<string> _pendingScanCoins = new List<string>();
         private DateTime _batchConnectStarted = DateTime.MinValue;
+        private DateTime _batchDelayUntilUtc = DateTime.MinValue;
 
         private DataGridView _grid;
         private WindowsFormsHost _host;
@@ -253,6 +254,18 @@ namespace OsEngine.Robots.Arbitrage
 
         private void ProcessScanBatch()
         {
+            if (_batchDelayUntilUtc != DateTime.MinValue)
+            {
+                if (DateTime.UtcNow < _batchDelayUntilUtc)
+                {
+                    return;
+                }
+
+                _batchDelayUntilUtc = DateTime.MinValue;
+                ConnectNextBatch();
+                return;
+            }
+
             if (_batchConnectStarted == DateTime.MinValue)
             {
                 return;
@@ -275,7 +288,13 @@ namespace OsEngine.Robots.Arbitrage
                 return;
             }
 
-            Thread.Sleep(_scanBatchDelaySec.ValueInt * 1000);
+            int delaySec = _scanBatchDelaySec.ValueInt;
+            if (delaySec > 0)
+            {
+                _batchDelayUntilUtc = DateTime.UtcNow.AddSeconds(delaySec);
+                return;
+            }
+
             ConnectNextBatch();
         }
 
@@ -377,6 +396,7 @@ namespace OsEngine.Robots.Arbitrage
             _lastScanUtc = DateTime.UtcNow;
             _state = ScannerBotState.Cooldown;
             _batchConnectStarted = DateTime.MinValue;
+            _batchDelayUntilUtc = DateTime.MinValue;
             SendLog($"✅ Цикл сканера завершён. Следующий через {_scanIntervalMin.ValueInt} мин", LogMessageType.System);
         }
 
@@ -385,6 +405,7 @@ namespace OsEngine.Robots.Arbitrage
             DisconnectAllTabs();
             _state = ScannerBotState.Idle;
             _batchConnectStarted = DateTime.MinValue;
+            _batchDelayUntilUtc = DateTime.MinValue;
         }
 
         private List<string> ParseManualCoins()
@@ -682,6 +703,14 @@ namespace OsEngine.Robots.Arbitrage
             StopPolling();
             DeleteEvent -= DeleteBot;
             DisconnectAllTabs();
+
+            lock (_sync)
+            {
+                _scanMetrics.Clear();
+                _shortlist.Clear();
+                _lastSignals.Clear();
+                _pendingScanCoins.Clear();
+            }
 
             if (_host?.Child != null)
             {

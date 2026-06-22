@@ -19,7 +19,7 @@
 
 ## Основные боты (production)
 
-### 1. Scanner — `FundingShortListSignalCarryTradeBot` v1.2.0 *(рекомендуется)*
+### 1. Scanner — `FundingShortListSignalCarryTradeBot` v1.2.1 *(рекомендуется)*
 
 **Роль:** источник сигналов на базе короткого списка монет с CoinGlass.
 
@@ -53,7 +53,7 @@
 
 ## Альтернативный scanner
 
-### `FundingSignalScannerBot` v1.0.0
+### `FundingSignalScannerBot` v1.0.1
 
 Тот же executor (`FundingSignalCarryTradeBot`), но другой источник shortlist:
 
@@ -230,9 +230,9 @@ T+10min   Executor: Close позиции, Disconnect
 
 | Компонент | Версия |
 |-----------|--------|
-| FundingShortListSignalCarryTradeBot | 1.2.0 |
+| FundingShortListSignalCarryTradeBot | 1.2.1 |
 | FundingSignalCarryTradeBot | 1.1.1 |
-| FundingSignalScannerBot | 1.0.0 |
+| FundingSignalScannerBot | 1.0.1 |
 | FundingSignalsService | 1.1.0 |
 | Microsoft.Playwright | 1.50.0 |
 

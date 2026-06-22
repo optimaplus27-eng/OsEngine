@@ -1,0 +1,5 @@
+FundingSignalScannerBot
+Version: 1.0.1
+Date: 2026-06-22
+Executor: FundingSignalCarryTradeBot v1.1.1
+Changes: memory leak fixes — non-blocking batch delay, cleanup on DeleteBot

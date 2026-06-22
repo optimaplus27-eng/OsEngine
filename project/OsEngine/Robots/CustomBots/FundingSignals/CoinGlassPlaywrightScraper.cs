@@ -116,10 +116,17 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
                 var rowKeys = new List<string>();
                 foreach (var handle in handles)
                 {
-                    string key = await handle.GetAttributeAsync("data-row-key").ConfigureAwait(false);
-                    if (!string.IsNullOrWhiteSpace(key))
+                    try
                     {
-                        rowKeys.Add(key);
+                        string key = await handle.GetAttributeAsync("data-row-key").ConfigureAwait(false);
+                        if (!string.IsNullOrWhiteSpace(key))
+                        {
+                            rowKeys.Add(key);
+                        }
+                    }
+                    finally
+                    {
+                        await handle.DisposeAsync().ConfigureAwait(false);
                     }
                 }
 

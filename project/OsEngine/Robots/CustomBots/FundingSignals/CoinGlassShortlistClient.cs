@@ -39,7 +39,14 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
 
         public static CoinGlassShortlistResult FetchShortlist(CoinGlassShortlistOptions options)
         {
-            return FetchShortlistAsync(options, CancellationToken.None).GetAwaiter().GetResult();
+            return FetchShortlist(options, CancellationToken.None);
+        }
+
+        public static CoinGlassShortlistResult FetchShortlist(
+            CoinGlassShortlistOptions options,
+            CancellationToken cancellationToken)
+        {
+            return FetchShortlistAsync(options, cancellationToken).GetAwaiter().GetResult();
         }
 
         public static async Task<CoinGlassShortlistResult> FetchShortlistAsync(

@@ -1,9 +1,9 @@
 FundingShortListSignalCarryTradeBot
-Version: 1.2.0
+Version: 1.2.1
 Date: 2026-06-22
 Signal output: C:\FundingArbitrageSignalsBot\data\signals\current.csv
 Executor: FundingSignalCarryTradeBot v1.1.1
 CoinGlass: Microsoft.Playwright .NET 1.50.0 (headless Chromium, tr[data-row-key])
 Setup script: scripts\install_coinglass_playwright.ps1
 Docs: README_FundingCarryTradeBots.md
-Changes: native C# CoinGlass scraper, Python dependency removed
+Changes: memory leak fixes — CTS cancel, non-blocking batch delay, Playwright handle dispose, cleanup on DeleteBot
