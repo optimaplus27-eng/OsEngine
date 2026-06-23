@@ -55,18 +55,16 @@ namespace OsEngine.Robots.Arbitrage
                 {
                     if (!_shared.IsReady[pair.LongExIdx] || !_shared.IsReady[pair.ShortExIdx])
                     {
-                        if (_bot.EnableDebugLogs.ValueBool)
-                        {
-                            _bot.SendBotLog(
-                                $"⚠️ {pair.SecurityName}: биржа не ready (long={_shared.IsReady[pair.LongExIdx]}, short={_shared.IsReady[pair.ShortExIdx]})",
-                                LogMessageType.System);
-                        }
-
+                        LogDebug(
+                            $"🔍 {pair.SecurityName}: пропуск — биржа не ready " +
+                            $"(long {pair.LongExName}={_shared.IsReady[pair.LongExIdx]}, " +
+                            $"short {pair.ShortExName}={_shared.IsReady[pair.ShortExIdx]})");
                         continue;
                     }
 
                     if (!_shared.FundingCaches[pair.LongExIdx].ContainsKey(pair.SecurityName))
                     {
+                        LogDebug($"🔍 {pair.SecurityName}: пропуск — нет funding в кэше long ({pair.LongExName})");
                         continue;
                     }
 
@@ -77,9 +75,14 @@ namespace OsEngine.Robots.Arbitrage
                         continue;
                     }
 
-                    var volume = GetVolume(_connections.GetTab(pair.LongExIdx, pair.SecurityName));
+                    var tLongForVolume = _connections.GetTab(pair.LongExIdx, pair.SecurityName);
+                    var volume = GetVolume(tLongForVolume);
                     if (volume <= 0)
                     {
+                        LogDebug(
+                            $"🔍 {pair.SecurityName}: пропуск — volume=0 " +
+                            $"(long tab={(tLongForVolume == null ? "нет" : tLongForVolume.Connector?.SecurityName)}, " +
+                            $"ask={tLongForVolume?.PriceBestAsk ?? 0})");
                         continue;
                     }
 
@@ -100,6 +103,23 @@ namespace OsEngine.Robots.Arbitrage
                 if (pairsToTrade.Count > 0)
                 {
                     ExecuteOpenPositions(pairsToTrade);
+                    int openedCount = pairsToTrade.Count(p => p.HasOpenPosition);
+                    if (openedCount == 0)
+                    {
+                        _bot.SendBotLog(
+                            $"⚠️ {pairsToTrade.Count} пар прошли PNL, но ни одна не открылась — см. логи «открытие пропущено» выше",
+                            LogMessageType.System);
+                    }
+                    else if (openedCount < pairsToTrade.Count)
+                    {
+                        _bot.SendBotLog(
+                            $"⚠️ Открыто {openedCount}/{pairsToTrade.Count} пар после PNL-фильтра",
+                            LogMessageType.System);
+                    }
+                }
+                else
+                {
+                    LogDebug("🔍 Ни одна пара не прошла фильтры до расчёта PNL");
                 }
 
                 return _shared.TradePairs.Any(p => p.HasOpenPosition);
@@ -177,13 +197,29 @@ namespace OsEngine.Robots.Arbitrage
 
                     if (tLong == null || tShort == null)
                     {
+                        LogOpenSkip(
+                            pair.SecurityName,
+                            $"вкладка не найдена (long={FormatTabRef(pair.LongExName, tLong)}, " +
+                            $"short={FormatTabRef(pair.ShortExName, tShort)})");
                         continue;
                     }
 
                     decimal volume = GetVolume(tLong);
-
-                    if (IsBalanceFiltered(tLong) || IsBalanceFiltered(tShort))
+                    if (volume <= 0)
                     {
+                        LogOpenSkip(pair.SecurityName, $"volume=0 при открытии (ask={tLong.PriceBestAsk})");
+                        continue;
+                    }
+
+                    if (TryGetBalanceFilterReason(tLong, out string longFilterReason))
+                    {
+                        LogOpenSkip(pair.SecurityName, $"long {pair.LongExName}: {longFilterReason}");
+                        continue;
+                    }
+
+                    if (TryGetBalanceFilterReason(tShort, out string shortFilterReason))
+                    {
+                        LogOpenSkip(pair.SecurityName, $"short {pair.ShortExName}: {shortFilterReason}");
                         continue;
                     }
 
@@ -208,6 +244,13 @@ namespace OsEngine.Robots.Arbitrage
                             pair.PosShort = posShort.Number;
                             _bot.SendBotLog($"EXECUTE: {pair.SecurityName}", LogMessageType.Trade);
                         }
+                        else
+                        {
+                            LogOpenSkip(
+                                pair.SecurityName,
+                                $"ордер не создан (long={(posLong == null ? "fail" : "ok")}, " +
+                                $"short={(posShort == null ? "fail" : "ok")}, vol={volume:F4})");
+                        }
                     }
                 }
                 catch (Exception ex)
@@ -227,6 +270,9 @@ namespace OsEngine.Robots.Arbitrage
 
             if (tLong == null || tShort == null)
             {
+                LogDebug(
+                    $"🔍 {pair.SecurityName}: PnL=0 — вкладка не в кэше " +
+                    $"(long={pair.LongExName} found={tLong != null}, short={pair.ShortExName} found={tShort != null})");
                 return 0m;
             }
 
@@ -237,6 +283,9 @@ namespace OsEngine.Robots.Arbitrage
 
             if (askLong == 0 || bidShort == 0 || bidLong == 0 || askShort == 0)
             {
+                LogDebug(
+                    $"🔍 {pair.SecurityName}: PnL из CSV ({pair.EstimatedPnl:F3}%) — bid/ask=0 " +
+                    $"(askL={askLong}, bidS={bidShort}, bidL={bidLong}, askS={askShort})");
                 return pair.EstimatedPnl;
             }
 
@@ -267,8 +316,28 @@ namespace OsEngine.Robots.Arbitrage
 
         private bool IsBalanceFiltered(BotTabSimple tab)
         {
-            if (tab == null || !tab.IsConnected || !tab.IsReadyToTrade)
+            return TryGetBalanceFilterReason(tab, out _);
+        }
+
+        private bool TryGetBalanceFilterReason(BotTabSimple tab, out string reason)
+        {
+            reason = string.Empty;
+
+            if (tab == null)
             {
+                reason = "вкладка null";
+                return true;
+            }
+
+            if (!tab.IsConnected)
+            {
+                reason = "не подключена";
+                return true;
+            }
+
+            if (!tab.IsReadyToTrade)
+            {
+                reason = "не ready to trade";
                 return true;
             }
 
@@ -283,16 +352,47 @@ namespace OsEngine.Robots.Arbitrage
                 var usdt = poses?.FirstOrDefault(p => p.SecurityNameCode == "USDT");
                 if (usdt == null || usdt.ValueCurrent == 0)
                 {
+                    reason = "нет USDT на счёте";
                     return true;
                 }
 
                 decimal exposure = 100m * usdt.ValueBlocked / usdt.ValueCurrent;
-                return exposure >= _bot.MaxPoses.ValueDecimal;
+                if (exposure >= _bot.MaxPoses.ValueDecimal)
+                {
+                    reason = $"exposure {exposure:F1}% ≥ max {_bot.MaxPoses.ValueDecimal}%";
+                    return true;
+                }
+
+                return false;
             }
-            catch
+            catch (Exception ex)
             {
+                reason = $"ошибка портфеля: {ex.Message}";
                 return true;
             }
+        }
+
+        private void LogDebug(string message)
+        {
+            if (_bot.EnableDebugLogs.ValueBool)
+            {
+                _bot.SendBotLog(message, LogMessageType.System);
+            }
+        }
+
+        private void LogOpenSkip(string coin, string reason)
+        {
+            _bot.SendBotLog($"⚠️ {coin}: открытие пропущено — {reason}", LogMessageType.System);
+        }
+
+        private static string FormatTabRef(string exchangeName, BotTabSimple tab)
+        {
+            if (tab?.Connector == null)
+            {
+                return $"{exchangeName}:нет";
+            }
+
+            return $"{exchangeName}:{tab.Connector.SecurityName}";
         }
 
         private decimal GetVolume(BotTabSimple tab)

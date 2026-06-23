@@ -40,7 +40,7 @@ flowchart LR
 
     CSV[(current.csv)]
 
-    subgraph Executor["FundingSignalCarryTradeBot v1.3.0"]
+    subgraph Executor["FundingSignalCarryTradeBot v1.3.1"]
         CSVR[SignalCsvParser\nFileSystemWatcher]
         CON[ConnectionManager\nConnect монет]
         OPEN[TradeExecutor\nOpen LONG + SHORT]
@@ -104,7 +104,7 @@ Chromium устанавливается **автоматически** при п
 
 ---
 
-### 2. Executor — `FundingSignalCarryTradeBot` v1.3.0
+### 2. Executor — `FundingSignalCarryTradeBot` v1.3.1
 
 **Роль:** тонкий исполнитель carry-сделок по CSV. Оркестрация в `FundingSignalCarryTradeBot.cs`; Connect — `FundingSignalConnectionManager`; торговля — `FundingSignalTradeExecutor`.
 
@@ -124,6 +124,8 @@ Chromium устанавливается **автоматически** при п
 **UI:** вкладка **Coin Connect** — чекбокс Connect/Disconnect по каждой монете на Screener. При **>200 инструментах** — инкрементальное обновление таблицы (60 с), иначе полная пересборка (15 с).
 
 **Память:** `_fundingCaches` и `_tabCaches` очищаются после цикла и при `Regime=Off`; UI-таблицы освобождаются при `DeleteBot`; `TrimFundingCaches` / `TrimTabCaches` удаляют неактивные монеты.
+
+**Отладка входа (v1.3.1):** при пропуске открытия после `✅ PNL … — готова` в лог пишется `⚠️ … открытие пропущено — {причина}`. Параметр **Enable Debug Logs** добавляет детали до расчёта PnL (ready, funding, volume, fallback на CSV при bid/ask=0).
 
 **Платформа (v1.2.6):** исправлен `NullReferenceException` в `RiskManager.SetNewJournal` — синхронизация доступа к `_journals` при старте бота.
 
@@ -294,7 +296,7 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 **Ожидаемый лог:**
 
 ```
-✅ FundingSignalCarryTradeBot v1.3.0 инициализирован
+✅ FundingSignalCarryTradeBot v1.3.1 инициализирован
 ⏱️ Вход в :45 UTC, выход через 10 мин после часа
 🔌 Старт: все монеты Disconnect — Connect только по сигналу из CSV
 📥 Загружено 8 пар из CSV
@@ -373,9 +375,15 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.3.1** |
-| FundingSignalCarryTradeBot | **1.3.0** |
+| FundingSignalCarryTradeBot | **1.3.1** |
 | FundingSignalsService | 1.1.0 |
 | Microsoft.Playwright | 1.50.0 |
+
+### v1.3.1 (2026-06-23)
+
+- **Отладка входа:** явные логи при пропуске открытия после PNL-фильтра (вкладка не найдена, volume=0, balance/exposure, fail ордера).
+- **Итог попытки:** `N пар прошли PNL, но ни одна не открылась` / `Открыто X/N пар`.
+- **Enable Debug Logs:** детали до PnL (ready, funding, volume, PnL из CSV при bid/ask=0).
 
 ### v1.3.0 (2026-06-23)
 
