@@ -14,7 +14,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.3.3";
+        public const string Version = "1.3.4";
         public const string BotName = "FundingSignalCarryTradeBot";
     }
 
@@ -529,23 +529,6 @@ namespace OsEngine.Robots.Arbitrage
 
     public static class FundingTimingLogic
     {
-        public static double MinutesToNearestFunding(DateTime nowUtc, DateTime? longFundingUtc, DateTime? shortFundingUtc)
-        {
-            double minMinutes = double.MaxValue;
-
-            if (longFundingUtc.HasValue)
-            {
-                minMinutes = Math.Min(minMinutes, (longFundingUtc.Value - nowUtc).TotalMinutes);
-            }
-
-            if (shortFundingUtc.HasValue)
-            {
-                minMinutes = Math.Min(minMinutes, (shortFundingUtc.Value - nowUtc).TotalMinutes);
-            }
-
-            return minMinutes == double.MaxValue ? -1 : minMinutes;
-        }
-
         /// <summary>
         /// Сканер: один запуск в UTC-час, когда текущая минута >= scheduledMinute и в этом часе ещё не было скана.
         /// </summary>
@@ -567,27 +550,74 @@ namespace OsEngine.Robots.Arbitrage
                 || lastCompletedUtc.Hour != nowUtc.Hour;
         }
 
+        public static double MinutesToNearestFunding(DateTime nowUtc, DateTime longFundingUtc, DateTime shortFundingUtc)
+        {
+            double minMinutes = double.MaxValue;
+
+            foreach (DateTime fundingUtc in new[] { longFundingUtc, shortFundingUtc })
+            {
+                if (fundingUtc.Year <= 1970)
+                {
+                    continue;
+                }
+
+                double minutes = (fundingUtc.ToUniversalTime() - nowUtc).TotalMinutes;
+                if (minutes > 0)
+                {
+                    minMinutes = Math.Min(minMinutes, minutes);
+                }
+            }
+
+            return minMinutes == double.MaxValue ? -1 : minMinutes;
+        }
+
+        public static DateTime GetNearestFutureFundingUtc(DateTime nowUtc, DateTime longFundingUtc, DateTime shortFundingUtc)
+        {
+            DateTime nearest = DateTime.MaxValue;
+
+            foreach (DateTime fundingUtc in new[] { longFundingUtc, shortFundingUtc })
+            {
+                if (fundingUtc.Year <= 1970)
+                {
+                    continue;
+                }
+
+                DateTime utc = fundingUtc.ToUniversalTime();
+                if (utc > nowUtc && utc < nearest)
+                {
+                    nearest = utc;
+                }
+            }
+
+            return nearest == DateTime.MaxValue ? DateTime.MinValue : nearest;
+        }
+
         /// <summary>
-        /// Executor: вход в сделку на заданной минуте UTC-часа (default :45), до funding в :00 следующего часа.
+        /// Executor: вход, когда ближайший funding в (0, maxMinutesBeforeFunding].
         /// </summary>
+        public static bool ShouldOpenBeforeFunding(double minutesToNearestFunding, int maxMinutesBeforeFunding, bool positionsOpened)
+        {
+            if (positionsOpened || maxMinutesBeforeFunding <= 0)
+            {
+                return false;
+            }
+
+            return minutesToNearestFunding > 0 && minutesToNearestFunding <= maxMinutesBeforeFunding;
+        }
+
+        [Obsolete("Use ShouldOpenBeforeFunding — вход по окну до funding, не по минуте часа.")]
         public static bool ShouldOpenEntry(DateTime nowUtc, int entryAtHourMinute, bool positionsOpened)
         {
-            if (positionsOpened)
+            if (positionsOpened || nowUtc.Minute < entryAtHourMinute)
             {
                 return false;
             }
 
-            if (nowUtc.Minute < entryAtHourMinute)
-            {
-                return false;
-            }
-
-            // Окно входа: :45–:59 текущего UTC-часа (после :00 нового часа minute < entry — повтор до следующего CSV)
             return true;
         }
 
         /// <summary>
-        /// Ближайший funding (:00 UTC) после момента входа. Вход в :45 → funding в :00 следующего часа.
+        /// Ближайший funding (:00 UTC) после момента входа. Legacy fallback.
         /// </summary>
         public static DateTime GetFundingHourStartUtc(DateTime positionOpenTimeUtc)
         {
@@ -604,29 +634,55 @@ namespace OsEngine.Robots.Arbitrage
         }
 
         /// <summary>
-        /// Дедлайн выхода: exitAfterHourMinutes после начала часа funding.
+        /// Дедлайн выхода: N минут после фактического settlement funding.
         /// </summary>
-        public static DateTime GetExitDeadlineUtc(DateTime positionOpenTimeUtc, int exitAfterHourMinutes)
+        public static DateTime GetExitDeadlineUtc(DateTime targetFundingUtc, int exitAfterMinutes)
         {
-            return GetFundingHourStartUtc(positionOpenTimeUtc).AddMinutes(exitAfterHourMinutes);
+            return targetFundingUtc.ToUniversalTime().AddMinutes(exitAfterMinutes);
         }
 
         /// <summary>
-        /// Executor: выход после funding — не раньше :00+exit следующего часа относительно входа.
+        /// Legacy: дедлайн от :00 следующего часа после входа.
         /// </summary>
+        public static DateTime GetExitDeadlineFromOpenUtc(DateTime positionOpenTimeUtc, int exitAfterHourMinutes)
+        {
+            return GetExitDeadlineUtc(GetFundingHourStartUtc(positionOpenTimeUtc), exitAfterHourMinutes);
+        }
+
         public static bool ShouldCloseExit(
             DateTime nowUtc,
-            DateTime positionOpenTimeUtc,
-            int exitAfterHourMinutes,
+            DateTime targetFundingUtc,
+            int exitAfterMinutes,
             bool positionsOpened,
             bool positionsClosed)
         {
-            if (!positionsOpened || positionsClosed || positionOpenTimeUtc == DateTime.MinValue)
+            if (!positionsOpened || positionsClosed || targetFundingUtc.Year <= 1970)
             {
                 return false;
             }
 
-            return nowUtc >= GetExitDeadlineUtc(positionOpenTimeUtc, exitAfterHourMinutes);
+            return nowUtc >= GetExitDeadlineUtc(targetFundingUtc, exitAfterMinutes);
+        }
+    }
+
+    public static class CarryTradePnlLogic
+    {
+        /// <summary>
+        /// Short-нога учитывается в PnL только если settlement в пределах tolerance от long.
+        /// Иначе модель: одна нога — funding, вторая — хедж без funding-выплаты.
+        /// </summary>
+        public static bool ShouldSubtractShortLegFunding(
+            DateTime longFundingUtc,
+            DateTime shortFundingUtc,
+            int toleranceMinutes)
+        {
+            if (longFundingUtc.Year <= 1970 || shortFundingUtc.Year <= 1970)
+            {
+                return true;
+            }
+
+            double diffMinutes = Math.Abs((longFundingUtc.ToUniversalTime() - shortFundingUtc.ToUniversalTime()).TotalMinutes);
+            return diffMinutes < toleranceMinutes;
         }
     }
 

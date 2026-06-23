@@ -14,7 +14,7 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.3.3", FundingSignalBotVersion.Version);
+        Assert.Equal("1.3.4", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
@@ -109,40 +109,54 @@ public class FundingSignalCarryTradeSupportTests
     }
 
     [Fact]
-    public void ShouldOpenEntry_TriggersAtHourMinute()
+    public void ShouldOpenBeforeFunding_WithinWindow()
     {
-        var now = new DateTime(2026, 6, 21, 15, 45, 0, DateTimeKind.Utc);
-        Assert.True(FundingTimingLogic.ShouldOpenEntry(now, 45, false));
+        Assert.True(FundingTimingLogic.ShouldOpenBeforeFunding(30, 60, false));
+        Assert.True(FundingTimingLogic.ShouldOpenBeforeFunding(60, 60, false));
     }
 
     [Fact]
-    public void ShouldOpenEntry_DoesNotTriggerBeforeHourMinute()
+    public void ShouldOpenBeforeFunding_OutsideWindow()
     {
-        var now = new DateTime(2026, 6, 21, 15, 44, 59, DateTimeKind.Utc);
-        Assert.False(FundingTimingLogic.ShouldOpenEntry(now, 45, false));
+        Assert.False(FundingTimingLogic.ShouldOpenBeforeFunding(0, 60, false));
+        Assert.False(FundingTimingLogic.ShouldOpenBeforeFunding(-5, 60, false));
+        Assert.False(FundingTimingLogic.ShouldOpenBeforeFunding(61, 60, false));
+        Assert.False(FundingTimingLogic.ShouldOpenBeforeFunding(30, 60, true));
     }
 
     [Fact]
-    public void ShouldOpenEntry_DoesNotTriggerWhenPositionsAlreadyOpened()
+    public void MinutesToNearestFunding_OnlyFutureEvents()
     {
-        var now = new DateTime(2026, 6, 21, 15, 50, 0, DateTimeKind.Utc);
-        Assert.False(FundingTimingLogic.ShouldOpenEntry(now, 45, true));
+        var now = new DateTime(2026, 6, 23, 14, 0, 0, DateTimeKind.Utc);
+        var past = now.AddMinutes(-30);
+        var future = now.AddMinutes(25);
+
+        double mins = FundingTimingLogic.MinutesToNearestFunding(now, past, future);
+        Assert.Equal(25, mins, 0);
     }
 
     [Fact]
-    public void ShouldCloseExit_AfterFundingHourPlusExitMinutes()
+    public void ShouldCloseExit_AfterTargetFundingPlusExitMinutes()
     {
-        var openTime = new DateTime(2026, 6, 21, 15, 45, 0, DateTimeKind.Utc);
+        var targetFunding = new DateTime(2026, 6, 21, 16, 0, 0, DateTimeKind.Utc);
         var exitDeadline = new DateTime(2026, 6, 21, 16, 10, 0, DateTimeKind.Utc);
         var afterExit = new DateTime(2026, 6, 21, 16, 12, 0, DateTimeKind.Utc);
         var beforeExit = new DateTime(2026, 6, 21, 16, 5, 0, DateTimeKind.Utc);
-        var sameHourAsOpen = new DateTime(2026, 6, 21, 15, 50, 0, DateTimeKind.Utc);
 
-        Assert.Equal(exitDeadline, FundingTimingLogic.GetExitDeadlineUtc(openTime, 10));
-        Assert.True(FundingTimingLogic.ShouldCloseExit(afterExit, openTime, 10, true, false));
-        Assert.False(FundingTimingLogic.ShouldCloseExit(beforeExit, openTime, 10, true, false));
-        Assert.False(FundingTimingLogic.ShouldCloseExit(sameHourAsOpen, openTime, 10, true, false));
-        Assert.False(FundingTimingLogic.ShouldCloseExit(afterExit, openTime, 10, false, false));
+        Assert.Equal(exitDeadline, FundingTimingLogic.GetExitDeadlineUtc(targetFunding, 10));
+        Assert.True(FundingTimingLogic.ShouldCloseExit(afterExit, targetFunding, 10, true, false));
+        Assert.False(FundingTimingLogic.ShouldCloseExit(beforeExit, targetFunding, 10, true, false));
+        Assert.False(FundingTimingLogic.ShouldCloseExit(afterExit, targetFunding, 10, false, false));
+    }
+
+    [Fact]
+    public void CarryTradePnlLogic_IgnoresShortLegWhenSettlementFarApart()
+    {
+        var longTime = new DateTime(2026, 6, 23, 16, 0, 0, DateTimeKind.Utc);
+        var shortTime = longTime.AddHours(3);
+
+        Assert.False(CarryTradePnlLogic.ShouldSubtractShortLegFunding(longTime, shortTime, 60));
+        Assert.True(CarryTradePnlLogic.ShouldSubtractShortLegFunding(longTime, longTime.AddMinutes(30), 60));
     }
 
     [Fact]

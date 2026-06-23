@@ -26,6 +26,7 @@ namespace OsEngine.Robots.Arbitrage
         public string LastSignalFingerprint = string.Empty;
         public string ActiveSignalCreatedAt = string.Empty;
         public DateTime PositionOpenTime = DateTime.MinValue;
+        public DateTime TargetFundingUtc = DateTime.MinValue;
         public int TotalTrades;
         public int SuccessfulTrades;
         public DateTime LastMemoryCleanup = DateTime.MinValue;

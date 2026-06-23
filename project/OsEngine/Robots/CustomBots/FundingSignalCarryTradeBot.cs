@@ -1,5 +1,5 @@
 /**
- * FundingSignalCarryTradeBot v1.3.3 — EXECUTOR (reader only).
+ * FundingSignalCarryTradeBot v1.3.4 — EXECUTOR (reader only).
  *
  * Читает CSV от FundingShortListSignalCarryTradeBot (production scanner).
  * Не сканирует рынки — только Connect → вход → выход → Disconnect.
@@ -47,7 +47,8 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterString _signalsPath;
         private StrategyParameterInt _signalPollIntervalSec;
         private StrategyParameterDecimal _minPnlPercent;
-        private StrategyParameterInt _entryAtHourMinute;
+        private StrategyParameterInt _maxMinutesBeforeFunding;
+        private StrategyParameterInt _fundingLegToleranceMinutes;
         private StrategyParameterInt _exitAfterHourMinutes;
         private StrategyParameterString _volumeType;
         private StrategyParameterDecimal _volume;
@@ -82,6 +83,8 @@ namespace OsEngine.Robots.Arbitrage
         internal StrategyParameterDecimal MaxPoses => _maxPoses;
         internal StrategyParameterInt ApiRequestDelayMs => _apiRequestDelayMs;
         internal StrategyParameterString SuffixesToStrip => _suffixesToStrip;
+        internal StrategyParameterInt MaxMinutesBeforeFunding => _maxMinutesBeforeFunding;
+        internal StrategyParameterInt FundingLegToleranceMinutes => _fundingLegToleranceMinutes;
         internal StrategyParameterBool EnableDebugLogs => _enableDebugLogs;
 
         public FundingSignalCarryTradeBot(string name, StartProgram startProgram) : base(name, startProgram)
@@ -132,7 +135,7 @@ namespace OsEngine.Robots.Arbitrage
             SendBotLog($"✅ {FundingSignalBotVersion.BotName} v{FundingSignalBotVersion.Version} инициализирован", LogMessageType.System);
             SendBotLog($"📁 Signals Path: {_signalsPath.ValueString}", LogMessageType.System);
             SendBotLog("🔌 Старт: все монеты Disconnect — Connect только по сигналу из CSV", LogMessageType.System);
-            SendBotLog($"⏱️ Вход в :{_entryAtHourMinute.ValueInt:D2} UTC, выход через {_exitAfterHourMinutes.ValueInt} мин после часа", LogMessageType.System);
+            SendBotLog($"⏱️ Вход за {_maxMinutesBeforeFunding.ValueInt} мин до funding, выход через {_exitAfterHourMinutes.ValueInt} мин после settlement", LogMessageType.System);
         }
 
         internal void SendBotLog(string msg, LogMessageType t) => SendNewLogMessage(msg, t);
@@ -166,7 +169,8 @@ namespace OsEngine.Robots.Arbitrage
             _signalsPath = CreateParameter("Signals Path", @"C:\FundingArbitrageSignalsBot\data\signals\current.csv", tab);
             _signalPollIntervalSec = CreateParameter("Signal Poll Interval (sec)", 10, 5, 120, 5, tab);
             _minPnlPercent = CreateParameter("Min PNL % (after fees)", 0.02m, 0.01m, 5m, 0.01m, tab);
-            _entryAtHourMinute = CreateParameter("Entry At Hour Minute", 45, 0, 59, 1, tab);
+            _maxMinutesBeforeFunding = CreateParameter("Max Minutes Before Funding", 60, 1, 120, 1, tab);
+            _fundingLegToleranceMinutes = CreateParameter("Funding Leg Tolerance (min)", 60, 1, 240, 1, tab);
             _exitAfterHourMinutes = CreateParameter("Exit After Hour (min)", 10, 10, 15, 1, tab);
             _volumeType = CreateParameter("Volume Type", "Contract currency", new[] { "Contracts", "Contract currency", "Deposit percent" }, tab);
             _volume = CreateParameter("Volume", 100m, 0.0001m, 1000000m, 0.0001m, tab);
@@ -452,41 +456,55 @@ namespace OsEngine.Robots.Arbitrage
                 {
                     Connections.RefreshPairFundingTimes(pair);
 
-                    if (FundingTimingLogic.ShouldOpenEntry(
-                            now,
-                            _entryAtHourMinute.ValueInt,
+                    double mins = FundingTimingLogic.MinutesToNearestFunding(
+                        now,
+                        pair.NextFundingTimeLong,
+                        pair.NextFundingTimeShort);
+
+                    if (!FundingTimingLogic.ShouldOpenBeforeFunding(
+                            mins,
+                            _maxMinutesBeforeFunding.ValueInt,
                             _shared.PositionsOpened))
                     {
-                        double mins = FundingTimingLogic.MinutesToNearestFunding(now, pair.NextFundingTimeLong, pair.NextFundingTimeShort);
-                        SendBotLog($"⏰ {now:HH:mm} UTC — вход по расписанию (:{_entryAtHourMinute.ValueInt:D2}), до funding {pair.SecurityName} {mins:F0} мин. Открытие...", LogMessageType.System);
-
-                        if (Trade.TryOpenCarryTradePositions())
-                        {
-                            _shared.PositionsOpened = true;
-                            _shared.PositionOpenTime = now;
-                            _shared.State = SignalBotState.PositionsOpen;
-                            openedThisTick = true;
-                            SendBotLog($"✅ Позиции открыты в {now:HH:mm:ss} UTC", LogMessageType.System);
-                        }
-                        else
-                        {
-                            SendBotLog("⚠️ Вход не выполнен — повтор на следующем poll", LogMessageType.System);
-                        }
-
-                        break;
+                        continue;
                     }
+
+                    SendBotLog(
+                        $"⏰ {now:HH:mm} UTC — до funding {pair.SecurityName} {mins:F0} мин (окно ≤{_maxMinutesBeforeFunding.ValueInt}). Открытие...",
+                        LogMessageType.System);
+
+                    if (Trade.TryOpenCarryTradePositions())
+                    {
+                        _shared.PositionsOpened = true;
+                        _shared.PositionOpenTime = now;
+                        _shared.TargetFundingUtc = FundingTimingLogic.GetNearestFutureFundingUtc(
+                            now,
+                            pair.NextFundingTimeLong,
+                            pair.NextFundingTimeShort);
+                        _shared.State = SignalBotState.PositionsOpen;
+                        openedThisTick = true;
+                        SendBotLog(
+                            $"✅ Позиции открыты в {now:HH:mm:ss} UTC, target funding {_shared.TargetFundingUtc:HH:mm} UTC",
+                            LogMessageType.System);
+                    }
+                    else
+                    {
+                        SendBotLog("⚠️ Вход не выполнен — повтор на следующем poll", LogMessageType.System);
+                    }
+
+                    break;
                 }
             }
 
             if (!openedThisTick &&
                 FundingTimingLogic.ShouldCloseExit(
                     now,
-                    _shared.PositionOpenTime,
+                    _shared.TargetFundingUtc,
                     _exitAfterHourMinutes.ValueInt,
                     _shared.PositionsOpened,
                     _shared.PositionsClosed))
             {
-                var exitAt = FundingTimingLogic.GetExitDeadlineUtc(_shared.PositionOpenTime, _exitAfterHourMinutes.ValueInt);
+                var exitAt = FundingTimingLogic.GetExitDeadlineUtc(_shared.TargetFundingUtc, _exitAfterHourMinutes.ValueInt);
                 SendBotLog($"🎯 {now:HH:mm} UTC — закрытие позиций (дедлайн {exitAt:HH:mm} UTC)", LogMessageType.System);
                 _shared.State = SignalBotState.Closing;
                 Trade.CloseCarryTradePositions();
@@ -496,6 +514,7 @@ namespace OsEngine.Robots.Arbitrage
                 _shared.PositionsOpened = false;
                 _shared.PositionsClosed = false;
                 _shared.PositionOpenTime = DateTime.MinValue;
+                _shared.TargetFundingUtc = DateTime.MinValue;
                 _shared.TradePairs.Clear();
                 Connections.ClearFundingCaches();
 

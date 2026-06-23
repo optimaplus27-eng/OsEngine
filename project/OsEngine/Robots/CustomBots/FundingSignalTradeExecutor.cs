@@ -386,9 +386,20 @@ namespace OsEngine.Robots.Arbitrage
 
             decimal fundingProfit = fundingLong * volume * askLong;
 
-            if (Math.Abs((pair.NextFundingTimeLong - pair.NextFundingTimeShort).TotalHours) < 2.0)
+            if (CarryTradePnlLogic.ShouldSubtractShortLegFunding(
+                    pair.NextFundingTimeLong,
+                    pair.NextFundingTimeShort,
+                    _bot.FundingLegToleranceMinutes.ValueInt))
             {
                 fundingProfit -= fundingShort * volume * bidShort;
+            }
+            else
+            {
+                double diffMinutes = Math.Abs((pair.NextFundingTimeLong.ToUniversalTime() - pair.NextFundingTimeShort.ToUniversalTime()).TotalMinutes);
+                _bot.SendBotLog(
+                    $"ℹ️ {pair.SecurityName}: short leg funding ignored in PnL " +
+                    $"(Δ{diffMinutes:F0} min ≥ {_bot.FundingLegToleranceMinutes.ValueInt}, hedge only)",
+                    LogMessageType.System);
             }
 
             decimal totalCommissions =
