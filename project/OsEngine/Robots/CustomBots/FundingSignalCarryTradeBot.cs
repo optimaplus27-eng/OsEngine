@@ -1,5 +1,5 @@
 /**
- * FundingSignalCarryTradeBot v1.3.4 — EXECUTOR (reader only).
+ * FundingSignalCarryTradeBot v1.3.5 — EXECUTOR (reader only).
  *
  * Читает CSV от FundingShortListSignalCarryTradeBot (production scanner).
  * Не сканирует рынки — только Connect → вход → выход → Disconnect.

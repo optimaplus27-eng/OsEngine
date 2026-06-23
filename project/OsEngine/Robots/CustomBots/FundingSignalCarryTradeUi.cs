@@ -303,99 +303,8 @@ namespace OsEngine.Robots.Arbitrage
 
         private bool TryUpdateConnectionsTableIncremental(int connectColumnIndex)
         {
-            if (_connectionsGrid == null || _connections.CountScreenerTabs() <= ConnectionsTableLargeThreshold)
-            {
-                return false;
-            }
-
-            var rowByTab = new Dictionary<BotTabSimple, DataGridViewRow>();
-            foreach (DataGridViewRow row in _connectionsGrid.Rows)
-            {
-                if (row.Tag is BotTabSimple tab)
-                {
-                    rowByTab[tab] = row;
-                }
-            }
-
-            if (rowByTab.Count == 0)
-            {
-                return false;
-            }
-
-            var signalCoins = new HashSet<string>(
-                _shared.TradePairs.Where(p => p.IsActive).Select(p => p.SecurityName),
-                StringComparer.OrdinalIgnoreCase);
-            var allowed = _connections.GetAllowedSignalTabs();
-            var seenTabs = new HashSet<BotTabSimple>();
-
-            _connectionsGrid.CellValueChanged -= OnConnectionsCellValueChanged;
-
-            try
-            {
-                _suppressConnectionsGridUpdate = true;
-                _connectionsGrid.SuspendLayout();
-
-                for (int i = 0; i < _bot.Screeners.Count; i++)
-                {
-                    string exchangeName = _bot.Screeners[i].TabName;
-                    foreach (var tab in _connections.SnapshotScreenerTabs(i))
-                    {
-                        if (tab?.Connector == null)
-                        {
-                            continue;
-                        }
-
-                        seenTabs.Add(tab);
-                        string coin = CoinNameNormalizer.GetBaseCoinName(
-                            tab.Connector.SecurityName,
-                            _bot.SuffixesToStrip.ValueString);
-                        bool inSignal = signalCoins.Contains(coin) && allowed.Contains(tab);
-
-                        if (rowByTab.TryGetValue(tab, out DataGridViewRow row))
-                        {
-                            ApplyConnectionsRowValues(
-                                row,
-                                connectColumnIndex,
-                                exchangeName,
-                                tab.Connector.SecurityName,
-                                coin,
-                                inSignal,
-                                tab.EventsIsOn);
-                        }
-                        else
-                        {
-                            AddConnectionsTableRow(
-                                connectColumnIndex,
-                                exchangeName,
-                                tab,
-                                coin,
-                                inSignal);
-                        }
-                    }
-                }
-
-                for (int rowIndex = _connectionsGrid.Rows.Count - 1; rowIndex >= 0; rowIndex--)
-                {
-                    DataGridViewRow row = _connectionsGrid.Rows[rowIndex];
-                    if (row.Tag is BotTabSimple tab && !seenTabs.Contains(tab))
-                    {
-                        _connectionsGrid.Rows.RemoveAt(rowIndex);
-                    }
-                }
-
-                return true;
-            }
-            catch (Exception ex)
-            {
-                _bot.SendBotLog($"Ошибка инкрементального обновления Connect: {ex.Message}", LogMessageType.Error);
-                return false;
-            }
-            finally
-            {
-                _connectionsGrid.ResumeLayout();
-                _suppressConnectionsGridUpdate = false;
-                _connectionsGrid.CellValueChanged += OnConnectionsCellValueChanged;
-            }
+            // Полная пересборка надёжнее: инкрементальное обновление ломается при 200+ вкладках Screener.
+            return false;
         }
 
         private void RebuildConnectionsTableFull(int connectColumnIndex)
@@ -431,6 +340,10 @@ namespace OsEngine.Robots.Arbitrage
                             tab.Connector.SecurityName,
                             _bot.SuffixesToStrip.ValueString);
                         bool inSignal = signalCoins.Contains(coin) && allowed.Contains(tab);
+                        if (!ShouldShowInConnectTable(inSignal, tab.EventsIsOn))
+                        {
+                            continue;
+                        }
 
                         AddConnectionsTableRow(
                             connectColumnIndex,
@@ -477,6 +390,11 @@ namespace OsEngine.Robots.Arbitrage
             }
         }
 
+        private static bool ShouldShowInConnectTable(bool inSignal, bool eventsIsOn)
+        {
+            return inSignal || eventsIsOn;
+        }
+
         private void ApplyConnectionsRowValues(
             DataGridViewRow row,
             int connectColumnIndex,
@@ -486,6 +404,13 @@ namespace OsEngine.Robots.Arbitrage
             bool inSignal,
             bool eventsIsOn)
         {
+            if (row?.DataGridView != _connectionsGrid ||
+                row.Index < 0 ||
+                row.Index >= _connectionsGrid.Rows.Count)
+            {
+                return;
+            }
+
             SetConnectionsCellIfChanged(row, 0, exchangeName);
             SetConnectionsCellIfChanged(row, 1, symbol);
             SetConnectionsCellIfChanged(row, 2, coin);

@@ -40,7 +40,7 @@ flowchart LR
 
     CSV[(current.csv)]
 
-    subgraph Executor["FundingSignalCarryTradeBot v1.3.4"]
+    subgraph Executor["FundingSignalCarryTradeBot v1.3.5"]
         CSVR[SignalCsvParser\nFileSystemWatcher]
         CON[ConnectionManager\nConnect монет]
         OPEN[TradeExecutor\nOpen LONG + SHORT]
@@ -72,7 +72,7 @@ CoinGlass (топ-N монет)
 ```
 
 > **Scanner v1.4.0** не подключает Screener при сканировании — нагрузка на OsEngine API минимальна.  
-> **Executor v1.3.4** входит за **Max Minutes Before Funding** (default 60) до settlement; PnL игнорирует short leg при Δ ≥ **Funding Leg Tolerance** (default 60 min).
+> **Executor v1.3.5** входит за **Max Minutes Before Funding** (default 60) до settlement; PnL игнорирует short leg при Δ ≥ **Funding Leg Tolerance** (default 60 min).
 
 ---
 
@@ -103,7 +103,7 @@ Chromium устанавливается **автоматически** при п
 
 ---
 
-### 2. Executor — `FundingSignalCarryTradeBot` v1.3.4
+### 2. Executor — `FundingSignalCarryTradeBot` v1.3.5
 
 **Роль:** тонкий исполнитель carry-сделок по CSV. Оркестрация в `FundingSignalCarryTradeBot.cs`; Connect — `FundingSignalConnectionManager`; торговля — `FundingSignalTradeExecutor`.
 
@@ -120,7 +120,7 @@ Chromium устанавливается **автоматически** при п
 
 Торговая логика (open/close/PnL/комиссии) — в **`FundingSignalTradeExecutor.cs`**; оркестрация — в `FundingSignalCarryTradeBot.cs`. Код executor **редактируемый**, не привязан к `DynamicCarryTradeBot.cs`. Модель `CarryTradePair` — в `FundingSignalCarryTradeSupport.cs`.
 
-**UI:** вкладка **Coin Connect** — чекбокс Connect/Disconnect по каждой монете на Screener. При **>200 инструментах** — инкрементальное обновление таблицы (60 с), иначе полная пересборка (15 с).
+**UI:** вкладка **Coin Connect** — чекбокс Connect/Disconnect только для монет из CSV и уже подключённых вкладок (не все 800+ инструментов Screener). Полная пересборка таблицы каждые 15–60 с.
 
 **Память:** `_fundingCaches` и `_tabCaches` очищаются после цикла и при `Regime=Off`; UI-таблицы освобождаются при `DeleteBot`; `TrimFundingCaches` / `TrimTabCaches` удаляют неактивные монеты.
 
@@ -297,7 +297,7 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 **Ожидаемый лог:**
 
 ```
-✅ FundingSignalCarryTradeBot v1.3.4 инициализирован
+✅ FundingSignalCarryTradeBot v1.3.5 инициализирован
 ⏱️ Вход за 60 мин до funding, выход через 10 мин после settlement
 🔌 Старт: все монеты Disconnect — Connect только по сигналу из CSV
 📥 Загружено 8 пар из CSV
@@ -352,7 +352,7 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | «нет вкладок» в логе | Screener пуст или вкладки ещё грузятся | Добавить инструменты; бот повторит Connect до 10 мин |
 | `NullReferenceException` в RiskManager | Гонка `ClearJournals` / `SetNewJournal` при старте | Обновите до v1.2.6+ (пересборка OsEngine) |
 | Ошибка `Collection was modified` | Перечисление `Tabs` во время загрузки Screener | Обновите до v1.2.5+ |
-| Ошибка таблицы Connect | Баг при 800+ инструментах | Обновите до v1.2.2+ |
+| Ошибка таблицы Connect | Старая версия пыталась обновить 800+ строк | Обновите до v1.3.5+ |
 | PNL < min, сделка не открыта | Фильтр executor | Снизить `Min PNL %` или проверить комиссии |
 | Два scanner | Конфликт записи | Один scanner на один CSV |
 
@@ -375,9 +375,13 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.4.0** |
-| FundingSignalCarryTradeBot | **1.3.4** |
+| FundingSignalCarryTradeBot | **1.3.5** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
+
+### v1.3.5 (2026-06-23)
+
+- **Coin Connect UI:** таблица показывает только монеты из CSV и вкладки с `EventsIsOn=true`; инкрементальное обновление отключено — устраняет `rowIndex` / `Index out of range` при 800+ инструментах на Screener.
 
 ### v1.3.4 (2026-06-23)
 
