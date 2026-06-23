@@ -1,5 +1,5 @@
 /**
- * FundingSignalCarryTradeBot v1.2.6 — EXECUTOR (reader only).
+ * FundingSignalCarryTradeBot v1.2.7 — EXECUTOR (reader only).
  *
  * Читает CSV от FundingShortListSignalCarryTradeBot (production scanner).
  * Не сканирует рынки — только Connect → вход → выход → Disconnect.
@@ -10,9 +10,10 @@
  * 1. Screener Count = число бирж; Exchange Id 1..N = binance, bybit, okx, bitget.
  * 2. На каждом Screener заранее добавить монеты (EventsIsOn = Off; бот отключит лишние при старте).
  * 3. Signals Path = тот же файл, что Signals Output Path у Scanner (default: current.csv)
- * 4. Scanner пишет CSV → бот Connect монет → вход за 5 мин до funding → выход → Disconnect.
+ * 4. Scanner пишет CSV → бот Connect монет → вход в :45 UTC → выход через N мин после :00 → Disconnect.
  *
- * Торговая логика open/close/PnL — по образцу DynamicCarryTradeBot.cs.
+ * Торговая логика open/close/PnL — в этом файле (редактируемый production-код).
+ * DynamicCarryTradeBot.cs — НЕ эталон; legacy-монолит только для отладки.
  */
 using System;
 using System.Collections.Generic;
@@ -56,7 +57,7 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterString _signalsPath;
         private StrategyParameterInt _signalPollIntervalSec;
         private StrategyParameterDecimal _minPnlPercent;
-        private StrategyParameterInt _checkBeforeFundingMinutes;
+        private StrategyParameterInt _entryAtHourMinute;
         private StrategyParameterInt _exitAfterHourMinutes;
         private StrategyParameterString _volumeType;
         private StrategyParameterDecimal _volume;
@@ -161,7 +162,7 @@ namespace OsEngine.Robots.Arbitrage
             SendLog($"✅ {FundingSignalBotVersion.BotName} v{FundingSignalBotVersion.Version} инициализирован", LogMessageType.System);
             SendLog($"📁 Signals Path: {_signalsPath.ValueString}", LogMessageType.System);
             SendLog("🔌 Старт: все монеты Disconnect — Connect только по сигналу из CSV", LogMessageType.System);
-            SendLog($"⏱️ Вход за {_checkBeforeFundingMinutes.ValueInt} мин до funding, выход через {_exitAfterHourMinutes.ValueInt} мин после часа", LogMessageType.System);
+            SendLog($"⏱️ Вход в :{_entryAtHourMinute.ValueInt:D2} UTC, выход через {_exitAfterHourMinutes.ValueInt} мин после часа", LogMessageType.System);
         }
 
         #endregion
@@ -180,8 +181,8 @@ namespace OsEngine.Robots.Arbitrage
             _signalsPath = CreateParameter("Signals Path", @"C:\FundingArbitrageSignalsBot\data\signals\current.csv", tab);
             _signalPollIntervalSec = CreateParameter("Signal Poll Interval (sec)", 10, 5, 120, 5, tab);
             _minPnlPercent = CreateParameter("Min PNL % (after fees)", 0.02m, 0.01m, 5m, 0.01m, tab);
-            _checkBeforeFundingMinutes = CreateParameter("Check Before Funding (min)", 5, 1, 30, 1, tab);
-            _exitAfterHourMinutes = CreateParameter("Exit After Hour (min)", 10, 1, 60, 1, tab);
+            _entryAtHourMinute = CreateParameter("Entry At Hour Minute", 45, 0, 59, 1, tab);
+            _exitAfterHourMinutes = CreateParameter("Exit After Hour (min)", 10, 10, 15, 1, tab);
             _volumeType = CreateParameter("Volume Type", "Contract currency", new[] { "Contracts", "Contract currency", "Deposit percent" }, tab);
             _volume = CreateParameter("Volume", 100m, 0.0001m, 1000000m, 0.0001m, tab);
             _slippagePct = CreateParameter("Slippage %", 0.05m, 0.01m, 1m, 0.01m, tab);
@@ -1073,13 +1074,11 @@ namespace OsEngine.Robots.Arbitrage
 
                     if (FundingTimingLogic.ShouldOpenEntry(
                             now,
-                            pair.NextFundingTimeLong,
-                            pair.NextFundingTimeShort,
-                            _checkBeforeFundingMinutes.ValueInt,
+                            _entryAtHourMinute.ValueInt,
                             _positionsOpened))
                     {
                         double mins = FundingTimingLogic.MinutesToNearestFunding(now, pair.NextFundingTimeLong, pair.NextFundingTimeShort);
-                        SendLog($"⏰ {now:HH:mm} — до funding {pair.SecurityName} осталось {mins:F0} мин. Открытие...", LogMessageType.System);
+                        SendLog($"⏰ {now:HH:mm} UTC — вход по расписанию (:{_entryAtHourMinute.ValueInt:D2}), до funding {pair.SecurityName} {mins:F0} мин. Открытие...", LogMessageType.System);
                         OpenCarryTradePositions();
                         _positionsOpened = true;
                         _positionOpenTime = now;

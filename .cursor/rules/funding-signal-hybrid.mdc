@@ -1,0 +1,46 @@
+---
+description: Гибридная схема Funding Signal Scanner + Carry Trade Executor
+globs: project/OsEngine/Robots/CustomBots/FundingSignal*.cs,project/OsEngine/Robots/CustomBots/FundingSignals/**
+alwaysApply: false
+---
+
+# Funding Signal Hybrid (вариант 3)
+
+## Компоненты
+
+| Бот / модуль | Роль |
+|--------------|------|
+| `FundingSignals/FundingSignalsService.cs` | PNL, engine, filters, CSV writer, shortlist (unit-тестируемый) |
+| `FundingSignalScannerBot` | Сканер: batch Connect → метрики → shortlist → CSV |
+| `FundingSignalCarryTradeBot` | Executor: читает CSV → торгует → Disconnect |
+
+## Поток данных
+
+```
+FundingSignalScannerBot  →  current.csv  →  FundingSignalCarryTradeBot
+```
+
+Оба бота: `Signals Output Path` / `Signals Path` = **один и тот же файл**.
+
+## Scanner
+
+- Скан только батчами (`Scan Batch Size`), после каждого батча `EventsIsOn=false`.
+- Shortlist → `FundingSignalEngine` + `FundingSignalFilters` → `SignalCsvWriter`.
+- CSV атомарная запись (`.tmp` → rename), формат совместим с Python `csv_exporter.py`.
+
+## Executor
+
+- **Не** сканирует рынки, **не** дублирует логику сигналов.
+- FileSystemWatcher + Timer polling CSV (как раньше).
+- **`FundingSignalCarryTradeBot.cs` — редактируемый production-код.** Торговая логика живёт здесь, не в `DynamicCarryTradeBot.cs`.
+- **`DynamicCarryTradeBot.cs` — НЕ эталон кода** (legacy-монолит для отладки).
+
+## Тесты
+
+- `FundingSignalsServiceTests.cs` — PNL, engine, filters, CSV round-trip
+- `FundingSignalCarryTradeSupportTests.cs` — parser, timing, exchange mapping
+
+## Запреты
+
+- Не использовать `DynamicCarryTradeBot.cs` как эталон при правках executor/scanner.
+- Не держать все монеты в Connect постоянно (ни Scanner, ни Executor).

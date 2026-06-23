@@ -11,13 +11,22 @@
 
 > **Production — только два бота:** `FundingShortListSignalCarryTradeBot` + `FundingSignalCarryTradeBot`.
 
+### Разработка и правки кода
+
+| Файл | Статус |
+|------|--------|
+| `FundingSignalCarryTradeBot.cs` | **Production executor — можно и нужно править** |
+| `FundingSignalCarryTradeSupport.cs` | Общая логика CSV/тайминга — правится вместе с executor |
+| `FundingShortListSignalCarryTradeBot.cs` | Production scanner — правится по необходимости |
+| `DynamicCarryTradeBot.cs` | **НЕ эталон кода.** Legacy-монолит (скан + торговля в одном боте); только для ручной отладки и сравнения поведения, не для копирования логики в executor |
+
 ---
 
 ## Архитектура (production)
 
 ```mermaid
 flowchart LR
-    subgraph Scanner["FundingShortListSignalCarryTradeBot v1.3.0"]
+    subgraph Scanner["FundingShortListSignalCarryTradeBot v1.3.1"]
         CG[CoinGlass FrArbitrage\nPlaywright .NET]
         SL[Shortlist монет]
         REST[REST funding API\nbinance bybit okx bitget]
@@ -28,7 +37,7 @@ flowchart LR
 
     CSV[(current.csv)]
 
-    subgraph Executor["FundingSignalCarryTradeBot v1.2.6"]
+    subgraph Executor["FundingSignalCarryTradeBot v1.2.7"]
         CSVR[SignalCsvParser\nFileSystemWatcher]
         CON[Connect монет]
         OPEN[Open LONG + SHORT]
@@ -57,17 +66,17 @@ CoinGlass (топ-N монет)
     → арбитражные пары (long на низком funding, short на высоком)
     → фильтры (PnL, liquidity, funding window)
     → current.csv
-    → executor: Connect → вход за 5 мин до funding → выход через N мин после часа
+    → executor: Connect → вход в :45 UTC → выход через N мин после :00
 ```
 
-> **Scanner v1.3.0** не подключает Screener при сканировании — нагрузка на OsEngine API минимальна.  
+> **Scanner v1.3.1** не подключает Screener при сканировании — нагрузка на OsEngine API минимальна.  
 > **Executor** по-прежнему использует OsEngine `tab.Funding` при входе в сделку.
 
 ---
 
 ## Основные боты
 
-### 1. Scanner — `FundingShortListSignalCarryTradeBot` v1.3.0
+### 1. Scanner — `FundingShortListSignalCarryTradeBot` v1.3.1
 
 **Роль:** единственный источник сигналов в production-паре.
 
@@ -92,7 +101,7 @@ Chromium устанавливается **автоматически** при п
 
 ---
 
-### 2. Executor — `FundingSignalCarryTradeBot` v1.2.6
+### 2. Executor — `FundingSignalCarryTradeBot` v1.2.7
 
 **Роль:** тонкий исполнитель carry-сделок по CSV.
 
@@ -101,13 +110,13 @@ Chromium устанавливается **автоматически** при п
 | 1 | Мониторинг | `FileSystemWatcher` + poll — **только при Regime=On** |
 | 2 | Загрузка | Парсит CSV → создаёт `CarryTradePair` |
 | 3 | Connect | Включает `EventsIsOn` **только** для монет из CSV (остальные Disconnect) |
-| 4 | Вход | За `Check Before Funding` мин до funding — LONG + SHORT |
-| 5 | Выход | Через `Exit After Hour` мин после часа — закрытие, Disconnect |
+| 4 | Вход | В `:45` UTC — LONG + SHORT (параметр `Entry At Hour Minute`) |
+| 5 | Выход | Через `Exit After Hour` мин после :00 (default 10, диапазон 10–15) — закрытие, Disconnect |
 | 6 | Ожидание | `Idle` → ждёт новый fingerprint CSV |
 
 **Не делает:** сканирование CoinGlass, формирование shortlist, запись CSV.
 
-Торговая логика (open/close/PnL/комиссии) — по образцу `DynamicCarryTradeBot.cs`.
+Торговая логика (open/close/PnL/комиссии) — в `FundingSignalCarryTradeBot.cs`; код executor **редактируемый**, не привязан к `DynamicCarryTradeBot.cs`.
 
 **UI:** вкладка **Coin Connect** — чекбокс Connect/Disconnect по каждой монете на Screener. При **>200 инструментах** — инкрементальное обновление таблицы (60 с), иначе полная пересборка (15 с).
 
@@ -136,11 +145,11 @@ Chromium устанавливается **автоматически** при п
 
 ## Вспомогательные боты
 
-Не участвуют в цепочке CSV → trade. Используются для отладки и эталона.
+Не участвуют в цепочке CSV → trade. Используются для отладки.
 
 | Бот | Роль | Когда запускать |
 |-----|------|-----------------|
-| `DynamicCarryTradeBot` | **Эталон** — сканирует и торгует в одном боте | Референс логики executor; сравнение PnL/тайминга |
+| `DynamicCarryTradeBot` | Legacy-монолит — сканирует и торгует в одном боте (**не эталон кода**) | Ручное сравнение PnL/тайминга; не копировать логику в executor |
 | `FundingDataTester` | Вывод funding-полей с 4 бирж | Проверка, что коннектор отдаёт `NextFundingTime`, rate |
 | `FundingRateRawTester` | Сырые funding rate со всех вкладок | Сравнение форматов между биржами |
 | `NormalizationTester` | Сопоставление имён монет | `BTCUSDT` vs `BTC-USDT-SWAP` не матчится |
@@ -239,7 +248,7 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 |----------|----------|---------|
 | **Regime** | `On` | Settings |
 | **Signals Output Path** | `C:\FundingArbitrageSignalsBot\data\signals\current.csv` | Settings |
-| Scan Interval (min) | `30` | Scan |
+| Scan At Hour Minute | `35` | Scan |
 | Shortlist Size | `15` | Scan |
 | API Request Delay (ms) | `500` | Advanced |
 | Top Signals To Export | `10` | Filters |
@@ -251,7 +260,8 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 **Ожидаемый лог:**
 
 ```
-✅ FundingShortListSignalCarryTradeBot v1.3.0 инициализирован
+✅ FundingShortListSignalCarryTradeBot v1.3.1 инициализирован
+⏱️ Скан по расписанию: :35 UTC каждый час
 ℹ️ Screener не используется для сканирования — только Exchange Id / комиссии
 📡 Запрос shortlist из CoinGlass FrArbitrage...
 ✅ CoinGlass [coinglass_dotnet]: 15 монет → REST funding
@@ -268,8 +278,8 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | **Regime** | `On` | Settings |
 | **Signals Path** | `C:\FundingArbitrageSignalsBot\data\signals\current.csv` | Settings |
 | Signal Poll Interval (sec) | `10` | Settings |
-| Check Before Funding (min) | `5` | Settings |
-| Exit After Hour (min) | `10` | Settings |
+| Entry At Hour Minute | `45` | Settings |
+| Exit After Hour (min) | `10` *(диапазон 10–15)* | Settings |
 | Paper Trading | `true` *(сначала тест)* | Settings |
 | Min PNL % (after fees) | `0.02` | Settings |
 | Volume Type | `Contract currency` | Settings |
@@ -281,11 +291,12 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 **Ожидаемый лог:**
 
 ```
-✅ FundingSignalCarryTradeBot v1.2.6 инициализирован
+✅ FundingSignalCarryTradeBot v1.2.7 инициализирован
+⏱️ Вход в :45 UTC, выход через 10 мин после часа
 🔌 Старт: все монеты Disconnect — Connect только по сигналу из CSV
 📥 Загружено 8 пар из CSV
 ✅ Connect: H на binance (HUSDT), биржа=binance, маска=BTCUSDT
-⏰ до funding BTC осталось 4 мин. Открытие...
+⏰ 15:45 UTC — вход по расписанию (:45), до funding BTC 15 мин. Открытие...
 🎯 закрытие позиций
 ✅ Цикл завершён. Ожидание нового CSV-сигнала
 ```
@@ -304,21 +315,21 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 
 ---
 
-## Временная шкала одного цикла
+## Временная шкала одного цикла (UTC)
 
 ```
-T-30min   Scanner: CoinGlass → REST funding → CSV
+:35       Scanner: CoinGlass → REST funding → CSV
           Executor: Idle, мониторит файл
 
-T-?       Executor: новый CSV → Connect монет сигнала
+:35–:44   Executor: новый CSV → Connect монет сигнала
 
-T-5min    Executor: Open LONG (низкий funding) + SHORT (высокий funding)
+:45       Executor: Open LONG (низкий funding) + SHORT (высокий funding)
 
-T+0       Funding начисление на биржах
+:00       Funding начисление на биржах
 
-T+10min   Executor: Close → Disconnect → Idle
+:10–:15   Executor: Close → Disconnect → Idle
 
-T-30min   Scanner: следующий цикл (Scan Interval)
+:35       Scanner: следующий цикл
 ```
 
 ---
@@ -358,10 +369,17 @@ T-30min   Scanner: следующий цикл (Scan Interval)
 
 | Компонент | Версия |
 |-----------|--------|
-| FundingShortListSignalCarryTradeBot | **1.3.0** |
-| FundingSignalCarryTradeBot | **1.2.6** |
+| FundingShortListSignalCarryTradeBot | **1.3.1** |
+| FundingSignalCarryTradeBot | **1.2.7** |
 | FundingSignalsService | 1.1.0 |
 | Microsoft.Playwright | 1.50.0 |
+
+### v1.3.1 / v1.2.7 (2026-06-23)
+
+- **Scanner:** `Scan At Hour Minute` — скан в **:35 UTC** каждый час (вместо интервала в минутах).
+- **Executor:** `Entry At Hour Minute` — вход в **:45 UTC** (вместо «за N мин до funding»).
+- **Executor:** `Exit After Hour (min)` — диапазон **10–15**, default **10**.
+- **Документация:** `DynamicCarryTradeBot.cs` — не эталон кода; executor редактируемый.
 
 ---
 
@@ -372,7 +390,7 @@ CustomBots/
 ├── FundingShortListSignalCarryTradeBot.cs   # Scanner (CoinGlass + REST)
 ├── FundingSignalCarryTradeBot.cs            # Executor
 ├── FundingSignalCarryTradeSupport.cs        # CSV parser, timing
-├── DynamicCarryTradeBot.cs                  # Эталон торговли
+├── DynamicCarryTradeBot.cs                  # Legacy-монолит (не эталон; только отладка)
 ├── FundingSignals/
 │   ├── FundingSignalsService.cs
 │   ├── FundingRestFetcher.cs

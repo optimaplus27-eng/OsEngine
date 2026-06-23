@@ -9,8 +9,14 @@ alwaysApply: false
 ## Архитектура
 
 - Источник сигналов: `C:\FundingArbitrageSignalsBot\data\signals\current.csv` (только чтение).
-- Торговая логика open/close/PnL — по образцу `DynamicCarryTradeBot.cs`.
+- Торговая логика open/close/PnL — в `FundingSignalCarryTradeBot.cs` (редактируемый production-код).
 - Поиск пар — **только из CSV**, без `ScanAndCreatePairs()`.
+
+## Разработка
+
+- **`FundingSignalCarryTradeBot.cs` и `FundingSignalCarryTradeSupport.cs` — можно и нужно править** под production.
+- **`DynamicCarryTradeBot.cs` — НЕ эталон кода.** Старый монолитный бот (скан + торговля); не копировать логику оттуда слепо и не выравнивать executor «под него».
+- При рефакторинге executor ориентироваться на README, unit-тесты Support и реальное поведение в OsEngine.
 
 ## Connect / Disconnect
 
@@ -21,8 +27,8 @@ alwaysApply: false
 
 ## Тайминг
 
-- Вход: за `Check Before Funding (min)` (default 5) до **ближайшего** funding (long или short).
-- Выход: `Exit After Hour (min)` минут после начала часа (как DynamicCarryTradeBot).
+- Вход: на минуте `Entry At Hour Minute` UTC-часа (default **:45**), до funding в :00.
+- Выход: `Exit After Hour (min)` минут после начала часа (default **10**, диапазон 10–15).
 - CSV polling через `System.Threading.Timer` + `FileSystemWatcher` (свечи не приходят при Disconnect).
 
 ## Тестируемая логика
@@ -37,6 +43,6 @@ alwaysApply: false
 
 ## Запреты
 
-- Не менять `DynamicCarryTradeBot.cs` без явного запроса.
+- Не использовать `DynamicCarryTradeBot.cs` как эталон при правках executor.
 - Не держать все монеты в Connect постоянно.
 - Не дублировать Python-логику расчёта сигналов в C#.

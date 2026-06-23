@@ -1,8 +1,7 @@
 FundingSignalCarryTradeBot
-Version: 1.2.6
-Date: 2026-06-22
+Version: 1.2.7
+Date: 2026-06-23
 Signal source: C:\FundingArbitrageSignalsBot\data\signals\current.csv
-Scanners: FundingShortListSignalCarryTradeBot v1.3.0 (production)
-Reference bot: DynamicCarryTradeBot.cs
+Scanners: FundingShortListSignalCarryTradeBot v1.3.1 (production)
 Docs: README_FundingCarryTradeBots.md
-Changes: RiskManager SetNewJournal thread-safety fix (NullReferenceException on bot start)
+Changes: UTC hour-minute schedule — Entry At Hour Minute (:45), Exit After Hour (10–15); DynamicCarryTradeBot is not a code reference

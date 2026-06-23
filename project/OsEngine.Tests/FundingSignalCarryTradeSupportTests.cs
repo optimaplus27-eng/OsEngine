@@ -14,7 +14,7 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.2.6", FundingSignalBotVersion.Version);
+        Assert.Equal("1.2.7", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
@@ -87,32 +87,46 @@ public class FundingSignalCarryTradeSupportTests
     }
 
     [Fact]
-    public void ShouldOpenEntry_TriggersWithinWindow()
+    public void IsScheduledHourMinuteReached_TriggersAtConfiguredMinute()
     {
-        var now = new DateTime(2026, 6, 21, 15, 56, 0, DateTimeKind.Utc);
-        var longTime = new DateTime(2026, 6, 21, 16, 0, 0, DateTimeKind.Utc);
-        var shortTime = new DateTime(2026, 6, 21, 16, 0, 0, DateTimeKind.Utc);
-
-        Assert.True(FundingTimingLogic.ShouldOpenEntry(now, longTime, shortTime, 5, false));
+        var now = new DateTime(2026, 6, 21, 15, 35, 0, DateTimeKind.Utc);
+        Assert.True(FundingTimingLogic.IsScheduledHourMinuteReached(now, 35, DateTime.MinValue));
     }
 
     [Fact]
-    public void ShouldOpenEntry_DoesNotTriggerTooEarly()
+    public void IsScheduledHourMinuteReached_DoesNotTriggerBeforeConfiguredMinute()
     {
-        var now = new DateTime(2026, 6, 21, 14, 0, 0, DateTimeKind.Utc);
-        var funding = new DateTime(2026, 6, 21, 16, 0, 0, DateTimeKind.Utc);
-
-        Assert.False(FundingTimingLogic.ShouldOpenEntry(now, funding, funding, 5, false));
+        var now = new DateTime(2026, 6, 21, 15, 34, 59, DateTimeKind.Utc);
+        Assert.False(FundingTimingLogic.IsScheduledHourMinuteReached(now, 35, DateTime.MinValue));
     }
 
     [Fact]
-    public void ShouldOpenEntry_UsesNearestLeg()
+    public void IsScheduledHourMinuteReached_OncePerHour()
     {
-        var now = new DateTime(2026, 6, 21, 15, 58, 0, DateTimeKind.Utc);
-        var longTime = new DateTime(2026, 6, 21, 20, 0, 0, DateTimeKind.Utc);
-        var shortTime = new DateTime(2026, 6, 21, 16, 0, 0, DateTimeKind.Utc);
+        var now = new DateTime(2026, 6, 21, 15, 40, 0, DateTimeKind.Utc);
+        var lastScan = new DateTime(2026, 6, 21, 15, 36, 0, DateTimeKind.Utc);
+        Assert.False(FundingTimingLogic.IsScheduledHourMinuteReached(now, 35, lastScan));
+    }
 
-        Assert.True(FundingTimingLogic.ShouldOpenEntry(now, longTime, shortTime, 5, false));
+    [Fact]
+    public void ShouldOpenEntry_TriggersAtHourMinute()
+    {
+        var now = new DateTime(2026, 6, 21, 15, 45, 0, DateTimeKind.Utc);
+        Assert.True(FundingTimingLogic.ShouldOpenEntry(now, 45, false));
+    }
+
+    [Fact]
+    public void ShouldOpenEntry_DoesNotTriggerBeforeHourMinute()
+    {
+        var now = new DateTime(2026, 6, 21, 15, 44, 59, DateTimeKind.Utc);
+        Assert.False(FundingTimingLogic.ShouldOpenEntry(now, 45, false));
+    }
+
+    [Fact]
+    public void ShouldOpenEntry_DoesNotTriggerWhenPositionsAlreadyOpened()
+    {
+        var now = new DateTime(2026, 6, 21, 15, 50, 0, DateTimeKind.Utc);
+        Assert.False(FundingTimingLogic.ShouldOpenEntry(now, 45, true));
     }
 
     [Fact]

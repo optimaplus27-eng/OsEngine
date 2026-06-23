@@ -1,5 +1,5 @@
 /**
- * FundingShortListSignalCarryTradeBot v1.3.0 — SCANNER (writer only).
+ * FundingShortListSignalCarryTradeBot v1.3.1 — SCANNER (writer only).
  *
  * Гибридная схема:
  *   FundingShortListSignalCarryTradeBot  →  current.csv  →  FundingSignalCarryTradeBot
@@ -46,7 +46,7 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterInt _screenerCount;
         private StrategyParameterString _regime;
         private StrategyParameterString _signalsOutputPath;
-        private StrategyParameterInt _scanIntervalMin;
+        private StrategyParameterInt _scanAtHourMinute;
         private StrategyParameterInt _shortlistSize;
         private StrategyParameterInt _scanFundingWindowHours;
         private StrategyParameterDecimal _tradeAmountPerLeg;
@@ -108,6 +108,7 @@ namespace OsEngine.Robots.Arbitrage
             SendLog("📡 Shortlist: CoinGlass FrArbitrage → REST funding → CSV", LogMessageType.System);
             SendLog("ℹ️ Screener не используется для сканирования — только Exchange Id / комиссии", LogMessageType.System);
             SendLog("🎭 Playwright .NET: Chromium auto-install при первом запросе CoinGlass (всегда включено)", LogMessageType.System);
+            SendLog($"⏱️ Скан по расписанию: :{_scanAtHourMinute.ValueInt:D2} UTC каждый час", LogMessageType.System);
         }
 
         private void InitializeParameters()
@@ -126,7 +127,7 @@ namespace OsEngine.Robots.Arbitrage
                 "Signals Output Path",
                 @"C:\FundingArbitrageSignalsBot\data\signals\current.csv",
                 tab);
-            _scanIntervalMin = CreateParameter("Scan Interval (min)", 30, 5, 240, 5, scan);
+            _scanAtHourMinute = CreateParameter("Scan At Hour Minute", 35, 0, 59, 1, scan);
             _shortlistSize = CreateParameter("Shortlist Size", 15, 3, 50, 1, scan);
             _scanFundingWindowHours = CreateParameter("Scan Funding Window (hours)", 8, 1, 24, 1, scan);
             _tradeAmountPerLeg = CreateParameter("Trade Amount Per Leg (USDT)", 10000m, 100m, 1000000m, 100m, filters);
@@ -211,7 +212,7 @@ namespace OsEngine.Robots.Arbitrage
                             GenerateAndExportSignals();
                             break;
                         case ShortListScannerState.Cooldown:
-                            if ((DateTime.UtcNow - _lastScanUtc).TotalMinutes >= _scanIntervalMin.ValueInt)
+                            if (IsScanDue())
                             {
                                 _state = ShortListScannerState.Idle;
                             }
@@ -229,10 +230,17 @@ namespace OsEngine.Robots.Arbitrage
             }
         }
 
+        private bool IsScanDue()
+        {
+            return FundingTimingLogic.IsScheduledHourMinuteReached(
+                DateTime.UtcNow,
+                _scanAtHourMinute.ValueInt,
+                _lastScanUtc);
+        }
+
         private void TryStartScanCycle()
         {
-            if (_lastScanUtc != DateTime.MinValue &&
-                (DateTime.UtcNow - _lastScanUtc).TotalMinutes < _scanIntervalMin.ValueInt)
+            if (!IsScanDue())
             {
                 return;
             }
@@ -499,7 +507,7 @@ namespace OsEngine.Robots.Arbitrage
         {
             _lastScanUtc = DateTime.UtcNow;
             _state = ShortListScannerState.Cooldown;
-            SendLog($"✅ Цикл shortlist-сканера завершён. Следующий через {_scanIntervalMin.ValueInt} мин", LogMessageType.System);
+            SendLog($"✅ Цикл shortlist-сканера завершён. Следующий скан в :{_scanAtHourMinute.ValueInt:D2} UTC", LogMessageType.System);
         }
 
         private void ResetToIdle()
@@ -664,7 +672,7 @@ namespace OsEngine.Robots.Arbitrage
 
     public static class ShortListScannerVersion
     {
-        public const string Version = "1.3.0";
+        public const string Version = "1.3.1";
         public const string BotName = "FundingShortListSignalCarryTradeBot";
     }
 

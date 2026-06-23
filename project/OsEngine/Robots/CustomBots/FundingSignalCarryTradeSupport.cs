@@ -14,7 +14,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.2.6";
+        public const string Version = "1.2.7";
         public const string BotName = "FundingSignalCarryTradeBot";
     }
 
@@ -546,18 +546,38 @@ namespace OsEngine.Robots.Arbitrage
             return minMinutes == double.MaxValue ? -1 : minMinutes;
         }
 
-        public static bool ShouldOpenEntry(DateTime nowUtc, DateTime longFundingUtc, DateTime shortFundingUtc, int checkBeforeMinutes, bool positionsOpened)
+        /// <summary>
+        /// Сканер: один запуск в UTC-час, когда текущая минута >= scheduledMinute и в этом часе ещё не было скана.
+        /// </summary>
+        public static bool IsScheduledHourMinuteReached(DateTime nowUtc, int scheduledMinute, DateTime lastCompletedUtc)
+        {
+            if (nowUtc.Minute < scheduledMinute)
+            {
+                return false;
+            }
+
+            if (lastCompletedUtc == DateTime.MinValue)
+            {
+                return true;
+            }
+
+            return lastCompletedUtc.Year != nowUtc.Year
+                || lastCompletedUtc.Month != nowUtc.Month
+                || lastCompletedUtc.Day != nowUtc.Day
+                || lastCompletedUtc.Hour != nowUtc.Hour;
+        }
+
+        /// <summary>
+        /// Executor: вход в сделку на заданной минуте UTC-часа (default :45), до начисления funding в :00.
+        /// </summary>
+        public static bool ShouldOpenEntry(DateTime nowUtc, int entryAtHourMinute, bool positionsOpened)
         {
             if (positionsOpened)
             {
                 return false;
             }
 
-            double minsToLong = (longFundingUtc - nowUtc).TotalMinutes;
-            double minsToShort = (shortFundingUtc - nowUtc).TotalMinutes;
-            double nearest = Math.Min(minsToLong, minsToShort);
-
-            return nearest > 0 && nearest <= checkBeforeMinutes;
+            return nowUtc.Minute >= entryAtHourMinute;
         }
 
         public static bool ShouldCloseExit(DateTime nowUtc, int exitAfterHourMinutes, bool positionsOpened, bool positionsClosed)
