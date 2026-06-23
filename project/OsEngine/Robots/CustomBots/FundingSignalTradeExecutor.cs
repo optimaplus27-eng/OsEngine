@@ -39,11 +39,11 @@ namespace OsEngine.Robots.Arbitrage
             {
                 _connections.UpdateReadyStatus();
 
-                if (!_connections.CanTrade)
+                if (!_connections.CanTradeSignalPairs)
                 {
-                    int ready = _connections.ReadyCount;
+                    int ready = _connections.CountReadySignalScreeners();
                     _bot.SendBotLog(
-                        $"⚠️ Недостаточно подключённых бирж для торговли (ready {ready}/{_bot.Screeners.Count}, нужно {MinConnections})",
+                        $"⚠️ Недостаточно ready-бирж для сигнала (ready {ready}/{_bot.Screeners.Count}, нужно {MinConnections})",
                         LogMessageType.System);
                     return false;
                 }
@@ -53,12 +53,22 @@ namespace OsEngine.Robots.Arbitrage
 
                 foreach (var pair in _shared.TradePairs)
                 {
-                    if (!_shared.IsReady[pair.LongExIdx] || !_shared.IsReady[pair.ShortExIdx])
+                    bool longReady = _connections.IsLegReady(pair.LongExIdx, pair.SecurityName);
+                    bool shortReady = _connections.IsLegReady(pair.ShortExIdx, pair.SecurityName);
+                    if (!longReady || !shortReady)
                     {
-                        LogDebug(
-                            $"🔍 {pair.SecurityName}: пропуск — биржа не ready " +
-                            $"(long {pair.LongExName}={_shared.IsReady[pair.LongExIdx]}, " +
-                            $"short {pair.ShortExName}={_shared.IsReady[pair.ShortExIdx]})");
+                        _bot.SendBotLog(
+                            $"⚠️ {pair.SecurityName}: нога не ready " +
+                            $"(long {pair.LongExName}={longReady}, short {pair.ShortExName}={shortReady})",
+                            LogMessageType.System);
+                        continue;
+                    }
+
+                    var tLong = _connections.GetTabOrFind(pair.LongExIdx, pair.SecurityName);
+                    var tShort = _connections.GetTabOrFind(pair.ShortExIdx, pair.SecurityName);
+                    if (!TryGetEntryPrices(tLong, tShort, out _, out _, out string priceReason))
+                    {
+                        LogOpenSkip(pair.SecurityName, priceReason);
                         continue;
                     }
 
@@ -75,18 +85,16 @@ namespace OsEngine.Robots.Arbitrage
                         continue;
                     }
 
-                    var tLongForVolume = _connections.GetTab(pair.LongExIdx, pair.SecurityName);
-                    var volume = GetVolume(tLongForVolume);
+                    var volume = GetVolume(tLong);
                     if (volume <= 0)
                     {
-                        LogDebug(
-                            $"🔍 {pair.SecurityName}: пропуск — volume=0 " +
-                            $"(long tab={(tLongForVolume == null ? "нет" : tLongForVolume.Connector?.SecurityName)}, " +
-                            $"ask={tLongForVolume?.PriceBestAsk ?? 0})");
+                        LogOpenSkip(
+                            pair.SecurityName,
+                            $"volume=0 (long {FormatTabRef(pair.LongExName, tLong)}, ask={tLong?.PriceBestAsk ?? 0})");
                         continue;
                     }
 
-                    var pnl = CalculatePairPnlWithFees(pair, volume);
+                    var pnl = CalculatePairPnlWithFees(pair, volume, tLong, tShort);
                     pair.EstimatedPnl = pnl;
 
                     if (pnl >= _bot.MinPnlPercent.ValueDecimal)
@@ -130,27 +138,29 @@ namespace OsEngine.Robots.Arbitrage
         {
             lock (_bot.Sync)
             {
-                foreach (var pair in _shared.TradePairs.Where(p => p.HasOpenPosition).ToList())
+                foreach (var pair in _shared.TradePairs.ToList())
                 {
+                    if (!pair.HasOpenPosition && pair.PosLong <= 0 && pair.PosShort <= 0)
+                    {
+                        continue;
+                    }
+
                     try
                     {
                         if (_bot.UsePaperTrading.ValueBool)
                         {
                             pair.HasOpenPosition = false;
+                            pair.PosLong = 0;
+                            pair.PosShort = 0;
                             _shared.SuccessfulTrades++;
                             _bot.SendBotLog($"[PAPER] CLOSED {pair.SecurityName}", LogMessageType.Trade);
                         }
                         else
                         {
-                            var tLong = _connections.GetTab(pair.LongExIdx, pair.SecurityName);
-                            var tShort = _connections.GetTab(pair.ShortExIdx, pair.SecurityName);
+                            var tLong = _connections.GetTabOrFind(pair.LongExIdx, pair.SecurityName);
+                            var tShort = _connections.GetTabOrFind(pair.ShortExIdx, pair.SecurityName);
 
-                            if (tLong == null || tShort == null)
-                            {
-                                continue;
-                            }
-
-                            if (pair.PosLong > 0)
+                            if (pair.PosLong > 0 && tLong != null)
                             {
                                 var pos1 = tLong.PositionsAll?.FirstOrDefault(x => x.Number == pair.PosLong);
                                 if (pos1 != null)
@@ -159,7 +169,7 @@ namespace OsEngine.Robots.Arbitrage
                                 }
                             }
 
-                            if (pair.PosShort > 0)
+                            if (pair.PosShort > 0 && tShort != null)
                             {
                                 var pos2 = tShort.PositionsAll?.FirstOrDefault(x => x.Number == pair.PosShort);
                                 if (pos2 != null)
@@ -169,6 +179,8 @@ namespace OsEngine.Robots.Arbitrage
                             }
 
                             pair.HasOpenPosition = false;
+                            pair.PosLong = 0;
+                            pair.PosShort = 0;
                             _shared.SuccessfulTrades++;
                             _bot.SendBotLog($"CLOSED {pair.SecurityName}", LogMessageType.Trade);
                         }
@@ -192,8 +204,8 @@ namespace OsEngine.Robots.Arbitrage
             {
                 try
                 {
-                    var tLong = _connections.GetTab(pair.LongExIdx, pair.SecurityName);
-                    var tShort = _connections.GetTab(pair.ShortExIdx, pair.SecurityName);
+                    var tLong = _connections.GetTabOrFind(pair.LongExIdx, pair.SecurityName);
+                    var tShort = _connections.GetTabOrFind(pair.ShortExIdx, pair.SecurityName);
 
                     if (tLong == null || tShort == null)
                     {
@@ -204,10 +216,16 @@ namespace OsEngine.Robots.Arbitrage
                         continue;
                     }
 
+                    if (!TryGetEntryPrices(tLong, tShort, out decimal askLong, out decimal bidShort, out string priceReason))
+                    {
+                        LogOpenSkip(pair.SecurityName, priceReason);
+                        continue;
+                    }
+
                     decimal volume = GetVolume(tLong);
                     if (volume <= 0)
                     {
-                        LogOpenSkip(pair.SecurityName, $"volume=0 при открытии (ask={tLong.PriceBestAsk})");
+                        LogOpenSkip(pair.SecurityName, $"volume=0 при открытии (ask={askLong})");
                         continue;
                     }
 
@@ -223,8 +241,8 @@ namespace OsEngine.Robots.Arbitrage
                         continue;
                     }
 
-                    pair.EntryPriceLong = tLong.PriceBestAsk;
-                    pair.EntryPriceShort = tShort.PriceBestBid;
+                    pair.EntryPriceLong = askLong;
+                    pair.EntryPriceShort = bidShort;
                     pair.EntryTime = DateTime.UtcNow;
 
                     if (_bot.UsePaperTrading.ValueBool)
@@ -234,23 +252,29 @@ namespace OsEngine.Robots.Arbitrage
                     }
                     else
                     {
-                        var posLong = tLong.BuyAtLimit(volume, pair.EntryPriceLong * (1m + slip), pair.UniqueComment);
-                        var posShort = tShort.SellAtLimit(volume, pair.EntryPriceShort * (1m - slip), pair.UniqueComment);
-
-                        if (posLong != null && posShort != null)
-                        {
-                            pair.HasOpenPosition = true;
-                            pair.PosLong = posLong.Number;
-                            pair.PosShort = posShort.Number;
-                            _bot.SendBotLog($"EXECUTE: {pair.SecurityName}", LogMessageType.Trade);
-                        }
-                        else
+                        var posLong = tLong.BuyAtLimit(volume, askLong * (1m + slip), pair.UniqueComment);
+                        if (posLong == null)
                         {
                             LogOpenSkip(
                                 pair.SecurityName,
-                                $"ордер не создан (long={(posLong == null ? "fail" : "ok")}, " +
-                                $"short={(posShort == null ? "fail" : "ok")}, vol={volume:F4})");
+                                $"long ордер не создан на {tLong.Connector?.SecurityName} (ask={askLong}, vol={volume:F4})");
+                            continue;
                         }
+
+                        var posShort = tShort.SellAtLimit(volume, bidShort * (1m - slip), pair.UniqueComment);
+                        if (posShort == null)
+                        {
+                            RollbackLongLeg(tLong, posLong, pair);
+                            LogOpenSkip(
+                                pair.SecurityName,
+                                $"short ордер не создан на {tShort.Connector?.SecurityName} — long откат");
+                            continue;
+                        }
+
+                        pair.HasOpenPosition = true;
+                        pair.PosLong = posLong.Number;
+                        pair.PosShort = posShort.Number;
+                        _bot.SendBotLog($"EXECUTE: {pair.SecurityName}", LogMessageType.Trade);
                     }
                 }
                 catch (Exception ex)
@@ -263,11 +287,61 @@ namespace OsEngine.Robots.Arbitrage
             _bot.SavePairsTable();
         }
 
-        private decimal CalculatePairPnlWithFees(CarryTradePair pair, decimal volume)
+        private void RollbackLongLeg(BotTabSimple tLong, Position posLong, CarryTradePair pair)
         {
-            var tLong = _connections.GetTab(pair.LongExIdx, pair.SecurityName);
-            var tShort = _connections.GetTab(pair.ShortExIdx, pair.SecurityName);
+            try
+            {
+                tLong.CloseAtMarket(posLong, posLong.OpenVolume, "CarryTradeRollback");
+                _bot.SendBotLog(
+                    $"↩️ {pair.SecurityName}: откат long на {pair.LongExName} (short не открыт)",
+                    LogMessageType.System);
+            }
+            catch (Exception ex)
+            {
+                _bot.SendBotLog(
+                    $"⚠️ {pair.SecurityName}: не удалось откатить long — {ex.Message}",
+                    LogMessageType.Error);
+            }
+        }
 
+        private static bool TryGetEntryPrices(
+            BotTabSimple tLong,
+            BotTabSimple tShort,
+            out decimal askLong,
+            out decimal bidShort,
+            out string reason)
+        {
+            askLong = tLong?.PriceBestAsk ?? 0m;
+            bidShort = tShort?.PriceBestBid ?? 0m;
+
+            if (tLong == null || tShort == null)
+            {
+                reason = "вкладка long/short не найдена";
+                return false;
+            }
+
+            if (askLong <= 0)
+            {
+                reason = $"long {tLong.Connector?.SecurityName}: ask=0 (нет цены)";
+                return false;
+            }
+
+            if (bidShort <= 0)
+            {
+                reason = $"short {tShort.Connector?.SecurityName}: bid=0 (нет цены)";
+                return false;
+            }
+
+            reason = string.Empty;
+            return true;
+        }
+
+        private decimal CalculatePairPnlWithFees(
+            CarryTradePair pair,
+            decimal volume,
+            BotTabSimple tLong,
+            BotTabSimple tShort)
+        {
             if (tLong == null || tShort == null)
             {
                 LogDebug(
@@ -284,9 +358,9 @@ namespace OsEngine.Robots.Arbitrage
             if (askLong == 0 || bidShort == 0 || bidLong == 0 || askShort == 0)
             {
                 LogDebug(
-                    $"🔍 {pair.SecurityName}: PnL из CSV ({pair.EstimatedPnl:F3}%) — bid/ask=0 " +
+                    $"🔍 {pair.SecurityName}: PnL не считается — bid/ask=0 " +
                     $"(askL={askLong}, bidS={bidShort}, bidL={bidLong}, askS={askShort})");
-                return pair.EstimatedPnl;
+                return 0m;
             }
 
             decimal commissionLong = _bot.CommissionPercents[pair.LongExIdx].ValueDecimal / 100m;

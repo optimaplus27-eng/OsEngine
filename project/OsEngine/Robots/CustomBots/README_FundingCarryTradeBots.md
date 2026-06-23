@@ -40,7 +40,7 @@ flowchart LR
 
     CSV[(current.csv)]
 
-    subgraph Executor["FundingSignalCarryTradeBot v1.3.1"]
+    subgraph Executor["FundingSignalCarryTradeBot v1.3.2"]
         CSVR[SignalCsvParser\nFileSystemWatcher]
         CON[ConnectionManager\nConnect монет]
         OPEN[TradeExecutor\nOpen LONG + SHORT]
@@ -104,7 +104,7 @@ Chromium устанавливается **автоматически** при п
 
 ---
 
-### 2. Executor — `FundingSignalCarryTradeBot` v1.3.1
+### 2. Executor — `FundingSignalCarryTradeBot` v1.3.2
 
 **Роль:** тонкий исполнитель carry-сделок по CSV. Оркестрация в `FundingSignalCarryTradeBot.cs`; Connect — `FundingSignalConnectionManager`; торговля — `FundingSignalTradeExecutor`.
 
@@ -125,7 +125,9 @@ Chromium устанавливается **автоматически** при п
 
 **Память:** `_fundingCaches` и `_tabCaches` очищаются после цикла и при `Regime=Off`; UI-таблицы освобождаются при `DeleteBot`; `TrimFundingCaches` / `TrimTabCaches` удаляют неактивные монеты.
 
-**Отладка входа (v1.3.1):** при пропуске открытия после `✅ PNL … — готова` в лог пишется `⚠️ … открытие пропущено — {причина}`. Параметр **Enable Debug Logs** добавляет детали до расчёта PnL (ready, funding, volume, fallback на CSV при bid/ask=0).
+**Отладка входа (v1.3.1+):** при пропуске открытия — `⚠️ … открытие пропущено — {причина}`. **v1.3.2:** per-leg ready, атомарное открытие long→short с откатом, блок при ask/bid=0.
+
+**Enable Debug Logs** — детали до расчёта PnL (ready, funding, volume).
 
 **Платформа (v1.2.6):** исправлен `NullReferenceException` в `RiskManager.SetNewJournal` — синхронизация доступа к `_journals` при старте бота.
 
@@ -296,7 +298,7 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 **Ожидаемый лог:**
 
 ```
-✅ FundingSignalCarryTradeBot v1.3.1 инициализирован
+✅ FundingSignalCarryTradeBot v1.3.2 инициализирован
 ⏱️ Вход в :45 UTC, выход через 10 мин после часа
 🔌 Старт: все монеты Disconnect — Connect только по сигналу из CSV
 📥 Загружено 8 пар из CSV
@@ -375,9 +377,16 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.3.1** |
-| FundingSignalCarryTradeBot | **1.3.1** |
+| FundingSignalCarryTradeBot | **1.3.2** |
 | FundingSignalsService | 1.1.0 |
 | Microsoft.Playwright | 1.50.0 |
+
+### v1.3.2 (2026-06-23)
+
+- **Fix:** per-leg ready — `IsLegReady` по конкретной монете на бирже (не `FirstOrDefault` на Screener).
+- **Fix:** атомарное открытие live — сначала long, short только после успеха long; откат long при fail short.
+- **Fix:** вход запрещён при `ask/bid=0` — нет ложного PnL из CSV и частичных ног (как LAYER 07:59:38).
+- **Fix:** закрытие orphan-ног (`PosLong`/`PosShort` без `HasOpenPosition`).
 
 ### v1.3.1 (2026-06-23)
 

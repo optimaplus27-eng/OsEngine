@@ -37,6 +37,46 @@ namespace OsEngine.Robots.Arbitrage
         public int ReadyCount => _shared.IsReady.Count(b => b);
         public bool CanTrade => ReadyCount >= MinConnections;
 
+        /// <summary>
+        /// Число бирж, у которых ready вкладка конкретной монеты из сигнала (не FirstOrDefault на Screener).
+        /// </summary>
+        public int CountReadySignalScreeners()
+        {
+            var ready = new HashSet<int>();
+            foreach (var pair in _shared.TradePairs.Where(p => p.IsActive))
+            {
+                if (IsLegReady(pair.LongExIdx, pair.SecurityName))
+                {
+                    ready.Add(pair.LongExIdx);
+                }
+
+                if (IsLegReady(pair.ShortExIdx, pair.SecurityName))
+                {
+                    ready.Add(pair.ShortExIdx);
+                }
+            }
+
+            return ready.Count;
+        }
+
+        public bool CanTradeSignalPairs => CountReadySignalScreeners() >= MinConnections;
+
+        public bool IsLegReady(int screenerIdx, string baseCoin)
+        {
+            return IsTabReady(GetTabOrFind(screenerIdx, baseCoin));
+        }
+
+        public static bool IsTabReady(BotTabSimple tab)
+        {
+            return tab != null && tab.EventsIsOn && tab.IsConnected && tab.IsReadyToTrade && tab.Connector != null;
+        }
+
+        public BotTabSimple GetTabOrFind(int screenerIdx, string baseCoin)
+        {
+            var tab = GetTab(screenerIdx, baseCoin);
+            return tab ?? FindTabForCoin(screenerIdx, baseCoin);
+        }
+
         public void StartStartupConnectionEnforcement()
         {
             StopStartupConnectionEnforcement();
