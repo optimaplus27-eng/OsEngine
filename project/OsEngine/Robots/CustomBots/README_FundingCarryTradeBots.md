@@ -37,7 +37,7 @@ flowchart LR
 
     CSV[(current.csv)]
 
-    subgraph Executor["FundingSignalCarryTradeBot v1.2.7"]
+    subgraph Executor["FundingSignalCarryTradeBot v1.2.9"]
         CSVR[SignalCsvParser\nFileSystemWatcher]
         CON[Connect монет]
         OPEN[Open LONG + SHORT]
@@ -101,7 +101,7 @@ Chromium устанавливается **автоматически** при п
 
 ---
 
-### 2. Executor — `FundingSignalCarryTradeBot` v1.2.7
+### 2. Executor — `FundingSignalCarryTradeBot` v1.2.9
 
 **Роль:** тонкий исполнитель carry-сделок по CSV.
 
@@ -120,7 +120,7 @@ Chromium устанавливается **автоматически** при п
 
 **UI:** вкладка **Coin Connect** — чекбокс Connect/Disconnect по каждой монете на Screener. При **>200 инструментах** — инкрементальное обновление таблицы (60 с), иначе полная пересборка (15 с).
 
-**Память:** `_fundingCaches` очищается сразу после завершения торгового цикла; при `Regime=Off` таймер и watcher не работают.
+**Память:** `_fundingCaches` и `_tabCaches` очищаются после цикла и при `Regime=Off`; UI-таблицы освобождаются при `DeleteBot`; `TrimFundingCaches` / `TrimTabCaches` удаляют неактивные монеты.
 
 **Платформа (v1.2.6):** исправлен `NullReferenceException` в `RiskManager.SetNewJournal` — синхронизация доступа к `_journals` при старте бота.
 
@@ -291,7 +291,7 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 **Ожидаемый лог:**
 
 ```
-✅ FundingSignalCarryTradeBot v1.2.7 инициализирован
+✅ FundingSignalCarryTradeBot v1.2.9 инициализирован
 ⏱️ Вход в :45 UTC, выход через 10 мин после часа
 🔌 Старт: все монеты Disconnect — Connect только по сигналу из CSV
 📥 Загружено 8 пар из CSV
@@ -370,9 +370,21 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.3.1** |
-| FundingSignalCarryTradeBot | **1.2.7** |
+| FundingSignalCarryTradeBot | **1.2.9** |
 | FundingSignalsService | 1.1.0 |
 | Microsoft.Playwright | 1.50.0 |
+
+### v1.2.9 (2026-06-23)
+
+- **Память:** `ReleaseMonitoringResources()` при `Regime=Off` — Disconnect, очистка пар/funding/pending.
+- **Память:** `TrimTabCaches()` вместе с `TrimFundingCaches()` — снятие ссылок на неактивные вкладки.
+- **Память:** `ClearUiGridRows()` при `DeleteBot` — освобождение `DataGridViewRow.Tag` → `BotTabSimple`.
+
+### v1.2.8 (2026-06-23)
+
+- **Fix:** `UpdateReadyStatus()` в poll перед входом; проверка ready по ногам long/short.
+- **Fix:** `_positionsOpened = true` только если хотя бы одна позиция открыта; иначе retry на poll.
+- **Fix:** выход после funding (`:00` следующего часа + `Exit After Hour`), без open+close в одном tick.
 
 ### v1.3.1 / v1.2.7 (2026-06-23)
 

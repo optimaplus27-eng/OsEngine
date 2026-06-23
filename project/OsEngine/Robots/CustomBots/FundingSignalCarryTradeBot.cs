@@ -1,5 +1,5 @@
 /**
- * FundingSignalCarryTradeBot v1.2.7 — EXECUTOR (reader only).
+ * FundingSignalCarryTradeBot v1.2.9 — EXECUTOR (reader only).
  *
  * Читает CSV от FundingShortListSignalCarryTradeBot (production scanner).
  * Не сканирует рынки — только Connect → вход → выход → Disconnect.
@@ -243,10 +243,57 @@ namespace OsEngine.Robots.Arbitrage
             else
             {
                 StopSignalMonitoring();
+                ReleaseMonitoringResources();
                 SendLog("⏸️ Regime Off — мониторинг CSV остановлен", LogMessageType.System);
             }
 
             _signalMonitoringActive = shouldRun;
+        }
+
+        private void ReleaseMonitoringResources()
+        {
+            DisconnectAllCoins();
+
+            lock (_sync)
+            {
+                if (!_positionsOpened)
+                {
+                    _tradePairs.Clear();
+                    ClearFundingCaches();
+                    _state = SignalBotState.Idle;
+                }
+
+                _pendingConnects.Clear();
+                _manuallyDisconnectedTabs.Clear();
+                TrimTabCaches();
+            }
+
+            _positionOpenTime = DateTime.MinValue;
+        }
+
+        private void TrimTabCaches()
+        {
+            var activeCoins = new HashSet<string>(_tradePairs.Select(p => p.SecurityName), StringComparer.OrdinalIgnoreCase);
+            if (activeCoins.Count == 0)
+            {
+                for (int i = 0; i < _tabCaches.Count; i++)
+                {
+                    _tabCaches[i].Clear();
+                }
+
+                return;
+            }
+
+            for (int i = 0; i < _tabCaches.Count; i++)
+            {
+                foreach (string key in _tabCaches[i].Keys.ToList())
+                {
+                    if (!activeCoins.Contains(key))
+                    {
+                        _tabCaches[i].Remove(key);
+                    }
+                }
+            }
         }
 
         #endregion
@@ -381,6 +428,7 @@ namespace OsEngine.Robots.Arbitrage
             _state = SignalBotState.SignalLoaded;
 
             ConnectCoinsForCurrentPairs();
+            UpdateReadyStatus();
             _state = SignalBotState.WaitingFunding;
 
             SendLog($"📥 Загружено {_tradePairs.Count} пар из CSV (created_at={_activeSignalCreatedAt})", LogMessageType.System);
@@ -982,6 +1030,8 @@ namespace OsEngine.Robots.Arbitrage
                     }
                 }
             }
+
+            TrimTabCaches();
         }
 
         #endregion
@@ -1065,9 +1115,12 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             var now = DateTime.UtcNow;
+            bool openedThisTick = false;
 
             if (!_positionsOpened && (_state == SignalBotState.WaitingFunding || _state == SignalBotState.SignalLoaded))
             {
+                UpdateReadyStatus();
+
                 foreach (var pair in _tradePairs)
                 {
                     RefreshPairFundingTimes(pair);
@@ -1079,18 +1132,35 @@ namespace OsEngine.Robots.Arbitrage
                     {
                         double mins = FundingTimingLogic.MinutesToNearestFunding(now, pair.NextFundingTimeLong, pair.NextFundingTimeShort);
                         SendLog($"⏰ {now:HH:mm} UTC — вход по расписанию (:{_entryAtHourMinute.ValueInt:D2}), до funding {pair.SecurityName} {mins:F0} мин. Открытие...", LogMessageType.System);
-                        OpenCarryTradePositions();
-                        _positionsOpened = true;
-                        _positionOpenTime = now;
-                        _state = SignalBotState.PositionsOpen;
+
+                        if (TryOpenCarryTradePositions())
+                        {
+                            _positionsOpened = true;
+                            _positionOpenTime = now;
+                            _state = SignalBotState.PositionsOpen;
+                            openedThisTick = true;
+                            SendLog($"✅ Позиции открыты в {now:HH:mm:ss} UTC", LogMessageType.System);
+                        }
+                        else
+                        {
+                            SendLog("⚠️ Вход не выполнен — повтор на следующем poll", LogMessageType.System);
+                        }
+
                         break;
                     }
                 }
             }
 
-            if (FundingTimingLogic.ShouldCloseExit(now, _exitAfterHourMinutes.ValueInt, _positionsOpened, _positionsClosed))
+            if (!openedThisTick &&
+                FundingTimingLogic.ShouldCloseExit(
+                    now,
+                    _positionOpenTime,
+                    _exitAfterHourMinutes.ValueInt,
+                    _positionsOpened,
+                    _positionsClosed))
             {
-                SendLog($"🎯 {now:HH:mm} — закрытие позиций (прошло {now.Minute} мин после часа)", LogMessageType.System);
+                var exitAt = FundingTimingLogic.GetExitDeadlineUtc(_positionOpenTime, _exitAfterHourMinutes.ValueInt);
+                SendLog($"🎯 {now:HH:mm} UTC — закрытие позиций (дедлайн {exitAt:HH:mm} UTC)", LogMessageType.System);
                 _state = SignalBotState.Closing;
                 CloseCarryTradePositions();
                 _positionsClosed = true;
@@ -1098,6 +1168,7 @@ namespace OsEngine.Robots.Arbitrage
 
                 _positionsOpened = false;
                 _positionsClosed = false;
+                _positionOpenTime = DateTime.MinValue;
                 _tradePairs.Clear();
                 ClearFundingCaches();
 
@@ -1173,19 +1244,24 @@ namespace OsEngine.Robots.Arbitrage
 
         #region Trading Logic
 
-        private void OpenCarryTradePositions()
+        private bool TryOpenCarryTradePositions()
         {
             if (_isDisposed)
             {
-                return;
+                return false;
             }
 
             lock (_sync)
             {
+                UpdateReadyStatus();
+
                 if (!CanTrade)
                 {
-                    SendLog("⚠️ Недостаточно подключённых бирж для торговли", LogMessageType.System);
-                    return;
+                    int ready = ReadyCount;
+                    SendLog(
+                        $"⚠️ Недостаточно подключённых бирж для торговли (ready {ready}/{_screeners.Count}, нужно {MinConnections})",
+                        LogMessageType.System);
+                    return false;
                 }
 
                 RebuildTabCaches();
@@ -1193,6 +1269,18 @@ namespace OsEngine.Robots.Arbitrage
 
                 foreach (var pair in _tradePairs)
                 {
+                    if (!_isReady[pair.LongExIdx] || !_isReady[pair.ShortExIdx])
+                    {
+                        if (_enableDebugLogs.ValueBool)
+                        {
+                            SendLog(
+                                $"⚠️ {pair.SecurityName}: биржа не ready (long={_isReady[pair.LongExIdx]}, short={_isReady[pair.ShortExIdx]})",
+                                LogMessageType.System);
+                        }
+
+                        continue;
+                    }
+
                     if (!_fundingCaches[pair.LongExIdx].ContainsKey(pair.SecurityName))
                     {
                         continue;
@@ -1229,6 +1317,8 @@ namespace OsEngine.Robots.Arbitrage
                 {
                     ExecuteOpenPositions(pairsToTrade);
                 }
+
+                return _tradePairs.Any(p => p.HasOpenPosition);
             }
         }
 
@@ -2082,6 +2172,40 @@ namespace OsEngine.Robots.Arbitrage
             DeleteEvent -= DeleteBot;
         }
 
+        private void ClearUiGridRows()
+        {
+            try
+            {
+                if (_grid != null)
+                {
+                    if (_grid.InvokeRequired)
+                    {
+                        _grid.Invoke(() => _grid.Rows.Clear());
+                    }
+                    else
+                    {
+                        _grid.Rows.Clear();
+                    }
+                }
+
+                if (_connectionsGrid != null)
+                {
+                    if (_connectionsGrid.InvokeRequired)
+                    {
+                        _connectionsGrid.Invoke(() => _connectionsGrid.Rows.Clear());
+                    }
+                    else
+                    {
+                        _connectionsGrid.Rows.Clear();
+                    }
+                }
+            }
+            catch
+            {
+                // UI may already be disposed during bot delete
+            }
+        }
+
         private void DeleteBot()
         {
             if (_isDisposed)
@@ -2105,6 +2229,8 @@ namespace OsEngine.Robots.Arbitrage
                     _tabCaches[i].Clear();
                 }
             }
+
+            ClearUiGridRows();
 
             if (_host != null && _host.Child != null)
             {

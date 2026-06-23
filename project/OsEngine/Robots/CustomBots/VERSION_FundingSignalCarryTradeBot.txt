@@ -1,7 +1,7 @@
 FundingSignalCarryTradeBot
-Version: 1.2.7
+Version: 1.2.9
 Date: 2026-06-23
 Signal source: C:\FundingArbitrageSignalsBot\data\signals\current.csv
 Scanners: FundingShortListSignalCarryTradeBot v1.3.1 (production)
 Docs: README_FundingCarryTradeBots.md
-Changes: UTC hour-minute schedule — Entry At Hour Minute (:45), Exit After Hour (10–15); DynamicCarryTradeBot is not a code reference
+Changes: Memory — ReleaseMonitoringResources on Regime Off; TrimTabCaches; ClearUiGridRows on DeleteBot; cycle reset positionOpenTime. v1.2.8: open/exit timing fixes.

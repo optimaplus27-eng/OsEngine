@@ -14,7 +14,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.2.7";
+        public const string Version = "1.2.9";
         public const string BotName = "FundingSignalCarryTradeBot";
     }
 
@@ -568,7 +568,7 @@ namespace OsEngine.Robots.Arbitrage
         }
 
         /// <summary>
-        /// Executor: вход в сделку на заданной минуте UTC-часа (default :45), до начисления funding в :00.
+        /// Executor: вход в сделку на заданной минуте UTC-часа (default :45), до funding в :00 следующего часа.
         /// </summary>
         public static bool ShouldOpenEntry(DateTime nowUtc, int entryAtHourMinute, bool positionsOpened)
         {
@@ -577,17 +577,56 @@ namespace OsEngine.Robots.Arbitrage
                 return false;
             }
 
-            return nowUtc.Minute >= entryAtHourMinute;
-        }
-
-        public static bool ShouldCloseExit(DateTime nowUtc, int exitAfterHourMinutes, bool positionsOpened, bool positionsClosed)
-        {
-            if (!positionsOpened || positionsClosed)
+            if (nowUtc.Minute < entryAtHourMinute)
             {
                 return false;
             }
 
-            return nowUtc.Minute >= exitAfterHourMinutes;
+            // Окно входа: :45–:59 текущего UTC-часа (после :00 нового часа minute < entry — повтор до следующего CSV)
+            return true;
+        }
+
+        /// <summary>
+        /// Ближайший funding (:00 UTC) после момента входа. Вход в :45 → funding в :00 следующего часа.
+        /// </summary>
+        public static DateTime GetFundingHourStartUtc(DateTime positionOpenTimeUtc)
+        {
+            var hourStart = new DateTime(
+                positionOpenTimeUtc.Year,
+                positionOpenTimeUtc.Month,
+                positionOpenTimeUtc.Day,
+                positionOpenTimeUtc.Hour,
+                0,
+                0,
+                DateTimeKind.Utc);
+
+            return hourStart.AddHours(1);
+        }
+
+        /// <summary>
+        /// Дедлайн выхода: exitAfterHourMinutes после начала часа funding.
+        /// </summary>
+        public static DateTime GetExitDeadlineUtc(DateTime positionOpenTimeUtc, int exitAfterHourMinutes)
+        {
+            return GetFundingHourStartUtc(positionOpenTimeUtc).AddMinutes(exitAfterHourMinutes);
+        }
+
+        /// <summary>
+        /// Executor: выход после funding — не раньше :00+exit следующего часа относительно входа.
+        /// </summary>
+        public static bool ShouldCloseExit(
+            DateTime nowUtc,
+            DateTime positionOpenTimeUtc,
+            int exitAfterHourMinutes,
+            bool positionsOpened,
+            bool positionsClosed)
+        {
+            if (!positionsOpened || positionsClosed || positionOpenTimeUtc == DateTime.MinValue)
+            {
+                return false;
+            }
+
+            return nowUtc >= GetExitDeadlineUtc(positionOpenTimeUtc, exitAfterHourMinutes);
         }
     }
 

@@ -14,7 +14,7 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.2.7", FundingSignalBotVersion.Version);
+        Assert.Equal("1.2.9", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
@@ -130,11 +130,19 @@ public class FundingSignalCarryTradeSupportTests
     }
 
     [Fact]
-    public void ShouldCloseExit_AfterConfiguredMinutes()
+    public void ShouldCloseExit_AfterFundingHourPlusExitMinutes()
     {
-        var now = new DateTime(2026, 6, 21, 16, 12, 0, DateTimeKind.Utc);
-        Assert.True(FundingTimingLogic.ShouldCloseExit(now, 10, true, false));
-        Assert.False(FundingTimingLogic.ShouldCloseExit(now, 10, false, false));
+        var openTime = new DateTime(2026, 6, 21, 15, 45, 0, DateTimeKind.Utc);
+        var exitDeadline = new DateTime(2026, 6, 21, 16, 10, 0, DateTimeKind.Utc);
+        var afterExit = new DateTime(2026, 6, 21, 16, 12, 0, DateTimeKind.Utc);
+        var beforeExit = new DateTime(2026, 6, 21, 16, 5, 0, DateTimeKind.Utc);
+        var sameHourAsOpen = new DateTime(2026, 6, 21, 15, 50, 0, DateTimeKind.Utc);
+
+        Assert.Equal(exitDeadline, FundingTimingLogic.GetExitDeadlineUtc(openTime, 10));
+        Assert.True(FundingTimingLogic.ShouldCloseExit(afterExit, openTime, 10, true, false));
+        Assert.False(FundingTimingLogic.ShouldCloseExit(beforeExit, openTime, 10, true, false));
+        Assert.False(FundingTimingLogic.ShouldCloseExit(sameHourAsOpen, openTime, 10, true, false));
+        Assert.False(FundingTimingLogic.ShouldCloseExit(afterExit, openTime, 10, false, false));
     }
 
     [Fact]

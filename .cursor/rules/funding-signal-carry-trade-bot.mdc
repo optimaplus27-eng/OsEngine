@@ -28,7 +28,7 @@ alwaysApply: false
 ## Тайминг
 
 - Вход: на минуте `Entry At Hour Minute` UTC-часа (default **:45**), до funding в :00.
-- Выход: `Exit After Hour (min)` минут после начала часа (default **10**, диапазон 10–15).
+- Выход: `Exit After Hour (min)` минут после **:00 UTC funding-часа** (default **10**, диапазон 10–15).
 - CSV polling через `System.Threading.Timer` + `FileSystemWatcher` (свечи не приходят при Disconnect).
 
 ## Тестируемая логика
