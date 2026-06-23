@@ -15,8 +15,11 @@
 
 | Файл | Статус |
 |------|--------|
-| `FundingSignalCarryTradeBot.cs` | **Production executor — можно и нужно править** |
-| `FundingSignalCarryTradeSupport.cs` | Общая логика CSV/тайминга — правится вместе с executor |
+| `FundingSignalCarryTradeBot.cs` | **Production executor — оркестрация** (параметры, CSV poll, lifecycle) |
+| `FundingSignalConnectionManager.cs` | Connect/Disconnect, кэши, funding, ready |
+| `FundingSignalCarryTradeUi.cs` | WinForms: Coin Connect + Signal Carry Pairs |
+| `FundingSignalTradeExecutor.cs` | **Торговая логика** open/close/PnL (редактируемый production-код) |
+| `FundingSignalCarryTradeSupport.cs` | CSV, тайминг, `CarryTradePair` — unit-тестируемая логика |
 | `FundingShortListSignalCarryTradeBot.cs` | Production scanner — правится по необходимости |
 | `DynamicCarryTradeBot.cs` | **НЕ эталон кода.** Legacy-монолит (скан + торговля в одном боте); только для ручной отладки и сравнения поведения, не для копирования логики в executor |
 
@@ -37,11 +40,11 @@ flowchart LR
 
     CSV[(current.csv)]
 
-    subgraph Executor["FundingSignalCarryTradeBot v1.2.9"]
+    subgraph Executor["FundingSignalCarryTradeBot v1.3.0"]
         CSVR[SignalCsvParser\nFileSystemWatcher]
-        CON[Connect монет]
-        OPEN[Open LONG + SHORT]
-        CLOSE[Close + Disconnect]
+        CON[ConnectionManager\nConnect монет]
+        OPEN[TradeExecutor\nOpen LONG + SHORT]
+        CLOSE[TradeExecutor\nClose + Disconnect]
         CSVR --> CON --> OPEN --> CLOSE
     end
 
@@ -101,9 +104,9 @@ Chromium устанавливается **автоматически** при п
 
 ---
 
-### 2. Executor — `FundingSignalCarryTradeBot` v1.2.9
+### 2. Executor — `FundingSignalCarryTradeBot` v1.3.0
 
-**Роль:** тонкий исполнитель carry-сделок по CSV.
+**Роль:** тонкий исполнитель carry-сделок по CSV. Оркестрация в `FundingSignalCarryTradeBot.cs`; Connect — `FundingSignalConnectionManager`; торговля — `FundingSignalTradeExecutor`.
 
 | # | Этап | Что происходит |
 |---|------|----------------|
@@ -116,7 +119,7 @@ Chromium устанавливается **автоматически** при п
 
 **Не делает:** сканирование CoinGlass, формирование shortlist, запись CSV.
 
-Торговая логика (open/close/PnL/комиссии) — в `FundingSignalCarryTradeBot.cs`; код executor **редактируемый**, не привязан к `DynamicCarryTradeBot.cs`.
+Торговая логика (open/close/PnL/комиссии) — в **`FundingSignalTradeExecutor.cs`**; оркестрация — в `FundingSignalCarryTradeBot.cs`. Код executor **редактируемый**, не привязан к `DynamicCarryTradeBot.cs`. Модель `CarryTradePair` — в `FundingSignalCarryTradeSupport.cs`.
 
 **UI:** вкладка **Coin Connect** — чекбокс Connect/Disconnect по каждой монете на Screener. При **>200 инструментах** — инкрементальное обновление таблицы (60 с), иначе полная пересборка (15 с).
 
@@ -166,7 +169,7 @@ Chromium устанавливается **автоматически** при п
 | `CoinGlassPlaywrightScraper.cs` | Playwright .NET → `data-row-key` |
 | `CoinGlassShortlistClient.cs` | Кэш, fallback-монеты, отмена через CTS |
 | `PlaywrightBootstrap.cs` | Автоустановка Chromium |
-| `FundingSignalCarryTradeSupport.cs` | `SignalCsvParser`, тайминг funding, нормализация символов |
+| `FundingSignalCarryTradeSupport.cs` | `SignalCsvParser`, тайминг funding, `CarryTradePair`, нормализация символов |
 
 ---
 
@@ -291,7 +294,7 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 **Ожидаемый лог:**
 
 ```
-✅ FundingSignalCarryTradeBot v1.2.9 инициализирован
+✅ FundingSignalCarryTradeBot v1.3.0 инициализирован
 ⏱️ Вход в :45 UTC, выход через 10 мин после часа
 🔌 Старт: все монеты Disconnect — Connect только по сигналу из CSV
 📥 Загружено 8 пар из CSV
@@ -370,9 +373,15 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.3.1** |
-| FundingSignalCarryTradeBot | **1.2.9** |
+| FundingSignalCarryTradeBot | **1.3.0** |
 | FundingSignalsService | 1.1.0 |
 | Microsoft.Playwright | 1.50.0 |
+
+### v1.3.0 (2026-06-23)
+
+- **Архитектура:** разделение executor на `FundingSignalConnectionManager`, `FundingSignalCarryTradeUi`, `FundingSignalTradeExecutor`; общее состояние — `FundingSignalBotSharedState`.
+- **Модель:** `CarryTradePair` перенесён в `FundingSignalCarryTradeSupport.cs` (executor не зависит от `DynamicCarryTradeBot`).
+- **Поведение:** без изменений контракта CSV, тайминга, selective connect, двойного фильтра PnL (scanner vs executor).
 
 ### v1.2.9 (2026-06-23)
 
@@ -400,8 +409,12 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 ```
 CustomBots/
 ├── FundingShortListSignalCarryTradeBot.cs   # Scanner (CoinGlass + REST)
-├── FundingSignalCarryTradeBot.cs            # Executor
-├── FundingSignalCarryTradeSupport.cs        # CSV parser, timing
+├── FundingSignalCarryTradeBot.cs            # Executor — оркестрация
+├── FundingSignalConnectionManager.cs        # Connect, caches, funding
+├── FundingSignalCarryTradeUi.cs             # WinForms UI
+├── FundingSignalTradeExecutor.cs            # Open/close/PnL
+├── FundingSignalBotSharedState.cs           # Общее состояние executor
+├── FundingSignalCarryTradeSupport.cs        # CSV parser, timing, CarryTradePair
 ├── DynamicCarryTradeBot.cs                  # Legacy-монолит (не эталон; только отладка)
 ├── FundingSignals/
 │   ├── FundingSignalsService.cs

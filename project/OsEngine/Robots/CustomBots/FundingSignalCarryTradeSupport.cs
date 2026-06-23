@@ -14,7 +14,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.2.9";
+        public const string Version = "1.3.0";
         public const string BotName = "FundingSignalCarryTradeBot";
     }
 
@@ -641,5 +641,33 @@ namespace OsEngine.Robots.Arbitrage
             string coin = baseCoin?.Trim().ToUpperInvariant() ?? string.Empty;
             return $"{exchange}|{coin}";
         }
+    }
+
+    public class CarryTradePair
+    {
+        public string SecurityName { get; set; } = string.Empty;
+        public int LongExIdx { get; set; }
+        public int ShortExIdx { get; set; }
+        public string LongExName { get; set; } = string.Empty;
+        public string ShortExName { get; set; } = string.Empty;
+        public decimal FundingLong { get; set; }
+        public decimal FundingShort { get; set; }
+        public decimal EstimatedPnl { get; set; }
+        public bool IsActive { get; set; }
+        public bool HasOpenPosition { get; set; }
+        public decimal EntryPriceLong { get; set; }
+        public decimal EntryPriceShort { get; set; }
+        public DateTime EntryTime { get; set; }
+        public int PosLong { get; set; }
+        public int PosShort { get; set; }
+        public DateTime NextFundingTimeLong { get; set; }
+        public DateTime NextFundingTimeShort { get; set; }
+        public string UniqueComment { get; set; } = string.Empty;
+
+        public string SaveStr() => string.Join("%",
+            SecurityName, LongExIdx, ShortExIdx, LongExName, ShortExName,
+            FundingLong, FundingShort, EstimatedPnl,
+            IsActive, HasOpenPosition, EntryPriceLong, EntryPriceShort,
+            EntryTime.Ticks, PosLong, PosShort, NextFundingTimeLong.Ticks, NextFundingTimeShort.Ticks, UniqueComment);
     }
 }

@@ -1,7 +1,7 @@
 FundingSignalCarryTradeBot
-Version: 1.2.9
+Version: 1.3.0
 Date: 2026-06-23
 Signal source: C:\FundingArbitrageSignalsBot\data\signals\current.csv
 Scanners: FundingShortListSignalCarryTradeBot v1.3.1 (production)
 Docs: README_FundingCarryTradeBots.md
-Changes: Memory — ReleaseMonitoringResources on Regime Off; TrimTabCaches; ClearUiGridRows on DeleteBot; cycle reset positionOpenTime. v1.2.8: open/exit timing fixes.
+Changes: v1.3.0 — разделение ответственности (ConnectionManager, CarryTradeUi, TradeExecutor); CarryTradePair в Support; поведение без изменений.
