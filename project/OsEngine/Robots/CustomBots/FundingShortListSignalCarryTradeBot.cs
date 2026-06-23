@@ -1,5 +1,5 @@
 /**
- * FundingShortListSignalCarryTradeBot v1.3.1 — SCANNER (writer only).
+ * FundingShortListSignalCarryTradeBot v1.4.0 — SCANNER (writer only).
  *
  * Гибридная схема:
  *   FundingShortListSignalCarryTradeBot  →  current.csv  →  FundingSignalCarryTradeBot
@@ -49,13 +49,7 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterInt _scanAtHourMinute;
         private StrategyParameterInt _shortlistSize;
         private StrategyParameterInt _scanFundingWindowHours;
-        private StrategyParameterDecimal _tradeAmountPerLeg;
-        private StrategyParameterDecimal _liquidityThreshold;
         private StrategyParameterInt _topSignalsToExport;
-        private StrategyParameterDecimal _minNetProfitUsdt;
-        private StrategyParameterBool _requirePositivePnl;
-        private StrategyParameterString _fundingTimeFilter;
-        private StrategyParameterBool _sortByFundingFirst;
         private StrategyParameterString _fallbackCoinList;
         private StrategyParameterString _coinGlassUrl;
         private StrategyParameterInt _coinGlassCacheTtlMin;
@@ -107,6 +101,7 @@ namespace OsEngine.Robots.Arbitrage
             SendLog("🔗 Executor: FundingSignalCarryTradeBot (Signals Path = тот же файл)", LogMessageType.System);
             SendLog("📡 Shortlist: CoinGlass FrArbitrage → REST funding → CSV", LogMessageType.System);
             SendLog("ℹ️ Screener не используется для сканирования — только Exchange Id / комиссии", LogMessageType.System);
+            SendLog("ℹ️ Экспорт: все пары без PnL-фильтров — Top Signals To Export ограничивает CSV", LogMessageType.System);
             SendLog("🎭 Playwright .NET: Chromium auto-install при первом запросе CoinGlass (всегда включено)", LogMessageType.System);
             SendLog($"⏱️ Скан по расписанию: :{_scanAtHourMinute.ValueInt:D2} UTC каждый час", LogMessageType.System);
         }
@@ -118,7 +113,7 @@ namespace OsEngine.Robots.Arbitrage
             ParamGuiSettings.Width = 800;
             const string tab = "Settings";
             const string scan = "Scan";
-            const string filters = "Filters";
+            const string exportTab = "Export";
             const string coinglass = "CoinGlass";
 
             _screenerCount = CreateParameter("Screener Count", 4, 2, MaxScreeners, 1, tab);
@@ -130,17 +125,7 @@ namespace OsEngine.Robots.Arbitrage
             _scanAtHourMinute = CreateParameter("Scan At Hour Minute", 35, 0, 59, 1, scan);
             _shortlistSize = CreateParameter("Shortlist Size", 15, 3, 50, 1, scan);
             _scanFundingWindowHours = CreateParameter("Scan Funding Window (hours)", 8, 1, 24, 1, scan);
-            _tradeAmountPerLeg = CreateParameter("Trade Amount Per Leg (USDT)", 10000m, 100m, 1000000m, 100m, filters);
-            _liquidityThreshold = CreateParameter("Min Liquidity Score", 0.01m, 0m, 10m, 0.01m, filters);
-            _topSignalsToExport = CreateParameter("Top Signals To Export", 10, 1, 50, 1, filters);
-            _minNetProfitUsdt = CreateParameter("Min Net Profit USDT", 0m, 0m, 10000m, 1m, filters);
-            _requirePositivePnl = CreateParameter("Require Positive PNL", true, filters);
-            _fundingTimeFilter = CreateParameter(
-                "Funding Time Filter",
-                "All signals",
-                new[] { "All signals", "1h", "4h", "8h" },
-                filters);
-            _sortByFundingFirst = CreateParameter("Sort By Funding First", true, filters);
+            _topSignalsToExport = CreateParameter("Top Signals To Export", 10, 1, 50, 1, exportTab);
             _fallbackCoinList = CreateParameter("Fallback Coin List", "BTC,ETH,SOL", coinglass);
             _coinGlassUrl = CreateParameter(
                 "CoinGlass URL",
@@ -451,34 +436,16 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             var filteredMetrics = FundingShortlistBuilder.FilterMetricsToShortlist(_scanMetrics, _shortlist);
-            var engineConfig = new SignalEngineConfig
-            {
-                TradeAmountPerLeg = _tradeAmountPerLeg.ValueDecimal,
-                LiquidityThreshold = _liquidityThreshold.ValueDecimal,
-                TopN = _topSignalsToExport.ValueInt
-            };
-            var filterOptions = new SignalFilterOptions
-            {
-                MinNetProfit = _minNetProfitUsdt.ValueDecimal,
-                RequirePositivePnl = _requirePositivePnl.ValueBool,
-                FundingTimeFilter = _fundingTimeFilter.ValueString,
-                SortByFundingFirst = _sortByFundingFirst.ValueBool
-            };
-
             var exchangeIds = _exchangeIds.Select(p => p.ValueString).Where(x => !string.IsNullOrWhiteSpace(x)).ToList();
-            var signals = FundingSignalFilters.BuildFilteredSignals(
-                filteredMetrics,
-                engineConfig,
-                filterOptions,
-                exchangeIds);
-
-            signals = signals.Take(_topSignalsToExport.ValueInt).ToList();
+            var signals = FundingSignalEngine.GenerateExportSignals(filteredMetrics, exchangeIds)
+                .Take(_topSignalsToExport.ValueInt)
+                .ToList();
             _lastSignals.Clear();
             _lastSignals.AddRange(signals);
 
             if (signals.Count == 0)
             {
-                SendLog("⚠️ После фильтров сигналов нет", LogMessageType.System);
+                SendLog("⚠️ Нет пар для экспорта в CSV", LogMessageType.System);
                 FinishCycle();
                 return;
             }
@@ -495,7 +462,7 @@ namespace OsEngine.Robots.Arbitrage
                 foreach (var sig in signals.Take(3))
                 {
                     SendLog(
-                        $"  {sig.Symbol} long={sig.LegLongExchange} short={sig.LegShortExchange} pnl={sig.PnlPct:F3}%",
+                        $"  {sig.Symbol} {sig.LegLongExchange}/{sig.LegShortExchange} spread={sig.SpreadFund * 100m:F4}%",
                         LogMessageType.System);
                 }
             }
@@ -672,7 +639,7 @@ namespace OsEngine.Robots.Arbitrage
 
     public static class ShortListScannerVersion
     {
-        public const string Version = "1.3.1";
+        public const string Version = "1.4.0";
         public const string BotName = "FundingShortListSignalCarryTradeBot";
     }
 

@@ -53,6 +53,9 @@ namespace OsEngine.Robots.Arbitrage
 
                 foreach (var pair in _shared.TradePairs)
                 {
+                    BotTabSimple tLong;
+                    BotTabSimple tShort;
+
                     bool longReady = _connections.IsLegReady(pair.LongExIdx, pair.SecurityName);
                     bool shortReady = _connections.IsLegReady(pair.ShortExIdx, pair.SecurityName);
                     if (!longReady || !shortReady)
@@ -61,14 +64,6 @@ namespace OsEngine.Robots.Arbitrage
                             $"⚠️ {pair.SecurityName}: нога не ready " +
                             $"(long {pair.LongExName}={longReady}, short {pair.ShortExName}={shortReady})",
                             LogMessageType.System);
-                        continue;
-                    }
-
-                    var tLong = _connections.GetTabOrFind(pair.LongExIdx, pair.SecurityName);
-                    var tShort = _connections.GetTabOrFind(pair.ShortExIdx, pair.SecurityName);
-                    if (!TryGetEntryPrices(tLong, tShort, out _, out _, out string priceReason))
-                    {
-                        LogOpenSkip(pair.SecurityName, priceReason);
                         continue;
                     }
 
@@ -85,8 +80,28 @@ namespace OsEngine.Robots.Arbitrage
                         continue;
                     }
 
+                    decimal fundingLong = _shared.FundingCaches[pair.LongExIdx].TryGetValue(pair.SecurityName, out var fl)
+                        ? fl.CurrentValue
+                        : pair.FundingLong;
+                    decimal fundingShort = _shared.FundingCaches[pair.ShortExIdx].TryGetValue(pair.SecurityName, out var fs)
+                        ? fs.CurrentValue
+                        : pair.FundingShort;
+
+                    CarryTradeLegResolver.EnsureFundingOrientation(
+                        pair,
+                        fundingLong,
+                        fundingShort,
+                        _bot.Screeners.Select(s => s.TabName).ToList());
+
+                    tLong = _connections.GetTabOrFind(pair.LongExIdx, pair.SecurityName);
+                    tShort = _connections.GetTabOrFind(pair.ShortExIdx, pair.SecurityName);
+                    if (!TryGetEntryPrices(tLong, tShort, out _, out _, out string priceReason))
+                    {
+                        LogOpenSkip(pair.SecurityName, priceReason);
+                        continue;
+                    }
+
                     var volume = GetVolume(tLong);
-                    if (volume <= 0)
                     {
                         LogOpenSkip(
                             pair.SecurityName,

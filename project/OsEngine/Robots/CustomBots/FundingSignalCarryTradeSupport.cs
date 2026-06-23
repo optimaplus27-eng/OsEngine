@@ -14,7 +14,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.3.2";
+        public const string Version = "1.3.3";
         public const string BotName = "FundingSignalCarryTradeBot";
     }
 
@@ -669,5 +669,47 @@ namespace OsEngine.Robots.Arbitrage
             FundingLong, FundingShort, EstimatedPnl,
             IsActive, HasOpenPosition, EntryPriceLong, EntryPriceShort,
             EntryTime.Ticks, PosLong, PosShort, NextFundingTimeLong.Ticks, NextFundingTimeShort.Ticks, UniqueComment);
+    }
+
+    public static class CarryTradeLegResolver
+    {
+        /// <summary>
+        /// Переставляет long/short по live funding: long на низком rate, short на высоком.
+        /// Scanner экспортирует пары без funding-ориентации — executor делает это перед входом.
+        /// </summary>
+        public static void EnsureFundingOrientation(
+            CarryTradePair pair,
+            decimal fundingOnLongLeg,
+            decimal fundingOnShortLeg,
+            IReadOnlyList<string> screenerTabNames)
+        {
+            if (pair == null || screenerTabNames == null)
+            {
+                return;
+            }
+
+            if (fundingOnLongLeg <= fundingOnShortLeg)
+            {
+                pair.FundingLong = fundingOnLongLeg;
+                pair.FundingShort = fundingOnShortLeg;
+                return;
+            }
+
+            (pair.LongExIdx, pair.ShortExIdx) = (pair.ShortExIdx, pair.LongExIdx);
+            (pair.LongExName, pair.ShortExName) = (pair.ShortExName, pair.LongExName);
+            pair.FundingLong = fundingOnShortLeg;
+            pair.FundingShort = fundingOnLongLeg;
+            (pair.NextFundingTimeLong, pair.NextFundingTimeShort) = (pair.NextFundingTimeShort, pair.NextFundingTimeLong);
+
+            if (pair.LongExIdx >= 0 && pair.LongExIdx < screenerTabNames.Count)
+            {
+                pair.LongExName = screenerTabNames[pair.LongExIdx];
+            }
+
+            if (pair.ShortExIdx >= 0 && pair.ShortExIdx < screenerTabNames.Count)
+            {
+                pair.ShortExName = screenerTabNames[pair.ShortExIdx];
+            }
+        }
     }
 }

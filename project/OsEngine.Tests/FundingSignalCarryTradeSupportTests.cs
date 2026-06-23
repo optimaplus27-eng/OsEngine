@@ -14,7 +14,7 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.3.2", FundingSignalBotVersion.Version);
+        Assert.Equal("1.3.3", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
@@ -192,6 +192,32 @@ public class FundingSignalCarryTradeSupportTests
     {
         Assert.Equal("SOLUSDT", ExchangeSymbolTemplate.BuildPrimarySymbol("SOL", "binance", string.Empty));
         Assert.Equal("SOL-USDT-SWAP", ExchangeSymbolTemplate.BuildPrimarySymbol("SOL", "okx", string.Empty));
+    }
+
+    [Fact]
+    public void CarryTradeLegResolver_SwapsWhenLongFundingHigher()
+    {
+        var pair = new CarryTradePair
+        {
+            SecurityName = "BTC",
+            LongExIdx = 0,
+            ShortExIdx = 1,
+            LongExName = "binance",
+            ShortExName = "bybit",
+            FundingLong = 0.002m,
+            FundingShort = 0.0005m,
+            NextFundingTimeLong = new DateTime(2026, 6, 23, 8, 0, 0, DateTimeKind.Utc),
+            NextFundingTimeShort = new DateTime(2026, 6, 23, 8, 0, 0, DateTimeKind.Utc)
+        };
+
+        CarryTradeLegResolver.EnsureFundingOrientation(pair, 0.002m, 0.0005m, new[] { "binance", "bybit" });
+
+        Assert.Equal(1, pair.LongExIdx);
+        Assert.Equal(0, pair.ShortExIdx);
+        Assert.Equal("bybit", pair.LongExName);
+        Assert.Equal("binance", pair.ShortExName);
+        Assert.Equal(0.0005m, pair.FundingLong);
+        Assert.Equal(0.002m, pair.FundingShort);
     }
 
     [Fact]

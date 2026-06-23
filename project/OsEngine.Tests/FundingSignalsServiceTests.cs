@@ -10,7 +10,7 @@ public class FundingSignalsServiceTests
     [Fact]
     public void FundingSignalsVersion_IsSet()
     {
-        Assert.Equal("1.1.0", FundingSignalsVersion.Version);
+        Assert.Equal("1.2.0", FundingSignalsVersion.Version);
         Assert.Equal("FundingSignalsService", FundingSignalsVersion.ServiceName);
     }
 
@@ -71,6 +71,26 @@ public class FundingSignalsServiceTests
         Assert.Equal(2, signals.Count);
         Assert.Contains(signals, s => s.Symbol == "BTC/USDT");
         Assert.Contains(signals, s => s.Symbol == "ETH/USDT");
+    }
+
+    [Fact]
+    public void SignalEngine_GenerateExportSignals_AllPairsWithoutFilters()
+    {
+        var metrics = new List<FundingMetricsRow>
+        {
+            Row("binance", "BTC", 0.0m, 50000m),
+            Row("bybit", "BTC", 0.001m, 50000m),
+            Row("okx", "BTC", 0.0005m, 50000m),
+            Row("binance", "ETH", 0.0002m, 3000m),
+            Row("bybit", "ETH", 0.0002m, 3000m)
+        };
+
+        var signals = FundingSignalEngine.GenerateExportSignals(metrics);
+
+        Assert.Equal(4, signals.Count);
+        Assert.Contains(signals, s => s.Symbol == "BTC/USDT" && s.LegLongExchange == "binance" && s.LegShortExchange == "bybit");
+        Assert.Contains(signals, s => s.Symbol == "ETH/USDT" && s.SpreadFund == 0m);
+        Assert.All(signals, s => Assert.Equal(0m, s.PnlPct));
     }
 
     [Fact]

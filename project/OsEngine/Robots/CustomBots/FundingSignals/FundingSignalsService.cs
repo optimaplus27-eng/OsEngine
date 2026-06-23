@@ -15,7 +15,7 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
 {
     public static class FundingSignalsVersion
     {
-        public const string Version = "1.1.0";
+        public const string Version = "1.2.0";
         public const string ServiceName = "FundingSignalsService";
     }
 
@@ -383,6 +383,59 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
             return BestSignalPerSymbol(candidates);
         }
 
+        /// <summary>
+        /// Экспорт всех кросс-биржевых пар без PnL/liquidity/spread-фильтров и без BestSignalPerSymbol.
+        /// Ноги в CSV — по алфавиту бирж (не по funding); ориентация long/short — в executor.
+        /// </summary>
+        public static List<ArbitrageSignalRecord> GenerateExportSignals(
+            IReadOnlyList<FundingMetricsRow> metrics,
+            IReadOnlyList<string> activeExchangeIds = null)
+        {
+            if (metrics == null || metrics.Count == 0)
+            {
+                return new List<ArbitrageSignalRecord>();
+            }
+
+            var enriched = FundingMetricsCalculator.EnrichLiquidity(metrics);
+            if (activeExchangeIds != null && activeExchangeIds.Count > 0)
+            {
+                var allowed = new HashSet<string>(
+                    activeExchangeIds.Select(x => x.Trim().ToLowerInvariant()),
+                    StringComparer.OrdinalIgnoreCase);
+                enriched = enriched.Where(r => allowed.Contains(r.ExchangeId)).ToList();
+            }
+
+            var candidates = new List<ArbitrageSignalRecord>();
+            var bySymbol = enriched.GroupBy(r => r.Symbol, StringComparer.OrdinalIgnoreCase);
+
+            foreach (var group in bySymbol)
+            {
+                var rows = group.ToList();
+                if (rows.Count < 2)
+                {
+                    continue;
+                }
+
+                for (int i = 0; i < rows.Count; i++)
+                {
+                    for (int j = i + 1; j < rows.Count; j++)
+                    {
+                        var signal = BuildExportPair(rows[i], rows[j]);
+                        if (signal != null)
+                        {
+                            candidates.Add(signal);
+                        }
+                    }
+                }
+            }
+
+            return candidates
+                .OrderByDescending(s => Math.Abs(s.SpreadFund))
+                .ThenBy(s => s.Symbol, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(s => s.LegLongExchange, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+
         public static List<ArbitrageSignalRecord> GenerateSignals(
             IReadOnlyList<FundingMetricsRow> metrics,
             SignalEngineConfig config,
@@ -430,6 +483,50 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
                 shortRow.FundingIntervalMinutes);
             signal.CreatedAt = DateTime.UtcNow;
             return signal;
+        }
+
+        private static ArbitrageSignalRecord BuildExportPair(FundingMetricsRow rowA, FundingMetricsRow rowB)
+        {
+            if (rowA.MarkPrice <= 0 || rowB.MarkPrice <= 0)
+            {
+                return null;
+            }
+
+            FundingMetricsRow first;
+            FundingMetricsRow second;
+            if (string.Compare(rowA.ExchangeId, rowB.ExchangeId, StringComparison.OrdinalIgnoreCase) <= 0)
+            {
+                first = rowA;
+                second = rowB;
+            }
+            else
+            {
+                first = rowB;
+                second = rowA;
+            }
+
+            return new ArbitrageSignalRecord
+            {
+                Symbol = FundingSymbolNormalizer.ToStandardSymbol(rowA.Symbol),
+                LegLongExchange = first.ExchangeId.Trim().ToLowerInvariant(),
+                LegShortExchange = second.ExchangeId.Trim().ToLowerInvariant(),
+                FundingRateLong = first.FundingRate,
+                FundingRateShort = second.FundingRate,
+                SpreadFund = second.FundingRate - first.FundingRate,
+                NetProfit = 0m,
+                PnlPct = 0m,
+                Capital = 0m,
+                TotalCommissions = 0m,
+                LiquidityScore = Math.Min(rowA.LiquidityScore, rowB.LiquidityScore),
+                FundingIntervalMinutes = first.FundingIntervalMinutes,
+                NextFundingLongTime = FundingTimeHelper.ResolveNextFundingTime(
+                    first.NextFundingTime,
+                    first.FundingIntervalMinutes),
+                NextFundingShortTime = FundingTimeHelper.ResolveNextFundingTime(
+                    second.NextFundingTime,
+                    second.FundingIntervalMinutes),
+                CreatedAt = DateTime.UtcNow
+            };
         }
 
         private static List<ArbitrageSignalRecord> BestSignalPerSymbol(IReadOnlyList<ArbitrageSignalRecord> candidates)

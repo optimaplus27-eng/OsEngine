@@ -29,18 +29,18 @@
 
 ```mermaid
 flowchart LR
-    subgraph Scanner["FundingShortListSignalCarryTradeBot v1.3.1"]
+    subgraph Scanner["FundingShortListSignalCarryTradeBot v1.4.0"]
         CG[CoinGlass FrArbitrage\nPlaywright .NET]
         SL[Shortlist монет]
         REST[REST funding API\nbinance bybit okx bitget]
-        ENG[FundingSignalsService\nпары + PnL + фильтры]
+        ENG[FundingSignalEngine\nвсе пары без PnL-фильтров]
         CSVW[SignalCsvWriter]
         CG --> SL --> REST --> ENG --> CSVW
     end
 
     CSV[(current.csv)]
 
-    subgraph Executor["FundingSignalCarryTradeBot v1.3.2"]
+    subgraph Executor["FundingSignalCarryTradeBot v1.3.3"]
         CSVR[SignalCsvParser\nFileSystemWatcher]
         CON[ConnectionManager\nConnect монет]
         OPEN[TradeExecutor\nOpen LONG + SHORT]
@@ -66,32 +66,31 @@ flowchart LR
 ```
 CoinGlass (топ-N монет)
     → публичные REST API бирж (funding + mark price, только shortlist)
-    → арбитражные пары (long на низком funding, short на высоком)
-    → фильтры (PnL, liquidity, funding window)
-    → current.csv
-    → executor: Connect → вход в :45 UTC → выход через N мин после :00
+    → все кросс-биржевые пары (без PnL/liquidity/spread-фильтров)
+    → Top N в current.csv
+    → executor: ориентация long/short по live funding → Min PNL % → Connect → вход в :45 UTC
 ```
 
-> **Scanner v1.3.1** не подключает Screener при сканировании — нагрузка на OsEngine API минимальна.  
-> **Executor** по-прежнему использует OsEngine `tab.Funding` при входе в сделку.
+> **Scanner v1.4.0** не подключает Screener при сканировании — нагрузка на OsEngine API минимальна.  
+> **Executor v1.3.3** назначает long/short по live funding и фильтрует по **Min PNL %** перед входом.
 
 ---
 
 ## Основные боты
 
-### 1. Scanner — `FundingShortListSignalCarryTradeBot` v1.3.1
+### 1. Scanner — `FundingShortListSignalCarryTradeBot` v1.4.0
 
-**Роль:** единственный источник сигналов в production-паре.
+**Роль:** единственный источник сигналов в production-паре (широкий экспорт пар).
 
 | # | Этап | Что происходит |
 |---|------|----------------|
 | 1 | CoinGlass | Headless Chromium открывает [FrArbitrage](https://www.coinglass.com/ru/FrArbitrage), парсит `tr[data-row-key]` |
 | 2 | Shortlist | Топ-N монет → нормализация `H` → `H/USDT` |
 | 3 | REST funding | `FundingRestFetcher` — публичные API binance/bybit/okx/bitget |
-| 4 | Сигналы | `FundingSignalEngine` + фильтры → лучшая пара на символ |
-| 5 | Экспорт | Перезаписывает `current.csv` |
+| 4 | Экспорт | `GenerateExportSignals` — все пары бирж на монету, сортировка по \|spread\|, лимит **Top Signals To Export** |
+| 5 | CSV | Перезаписывает `current.csv` (PnL в CSV = 0 — расчёт в executor) |
 
-**Не делает:** открытие/закрытие позиций, чтение чужого CSV, batch-connect Screener.
+**Не делает:** PnL/liquidity/spread-фильтры, BestSignalPerSymbol, открытие/закрытие позиций.
 
 **Screener на scanner:** только маппинг `Exchange Id` и комиссий — **монеты на вкладках не нужны** для сканирования.
 
@@ -104,7 +103,7 @@ Chromium устанавливается **автоматически** при п
 
 ---
 
-### 2. Executor — `FundingSignalCarryTradeBot` v1.3.2
+### 2. Executor — `FundingSignalCarryTradeBot` v1.3.3
 
 **Роль:** тонкий исполнитель carry-сделок по CSV. Оркестрация в `FundingSignalCarryTradeBot.cs`; Connect — `FundingSignalConnectionManager`; торговля — `FundingSignalTradeExecutor`.
 
@@ -168,7 +167,7 @@ Chromium устанавливается **автоматически** при п
 
 | Модуль | Назначение |
 |--------|------------|
-| `FundingSignalsService.cs` | PnL-калькулятор, фильтры, shortlist, `SignalCsvWriter` |
+| `FundingSignalsService.cs` | Export engine (`GenerateExportSignals`), legacy filters, shortlist, `SignalCsvWriter` |
 | `FundingRestFetcher.cs` | Публичные REST API funding/mark price (binance, bybit, okx, bitget) |
 | `CoinGlassPlaywrightScraper.cs` | Playwright .NET → `data-row-key` |
 | `CoinGlassShortlistClient.cs` | Кэш, fallback-монеты, отмена через CTS |
@@ -258,8 +257,7 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | Scan At Hour Minute | `35` | Scan |
 | Shortlist Size | `15` | Scan |
 | API Request Delay (ms) | `500` | Advanced |
-| Top Signals To Export | `10` | Filters |
-| Require Positive PNL | `true` | Filters |
+| Top Signals To Export | `10` | Export |
 | CoinGlass URL | `https://www.coinglass.com/ru/FrArbitrage` | CoinGlass |
 | CoinGlass Timeout (sec) | `120` | CoinGlass |
 | Fallback Coin List | `BTC,ETH,SOL` | CoinGlass |
@@ -267,7 +265,7 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 **Ожидаемый лог:**
 
 ```
-✅ FundingShortListSignalCarryTradeBot v1.3.1 инициализирован
+✅ FundingShortListSignalCarryTradeBot v1.4.0 инициализирован
 ⏱️ Скан по расписанию: :35 UTC каждый час
 ℹ️ Screener не используется для сканирования — только Exchange Id / комиссии
 📡 Запрос shortlist из CoinGlass FrArbitrage...
@@ -298,7 +296,7 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 **Ожидаемый лог:**
 
 ```
-✅ FundingSignalCarryTradeBot v1.3.2 инициализирован
+✅ FundingSignalCarryTradeBot v1.3.3 инициализирован
 ⏱️ Вход в :45 UTC, выход через 10 мин после часа
 🔌 Старт: все монеты Disconnect — Connect только по сигналу из CSV
 📥 Загружено 8 пар из CSV
@@ -376,10 +374,15 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 
 | Компонент | Версия |
 |-----------|--------|
-| FundingShortListSignalCarryTradeBot | **1.3.1** |
-| FundingSignalCarryTradeBot | **1.3.2** |
-| FundingSignalsService | 1.1.0 |
+| FundingShortListSignalCarryTradeBot | **1.4.0** |
+| FundingSignalCarryTradeBot | **1.3.3** |
+| FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
+
+### v1.4.0 / v1.3.3 (2026-06-23)
+
+- **Scanner:** удалены PnL/liquidity/spread-фильтры, BestSignalPerSymbol, Require Positive PNL, Min Net Profit; экспорт всех пар через `GenerateExportSignals`, лимит только **Top Signals To Export**.
+- **Executor:** `CarryTradeLegResolver` — long на низком funding / short на высоком по live `tab.Funding` перед расчётом PnL и входом.
 
 ### v1.3.2 (2026-06-23)
 
