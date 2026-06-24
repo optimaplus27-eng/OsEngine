@@ -353,5 +353,29 @@ namespace OsEngine.Robots.Arbitrage
 
             return selected;
         }
+
+        /// <summary>
+        /// Не более одной пары на монету за цикл открытия (первая после сортировки).
+        /// </summary>
+        public static List<CarryTradeOpenCandidate> ApplyOnePairPerSymbol(IReadOnlyList<CarryTradeOpenCandidate> candidates)
+        {
+            if (candidates == null || candidates.Count == 0)
+            {
+                return new List<CarryTradeOpenCandidate>();
+            }
+
+            var selected = new List<CarryTradeOpenCandidate>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var candidate in candidates)
+            {
+                if (seen.Add(candidate.Pair.SecurityName))
+                {
+                    selected.Add(candidate);
+                }
+            }
+
+            return selected;
+        }
     }
 }

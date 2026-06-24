@@ -19,6 +19,7 @@
 | `FundingSignalConnectionManager.cs` | Connect/Disconnect, кэши, funding, ready |
 | `FundingSignalCarryTradeUi.cs` | WinForms: Coin Connect + Signal Carry Pairs |
 | `FundingSignalTradeExecutor.cs` | **Торговая логика** open/close/PnL (редактируемый production-код) |
+| `FundingSignalPositionLifecycle.cs` | OpeningFail-откат, закрытие по `UniqueComment`, блок нового цикла при сиротах |
 | `FundingSignalCarryTradeSupport.cs` | CSV, тайминг, `CarryTradePair` — unit-тестируемая логика |
 | `FundingShortListSignalCarryTradeBot.cs` | Production scanner — правится по необходимости |
 | `DynamicCarryTradeBot.cs` | **НЕ эталон кода.** Legacy-монолит (скан + торговля в одном боте); только для ручной отладки и сравнения поведения, не для копирования логики в executor |
@@ -40,12 +41,15 @@ flowchart LR
 
     CSV[(current.csv)]
 
-    subgraph Executor["FundingSignalCarryTradeBot v1.3.9"]
+    subgraph Executor["FundingSignalCarryTradeBot v1.4.0"]
         CSVR[SignalCsvParser\nFileSystemWatcher]
         CON[ConnectionManager\nConnect монет]
+        LIFE[PositionLifecycle\nOpeningFail / orphans]
         OPEN[TradeExecutor\nOpen LONG + SHORT]
         CLOSE[TradeExecutor\nClose + Disconnect]
         CSVR --> CON --> OPEN --> CLOSE
+        OPEN --> LIFE
+        CLOSE --> LIFE
     end
 
     CSVW --> CSV --> CSVR
@@ -72,7 +76,7 @@ CoinGlass (топ-N монет)
 ```
 
 > **Scanner v1.4.1** не подключает Screener при сканировании; при **Regime Off** poll timer и async-скан останавливаются.  
-> **Executor v1.3.9** — PnL как у scanner (`FundingPnlCalculator`): OsEngine funding `/100`, знак `-long +short`; hedge-only — только выплата long-ноги. Вход за **Max Minutes Before Funding** (default 60); short leg в PnL при Δ &lt; **Funding Leg Tolerance** (default 60 min). Отбор пар — **Open Filters**. При **Regime Off** отписка от `CandleFinishedEvent`.
+> **Executor v1.4.0** — PnL как у scanner (v1.3.9+); **защита от сирот:** откат при `OpeningFail`, закрытие всех ног по `UniqueComment`, 1 пара на монету за цикл, цикл не завершается при failed close. Вход за **Max Minutes Before Funding** (default 60); short leg в PnL при Δ &lt; **Funding Leg Tolerance** (default 60 min). Отбор пар — **Open Filters**. При **Regime Off** отписка от `CandleFinishedEvent`.
 
 ---
 
@@ -103,7 +107,7 @@ Chromium устанавливается **автоматически** при п
 
 ---
 
-### 2. Executor — `FundingSignalCarryTradeBot` v1.3.9
+### 2. Executor — `FundingSignalCarryTradeBot` v1.4.0
 
 **Роль:** тонкий исполнитель carry-сделок по CSV. Оркестрация в `FundingSignalCarryTradeBot.cs`; Connect — `FundingSignalConnectionManager`; торговля — `FundingSignalTradeExecutor`.
 
@@ -125,6 +129,8 @@ Chromium устанавливается **автоматически** при п
 **Память:** `_fundingCaches` и `_tabCaches` очищаются после цикла и при `Regime=Off`; UI-таблицы освобождаются при `DeleteBot`; `TrimFundingCaches` / `TrimTabCaches` удаляют неактивные монеты.
 
 **Отладка входа (v1.3.1+):** при пропуске открытия — `⚠️ … открытие пропущено — {причина}`. **v1.3.2:** per-leg ready, атомарное открытие long→short с откатом, блок при ask/bid=0.
+
+**Защита от сирот (v1.4.0):** `FundingSignalPositionLifecycle` — подписка на `PositionOpeningFailEvent`, откат противоположной ноги; закрытие всех позиций с тем же `UniqueComment`; не более **1 пары на монету** за цикл открытия; новый CSV и завершение цикла блокируются, пока на вкладках есть carry-ноги; при ошибке close состояние цикла сохраняется для повтора.
 
 **Enable Debug Logs** — детали до расчёта PnL (ready, funding, volume) и **priority breakdown** (score/tier, порог, coin-limit, очередь открытия).
 
@@ -313,7 +319,7 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 **Ожидаемый лог:**
 
 ```
-✅ FundingSignalCarryTradeBot v1.3.9 инициализирован
+✅ FundingSignalCarryTradeBot v1.4.0 инициализирован
 ⏱️ Вход за 60 мин до funding, выход через 10 мин после settlement
 🔌 Старт: все монеты Disconnect — Connect только по сигналу из CSV
 📥 Загружено 8 пар из CSV
@@ -371,6 +377,8 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | Ошибка таблицы Connect | Старая версия пыталась обновить 800+ строк | Обновите до v1.3.5+ |
 | PNL < min, сделка не открыта | Фильтр executor | Проверить live spread (scanner log `spread=`); Min PNL %; комиссии Ex N% |
 | PNL −10…−50% в логе (до v1.3.9) | Баг масштаба funding ×100 | Обновить до **v1.3.9+**; перезапустить бота |
+| Сироты / незакрытые ноги (до v1.4.0) | OpeningFail без отката, дубли монеты в CSV | Обновить до **v1.4.0+**; закрыть вручную остатки |
+| `Подключение к торговой площадке отсутствует` при close | Биржа disconnect | Цикл не сбрасывается — повтор close на poll |
 | Два scanner | Конфликт записи | Один scanner на один CSV |
 
 ---
@@ -393,7 +401,7 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.4.1** |
-| FundingSignalCarryTradeBot | **1.3.9** |
+| FundingSignalCarryTradeBot | **1.4.0** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
 
@@ -401,6 +409,15 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 
 - **Regime Off:** `StopPolling()` + `CancelActiveScan()` — отмена CoinGlass/REST через CTS, сброс state.
 - **Regime On:** `StartPolling()`; при старте бота polling не запускается, пока Regime Off.
+
+### v1.4.0 (2026-06-24)
+
+- **OpeningFail:** `FundingSignalPositionLifecycle` — подписка на `PositionOpeningFailEvent`, откат противоположной ноги по `UniqueComment` / номеру позиции.
+- **Close:** все открытые позиции с тем же `SignalTypeOpen`, не только `PosLong`/`PosShort`; `CloseCarryTradePositions()` возвращает `bool`.
+- **Цикл:** при failed close или остаточных carry-ногах не переход в `Idle`; повтор на следующем poll.
+- **Лимит:** `ApplyOnePairPerSymbol` — не более одной пары на монету за цикл открытия (независимо от coin limits UI).
+- **Блок CSV:** новый сигнал не загружается, пока `HasOpenCarryLegs()` на вкладках.
+- **Тесты:** `ApplyOnePairPerSymbol`, `CarryTradeSignalComment`.
 
 ### v1.3.9 (2026-06-24)
 
@@ -493,6 +510,7 @@ CustomBots/
 ├── FundingSignalConnectionManager.cs        # Connect, caches, funding
 ├── FundingSignalCarryTradeUi.cs             # WinForms UI
 ├── FundingSignalTradeExecutor.cs            # Open/close/PnL
+├── FundingSignalPositionLifecycle.cs        # OpeningFail, close by comment, orphan guard
 ├── FundingSignalBotSharedState.cs           # Общее состояние executor
 ├── FundingSignalCarryTradeSupport.cs        # CSV parser, timing, CarryTradePair
 ├── DynamicCarryTradeBot.cs                  # Legacy-монолит (не эталон; только отладка)

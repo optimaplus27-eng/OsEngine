@@ -17,15 +17,18 @@ namespace OsEngine.Robots.Arbitrage
         private readonly FundingSignalCarryTradeBot _bot;
         private readonly FundingSignalBotSharedState _shared;
         private readonly FundingSignalConnectionManager _connections;
+        private readonly FundingSignalPositionLifecycle _lifecycle;
 
         public FundingSignalTradeExecutor(
             FundingSignalCarryTradeBot bot,
             FundingSignalBotSharedState shared,
-            FundingSignalConnectionManager connections)
+            FundingSignalConnectionManager connections,
+            FundingSignalPositionLifecycle lifecycle)
         {
             _bot = bot;
             _shared = shared;
             _connections = connections;
+            _lifecycle = lifecycle;
         }
 
         public bool TryOpenCarryTradePositions()
@@ -49,6 +52,16 @@ namespace OsEngine.Robots.Arbitrage
                 }
 
                 _connections.RebuildTabCaches();
+                _lifecycle.WireSignalTabs();
+
+                if (!_shared.PositionsOpened && _lifecycle.HasOpenCarryLegs())
+                {
+                    _bot.SendBotLog(
+                        "⚠️ Открытие пропущено — на вкладках остались carry-позиции (сироты). Закройте вручную или дождитесь закрытия",
+                        LogMessageType.System);
+                    return false;
+                }
+
                 var candidates = new List<CarryTradeOpenCandidate>();
 
                 foreach (var pair in _shared.TradePairs)
@@ -97,10 +110,12 @@ namespace OsEngine.Robots.Arbitrage
             }
         }
 
-        public void CloseCarryTradePositions()
+        public bool CloseCarryTradePositions()
         {
             lock (_bot.Sync)
             {
+                bool allClosed = true;
+
                 foreach (var pair in _shared.TradePairs.ToList())
                 {
                     if (!pair.HasOpenPosition && pair.PosLong <= 0 && pair.PosShort <= 0)
@@ -110,52 +125,30 @@ namespace OsEngine.Robots.Arbitrage
 
                     try
                     {
-                        if (_bot.UsePaperTrading.ValueBool)
+                        if (_lifecycle.TryClosePair(pair, _bot.UsePaperTrading.ValueBool))
                         {
-                            pair.HasOpenPosition = false;
-                            pair.PosLong = 0;
-                            pair.PosShort = 0;
                             _shared.SuccessfulTrades++;
-                            _bot.SendBotLog($"[PAPER] CLOSED {pair.SecurityName}", LogMessageType.Trade);
+                            _bot.SendBotLog(
+                                _bot.UsePaperTrading.ValueBool
+                                    ? $"[PAPER] CLOSED {pair.SecurityName}"
+                                    : $"CLOSED {pair.SecurityName}",
+                                LogMessageType.Trade);
                         }
                         else
                         {
-                            var tLong = _connections.GetTabOrFind(pair.LongExIdx, pair.SecurityName);
-                            var tShort = _connections.GetTabOrFind(pair.ShortExIdx, pair.SecurityName);
-
-                            if (pair.PosLong > 0 && tLong != null)
-                            {
-                                var pos1 = tLong.PositionsAll?.FirstOrDefault(x => x.Number == pair.PosLong);
-                                if (pos1 != null)
-                                {
-                                    tLong.CloseAtMarket(pos1, pos1.OpenVolume, "CarryTradeClose");
-                                }
-                            }
-
-                            if (pair.PosShort > 0 && tShort != null)
-                            {
-                                var pos2 = tShort.PositionsAll?.FirstOrDefault(x => x.Number == pair.PosShort);
-                                if (pos2 != null)
-                                {
-                                    tShort.CloseAtMarket(pos2, pos2.OpenVolume, "CarryTradeClose");
-                                }
-                            }
-
-                            pair.HasOpenPosition = false;
-                            pair.PosLong = 0;
-                            pair.PosShort = 0;
-                            _shared.SuccessfulTrades++;
-                            _bot.SendBotLog($"CLOSED {pair.SecurityName}", LogMessageType.Trade);
+                            allClosed = false;
                         }
                     }
                     catch (Exception ex)
                     {
+                        allClosed = false;
                         _bot.SendBotLog($"Ошибка закрытия {pair.SecurityName}: {ex.Message}", LogMessageType.Error);
                     }
                 }
 
                 _bot.Ui.UpdatePairsTable();
                 _bot.SavePairsTable();
+                return allClosed;
             }
         }
 
@@ -190,6 +183,13 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             var sorted = CarryTradeOpenSelection.SortByPriority(filtered);
+            int beforeSymbolDedup = sorted.Count;
+            sorted = CarryTradeOpenSelection.ApplyOnePairPerSymbol(sorted);
+            if (sorted.Count < beforeSymbolDedup)
+            {
+                LogDebug($"🔍 One pair per symbol: {sorted.Count}/{beforeSymbolDedup} пар после дедупликации монеты");
+            }
+
             bool onePerExchange = _bot.PerExchangeCoinMode.ValueString == CarryTradeCoinLimitModes.OneCoinOnly;
             bool oneGlobal = _bot.GlobalCoinMode.ValueString == CarryTradeCoinLimitModes.OneCoinOnly;
             var selected = CarryTradeOpenSelection.ApplyCoinLimits(sorted, onePerExchange, oneGlobal);
@@ -439,9 +439,7 @@ namespace OsEngine.Robots.Arbitrage
                             continue;
                         }
 
-                        pair.HasOpenPosition = true;
-                        pair.PosLong = posLong.Number;
-                        pair.PosShort = posShort.Number;
+                        _lifecycle.RegisterLiveOpen(pair, tLong, tShort, posLong.Number, posShort.Number);
                         _bot.SendBotLog($"EXECUTE: {pair.SecurityName}", LogMessageType.Trade);
                     }
                 }

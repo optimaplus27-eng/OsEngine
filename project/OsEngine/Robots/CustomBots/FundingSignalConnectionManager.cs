@@ -248,6 +248,7 @@ namespace OsEngine.Robots.Arbitrage
 
             RebuildTabCaches();
             EnforceSelectiveConnection();
+            _bot.PositionLifecycle?.WireSignalTabs();
             _bot.SendBotLog($"🔌 Connect выполнен для {_shared.ConnectedTabs.Count} табов", LogMessageType.System);
             _bot.Ui.UpdateConnectionsTable(force: true);
         }
@@ -583,6 +584,7 @@ namespace OsEngine.Robots.Arbitrage
 
             var allowed = GetAllowedSignalTabs();
             tab.EventsIsOn = allowed.Contains(tab) && !_shared.ManuallyDisconnectedTabs.Contains(tab);
+            _bot.PositionLifecycle?.WireTab(tab);
             _bot.Ui.UpdateConnectionsTable(force: true);
         }
 

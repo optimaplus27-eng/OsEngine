@@ -219,6 +219,34 @@ public class CarryTradeOpenPriorityTests
         Assert.Equal("ETH", sorted[2].Pair.SecurityName);
     }
 
+    [Fact]
+    public void ApplyOnePairPerSymbol_KeepsFirstCandidatePerCoin()
+    {
+        var candidates = new List<CarryTradeOpenCandidate>
+        {
+            Candidate("SAHARA", 0, 0.10m, longEx: 0, shortEx: 1),
+            Candidate("SAHARA", 1, 0.09m, longEx: 0, shortEx: 2),
+            Candidate("LAB", 0, 0.08m, longEx: 1, shortEx: 2),
+            Candidate("LAB", 2, 0.07m, longEx: 0, shortEx: 3)
+        };
+
+        var selected = CarryTradeOpenSelection.ApplyOnePairPerSymbol(candidates);
+
+        Assert.Equal(2, selected.Count);
+        Assert.Equal("SAHARA", selected[0].Pair.SecurityName);
+        Assert.Equal(0, selected[0].Priority.TotalScore);
+        Assert.Equal("LAB", selected[1].Pair.SecurityName);
+        Assert.Equal(0, selected[1].Priority.TotalScore);
+    }
+
+    [Fact]
+    public void CarryTradeSignalComment_DetectsUniqueCommentFormat()
+    {
+        Assert.True(CarryTradeSignalComment.IsCarryTradeOpenSignal("SAHARA_20260624_110000"));
+        Assert.False(CarryTradeSignalComment.IsCarryTradeOpenSignal("CarryTradeClose"));
+        Assert.False(CarryTradeSignalComment.IsCarryTradeOpenSignal(string.Empty));
+    }
+
     private static CarryTradeOpenCandidate Candidate(
         string coin,
         int score,

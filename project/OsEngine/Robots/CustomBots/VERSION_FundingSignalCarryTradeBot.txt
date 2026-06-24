@@ -1,7 +1,7 @@
 Bot: FundingSignalCarryTradeBot
-Version: 1.3.9
+Version: 1.4.0
 Role: Executor (CSV reader, carry-trade open/close)
 Signal source: C:\FundingArbitrageSignalsBot\data\signals\current.csv
 Pair with: FundingShortListSignalCarryTradeBot (scanner/writer)
 
-Changes: v1.3.9 — fix PnL: OsEngine funding /100, знак -long+short как scanner; hedge-only — только выплата long.
+Changes: v1.4.0 — orphan protection: OpeningFail rollback, close all legs by UniqueComment, one pair per symbol per cycle, block new cycle while carry legs open, failed close keeps cycle state.

@@ -1,5 +1,5 @@
 /**
- * FundingSignalCarryTradeBot v1.3.9 — EXECUTOR (reader only).
+ * FundingSignalCarryTradeBot v1.4.0 — EXECUTOR (reader only).
  *
  * Читает CSV от FundingShortListSignalCarryTradeBot (production scanner).
  * Не сканирует рынки — только Connect → вход → выход → Disconnect.
@@ -74,6 +74,7 @@ namespace OsEngine.Robots.Arbitrage
         private DateTime _lastWatcherSignalUtc = DateTime.MinValue;
 
         internal FundingSignalConnectionManager Connections { get; private set; }
+        internal FundingSignalPositionLifecycle PositionLifecycle { get; private set; }
         internal FundingSignalTradeExecutor Trade { get; private set; }
         internal FundingSignalCarryTradeUi Ui { get; private set; }
 
@@ -131,7 +132,8 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             Connections = new FundingSignalConnectionManager(this, _shared, _screeners);
-            Trade = new FundingSignalTradeExecutor(this, _shared, Connections);
+            PositionLifecycle = new FundingSignalPositionLifecycle(this, _shared, Connections);
+            Trade = new FundingSignalTradeExecutor(this, _shared, Connections, PositionLifecycle);
             Ui = new FundingSignalCarryTradeUi(this, _shared, Connections);
 
             Ui.CreateServiceTable();
@@ -383,6 +385,11 @@ namespace OsEngine.Robots.Arbitrage
                 return;
             }
 
+            if (PositionLifecycle.HasOpenCarryLegs())
+            {
+                return;
+            }
+
             var records = SignalCsvParser.ParseFile(_signalsPath.ValueString);
             if (records.Count == 0)
             {
@@ -539,7 +546,24 @@ namespace OsEngine.Robots.Arbitrage
                 var exitAt = FundingTimingLogic.GetExitDeadlineUtc(_shared.TargetFundingUtc, _exitAfterHourMinutes.ValueInt);
                 SendBotLog($"🎯 {now:HH:mm} UTC — закрытие позиций (дедлайн {exitAt:HH:mm} UTC)", LogMessageType.System);
                 _shared.State = SignalBotState.Closing;
-                Trade.CloseCarryTradePositions();
+
+                if (!Trade.CloseCarryTradePositions())
+                {
+                    SendBotLog(
+                        "⚠️ Закрытие не завершено — повтор на следующем poll (состояние цикла сохранено)",
+                        LogMessageType.System);
+                    return;
+                }
+
+                if (PositionLifecycle.HasOpenCarryLegs())
+                {
+                    SendBotLog(
+                        "⚠️ После закрытия остались carry-позиции на вкладках — цикл не завершён",
+                        LogMessageType.System);
+                    _shared.State = SignalBotState.PositionsOpen;
+                    return;
+                }
+
                 _shared.PositionsClosed = true;
                 _shared.TotalTrades++;
 
@@ -858,6 +882,7 @@ namespace OsEngine.Robots.Arbitrage
             _signalMonitoringActive = false;
             StopSignalMonitoring();
             UnsubscribeFromEvents();
+            PositionLifecycle.UnwireAll();
             Connections.DisconnectAllCoins();
 
             lock (_sync)
