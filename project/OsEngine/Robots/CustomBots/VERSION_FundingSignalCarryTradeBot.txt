@@ -1,7 +1,7 @@
 FundingSignalCarryTradeBot
-Version: 1.3.5
-Date: 2026-06-23
+Version: 1.3.6
+Date: 2026-06-24
 Signal source: C:\FundingArbitrageSignalsBot\data\signals\current.csv
 Scanners: FundingShortListSignalCarryTradeBot v1.4.0 (production)
 Docs: README_FundingCarryTradeBots.md
-Changes: v1.3.5 — Coin Connect: только монеты из CSV + подключённые; отключено инкрементальное обновление при 800+ вкладках Screener.
+Changes: v1.3.6 — эталонный GetVolume (Lot, Round, Deposit percent, Asset in portfolio); fix пропущенного if (volume <= 0) перед PNL.

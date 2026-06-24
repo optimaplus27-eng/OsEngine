@@ -40,7 +40,7 @@ flowchart LR
 
     CSV[(current.csv)]
 
-    subgraph Executor["FundingSignalCarryTradeBot v1.3.5"]
+    subgraph Executor["FundingSignalCarryTradeBot v1.3.6"]
         CSVR[SignalCsvParser\nFileSystemWatcher]
         CON[ConnectionManager\nConnect монет]
         OPEN[TradeExecutor\nOpen LONG + SHORT]
@@ -72,7 +72,7 @@ CoinGlass (топ-N монет)
 ```
 
 > **Scanner v1.4.0** не подключает Screener при сканировании — нагрузка на OsEngine API минимальна.  
-> **Executor v1.3.5** входит за **Max Minutes Before Funding** (default 60) до settlement; PnL игнорирует short leg при Δ ≥ **Funding Leg Tolerance** (default 60 min).
+> **Executor v1.3.6** входит за **Max Minutes Before Funding** (default 60) до settlement; PnL игнорирует short leg при Δ ≥ **Funding Leg Tolerance** (default 60 min).
 
 ---
 
@@ -103,7 +103,7 @@ Chromium устанавливается **автоматически** при п
 
 ---
 
-### 2. Executor — `FundingSignalCarryTradeBot` v1.3.5
+### 2. Executor — `FundingSignalCarryTradeBot` v1.3.6
 
 **Роль:** тонкий исполнитель carry-сделок по CSV. Оркестрация в `FundingSignalCarryTradeBot.cs`; Connect — `FundingSignalConnectionManager`; торговля — `FundingSignalTradeExecutor`.
 
@@ -290,6 +290,7 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | Min PNL % (after fees) | `0.02` | Settings |
 | Volume Type | `Contract currency` | Settings |
 | Volume | `100` | Settings |
+| Asset in portfolio | `Prime` | Settings (для Deposit percent) |
 | Slippage % | `0.05` | Settings |
 
 > **Критично:** `Signals Output Path` (scanner) = `Signals Path` (executor) — **один файл**.
@@ -297,7 +298,7 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 **Ожидаемый лог:**
 
 ```
-✅ FundingSignalCarryTradeBot v1.3.5 инициализирован
+✅ FundingSignalCarryTradeBot v1.3.6 инициализирован
 ⏱️ Вход за 60 мин до funding, выход через 10 мин после settlement
 🔌 Старт: все монеты Disconnect — Connect только по сигналу из CSV
 📥 Загружено 8 пар из CSV
@@ -375,9 +376,14 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.4.0** |
-| FundingSignalCarryTradeBot | **1.3.5** |
+| FundingSignalCarryTradeBot | **1.3.6** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
+
+### v1.3.6 (2026-06-24)
+
+- **GetVolume:** эталонная реализация OsEngine (Lot, DecimalsVolume, Deposit percent + Asset in portfolio, Moex PriceStepCost).
+- **Fix:** восстановлен `if (volume <= 0)` перед расчётом PNL — устраняет ложный `volume=0` при Volume=1000.
 
 ### v1.3.5 (2026-06-23)
 

@@ -101,7 +101,8 @@ namespace OsEngine.Robots.Arbitrage
                         continue;
                     }
 
-                    var volume = GetVolume(tLong);
+                    var volume = _bot.GetVolume(tLong);
+                    if (volume <= 0)
                     {
                         LogOpenSkip(
                             pair.SecurityName,
@@ -237,7 +238,7 @@ namespace OsEngine.Robots.Arbitrage
                         continue;
                     }
 
-                    decimal volume = GetVolume(tLong);
+                    decimal volume = _bot.GetVolume(tLong);
                     if (volume <= 0)
                     {
                         LogOpenSkip(pair.SecurityName, $"volume=0 при открытии (ask={askLong})");
@@ -493,22 +494,6 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return $"{exchangeName}:{tab.Connector.SecurityName}";
-        }
-
-        private decimal GetVolume(BotTabSimple tab)
-        {
-            if (tab == null)
-            {
-                return 0m;
-            }
-
-            return _bot.VolumeType.ValueString switch
-            {
-                "Contracts" => _bot.Volume.ValueDecimal,
-                "Contract currency" => _bot.Volume.ValueDecimal / (tab.PriceBestAsk > 0 ? tab.PriceBestAsk : 1m),
-                "Deposit percent" => (tab.Portfolio?.ValueCurrent ?? 0m) * _bot.Volume.ValueDecimal / 100m / (tab.PriceBestAsk > 0 ? tab.PriceBestAsk : 1m),
-                _ => 0m
-            };
         }
     }
 }

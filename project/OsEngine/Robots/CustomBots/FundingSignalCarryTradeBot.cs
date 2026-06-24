@@ -1,5 +1,5 @@
 /**
- * FundingSignalCarryTradeBot v1.3.5 — EXECUTOR (reader only).
+ * FundingSignalCarryTradeBot v1.3.6 — EXECUTOR (reader only).
  *
  * Читает CSV от FundingShortListSignalCarryTradeBot (production scanner).
  * Не сканирует рынки — только Connect → вход → выход → Disconnect.
@@ -18,6 +18,8 @@ using System.Linq;
 using System.Threading;
 using OsEngine;
 using OsEngine.Entity;
+using OsEngine.Market;
+using OsEngine.Market.Servers;
 using OsEngine.Logging;
 using OsEngine.OsTrader.Panels;
 using OsEngine.OsTrader.Panels.Attributes;
@@ -52,6 +54,7 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterInt _exitAfterHourMinutes;
         private StrategyParameterString _volumeType;
         private StrategyParameterDecimal _volume;
+        private StrategyParameterString _tradeAssetInPortfolio;
         private StrategyParameterDecimal _slippagePct;
         private StrategyParameterBool _usePaperTrading;
         private StrategyParameterDecimal _maxPoses;
@@ -174,6 +177,7 @@ namespace OsEngine.Robots.Arbitrage
             _exitAfterHourMinutes = CreateParameter("Exit After Hour (min)", 10, 10, 15, 1, tab);
             _volumeType = CreateParameter("Volume Type", "Contract currency", new[] { "Contracts", "Contract currency", "Deposit percent" }, tab);
             _volume = CreateParameter("Volume", 100m, 0.0001m, 1000000m, 0.0001m, tab);
+            _tradeAssetInPortfolio = CreateParameter("Asset in portfolio", "Prime", tab);
             _slippagePct = CreateParameter("Slippage %", 0.05m, 0.01m, 1m, 0.01m, tab);
             _usePaperTrading = CreateParameter("Paper Trading", true, tab);
             _maxPoses = CreateParameter("Max Portfolio Exposure %", 70m, 1m, 100m, 0.1m, tab);
@@ -678,6 +682,117 @@ namespace OsEngine.Robots.Arbitrage
             DeleteEvent -= DeleteBot;
         }
 
+        #endregion
+
+        #region Volume
+
+        internal decimal GetVolume(BotTabSimple tab)
+        {
+            decimal volume = 0;
+
+            if (tab == null)
+            {
+                return 0;
+            }
+
+            if (_volumeType.ValueString == "Contracts")
+            {
+                volume = _volume.ValueDecimal;
+            }
+            else if (_volumeType.ValueString == "Contract currency")
+            {
+                decimal contractPrice = tab.PriceBestAsk;
+                volume = _volume.ValueDecimal / contractPrice;
+
+                if (StartProgram == StartProgram.IsOsTrader)
+                {
+                    IServerPermission serverPermission = ServerMaster.GetServerPermission(tab.Connector.ServerType);
+
+                    if (serverPermission != null &&
+                        serverPermission.IsUseLotToCalculateProfit &&
+                        tab.Security.Lot != 0 &&
+                        tab.Security.Lot > 1)
+                    {
+                        volume = _volume.ValueDecimal / (contractPrice * tab.Security.Lot);
+                    }
+
+                    volume = Math.Round(volume, tab.Security.DecimalsVolume);
+                }
+                else
+                {
+                    volume = Math.Round(volume, 6);
+                }
+            }
+            else if (_volumeType.ValueString == "Deposit percent")
+            {
+                Portfolio myPortfolio = tab.Portfolio;
+
+                if (myPortfolio == null)
+                {
+                    return 0;
+                }
+
+                decimal portfolioPrimeAsset = 0;
+
+                if (_tradeAssetInPortfolio.ValueString == "Prime")
+                {
+                    portfolioPrimeAsset = myPortfolio.ValueCurrent;
+                }
+                else
+                {
+                    List<PositionOnBoard> positionOnBoard = myPortfolio.GetPositionOnBoard();
+
+                    if (positionOnBoard == null)
+                    {
+                        return 0;
+                    }
+
+                    for (int i = 0; i < positionOnBoard.Count; i++)
+                    {
+                        if (positionOnBoard[i].SecurityNameCode == _tradeAssetInPortfolio.ValueString)
+                        {
+                            portfolioPrimeAsset = positionOnBoard[i].ValueCurrent;
+                            break;
+                        }
+                    }
+                }
+
+                if (portfolioPrimeAsset == 0)
+                {
+                    SendNewLogMessage("Can`t found portfolio " + _tradeAssetInPortfolio.ValueString, LogMessageType.Error);
+                    return 0;
+                }
+
+                decimal moneyOnPosition = portfolioPrimeAsset * (_volume.ValueDecimal / 100);
+
+                decimal qty = moneyOnPosition / tab.PriceBestAsk / tab.Security.Lot;
+
+                if (tab.StartProgram == StartProgram.IsOsTrader)
+                {
+                    if (tab.Security.UsePriceStepCostToCalculateVolume == true
+                        && tab.Security.PriceStep != tab.Security.PriceStepCost
+                        && tab.PriceBestAsk != 0
+                        && tab.Security.PriceStep != 0
+                        && tab.Security.PriceStepCost != 0)
+                    {
+                        qty = moneyOnPosition / (tab.PriceBestAsk / tab.Security.PriceStep * tab.Security.PriceStepCost);
+                    }
+
+                    qty = Math.Round(qty, tab.Security.DecimalsVolume);
+                }
+                else
+                {
+                    qty = Math.Round(qty, 7);
+                }
+
+                return qty;
+            }
+
+            return volume;
+        }
+
+        #endregion
+
         private void DeleteBot()
         {
             if (_shared.IsDisposed)
@@ -715,7 +830,5 @@ namespace OsEngine.Robots.Arbitrage
 
         public override string GetNameStrategyType() => FundingSignalBotVersion.BotName;
         public override void ShowIndividualSettingsDialog() { }
-
-        #endregion
     }
 }
