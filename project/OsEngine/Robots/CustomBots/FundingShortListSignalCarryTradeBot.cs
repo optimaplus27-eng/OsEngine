@@ -1,5 +1,5 @@
 /**
- * FundingShortListSignalCarryTradeBot v1.4.0 — SCANNER (writer only).
+ * FundingShortListSignalCarryTradeBot v1.4.1 — SCANNER (writer only).
  *
  * Гибридная схема:
  *   FundingShortListSignalCarryTradeBot  →  current.csv  →  FundingSignalCarryTradeBot
@@ -71,6 +71,8 @@ namespace OsEngine.Robots.Arbitrage
         private int _fetchGeneration;
         private CancellationTokenSource _scanCts;
 
+        private bool _regimeMonitoringActive;
+
         private DataGridView _grid;
         private WindowsFormsHost _host;
 
@@ -93,7 +95,8 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             CreateServiceTable();
-            StartPolling();
+            ParametrsChangeByUser += OnParametersChangedByUser;
+            ApplyRegimeMonitoring();
             DeleteEvent += DeleteBot;
 
             SendLog($"✅ FundingShortListSignalCarryTradeBot v{ShortListScannerVersion.Version} инициализирован", LogMessageType.System);
@@ -148,6 +151,54 @@ namespace OsEngine.Robots.Arbitrage
                 3 => "bitget",
                 _ => string.Empty
             };
+        }
+
+        private void OnParametersChangedByUser()
+        {
+            ApplyRegimeMonitoring();
+        }
+
+        private void ApplyRegimeMonitoring()
+        {
+            if (_isDisposed)
+            {
+                return;
+            }
+
+            bool shouldRun = _regime.ValueString == "On";
+            if (shouldRun == _regimeMonitoringActive)
+            {
+                return;
+            }
+
+            if (shouldRun)
+            {
+                StartPolling();
+                SendLog("▶️ Regime On — сканер запущен", LogMessageType.System);
+            }
+            else
+            {
+                CancelActiveScan();
+                StopPolling();
+                SendLog("⏸️ Regime Off — сканер остановлен", LogMessageType.System);
+            }
+
+            _regimeMonitoringActive = shouldRun;
+        }
+
+        private void CancelActiveScan()
+        {
+            Interlocked.Increment(ref _fetchGeneration);
+            _scanCts?.Cancel();
+            _scanCts?.Dispose();
+            _scanCts = null;
+            _coinGlassFetchInProgress = false;
+
+            lock (_pollSync)
+            {
+                ResetToIdle();
+                _pendingScanCoins.Clear();
+            }
         }
 
         private void StartPolling()
@@ -606,12 +657,11 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             _isDisposed = true;
-            Interlocked.Increment(ref _fetchGeneration);
-            _scanCts?.Cancel();
-            _scanCts?.Dispose();
-            _scanCts = null;
+            _regimeMonitoringActive = false;
+            CancelActiveScan();
             StopPolling();
             DeleteEvent -= DeleteBot;
+            ParametrsChangeByUser -= OnParametersChangedByUser;
 
             lock (_sync)
             {
@@ -639,7 +689,7 @@ namespace OsEngine.Robots.Arbitrage
 
     public static class ShortListScannerVersion
     {
-        public const string Version = "1.4.0";
+        public const string Version = "1.4.1";
         public const string BotName = "FundingShortListSignalCarryTradeBot";
     }
 

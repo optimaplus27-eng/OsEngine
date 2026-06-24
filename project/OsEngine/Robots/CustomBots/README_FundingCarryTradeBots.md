@@ -29,7 +29,7 @@
 
 ```mermaid
 flowchart LR
-    subgraph Scanner["FundingShortListSignalCarryTradeBot v1.4.0"]
+    subgraph Scanner["FundingShortListSignalCarryTradeBot v1.4.1"]
         CG[CoinGlass FrArbitrage\nPlaywright .NET]
         SL[Shortlist монет]
         REST[REST funding API\nbinance bybit okx bitget]
@@ -40,7 +40,7 @@ flowchart LR
 
     CSV[(current.csv)]
 
-    subgraph Executor["FundingSignalCarryTradeBot v1.3.7"]
+    subgraph Executor["FundingSignalCarryTradeBot v1.3.8"]
         CSVR[SignalCsvParser\nFileSystemWatcher]
         CON[ConnectionManager\nConnect монет]
         OPEN[TradeExecutor\nOpen LONG + SHORT]
@@ -71,14 +71,14 @@ CoinGlass (топ-N монет)
     → executor: ориентация long/short по live funding → Min PNL % → вход за N мин до funding
 ```
 
-> **Scanner v1.4.0** не подключает Screener при сканировании — нагрузка на OsEngine API минимальна.  
-> **Executor v1.3.7** входит за **Max Minutes Before Funding** (default 60) до settlement; PnL игнорирует short leg при Δ ≥ **Funding Leg Tolerance** (default 60 min). Отбор пар к открытию — **Open Filters** (Priority Mode, coin limits).
+> **Scanner v1.4.1** не подключает Screener при сканировании; при **Regime Off** poll timer и async-скан останавливаются.  
+> **Executor v1.3.8** входит за **Max Minutes Before Funding** (default 60) до settlement; PnL игнорирует short leg при Δ ≥ **Funding Leg Tolerance** (default 60 min). Отбор пар — **Open Filters**. При **Regime Off** отписка от `CandleFinishedEvent`.
 
 ---
 
 ## Основные боты
 
-### 1. Scanner — `FundingShortListSignalCarryTradeBot` v1.4.0
+### 1. Scanner — `FundingShortListSignalCarryTradeBot` v1.4.1
 
 **Роль:** единственный источник сигналов в production-паре (широкий экспорт пар).
 
@@ -103,7 +103,7 @@ Chromium устанавливается **автоматически** при п
 
 ---
 
-### 2. Executor — `FundingSignalCarryTradeBot` v1.3.7
+### 2. Executor — `FundingSignalCarryTradeBot` v1.3.8
 
 **Роль:** тонкий исполнитель carry-сделок по CSV. Оркестрация в `FundingSignalCarryTradeBot.cs`; Connect — `FundingSignalConnectionManager`; торговля — `FundingSignalTradeExecutor`.
 
@@ -280,7 +280,7 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 **Ожидаемый лог:**
 
 ```
-✅ FundingShortListSignalCarryTradeBot v1.4.0 инициализирован
+✅ FundingShortListSignalCarryTradeBot v1.4.1 инициализирован
 ⏱️ Скан по расписанию: :35 UTC каждый час
 ℹ️ Screener не используется для сканирования — только Exchange Id / комиссии
 📡 Запрос shortlist из CoinGlass FrArbitrage...
@@ -313,7 +313,7 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 **Ожидаемый лог:**
 
 ```
-✅ FundingSignalCarryTradeBot v1.3.7 инициализирован
+✅ FundingSignalCarryTradeBot v1.3.8 инициализирован
 ⏱️ Вход за 60 мин до funding, выход через 10 мин после settlement
 🔌 Старт: все монеты Disconnect — Connect только по сигналу из CSV
 📥 Загружено 8 пар из CSV
@@ -378,7 +378,8 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 
 | Механизм | Назначение |
 |----------|------------|
-| `CancellationTokenSource` | Отмена CoinGlass/REST при DeleteBot или новом цикле |
+| `CancellationTokenSource` | Отмена CoinGlass/REST при DeleteBot, новом цикле или **Regime Off** (scanner) |
+| `ApplyRegimeMonitoring` | Scanner: Regime Off → `StopPolling` + cancel CTS; Executor: Regime Off → отписка `CandleFinishedEvent` |
 | `_fetchGeneration` | Отменённый async-цикл не сбрасывает флаг in-progress нового цикла |
 | `JsonDocument` / `HttpResponseMessage` | `using` в `FundingRestFetcher` — без утечки на каждый запрос |
 | Playwright | `DisposeAsync` на DOM handles, `browser`/`playwright` в `finally` |
@@ -390,10 +391,20 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 
 | Компонент | Версия |
 |-----------|--------|
-| FundingShortListSignalCarryTradeBot | **1.4.0** |
-| FundingSignalCarryTradeBot | **1.3.7** |
+| FundingShortListSignalCarryTradeBot | **1.4.1** |
+| FundingSignalCarryTradeBot | **1.3.8** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
+
+### v1.4.1 (2026-06-24)
+
+- **Regime Off:** `StopPolling()` + `CancelActiveScan()` — отмена CoinGlass/REST через CTS, сброс state.
+- **Regime On:** `StartPolling()`; при старте бота polling не запускается, пока Regime Off.
+
+### v1.3.8 (2026-06-24)
+
+- **Regime Off:** временная отписка от `CandleFinishedEvent` — меньше CPU при простое.
+- **Regime On:** повторная подписка на свечи вместе с мониторингом CSV.
 
 ### v1.3.7 (2026-06-24)
 

@@ -1,3 +1,4 @@
 FundingShortListSignalCarryTradeBot
-Version: 1.4.0
+Version: 1.4.1
 Role: Scanner — CoinGlass shortlist → REST funding → CSV export (broad pairs, no PnL filters)
+Changes: v1.4.1 — Regime Off останавливает poll timer и отменяет активный async-скан (CTS).

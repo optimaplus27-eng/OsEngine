@@ -1,5 +1,5 @@
 /**
- * FundingSignalCarryTradeBot v1.3.7 — EXECUTOR (reader only).
+ * FundingSignalCarryTradeBot v1.3.8 — EXECUTOR (reader only).
  *
  * Читает CSV от FundingShortListSignalCarryTradeBot (production scanner).
  * Не сканирует рынки — только Connect → вход → выход → Disconnect.
@@ -67,6 +67,8 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterString _maxOpenPriorityScore;
 
         private bool _signalMonitoringActive;
+        private bool _candleEventsSubscribed;
+
         private System.Threading.Timer _pollTimer;
         private FileSystemWatcher _signalWatcher;
         private DateTime _lastWatcherSignalUtc = DateTime.MinValue;
@@ -135,7 +137,6 @@ namespace OsEngine.Robots.Arbitrage
             Ui.CreateServiceTable();
             Ui.CreateConnectionsTable();
             LoadStats();
-            SubscribeCandleEvents(count);
             Connections.SubscribeScreenerTabEvents(count);
             Connections.StartStartupConnectionEnforcement();
             ParametrsChangeByUser += OnParametersChangedByUser;
@@ -256,11 +257,13 @@ namespace OsEngine.Robots.Arbitrage
             if (shouldRun)
             {
                 StartSignalMonitoring();
+                SubscribeCandleEventsIfNeeded();
                 SendBotLog("▶️ Regime On — мониторинг CSV запущен", LogMessageType.System);
             }
             else
             {
                 StopSignalMonitoring();
+                UnsubscribeCandleEventsIfNeeded();
                 ReleaseMonitoringResources();
                 SendBotLog("⏸️ Regime Off — мониторинг CSV остановлен", LogMessageType.System);
             }
@@ -560,6 +563,28 @@ namespace OsEngine.Robots.Arbitrage
 
         #region Candle Events
 
+        private void SubscribeCandleEventsIfNeeded()
+        {
+            if (_candleEventsSubscribed)
+            {
+                return;
+            }
+
+            SubscribeCandleEvents(_screenerCount.ValueInt);
+            _candleEventsSubscribed = true;
+        }
+
+        private void UnsubscribeCandleEventsIfNeeded()
+        {
+            if (!_candleEventsSubscribed)
+            {
+                return;
+            }
+
+            UnsubscribeCandleEvents();
+            _candleEventsSubscribed = false;
+        }
+
         private void SubscribeCandleEvents(int count)
         {
             for (int i = 0; i < count; i++)
@@ -576,6 +601,26 @@ namespace OsEngine.Robots.Arbitrage
                     case 7: _screeners[i].CandleFinishedEvent += HandleCandle7; break;
                     case 8: _screeners[i].CandleFinishedEvent += HandleCandle8; break;
                     case 9: _screeners[i].CandleFinishedEvent += HandleCandle9; break;
+                }
+            }
+        }
+
+        private void UnsubscribeCandleEvents()
+        {
+            for (int i = 0; i < _screeners.Count; i++)
+            {
+                switch (i)
+                {
+                    case 0: _screeners[i].CandleFinishedEvent -= HandleCandle0; break;
+                    case 1: _screeners[i].CandleFinishedEvent -= HandleCandle1; break;
+                    case 2: _screeners[i].CandleFinishedEvent -= HandleCandle2; break;
+                    case 3: _screeners[i].CandleFinishedEvent -= HandleCandle3; break;
+                    case 4: _screeners[i].CandleFinishedEvent -= HandleCandle4; break;
+                    case 5: _screeners[i].CandleFinishedEvent -= HandleCandle5; break;
+                    case 6: _screeners[i].CandleFinishedEvent -= HandleCandle6; break;
+                    case 7: _screeners[i].CandleFinishedEvent -= HandleCandle7; break;
+                    case 8: _screeners[i].CandleFinishedEvent -= HandleCandle8; break;
+                    case 9: _screeners[i].CandleFinishedEvent -= HandleCandle9; break;
                 }
             }
         }
@@ -685,23 +730,7 @@ namespace OsEngine.Robots.Arbitrage
         {
             Connections.StopStartupConnectionEnforcement();
             Connections.UnsubscribeScreenerTabEvents();
-
-            for (int i = 0; i < _screeners.Count; i++)
-            {
-                switch (i)
-                {
-                    case 0: _screeners[i].CandleFinishedEvent -= HandleCandle0; break;
-                    case 1: _screeners[i].CandleFinishedEvent -= HandleCandle1; break;
-                    case 2: _screeners[i].CandleFinishedEvent -= HandleCandle2; break;
-                    case 3: _screeners[i].CandleFinishedEvent -= HandleCandle3; break;
-                    case 4: _screeners[i].CandleFinishedEvent -= HandleCandle4; break;
-                    case 5: _screeners[i].CandleFinishedEvent -= HandleCandle5; break;
-                    case 6: _screeners[i].CandleFinishedEvent -= HandleCandle6; break;
-                    case 7: _screeners[i].CandleFinishedEvent -= HandleCandle7; break;
-                    case 8: _screeners[i].CandleFinishedEvent -= HandleCandle8; break;
-                    case 9: _screeners[i].CandleFinishedEvent -= HandleCandle9; break;
-                }
-            }
+            UnsubscribeCandleEventsIfNeeded();
 
             ParametrsChangeByUser -= OnParametersChangedByUser;
             DeleteEvent -= DeleteBot;
