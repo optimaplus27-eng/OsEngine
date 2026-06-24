@@ -50,13 +50,20 @@ namespace OsEngine.Robots.Arbitrage
         {
             foreach (var tab in _wiredTabs.ToList())
             {
-                if (tab != null)
-                {
-                    tab.PositionOpeningFailEvent -= OnPositionOpeningFail;
-                }
+                UnwireTab(tab);
             }
 
             _wiredTabs.Clear();
+        }
+
+        public void UnwireTab(BotTabSimple tab)
+        {
+            if (tab == null || !_wiredTabs.Remove(tab))
+            {
+                return;
+            }
+
+            tab.PositionOpeningFailEvent -= OnPositionOpeningFail;
         }
 
         public void RegisterLiveOpen(CarryTradePair pair, BotTabSimple tLong, BotTabSimple tShort, int posLong, int posShort)

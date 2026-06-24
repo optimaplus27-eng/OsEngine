@@ -14,7 +14,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.4.3";
+        public const string Version = "1.4.5";
         public const string BotName = "FundingSignalCarryTradeBot";
     }
 
@@ -929,21 +929,98 @@ namespace OsEngine.Robots.Arbitrage
         public DateTime? NextFundingUtc { get; set; }
     }
 
+    public static class TabEventThrottle
+    {
+        public static bool ShouldProcess<TKey>(
+            Dictionary<TKey, DateTime> lastCallByKey,
+            TKey key,
+            TimeSpan interval,
+            DateTime nowUtc)
+            where TKey : class
+        {
+            if (key == null)
+            {
+                return false;
+            }
+
+            if (lastCallByKey.TryGetValue(key, out DateTime last) && (nowUtc - last) < interval)
+            {
+                return false;
+            }
+
+            lastCallByKey[key] = nowUtc;
+            return true;
+        }
+
+        public static void PruneInactiveKeys<TKey>(
+            Dictionary<TKey, DateTime> lastCallByKey,
+            IReadOnlyCollection<TKey> retainKeys)
+            where TKey : class
+        {
+            if (lastCallByKey == null || lastCallByKey.Count == 0)
+            {
+                return;
+            }
+
+            var retain = retainKeys == null
+                ? new HashSet<TKey>()
+                : new HashSet<TKey>(retainKeys.Where(key => key != null));
+
+            foreach (var key in lastCallByKey.Keys.ToList())
+            {
+                if (key == null || !retain.Contains(key))
+                {
+                    lastCallByKey.Remove(key);
+                }
+            }
+        }
+    }
+
     public static class CarryTradeSnapshotTime
     {
         private static readonly TimeSpan MoscowOffset = TimeSpan.FromHours(3);
 
+        public static DateTime NormalizeUtc(DateTime value)
+        {
+            if (value == DateTime.MinValue)
+            {
+                return value;
+            }
+
+            return value.Kind switch
+            {
+                DateTimeKind.Utc => value,
+                DateTimeKind.Local => value.ToUniversalTime(),
+                _ => DateTime.SpecifyKind(value, DateTimeKind.Utc)
+            };
+        }
+
+        public static DateTime? NormalizeUtc(DateTime? value)
+        {
+            if (!value.HasValue)
+            {
+                return null;
+            }
+
+            return NormalizeUtc(value.Value);
+        }
+
         public static DateTime ToMoscow(DateTime utc)
         {
-            DateTime normalized = utc.Kind == DateTimeKind.Utc ? utc : utc.ToUniversalTime();
+            DateTime normalized = NormalizeUtc(utc);
             return DateTime.SpecifyKind(normalized.Add(MoscowOffset), DateTimeKind.Unspecified);
         }
 
         public static string FormatUtcAndMsk(DateTime utc)
         {
-            DateTime normalized = utc.Kind == DateTimeKind.Utc ? utc : utc.ToUniversalTime();
+            DateTime normalized = NormalizeUtc(utc);
             DateTime msk = normalized.Add(MoscowOffset);
             return $"{normalized:dd.MM.yyyy HH:mm:ss} UTC / {msk:dd.MM.yyyy HH:mm:ss} MSK";
+        }
+
+        public static string FormatUserTimeLine(DateTime utc, string label = "🕐")
+        {
+            return $"{label} {FormatUtcAndMsk(utc)}";
         }
     }
 
@@ -1039,10 +1116,8 @@ namespace OsEngine.Robots.Arbitrage
                 TotalPnlUsdt = totalPnlUsdt,
                 RoiPercent = roiPercent,
                 ExecutorPnlPercent = executorPnlPercent,
-                OpenTimeUtc = input.OpenTimeUtc.Kind == DateTimeKind.Utc
-                    ? input.OpenTimeUtc
-                    : input.OpenTimeUtc.ToUniversalTime(),
-                NextFundingUtc = input.NextFundingUtc
+                OpenTimeUtc = CarryTradeSnapshotTime.NormalizeUtc(input.OpenTimeUtc),
+                NextFundingUtc = CarryTradeSnapshotTime.NormalizeUtc(input.NextFundingUtc)
             };
         }
 

@@ -15,7 +15,7 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.4.3", FundingSignalBotVersion.Version);
+        Assert.Equal("1.4.5", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
@@ -419,5 +419,56 @@ public class FundingSignalCarryTradeSupportTests
     {
         Assert.Equal("BYBIT", CarryTradeSnapshotFormatting.FormatExchangeId("bybit", "v134tab3"));
         Assert.Equal("v134tab1", CarryTradeSnapshotFormatting.FormatExchangeId("", "v134tab1"));
+    }
+
+    [Fact]
+    public void TabEventThrottle_PruneInactiveKeys_RemovesStaleTabs()
+    {
+        var retain = new HashSet<string> { "tab-a" };
+        var lastByKey = new Dictionary<string, DateTime>
+        {
+            ["tab-a"] = DateTime.UtcNow,
+            ["tab-b"] = DateTime.UtcNow
+        };
+
+        TabEventThrottle.PruneInactiveKeys(lastByKey, retain);
+
+        Assert.Single(lastByKey);
+        Assert.True(lastByKey.ContainsKey("tab-a"));
+    }
+
+    [Fact]
+    public void TabEventThrottle_PerKey_IndependentIntervals()
+    {
+        var lastByKey = new Dictionary<string, DateTime>();
+        var now = new DateTime(2026, 6, 24, 18, 0, 0, DateTimeKind.Utc);
+        var interval = TimeSpan.FromSeconds(5);
+
+        Assert.True(TabEventThrottle.ShouldProcess(lastByKey, "tab-a", interval, now));
+        Assert.False(TabEventThrottle.ShouldProcess(lastByKey, "tab-a", interval, now.AddSeconds(2)));
+        Assert.True(TabEventThrottle.ShouldProcess(lastByKey, "tab-b", interval, now.AddSeconds(2)));
+        Assert.True(TabEventThrottle.ShouldProcess(lastByKey, "tab-a", interval, now.AddSeconds(5)));
+    }
+
+    [Fact]
+    public void CarryTradeSnapshotTime_LocalKindMatchesUtcFormatting()
+    {
+        var utc = new DateTime(2026, 6, 24, 18, 9, 2, DateTimeKind.Utc);
+        var local = DateTime.SpecifyKind(utc.ToLocalTime(), DateTimeKind.Local);
+
+        Assert.Equal(
+            CarryTradeSnapshotTime.FormatUtcAndMsk(utc),
+            CarryTradeSnapshotTime.FormatUtcAndMsk(local));
+    }
+
+    [Fact]
+    public void CarryTradeSnapshotTime_FormatUserTimeLine_IncludesLabel()
+    {
+        var utc = new DateTime(2026, 6, 24, 18, 9, 2, DateTimeKind.Utc);
+        string line = CarryTradeSnapshotTime.FormatUserTimeLine(utc, "🕐 время открытия:");
+
+        Assert.StartsWith("🕐 время открытия:", line);
+        Assert.Contains("18:09:02 UTC", line);
+        Assert.Contains("21:09:02 MSK", line);
     }
 }

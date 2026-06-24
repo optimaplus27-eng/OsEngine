@@ -1,7 +1,7 @@
 Bot: FundingSignalCarryTradeBot
-Version: 1.4.3
+Version: 1.4.5
 Role: Executor (CSV reader, carry-trade open/close)
 Signal source: C:\FundingArbitrageSignalsBot\data\signals\current.csv
 Pair with: FundingShortListSignalCarryTradeBot (scanner/writer)
 
-Changes: v1.4.3 — pin exact NextFundingTime from OsEngine, poll refresh, open only within nearest hour and Open At Minutes Before Funding (default 5).
+Changes: v1.4.5 — FundingChangedEvent + per-tab throttle (v1.4.4); memory leak fixes: throttle prune, lifecycle unwire, connector-safe funding unsubscribe.

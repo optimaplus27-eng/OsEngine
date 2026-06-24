@@ -448,11 +448,26 @@ namespace OsEngine.Robots.Arbitrage
                         }
 
                         _lifecycle.RegisterLiveOpen(pair, tLong, tShort, posLong.Number, posShort.Number);
-                        _bot.SendUserLog(
-                            $"⚡ EXECUTE: {pair.SecurityName}\n" +
+                        DateTime executeUtc = DateTime.UtcNow;
+                        DateTime nextFunding = FundingTimingLogic.GetNearestFutureFundingUtc(
+                            executeUtc,
+                            pair.NextFundingTimeLong,
+                            pair.NextFundingTimeShort);
+                        var executeLines = new List<string>
+                        {
+                            $"⚡ EXECUTE: {pair.SecurityName}",
                             $"📈 Long {FormatExchangeLabel(pair.LongExIdx, pair.LongExName)} | " +
-                            $"📉 Short {FormatExchangeLabel(pair.ShortExIdx, pair.ShortExName)}\n" +
-                            $"🕐 {CarryTradeSnapshotTime.FormatUtcAndMsk(DateTime.UtcNow)}");
+                            $"📉 Short {FormatExchangeLabel(pair.ShortExIdx, pair.ShortExName)}",
+                            CarryTradeSnapshotTime.FormatUserTimeLine(executeUtc, "🕐 время открытия:")
+                        };
+
+                        if (CarryTradeFundingTimeLogic.IsKnownFundingTime(nextFunding))
+                        {
+                            executeLines.Add(
+                                $"⏰ ближайший funding: {CarryTradeSnapshotTime.FormatUtcAndMsk(nextFunding)}");
+                        }
+
+                        _bot.SendUserLog(string.Join("\n", executeLines));
                         _bot.SendBotLog($"EXECUTE: {pair.SecurityName}", LogMessageType.Trade);
                     }
                 }

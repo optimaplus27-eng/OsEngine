@@ -5,6 +5,7 @@ using System.Threading;
 using OsEngine;
 using FundingEntity = OsEngine.Entity.Funding;
 using OsEngine.Logging;
+using OsEngine.Market.Connectors;
 using OsEngine.OsTrader.Panels;
 using OsEngine.OsTrader.Panels.Tab;
 
@@ -17,10 +18,13 @@ namespace OsEngine.Robots.Arbitrage
     {
         private const int MinConnections = 2;
         private static readonly TimeSpan MemoryCleanupInterval = TimeSpan.FromMinutes(5);
+        private static readonly TimeSpan FundingEventThrottle = TimeSpan.FromSeconds(2);
 
         private readonly FundingSignalCarryTradeBot _bot;
         private readonly FundingSignalBotSharedState _shared;
         private readonly List<BotTabScreener> _screeners;
+        private readonly Dictionary<BotTabSimple, FundingTabSubscription> _fundingSubscriptions =
+            new Dictionary<BotTabSimple, FundingTabSubscription>();
         private System.Threading.Timer _startupEnforceTimer;
         private int _startupEnforceTicks;
 
@@ -148,8 +152,164 @@ namespace OsEngine.Robots.Arbitrage
             }
         }
 
+        public void SyncFundingEventSubscriptions()
+        {
+            if (_shared.IsDisposed || _bot.Regime.ValueString != "On")
+            {
+                UnsubscribeAllFundingEvents();
+                return;
+            }
+
+            var shouldSubscribe = new HashSet<BotTabSimple>();
+
+            foreach (var tab in GetAllowedSignalTabs())
+            {
+                if (tab != null && tab.EventsIsOn)
+                {
+                    shouldSubscribe.Add(tab);
+                }
+            }
+
+            foreach (var tab in _shared.ConnectedTabs)
+            {
+                if (tab != null && tab.EventsIsOn)
+                {
+                    shouldSubscribe.Add(tab);
+                }
+            }
+
+            foreach (var tab in _fundingSubscriptions.Keys.ToList())
+            {
+                if (!shouldSubscribe.Contains(tab))
+                {
+                    TryUnsubscribeFundingEvents(tab);
+                }
+            }
+
+            foreach (var tab in shouldSubscribe)
+            {
+                int screenerIdx = ResolveScreenerIdx(tab);
+                if (screenerIdx >= 0)
+                {
+                    TrySubscribeFundingEvents(tab, screenerIdx);
+                }
+            }
+        }
+
+        public void UnsubscribeAllFundingEvents()
+        {
+            foreach (var tab in _fundingSubscriptions.Keys.ToList())
+            {
+                TryUnsubscribeFundingEvents(tab);
+            }
+
+            _shared.LastFundingEventByTab.Clear();
+        }
+
+        private void TrySubscribeFundingEvents(BotTabSimple tab, int screenerIdx)
+        {
+            if (tab?.Connector == null)
+            {
+                return;
+            }
+
+            if (_fundingSubscriptions.TryGetValue(tab, out FundingTabSubscription existing) &&
+                ReferenceEquals(existing.Connector, tab.Connector))
+            {
+                return;
+            }
+
+            if (existing != null)
+            {
+                DetachFundingSubscription(existing);
+                _fundingSubscriptions.Remove(tab);
+                _shared.LastFundingEventByTab.Remove(tab);
+            }
+
+            var subscription = new FundingTabSubscription
+            {
+                Connector = tab.Connector,
+                Handler = _ => OnConnectorFundingChanged(tab, screenerIdx)
+            };
+            _fundingSubscriptions[tab] = subscription;
+            subscription.Connector.FundingChangedEvent += subscription.Handler;
+        }
+
+        private void TryUnsubscribeFundingEvents(BotTabSimple tab)
+        {
+            if (tab == null)
+            {
+                return;
+            }
+
+            if (_fundingSubscriptions.TryGetValue(tab, out FundingTabSubscription subscription))
+            {
+                DetachFundingSubscription(subscription);
+                _fundingSubscriptions.Remove(tab);
+            }
+
+            _shared.LastFundingEventByTab.Remove(tab);
+        }
+
+        private static void DetachFundingSubscription(FundingTabSubscription subscription)
+        {
+            if (subscription?.Connector == null || subscription.Handler == null)
+            {
+                return;
+            }
+
+            subscription.Connector.FundingChangedEvent -= subscription.Handler;
+        }
+
+        private void OnConnectorFundingChanged(BotTabSimple tab, int screenerIdx)
+        {
+            if (_shared.IsDisposed || _bot.Regime.ValueString != "On" || tab == null || !tab.EventsIsOn || tab.Connector == null)
+            {
+                return;
+            }
+
+            var now = DateTime.UtcNow;
+            if (!TabEventThrottle.ShouldProcess(_shared.LastFundingEventByTab, tab, FundingEventThrottle, now))
+            {
+                return;
+            }
+
+            string securityName = CoinNameNormalizer.GetBaseCoinName(
+                tab.Connector.SecurityName,
+                _bot.SuffixesToStrip.ValueString);
+
+            if (string.IsNullOrEmpty(securityName))
+            {
+                return;
+            }
+
+            UpdateFundingFromOsEngine(tab, securityName, screenerIdx, now);
+
+            foreach (var pair in _shared.TradePairs.Where(p =>
+                         p.IsActive &&
+                         p.SecurityName.Equals(securityName, StringComparison.OrdinalIgnoreCase) &&
+                         (p.LongExIdx == screenerIdx || p.ShortExIdx == screenerIdx)))
+            {
+                RefreshPairFundingTimes(pair);
+            }
+        }
+
+        private int ResolveScreenerIdx(BotTabSimple tab)
+        {
+            for (int i = 0; i < _screeners.Count; i++)
+            {
+                if (SnapshotScreenerTabs(i).Contains(tab))
+                {
+                    return i;
+                }
+            }
+
+            return -1;
+        }
+
         public void DisconnectAllCoins()
         {
+            UnsubscribeAllFundingEvents();
             _shared.ConnectedTabs.Clear();
 
             foreach (var screener in _screeners)
@@ -201,6 +361,8 @@ namespace OsEngine.Robots.Arbitrage
                     _shared.ConnectedTabs.Add(tab);
                 }
             }
+
+            SyncFundingEventSubscriptions();
         }
 
         public HashSet<BotTabSimple> GetAllowedSignalTabs()
@@ -248,6 +410,7 @@ namespace OsEngine.Robots.Arbitrage
 
             RebuildTabCaches();
             EnforceSelectiveConnection();
+            SyncFundingEventSubscriptions();
             _bot.PositionLifecycle?.WireSignalTabs();
             _bot.SendBotLog($"🔌 Connect выполнен для {_shared.ConnectedTabs.Count} табов", LogMessageType.System);
             _bot.Ui.UpdateConnectionsTable(force: true);
@@ -255,6 +418,8 @@ namespace OsEngine.Robots.Arbitrage
 
         public void DisconnectCoinsForCurrentPairs()
         {
+            UnsubscribeAllFundingEvents();
+
             foreach (var tab in _shared.ConnectedTabs.ToList())
             {
                 if (tab != null)
@@ -320,11 +485,13 @@ namespace OsEngine.Robots.Arbitrage
                     _shared.TradePairs.Clear();
                     ClearFundingCaches();
                     _shared.State = SignalBotState.Idle;
+                    _bot.PositionLifecycle?.UnwireAll();
                 }
 
                 _shared.PendingConnects.Clear();
                 _shared.ManuallyDisconnectedTabs.Clear();
                 TrimTabCaches();
+                TrimTabThrottleCaches();
             }
         }
 
@@ -379,7 +546,7 @@ namespace OsEngine.Robots.Arbitrage
         }
 
         /// <summary>
-        /// Обновляет funding из tab.Funding для всех активных пар (каждый poll, без throttle свечей).
+        /// Обновляет funding из tab.Funding для всех активных пар (poll fallback; основной путь — FundingChangedEvent).
         /// </summary>
         public void RefreshFundingFromSignalPairs()
         {
@@ -536,6 +703,8 @@ namespace OsEngine.Robots.Arbitrage
             if (activeCoins.Count == 0)
             {
                 ClearFundingCaches();
+                TrimTabCaches();
+                TrimTabThrottleCaches();
                 return;
             }
 
@@ -551,6 +720,37 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             TrimTabCaches();
+            TrimTabThrottleCaches();
+        }
+
+        public void TrimTabThrottleCaches()
+        {
+            var retainTabs = BuildActiveTabReferences();
+            TabEventThrottle.PruneInactiveKeys(_shared.LastHandleCandleCallByTab, retainTabs);
+            TabEventThrottle.PruneInactiveKeys(_shared.LastFundingEventByTab, retainTabs);
+        }
+
+        private HashSet<BotTabSimple> BuildActiveTabReferences()
+        {
+            var retainTabs = new HashSet<BotTabSimple>();
+
+            foreach (var tab in _shared.ConnectedTabs)
+            {
+                if (tab != null)
+                {
+                    retainTabs.Add(tab);
+                }
+            }
+
+            foreach (var tab in GetAllowedSignalTabs())
+            {
+                if (tab != null)
+                {
+                    retainTabs.Add(tab);
+                }
+            }
+
+            return retainTabs;
         }
 
         public void ClearFundingCaches()
@@ -700,6 +900,7 @@ namespace OsEngine.Robots.Arbitrage
             var allowed = GetAllowedSignalTabs();
             tab.EventsIsOn = allowed.Contains(tab) && !_shared.ManuallyDisconnectedTabs.Contains(tab);
             _bot.PositionLifecycle?.WireTab(tab);
+            SyncFundingEventSubscriptions();
             _bot.Ui.UpdateConnectionsTable(force: true);
         }
 
@@ -907,5 +1108,11 @@ namespace OsEngine.Robots.Arbitrage
                 }
             }
         }
+    }
+
+    internal sealed class FundingTabSubscription
+    {
+        public ConnectorCandles Connector { get; set; }
+        public Action<FundingEntity> Handler { get; set; }
     }
 }

@@ -1,5 +1,5 @@
 /**
- * FundingSignalCarryTradeBot v1.4.3 — EXECUTOR (reader only).
+ * FundingSignalCarryTradeBot v1.4.5 — EXECUTOR (reader only).
  *
  * Читает CSV от FundingShortListSignalCarryTradeBot (production scanner).
  * Не сканирует рынки — только Connect → вход → выход → Disconnect.
@@ -265,12 +265,14 @@ namespace OsEngine.Robots.Arbitrage
             {
                 StartSignalMonitoring();
                 SubscribeCandleEventsIfNeeded();
+                Connections.SyncFundingEventSubscriptions();
                 SendBotLog("▶️ Regime On — мониторинг CSV запущен", LogMessageType.System);
             }
             else
             {
                 StopSignalMonitoring();
                 UnsubscribeCandleEventsIfNeeded();
+                Connections.UnsubscribeAllFundingEvents();
                 ReleaseMonitoringResources();
                 SendBotLog("⏸️ Regime Off — мониторинг CSV остановлен", LogMessageType.System);
             }
@@ -423,6 +425,7 @@ namespace OsEngine.Robots.Arbitrage
 
             Connections.ConnectCoinsForCurrentPairs();
             Connections.UpdateReadyStatus();
+            Connections.SyncFundingEventSubscriptions();
             _shared.State = SignalBotState.WaitingFunding;
 
             SendBotLog($"📥 Загружено {_shared.TradePairs.Count} пар из CSV (created_at={_shared.ActiveSignalCreatedAt})", LogMessageType.System);
@@ -598,6 +601,8 @@ namespace OsEngine.Robots.Arbitrage
 
                 _shared.State = SignalBotState.Cooldown;
                 Connections.DisconnectCoinsForCurrentPairs();
+                PositionLifecycle.UnwireAll();
+                Connections.TrimTabThrottleCaches();
                 SaveStats();
                 _shared.State = SignalBotState.Idle;
 
@@ -684,35 +689,35 @@ namespace OsEngine.Robots.Arbitrage
 
         private void HandleCandle(List<Candle> candles, BotTabSimple tab, int idx)
         {
-            if (_shared.IsDisposed || _regime.ValueString == "Off" || candles == null || candles.Count == 0)
+            if (_shared.IsDisposed || _regime.ValueString == "Off" || candles == null || candles.Count == 0 || tab == null)
             {
                 return;
             }
 
-            if ((DateTime.UtcNow - _shared.LastHandleCandleCall) < HandleCandleThrottle)
+            var now = DateTime.UtcNow;
+            if (!TabEventThrottle.ShouldProcess(_shared.LastHandleCandleCallByTab, tab, HandleCandleThrottle, now))
             {
                 return;
             }
 
-            _shared.LastHandleCandleCall = DateTime.UtcNow;
             Connections.UpdateReadyStatus();
 
-            if (tab?.Connector != null && tab.EventsIsOn)
+            if (tab.Connector != null && tab.EventsIsOn)
             {
                 Connections.WaitForApiRateLimit();
                 string securityName = CoinNameNormalizer.GetBaseCoinName(tab.Connector.SecurityName, _suffixesToStrip.ValueString);
                 Connections.UpdateFundingFromOsEngine(tab, securityName, idx);
             }
 
-            if ((DateTime.UtcNow - _shared.LastMemoryCleanup) >= MemoryCleanupInterval)
+            if ((now - _shared.LastMemoryCleanup) >= MemoryCleanupInterval)
             {
-                _shared.LastMemoryCleanup = DateTime.UtcNow;
+                _shared.LastMemoryCleanup = now;
             }
 
-            if (_shared.LastCacheUpdate == DateTime.MinValue || (DateTime.UtcNow - _shared.LastCacheUpdate).TotalSeconds >= 5)
+            if (_shared.LastCacheUpdate == DateTime.MinValue || (now - _shared.LastCacheUpdate).TotalSeconds >= 5)
             {
                 Ui.UpdatePairsTable();
-                _shared.LastCacheUpdate = DateTime.UtcNow;
+                _shared.LastCacheUpdate = now;
             }
         }
 
@@ -776,6 +781,7 @@ namespace OsEngine.Robots.Arbitrage
         {
             Connections.StopStartupConnectionEnforcement();
             Connections.UnsubscribeScreenerTabEvents();
+            Connections.UnsubscribeAllFundingEvents();
             UnsubscribeCandleEventsIfNeeded();
 
             ParametrsChangeByUser -= OnParametersChangedByUser;
@@ -912,6 +918,8 @@ namespace OsEngine.Robots.Arbitrage
                 _shared.TradePairs.Clear();
                 _shared.ConnectedTabs.Clear();
                 Connections.ClearFundingCaches();
+                _shared.LastHandleCandleCallByTab.Clear();
+                _shared.LastFundingEventByTab.Clear();
                 for (int i = 0; i < _shared.TabCaches.Count; i++)
                 {
                     _shared.TabCaches[i].Clear();

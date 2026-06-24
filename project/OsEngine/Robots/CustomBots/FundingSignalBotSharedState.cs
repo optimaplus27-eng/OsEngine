@@ -30,7 +30,8 @@ namespace OsEngine.Robots.Arbitrage
         public int TotalTrades;
         public int SuccessfulTrades;
         public DateTime LastMemoryCleanup = DateTime.MinValue;
-        public DateTime LastHandleCandleCall = DateTime.MinValue;
+        public readonly Dictionary<BotTabSimple, DateTime> LastHandleCandleCallByTab = new Dictionary<BotTabSimple, DateTime>();
+        public readonly Dictionary<BotTabSimple, DateTime> LastFundingEventByTab = new Dictionary<BotTabSimple, DateTime>();
         public DateTime LastCacheUpdate = DateTime.MinValue;
         public DateTime LastApiCallTime = DateTime.MinValue;
         public int ApiCallCount;

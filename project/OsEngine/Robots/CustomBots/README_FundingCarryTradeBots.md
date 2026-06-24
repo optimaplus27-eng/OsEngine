@@ -41,7 +41,7 @@ flowchart LR
 
     CSV[(current.csv)]
 
-    subgraph Executor["FundingSignalCarryTradeBot v1.4.3"]
+    subgraph Executor["FundingSignalCarryTradeBot v1.4.5"]
         CSVR[SignalCsvParser\nFileSystemWatcher]
         CON[ConnectionManager\nConnect монет]
         LIFE[PositionLifecycle\nOpeningFail / orphans]
@@ -76,7 +76,7 @@ CoinGlass (топ-N монет)
 ```
 
 > **Scanner v1.4.1** не подключает Screener при сканировании; при **Regime Off** poll timer и async-скан останавливаются.  
-> **Executor v1.4.3** — точное **NextFundingTime** из OsEngine (pin на settlement-час), вход только при settlement в ближайший час и за **Open At Minutes Before Funding** (default 5, ~:55). **v1.4.2+** — Telegram PNL snapshot. **v1.4.0+** — защита от сирот.
+> **Executor v1.4.5** — **FundingChangedEvent** + per-tab throttle; утечки памяти (throttle prune, lifecycle unwire, connector-safe unsubscribe). Точное **NextFundingTime** из OsEngine (pin на settlement-час), вход только при settlement в ближайший час и за **Open At Minutes Before Funding** (default 5, ~:55). **v1.4.2+** — Telegram PNL snapshot. **v1.4.0+** — защита от сирот.
 
 ---
 
@@ -107,7 +107,7 @@ Chromium устанавливается **автоматически** при п
 
 ---
 
-### 2. Executor — `FundingSignalCarryTradeBot` v1.4.3
+### 2. Executor — `FundingSignalCarryTradeBot` v1.4.5
 
 **Роль:** тонкий исполнитель carry-сделок по CSV. Оркестрация в `FundingSignalCarryTradeBot.cs`; Connect — `FundingSignalConnectionManager`; торговля — `FundingSignalTradeExecutor`.
 
@@ -134,7 +134,9 @@ Chromium устанавливается **автоматически** при п
 
 **Слепок PNL (v1.4.1+):** перед открытием — сообщение **User** в лог (OsEngine → Telegram). **v1.4.2:** биржи по **Exchange Id**, UTC/MSK, эмодзи.
 
-**Funding time (v1.4.3):** `RefreshFundingFromSignalPairs` на каждом poll; `CarryTradeFundingTimeLogic` закрепляет `NextFundingTime` на settlement-час; без точного future времени хотя бы на одной ноге — **вход запрещён**. Параметр **Open At Minutes Before Funding** (default `5`) — не раньше :55 при funding :00.
+**Funding time (v1.4.5):** основной путь — `Connector.FundingChangedEvent` (per-tab throttle 2 с); fallback — `RefreshFundingFromSignalPairs` на poll. `CarryTradeFundingTimeLogic` закрепляет `NextFundingTime` на settlement-час; без точного future времени хотя бы на одной ноге — **вход запрещён**. Параметр **Open At Minutes Before Funding** (default `5`) — не раньше :55 при funding :00.
+
+**Память (v1.4.5):** `TrimTabThrottleCaches` — prune `LastHandleCandleCallByTab` / `LastFundingEventByTab`; `UnwireAll` после цикла; `FundingTabSubscription` — отписка с сохранённого connector.
 
 **Enable Debug Logs** — детали до расчёта PnL (ready, funding, volume) и **priority breakdown** (score/tier, порог, coin-limit, очередь открытия).
 
@@ -324,7 +326,7 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 **Ожидаемый лог:**
 
 ```
-✅ FundingSignalCarryTradeBot v1.4.3 инициализирован
+✅ FundingSignalCarryTradeBot v1.4.5 инициализирован
 ⏱️ Вход за 5–60 мин до funding (точное NextFundingTime обязательно), выход через 10 мин после settlement
 🔌 Старт: все монеты Disconnect — Connect только по сигналу из CSV
 📥 Загружено 8 пар из CSV
@@ -406,9 +408,24 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.4.1** |
-| FundingSignalCarryTradeBot | **1.4.3** |
+| FundingSignalCarryTradeBot | **1.4.5** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
+
+### Executor v1.4.5 (2026-06-24)
+
+- **FundingChangedEvent:** подписка на `Connector.FundingChangedEvent` для подключённых вкладок; poll `RefreshFundingFromSignalPairs` — fallback.
+- **Throttle:** per-tab на `HandleCandle` (5 с) и funding-события (2 с), `TabEventThrottle`.
+- **User/Telegram время:** `CarryTradeSnapshotTime` — UTC/MSK в User-сообщениях (слепок PNL, EXECUTE).
+- **Память:** `TrimTabThrottleCaches`, `UnwireAll` после цикла, `FundingTabSubscription` (connector-safe unsubscribe).
+- **Тесты:** `TabEventThrottle_*`, `CarryTradeSnapshotTime_*`.
+
+### Executor v1.4.4 (2026-06-24)
+
+- **FundingChangedEvent:** подписка на `Connector.FundingChangedEvent` для подключённых вкладок; poll `RefreshFundingFromSignalPairs` — fallback.
+- **Throttle:** per-tab на `HandleCandle` и funding-события (`TabEventThrottle`), не глобальный.
+- **User/Telegram время:** `CarryTradeSnapshotTime.NormalizeUtc` + `FormatUserTimeLine` — всегда UTC/MSK в User-сообщениях (слепок PNL, EXECUTE).
+- **Тесты:** `TabEventThrottle_*`, `CarryTradeSnapshotTime_*`.
 
 ### Executor v1.4.3 (2026-06-24)
 
