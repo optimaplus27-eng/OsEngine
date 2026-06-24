@@ -15,7 +15,7 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.4.1", FundingSignalBotVersion.Version);
+        Assert.Equal("1.4.2", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
@@ -354,11 +354,12 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void CarryTradeOpenSnapshot_Format_ContainsLegDetails()
     {
+        var openUtc = new DateTime(2026, 6, 24, 18, 9, 2, DateTimeKind.Utc);
         var snapshot = CarryTradeOpenSnapshotBuilder.Build(new CarryTradeOpenSnapshotInput
         {
             Coin = "ETH",
-            LongExchange = "bybit",
-            ShortExchange = "okx",
+            LongExchange = "BYBIT",
+            ShortExchange = "OKX",
             Volume = 10m,
             FundingRateLong = -0.0002m,
             FundingRateShort = 0.0008m,
@@ -369,16 +370,26 @@ public class FundingSignalCarryTradeSupportTests
             CommissionLongFraction = 0.001m,
             CommissionShortFraction = 0.001m,
             IncludeShortLegFunding = true,
-            PriorityText = "score 1"
+            PriorityText = "score 1",
+            OpenTimeUtc = openUtc,
+            NextFundingUtc = openUtc.AddHours(2)
         });
 
         string message = CarryTradeOpenSnapshotBuilder.FormatTelegramMessage(snapshot);
 
-        Assert.Contains("ETH/USDT Funding Arbitrage", message);
-        Assert.Contains("Long: bybit", message);
-        Assert.Contains("Short: okx", message);
+        Assert.Contains("💰 ETH/USDT Funding Arbitrage", message);
+        Assert.Contains("📈 Long: BYBIT", message);
+        Assert.Contains("📉 Short: OKX", message);
+        Assert.Contains("🕐 время открытия: 24.06.2026 18:09:02 UTC / 24.06.2026 21:09:02 MSK", message);
+        Assert.Contains("⏰ ближайший funding:", message);
         Assert.Contains("Итоговый PNL:", message);
         Assert.Contains("ROI:", message);
-        Assert.Contains("комиссии открытие/закрытие:", message);
+    }
+
+    [Fact]
+    public void CarryTradeSnapshotFormatting_UsesExchangeIdUppercase()
+    {
+        Assert.Equal("BYBIT", CarryTradeSnapshotFormatting.FormatExchangeId("bybit", "v134tab3"));
+        Assert.Equal("v134tab1", CarryTradeSnapshotFormatting.FormatExchangeId("", "v134tab1"));
     }
 }

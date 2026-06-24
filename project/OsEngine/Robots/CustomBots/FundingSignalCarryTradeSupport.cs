@@ -14,7 +14,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.4.1";
+        public const string Version = "1.4.2";
         public const string BotName = "FundingSignalCarryTradeBot";
     }
 
@@ -776,6 +776,8 @@ namespace OsEngine.Robots.Arbitrage
         public decimal RoiPercent { get; set; }
         public decimal ExecutorPnlPercent { get; set; }
         public bool IncludeShortLegFunding { get; set; }
+        public DateTime OpenTimeUtc { get; set; }
+        public DateTime? NextFundingUtc { get; set; }
     }
 
     public sealed class CarryTradeOpenSnapshotInput
@@ -794,6 +796,43 @@ namespace OsEngine.Robots.Arbitrage
         public decimal CommissionShortFraction { get; set; }
         public bool IncludeShortLegFunding { get; set; }
         public string PriorityText { get; set; } = string.Empty;
+        public DateTime OpenTimeUtc { get; set; } = DateTime.UtcNow;
+        public DateTime? NextFundingUtc { get; set; }
+    }
+
+    public static class CarryTradeSnapshotTime
+    {
+        private static readonly TimeSpan MoscowOffset = TimeSpan.FromHours(3);
+
+        public static DateTime ToMoscow(DateTime utc)
+        {
+            DateTime normalized = utc.Kind == DateTimeKind.Utc ? utc : utc.ToUniversalTime();
+            return DateTime.SpecifyKind(normalized.Add(MoscowOffset), DateTimeKind.Unspecified);
+        }
+
+        public static string FormatUtcAndMsk(DateTime utc)
+        {
+            DateTime normalized = utc.Kind == DateTimeKind.Utc ? utc : utc.ToUniversalTime();
+            DateTime msk = normalized.Add(MoscowOffset);
+            return $"{normalized:dd.MM.yyyy HH:mm:ss} UTC / {msk:dd.MM.yyyy HH:mm:ss} MSK";
+        }
+    }
+
+    public static class CarryTradeSnapshotFormatting
+    {
+        public static string FormatExchangeId(string exchangeId, string fallbackTabName = "")
+        {
+            if (!string.IsNullOrWhiteSpace(exchangeId))
+            {
+                return exchangeId.Trim().ToUpperInvariant();
+            }
+
+            return string.IsNullOrWhiteSpace(fallbackTabName)
+                ? "?"
+                : fallbackTabName.Trim();
+        }
+
+        public static string PnlEmoji(decimal value) => value >= 0m ? "🟢" : "🔴";
     }
 
     public static class CarryTradeOpenSnapshotBuilder
@@ -870,7 +909,11 @@ namespace OsEngine.Robots.Arbitrage
                 },
                 TotalPnlUsdt = totalPnlUsdt,
                 RoiPercent = roiPercent,
-                ExecutorPnlPercent = executorPnlPercent
+                ExecutorPnlPercent = executorPnlPercent,
+                OpenTimeUtc = input.OpenTimeUtc.Kind == DateTimeKind.Utc
+                    ? input.OpenTimeUtc
+                    : input.OpenTimeUtc.ToUniversalTime(),
+                NextFundingUtc = input.NextFundingUtc
             };
         }
 
@@ -882,42 +925,55 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             var sb = new StringBuilder();
-            sb.AppendLine($"{snapshot.SymbolDisplay} Funding Arbitrage");
-            sb.AppendLine($"приоритет: {snapshot.PriorityText}");
-            sb.AppendLine($"объём: {FormatQty(snapshot.Volume)}");
-            sb.AppendLine();
-            AppendLeg(sb, "Long", snapshot.LongExchange, snapshot.LongLeg, isLongLeg: true);
-            sb.AppendLine();
-            AppendLeg(sb, "Short", snapshot.ShortExchange, snapshot.ShortLeg, isLongLeg: false);
+            sb.AppendLine($"💰 {snapshot.SymbolDisplay} Funding Arbitrage");
+            sb.AppendLine($"⭐ приоритет: {snapshot.PriorityText}");
+            sb.AppendLine($"📦 объём: {FormatQty(snapshot.Volume)}");
+            sb.AppendLine($"🕐 время открытия: {CarryTradeSnapshotTime.FormatUtcAndMsk(snapshot.OpenTimeUtc)}");
 
-            if (!snapshot.IncludeShortLegFunding)
+            if (snapshot.NextFundingUtc.HasValue)
             {
-                sb.AppendLine("short funding: hedge-only (не в расчёте)");
+                sb.AppendLine(
+                    $"⏰ ближайший funding: {CarryTradeSnapshotTime.FormatUtcAndMsk(snapshot.NextFundingUtc.Value)}");
             }
 
             sb.AppendLine();
-            sb.AppendLine($"Итоговый PNL: {FormatUsd(snapshot.TotalPnlUsdt)} USDT");
-            sb.AppendLine($"ROI: {FormatPct(snapshot.RoiPercent)}%");
-            sb.AppendLine($"PNL% (funding+fees, модель бота): {FormatPct(snapshot.ExecutorPnlPercent)}%");
+            AppendLeg(sb, snapshot.LongExchange, snapshot.LongLeg, isLongLeg: true);
+            sb.AppendLine();
+            AppendLeg(sb, snapshot.ShortExchange, snapshot.ShortLeg, isLongLeg: false);
+
+            if (!snapshot.IncludeShortLegFunding)
+            {
+                sb.AppendLine("ℹ️ short funding: hedge-only (не в расчёте)");
+            }
+
+            sb.AppendLine();
+            sb.AppendLine(
+                $"{CarryTradeSnapshotFormatting.PnlEmoji(snapshot.TotalPnlUsdt)} Итоговый PNL: {FormatSignedUsd(snapshot.TotalPnlUsdt)} USDT");
+            sb.AppendLine(
+                $"{CarryTradeSnapshotFormatting.PnlEmoji(snapshot.RoiPercent)} ROI: {FormatPct(snapshot.RoiPercent)}%");
+            sb.AppendLine($"📊 PNL% (funding+fees, модель бота): {FormatPct(snapshot.ExecutorPnlPercent)}%");
             return sb.ToString().TrimEnd();
         }
 
         private static void AppendLeg(
             StringBuilder sb,
-            string legTitle,
             string exchange,
             CarryTradeOpenSnapshotLeg leg,
             bool isLongLeg)
         {
+            string legEmoji = isLongLeg ? "📈" : "📉";
+            string legTitle = isLongLeg ? "Long" : "Short";
             string fundingLabel = isLongLeg ? "funding получено" : "funding выплачено";
-            sb.AppendLine($"{legTitle}: {exchange}");
-            sb.AppendLine($"funding rate: {FormatFundingRatePct(leg.FundingRateFraction)}%");
-            sb.AppendLine($"{fundingLabel}: {FormatSignedUsd(leg.FundingUsdt)} USDT");
-            sb.AppendLine($"цена ask: {FormatPrice(leg.Ask)}");
-            sb.AppendLine($"цена bid: {FormatPrice(leg.Bid)}");
-            sb.AppendLine($"PNL открытие/закрытие: {FormatSignedUsd(leg.TradePnlUsdt)} USDT");
+
+            sb.AppendLine($"{legEmoji} {legTitle}: {exchange}");
+            sb.AppendLine($"📊 funding rate: {FormatFundingRatePct(leg.FundingRateFraction)}%");
+            sb.AppendLine($"💵 {fundingLabel}: {FormatSignedUsd(leg.FundingUsdt)} USDT");
+            sb.AppendLine($"🔼 цена ask: {FormatPrice(leg.Ask)}");
+            sb.AppendLine($"🔽 цена bid: {FormatPrice(leg.Bid)}");
             sb.AppendLine(
-                $"комиссии открытие/закрытие: {FormatUsd(leg.CommissionOpenUsdt)} / {FormatUsd(leg.CommissionCloseUsdt)} USDT");
+                $"{CarryTradeSnapshotFormatting.PnlEmoji(leg.TradePnlUsdt)} PNL открытие/закрытие: {FormatSignedUsd(leg.TradePnlUsdt)} USDT");
+            sb.AppendLine(
+                $"💸 комиссии открытие/закрытие: {FormatUsd(leg.CommissionOpenUsdt)} / {FormatUsd(leg.CommissionCloseUsdt)} USDT");
         }
 
         private static string FormatFundingRatePct(decimal rateFraction) =>

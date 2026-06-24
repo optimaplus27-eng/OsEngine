@@ -442,6 +442,11 @@ namespace OsEngine.Robots.Arbitrage
                         }
 
                         _lifecycle.RegisterLiveOpen(pair, tLong, tShort, posLong.Number, posShort.Number);
+                        _bot.SendUserLog(
+                            $"⚡ EXECUTE: {pair.SecurityName}\n" +
+                            $"📈 Long {FormatExchangeLabel(pair.LongExIdx, pair.LongExName)} | " +
+                            $"📉 Short {FormatExchangeLabel(pair.ShortExIdx, pair.ShortExName)}\n" +
+                            $"🕐 {CarryTradeSnapshotTime.FormatUtcAndMsk(DateTime.UtcNow)}");
                         _bot.SendBotLog($"EXECUTE: {pair.SecurityName}", LogMessageType.Trade);
                     }
                 }
@@ -653,12 +658,17 @@ namespace OsEngine.Robots.Arbitrage
             decimal commissionShort = _bot.CommissionPercents[pair.ShortExIdx].ValueDecimal / 100m;
 
             string priorityText = BuildPriorityText(pair);
+            DateTime openUtc = DateTime.UtcNow;
+            DateTime nextFunding = FundingTimingLogic.GetNearestFutureFundingUtc(
+                openUtc,
+                pair.NextFundingTimeLong,
+                pair.NextFundingTimeShort);
 
             var snapshot = CarryTradeOpenSnapshotBuilder.Build(new CarryTradeOpenSnapshotInput
             {
                 Coin = pair.SecurityName,
-                LongExchange = pair.LongExName,
-                ShortExchange = pair.ShortExName,
+                LongExchange = FormatExchangeLabel(pair.LongExIdx, pair.LongExName),
+                ShortExchange = FormatExchangeLabel(pair.ShortExIdx, pair.ShortExName),
                 Volume = volume,
                 FundingRateLong = fundingLong,
                 FundingRateShort = fundingShort,
@@ -669,10 +679,24 @@ namespace OsEngine.Robots.Arbitrage
                 CommissionLongFraction = commissionLong,
                 CommissionShortFraction = commissionShort,
                 IncludeShortLegFunding = includeShortLegFunding,
-                PriorityText = priorityText
+                PriorityText = priorityText,
+                OpenTimeUtc = openUtc,
+                NextFundingUtc = nextFunding
             });
 
             _bot.SendUserLog(CarryTradeOpenSnapshotBuilder.FormatTelegramMessage(snapshot));
+        }
+
+        private string FormatExchangeLabel(int exchangeIdx, string fallbackTabName)
+        {
+            if (exchangeIdx >= 0 && exchangeIdx < _bot.ExchangeIds.Count)
+            {
+                return CarryTradeSnapshotFormatting.FormatExchangeId(
+                    _bot.ExchangeIds[exchangeIdx].ValueString,
+                    fallbackTabName);
+            }
+
+            return CarryTradeSnapshotFormatting.FormatExchangeId(string.Empty, fallbackTabName);
         }
 
         private static string BuildPriorityText(CarryTradePair pair)

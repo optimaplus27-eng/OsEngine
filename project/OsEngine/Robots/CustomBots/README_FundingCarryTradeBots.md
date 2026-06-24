@@ -41,7 +41,7 @@ flowchart LR
 
     CSV[(current.csv)]
 
-    subgraph Executor["FundingSignalCarryTradeBot v1.4.1"]
+    subgraph Executor["FundingSignalCarryTradeBot v1.4.2"]
         CSVR[SignalCsvParser\nFileSystemWatcher]
         CON[ConnectionManager\nConnect монет]
         LIFE[PositionLifecycle\nOpeningFail / orphans]
@@ -76,7 +76,7 @@ CoinGlass (топ-N монет)
 ```
 
 > **Scanner v1.4.1** не подключает Screener при сканировании; при **Regime Off** poll timer и async-скан останавливаются.  
-> **Executor v1.4.1** — слепок PNL в Telegram (`LogMessageType.User`) перед открытием: bid/ask, funding, 4 комиссии, объём из UI, ROI. **v1.4.0+** — защита от сирот. PnL как у scanner (v1.3.9+). Вход за **Max Minutes Before Funding** (default 60); short leg в PnL при Δ &lt; **Funding Leg Tolerance** (default 60 min). Отбор пар — **Open Filters**. При **Regime Off** отписка от `CandleFinishedEvent`.
+> **Executor v1.4.2** — слепок PNL в Telegram: биржи по **Exchange Id**, время **UTC/MSK**, эмодзи. **v1.4.1+** — расчёт funding/комиссий/ROI перед открытием. **v1.4.0+** — защита от сирот. PnL как у scanner (v1.3.9+).
 
 ---
 
@@ -107,7 +107,7 @@ Chromium устанавливается **автоматически** при п
 
 ---
 
-### 2. Executor — `FundingSignalCarryTradeBot` v1.4.1
+### 2. Executor — `FundingSignalCarryTradeBot` v1.4.2
 
 **Роль:** тонкий исполнитель carry-сделок по CSV. Оркестрация в `FundingSignalCarryTradeBot.cs`; Connect — `FundingSignalConnectionManager`; торговля — `FundingSignalTradeExecutor`.
 
@@ -132,7 +132,7 @@ Chromium устанавливается **автоматически** при п
 
 **Защита от сирот (v1.4.0):** `FundingSignalPositionLifecycle` — подписка на `PositionOpeningFailEvent`, откат противоположной ноги; закрытие всех позиций с тем же `UniqueComment`; не более **1 пары на монету** за цикл открытия; новый CSV и завершение цикла блокируются, пока на вкладках есть carry-ноги; при ошибке close состояние цикла сохраняется для повтора.
 
-**Слепок PNL (v1.4.1):** перед открытием каждой выбранной пары — сообщение **User** в лог (OsEngine → Telegram): long/short биржи, funding rate и USDT, ask/bid, PNL открытие/закрытие по текущим ценам, комиссии 4 сделок, итог USDT и ROI%. Объём — как в UI (`Volume` / `Volume Type`). Расчёт — `CarryTradeOpenSnapshotBuilder`.
+**Слепок PNL (v1.4.1+):** перед открытием — сообщение **User** в лог (OsEngine → Telegram): long/short, funding, ask/bid, 4 комиссии, итог USDT и ROI%. **v1.4.2:** имена бирж из **Exchange Id** (BYBIT, OKX…), время открытия и funding в **UTC + MSK**, эмодзи в тексте; `EXECUTE` — User-сообщение с биржами и временем.
 
 **Enable Debug Logs** — детали до расчёта PnL (ready, funding, volume) и **priority breakdown** (score/tier, порог, coin-limit, очередь открытия).
 
@@ -321,7 +321,7 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 **Ожидаемый лог:**
 
 ```
-✅ FundingSignalCarryTradeBot v1.4.1 инициализирован
+✅ FundingSignalCarryTradeBot v1.4.2 инициализирован
 ⏱️ Вход за 60 мин до funding, выход через 10 мин после settlement
 🔌 Старт: все монеты Disconnect — Connect только по сигналу из CSV
 📥 Загружено 8 пар из CSV
@@ -403,9 +403,15 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.4.1** |
-| FundingSignalCarryTradeBot | **1.4.1** |
+| FundingSignalCarryTradeBot | **1.4.2** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
+
+### Executor v1.4.2 (2026-06-24)
+
+- **Telegram:** эмодзи в слепке PNL и `EXECUTE` (📈/📉, 🟢/🔴, 💰 и др.).
+- **Биржи:** в сообщении — **Exchange Id** из настроек (BYBIT, OKX…), не имя вкладки Screener.
+- **Время:** `время открытия` и `ближайший funding` в формате **UTC / MSK (+3)**.
 
 ### Executor v1.4.1 (2026-06-24)
 
