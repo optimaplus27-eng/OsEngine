@@ -41,7 +41,7 @@ flowchart LR
 
     CSV[(current.csv)]
 
-    subgraph Executor["FundingSignalCarryTradeBot v1.4.0"]
+    subgraph Executor["FundingSignalCarryTradeBot v1.4.1"]
         CSVR[SignalCsvParser\nFileSystemWatcher]
         CON[ConnectionManager\nConnect монет]
         LIFE[PositionLifecycle\nOpeningFail / orphans]
@@ -76,7 +76,7 @@ CoinGlass (топ-N монет)
 ```
 
 > **Scanner v1.4.1** не подключает Screener при сканировании; при **Regime Off** poll timer и async-скан останавливаются.  
-> **Executor v1.4.0** — PnL как у scanner (v1.3.9+); **защита от сирот:** откат при `OpeningFail`, закрытие всех ног по `UniqueComment`, 1 пара на монету за цикл, цикл не завершается при failed close. Вход за **Max Minutes Before Funding** (default 60); short leg в PnL при Δ &lt; **Funding Leg Tolerance** (default 60 min). Отбор пар — **Open Filters**. При **Regime Off** отписка от `CandleFinishedEvent`.
+> **Executor v1.4.1** — слепок PNL в Telegram (`LogMessageType.User`) перед открытием: bid/ask, funding, 4 комиссии, объём из UI, ROI. **v1.4.0+** — защита от сирот. PnL как у scanner (v1.3.9+). Вход за **Max Minutes Before Funding** (default 60); short leg в PnL при Δ &lt; **Funding Leg Tolerance** (default 60 min). Отбор пар — **Open Filters**. При **Regime Off** отписка от `CandleFinishedEvent`.
 
 ---
 
@@ -107,7 +107,7 @@ Chromium устанавливается **автоматически** при п
 
 ---
 
-### 2. Executor — `FundingSignalCarryTradeBot` v1.4.0
+### 2. Executor — `FundingSignalCarryTradeBot` v1.4.1
 
 **Роль:** тонкий исполнитель carry-сделок по CSV. Оркестрация в `FundingSignalCarryTradeBot.cs`; Connect — `FundingSignalConnectionManager`; торговля — `FundingSignalTradeExecutor`.
 
@@ -131,6 +131,8 @@ Chromium устанавливается **автоматически** при п
 **Отладка входа (v1.3.1+):** при пропуске открытия — `⚠️ … открытие пропущено — {причина}`. **v1.3.2:** per-leg ready, атомарное открытие long→short с откатом, блок при ask/bid=0.
 
 **Защита от сирот (v1.4.0):** `FundingSignalPositionLifecycle` — подписка на `PositionOpeningFailEvent`, откат противоположной ноги; закрытие всех позиций с тем же `UniqueComment`; не более **1 пары на монету** за цикл открытия; новый CSV и завершение цикла блокируются, пока на вкладках есть carry-ноги; при ошибке close состояние цикла сохраняется для повтора.
+
+**Слепок PNL (v1.4.1):** перед открытием каждой выбранной пары — сообщение **User** в лог (OsEngine → Telegram): long/short биржи, funding rate и USDT, ask/bid, PNL открытие/закрытие по текущим ценам, комиссии 4 сделок, итог USDT и ROI%. Объём — как в UI (`Volume` / `Volume Type`). Расчёт — `CarryTradeOpenSnapshotBuilder`.
 
 **Enable Debug Logs** — детали до расчёта PnL (ready, funding, volume) и **priority breakdown** (score/tier, порог, coin-limit, очередь открытия).
 
@@ -319,7 +321,7 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 **Ожидаемый лог:**
 
 ```
-✅ FundingSignalCarryTradeBot v1.4.0 инициализирован
+✅ FundingSignalCarryTradeBot v1.4.1 инициализирован
 ⏱️ Вход за 60 мин до funding, выход через 10 мин после settlement
 🔌 Старт: все монеты Disconnect — Connect только по сигналу из CSV
 📥 Загружено 8 пар из CSV
@@ -401,16 +403,22 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.4.1** |
-| FundingSignalCarryTradeBot | **1.4.0** |
+| FundingSignalCarryTradeBot | **1.4.1** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
 
-### v1.4.1 (2026-06-24)
+### Executor v1.4.1 (2026-06-24)
+
+- **Слепок PNL:** `CarryTradeOpenSnapshotBuilder` — расчёт long/short (funding, bid/ask, PNL round-trip, 4 комиссии) по объёму из UI.
+- **Telegram:** `SendUserLog` / `LogMessageType.User` перед открытием каждой выбранной пары.
+- **Тесты:** `CarryTradeOpenSnapshot_*`.
+
+### Scanner v1.4.1 (2026-06-24)
 
 - **Regime Off:** `StopPolling()` + `CancelActiveScan()` — отмена CoinGlass/REST через CTS, сброс state.
 - **Regime On:** `StartPolling()`; при старте бота polling не запускается, пока Regime Off.
 
-### v1.4.0 (2026-06-24)
+### Executor v1.4.0 (2026-06-24)
 
 - **OpeningFail:** `FundingSignalPositionLifecycle` — подписка на `PositionOpeningFailEvent`, откат противоположной ноги по `UniqueComment` / номеру позиции.
 - **Close:** все открытые позиции с тем же `SignalTypeOpen`, не только `PosLong`/`PosShort`; `CloseCarryTradePositions()` возвращает `bool`.

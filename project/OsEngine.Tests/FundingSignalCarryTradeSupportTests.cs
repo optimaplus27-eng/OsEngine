@@ -15,7 +15,7 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.3.9", FundingSignalBotVersion.Version);
+        Assert.Equal("1.4.1", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
@@ -324,5 +324,61 @@ public class FundingSignalCarryTradeSupportTests
             includeShortLegFunding: true);
 
         Assert.Equal(signal.PnlPct, executorPnl);
+    }
+
+    [Fact]
+    public void CarryTradeOpenSnapshot_FlatPrices_MatchesExecutorFundingFeesModel()
+    {
+        var snapshot = CarryTradeOpenSnapshotBuilder.Build(new CarryTradeOpenSnapshotInput
+        {
+            Coin = "ETH",
+            LongExchange = "bybit",
+            ShortExchange = "okx",
+            Volume = 1m,
+            FundingRateLong = 0.0001m,
+            FundingRateShort = 0.0005m,
+            AskLong = 100m,
+            BidLong = 100m,
+            AskShort = 100m,
+            BidShort = 100m,
+            CommissionLongFraction = 0.001m,
+            CommissionShortFraction = 0.001m,
+            IncludeShortLegFunding = true,
+            PriorityText = "score 2"
+        });
+
+        Assert.Equal(-0.36m, snapshot.TotalPnlUsdt, 2);
+        Assert.Equal(snapshot.ExecutorPnlPercent, snapshot.RoiPercent, 3);
+    }
+
+    [Fact]
+    public void CarryTradeOpenSnapshot_Format_ContainsLegDetails()
+    {
+        var snapshot = CarryTradeOpenSnapshotBuilder.Build(new CarryTradeOpenSnapshotInput
+        {
+            Coin = "ETH",
+            LongExchange = "bybit",
+            ShortExchange = "okx",
+            Volume = 10m,
+            FundingRateLong = -0.0002m,
+            FundingRateShort = 0.0008m,
+            AskLong = 2500.5m,
+            BidLong = 2500.1m,
+            AskShort = 2500.3m,
+            BidShort = 2500.0m,
+            CommissionLongFraction = 0.001m,
+            CommissionShortFraction = 0.001m,
+            IncludeShortLegFunding = true,
+            PriorityText = "score 1"
+        });
+
+        string message = CarryTradeOpenSnapshotBuilder.FormatTelegramMessage(snapshot);
+
+        Assert.Contains("ETH/USDT Funding Arbitrage", message);
+        Assert.Contains("Long: bybit", message);
+        Assert.Contains("Short: okx", message);
+        Assert.Contains("Итоговый PNL:", message);
+        Assert.Contains("ROI:", message);
+        Assert.Contains("комиссии открытие/закрытие:", message);
     }
 }

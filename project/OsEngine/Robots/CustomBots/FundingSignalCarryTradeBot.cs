@@ -1,5 +1,5 @@
 /**
- * FundingSignalCarryTradeBot v1.4.0 — EXECUTOR (reader only).
+ * FundingSignalCarryTradeBot v1.4.1 — EXECUTOR (reader only).
  *
  * Читает CSV от FundingShortListSignalCarryTradeBot (production scanner).
  * Не сканирует рынки — только Connect → вход → выход → Disconnect.
@@ -153,6 +153,8 @@ namespace OsEngine.Robots.Arbitrage
         }
 
         internal void SendBotLog(string msg, LogMessageType t) => SendNewLogMessage(msg, t);
+
+        internal void SendUserLog(string msg) => SendNewLogMessage(msg, LogMessageType.User);
 
         internal void SavePairsTable()
         {

@@ -413,6 +413,8 @@ namespace OsEngine.Robots.Arbitrage
                     pair.EntryPriceShort = bidShort;
                     pair.EntryTime = DateTime.UtcNow;
 
+                    LogOpenSnapshot(pair, volume, tLong, tShort, askLong, bidShort);
+
                     if (_bot.UsePaperTrading.ValueBool)
                     {
                         pair.HasOpenPosition = true;
@@ -618,6 +620,78 @@ namespace OsEngine.Robots.Arbitrage
                 reason = $"ошибка портфеля: {ex.Message}";
                 return true;
             }
+        }
+
+        private void LogOpenSnapshot(
+            CarryTradePair pair,
+            decimal volume,
+            BotTabSimple tLong,
+            BotTabSimple tShort,
+            decimal askLong,
+            decimal bidShort)
+        {
+            decimal bidLong = tLong?.PriceBestBid ?? 0m;
+            decimal askShort = tShort?.PriceBestAsk ?? 0m;
+            if (bidLong <= 0m || askShort <= 0m)
+            {
+                return;
+            }
+
+            decimal fundingLong = _shared.FundingCaches[pair.LongExIdx].TryGetValue(pair.SecurityName, out var fl)
+                ? fl.CurrentValue
+                : pair.FundingLong;
+            decimal fundingShort = _shared.FundingCaches[pair.ShortExIdx].TryGetValue(pair.SecurityName, out var fs)
+                ? fs.CurrentValue
+                : pair.FundingShort;
+
+            bool includeShortLegFunding = CarryTradePnlLogic.ShouldSubtractShortLegFunding(
+                pair.NextFundingTimeLong,
+                pair.NextFundingTimeShort,
+                _bot.FundingLegToleranceMinutes.ValueInt);
+
+            decimal commissionLong = _bot.CommissionPercents[pair.LongExIdx].ValueDecimal / 100m;
+            decimal commissionShort = _bot.CommissionPercents[pair.ShortExIdx].ValueDecimal / 100m;
+
+            string priorityText = BuildPriorityText(pair);
+
+            var snapshot = CarryTradeOpenSnapshotBuilder.Build(new CarryTradeOpenSnapshotInput
+            {
+                Coin = pair.SecurityName,
+                LongExchange = pair.LongExName,
+                ShortExchange = pair.ShortExName,
+                Volume = volume,
+                FundingRateLong = fundingLong,
+                FundingRateShort = fundingShort,
+                AskLong = askLong,
+                BidLong = bidLong,
+                AskShort = askShort,
+                BidShort = bidShort,
+                CommissionLongFraction = commissionLong,
+                CommissionShortFraction = commissionShort,
+                IncludeShortLegFunding = includeShortLegFunding,
+                PriorityText = priorityText
+            });
+
+            _bot.SendUserLog(CarryTradeOpenSnapshotBuilder.FormatTelegramMessage(snapshot));
+        }
+
+        private static string BuildPriorityText(CarryTradePair pair)
+        {
+            if (!string.IsNullOrEmpty(pair.OpenPriorityTier))
+            {
+                return $"tier {pair.OpenPriorityTier}, score {pair.OpenPriorityScore}";
+            }
+
+            if (pair.OpenPriorityScore > 0 ||
+                pair.PnlPriorityScore > 0 ||
+                pair.SpreadPriorityScore > 0 ||
+                pair.LiquidityPriorityScore > 0)
+            {
+                return
+                    $"score {pair.OpenPriorityScore} (pnl {pair.PnlPriorityScore}, spread {pair.SpreadPriorityScore}, liq {pair.LiquidityPriorityScore})";
+            }
+
+            return "off";
         }
 
         private void LogDebug(string message)

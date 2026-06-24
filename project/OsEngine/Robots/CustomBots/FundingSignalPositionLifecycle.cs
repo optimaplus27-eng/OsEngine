@@ -359,19 +359,4 @@ namespace OsEngine.Robots.Arbitrage
             }
         }
     }
-
-    internal static class CarryTradeSignalComment
-    {
-        public static bool IsCarryTradeOpenSignal(string signalTypeOpen)
-        {
-            if (string.IsNullOrWhiteSpace(signalTypeOpen))
-            {
-                return false;
-            }
-
-            int first = signalTypeOpen.IndexOf('_');
-            int second = first >= 0 ? signalTypeOpen.IndexOf('_', first + 1) : -1;
-            return first > 0 && second > first + 1;
-        }
-    }
 }

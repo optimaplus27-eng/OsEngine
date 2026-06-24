@@ -14,7 +14,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.4.0";
+        public const string Version = "1.4.1";
         public const string BotName = "FundingSignalCarryTradeBot";
     }
 
@@ -748,6 +748,209 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return (fundingProfit - totalCommissions) / totalTrade * 100m;
+        }
+    }
+
+    public sealed class CarryTradeOpenSnapshotLeg
+    {
+        public decimal FundingRateFraction { get; set; }
+        public decimal FundingUsdt { get; set; }
+        public decimal Ask { get; set; }
+        public decimal Bid { get; set; }
+        public decimal PricePnlUsdt { get; set; }
+        public decimal CommissionOpenUsdt { get; set; }
+        public decimal CommissionCloseUsdt { get; set; }
+        public decimal TradePnlUsdt { get; set; }
+    }
+
+    public sealed class CarryTradeOpenSnapshot
+    {
+        public string SymbolDisplay { get; set; } = string.Empty;
+        public string PriorityText { get; set; } = string.Empty;
+        public decimal Volume { get; set; }
+        public string LongExchange { get; set; } = string.Empty;
+        public string ShortExchange { get; set; } = string.Empty;
+        public CarryTradeOpenSnapshotLeg LongLeg { get; set; } = new CarryTradeOpenSnapshotLeg();
+        public CarryTradeOpenSnapshotLeg ShortLeg { get; set; } = new CarryTradeOpenSnapshotLeg();
+        public decimal TotalPnlUsdt { get; set; }
+        public decimal RoiPercent { get; set; }
+        public decimal ExecutorPnlPercent { get; set; }
+        public bool IncludeShortLegFunding { get; set; }
+    }
+
+    public sealed class CarryTradeOpenSnapshotInput
+    {
+        public string Coin { get; set; } = string.Empty;
+        public string LongExchange { get; set; } = string.Empty;
+        public string ShortExchange { get; set; } = string.Empty;
+        public decimal Volume { get; set; }
+        public decimal FundingRateLong { get; set; }
+        public decimal FundingRateShort { get; set; }
+        public decimal AskLong { get; set; }
+        public decimal BidLong { get; set; }
+        public decimal AskShort { get; set; }
+        public decimal BidShort { get; set; }
+        public decimal CommissionLongFraction { get; set; }
+        public decimal CommissionShortFraction { get; set; }
+        public bool IncludeShortLegFunding { get; set; }
+        public string PriorityText { get; set; } = string.Empty;
+    }
+
+    public static class CarryTradeOpenSnapshotBuilder
+    {
+        public static CarryTradeOpenSnapshot Build(CarryTradeOpenSnapshotInput input)
+        {
+            if (input == null)
+            {
+                throw new ArgumentNullException(nameof(input));
+            }
+
+            decimal volume = input.Volume;
+            decimal longFundingUsdt = -input.FundingRateLong * volume * input.AskLong;
+            decimal shortFundingUsdt = input.IncludeShortLegFunding
+                ? input.FundingRateShort * volume * input.BidShort
+                : 0m;
+
+            decimal longCommOpen = input.AskLong * volume * input.CommissionLongFraction;
+            decimal longCommClose = input.BidLong * volume * input.CommissionLongFraction;
+            decimal shortCommOpen = input.BidShort * volume * input.CommissionShortFraction;
+            decimal shortCommClose = input.AskShort * volume * input.CommissionShortFraction;
+
+            decimal longPricePnl = (input.BidLong - input.AskLong) * volume;
+            decimal shortPricePnl = (input.BidShort - input.AskShort) * volume;
+
+            decimal longTradePnl = longPricePnl - longCommOpen - longCommClose;
+            decimal shortTradePnl = shortPricePnl - shortCommOpen - shortCommClose;
+
+            decimal totalPnlUsdt = longFundingUsdt + shortFundingUsdt + longTradePnl + shortTradePnl;
+            decimal capital = input.AskLong * volume + input.BidShort * volume;
+            decimal roiPercent = capital > 0m ? totalPnlUsdt / capital * 100m : 0m;
+
+            decimal executorPnlPercent = CarryTradePnlLogic.CalculatePairPnlPercent(
+                input.FundingRateLong,
+                input.FundingRateShort,
+                volume,
+                input.AskLong,
+                input.BidShort,
+                input.BidLong,
+                input.AskShort,
+                input.CommissionLongFraction,
+                input.CommissionShortFraction,
+                input.IncludeShortLegFunding);
+
+            return new CarryTradeOpenSnapshot
+            {
+                SymbolDisplay = $"{input.Coin}/USDT",
+                PriorityText = input.PriorityText ?? string.Empty,
+                Volume = volume,
+                LongExchange = input.LongExchange ?? string.Empty,
+                ShortExchange = input.ShortExchange ?? string.Empty,
+                IncludeShortLegFunding = input.IncludeShortLegFunding,
+                LongLeg = new CarryTradeOpenSnapshotLeg
+                {
+                    FundingRateFraction = input.FundingRateLong,
+                    FundingUsdt = longFundingUsdt,
+                    Ask = input.AskLong,
+                    Bid = input.BidLong,
+                    PricePnlUsdt = longPricePnl,
+                    CommissionOpenUsdt = longCommOpen,
+                    CommissionCloseUsdt = longCommClose,
+                    TradePnlUsdt = longTradePnl
+                },
+                ShortLeg = new CarryTradeOpenSnapshotLeg
+                {
+                    FundingRateFraction = input.FundingRateShort,
+                    FundingUsdt = shortFundingUsdt,
+                    Ask = input.AskShort,
+                    Bid = input.BidShort,
+                    PricePnlUsdt = shortPricePnl,
+                    CommissionOpenUsdt = shortCommOpen,
+                    CommissionCloseUsdt = shortCommClose,
+                    TradePnlUsdt = shortTradePnl
+                },
+                TotalPnlUsdt = totalPnlUsdt,
+                RoiPercent = roiPercent,
+                ExecutorPnlPercent = executorPnlPercent
+            };
+        }
+
+        public static string FormatTelegramMessage(CarryTradeOpenSnapshot snapshot)
+        {
+            if (snapshot == null)
+            {
+                return string.Empty;
+            }
+
+            var sb = new StringBuilder();
+            sb.AppendLine($"{snapshot.SymbolDisplay} Funding Arbitrage");
+            sb.AppendLine($"приоритет: {snapshot.PriorityText}");
+            sb.AppendLine($"объём: {FormatQty(snapshot.Volume)}");
+            sb.AppendLine();
+            AppendLeg(sb, "Long", snapshot.LongExchange, snapshot.LongLeg, isLongLeg: true);
+            sb.AppendLine();
+            AppendLeg(sb, "Short", snapshot.ShortExchange, snapshot.ShortLeg, isLongLeg: false);
+
+            if (!snapshot.IncludeShortLegFunding)
+            {
+                sb.AppendLine("short funding: hedge-only (не в расчёте)");
+            }
+
+            sb.AppendLine();
+            sb.AppendLine($"Итоговый PNL: {FormatUsd(snapshot.TotalPnlUsdt)} USDT");
+            sb.AppendLine($"ROI: {FormatPct(snapshot.RoiPercent)}%");
+            sb.AppendLine($"PNL% (funding+fees, модель бота): {FormatPct(snapshot.ExecutorPnlPercent)}%");
+            return sb.ToString().TrimEnd();
+        }
+
+        private static void AppendLeg(
+            StringBuilder sb,
+            string legTitle,
+            string exchange,
+            CarryTradeOpenSnapshotLeg leg,
+            bool isLongLeg)
+        {
+            string fundingLabel = isLongLeg ? "funding получено" : "funding выплачено";
+            sb.AppendLine($"{legTitle}: {exchange}");
+            sb.AppendLine($"funding rate: {FormatFundingRatePct(leg.FundingRateFraction)}%");
+            sb.AppendLine($"{fundingLabel}: {FormatSignedUsd(leg.FundingUsdt)} USDT");
+            sb.AppendLine($"цена ask: {FormatPrice(leg.Ask)}");
+            sb.AppendLine($"цена bid: {FormatPrice(leg.Bid)}");
+            sb.AppendLine($"PNL открытие/закрытие: {FormatSignedUsd(leg.TradePnlUsdt)} USDT");
+            sb.AppendLine(
+                $"комиссии открытие/закрытие: {FormatUsd(leg.CommissionOpenUsdt)} / {FormatUsd(leg.CommissionCloseUsdt)} USDT");
+        }
+
+        private static string FormatFundingRatePct(decimal rateFraction) =>
+            (rateFraction * 100m).ToString("F4", CultureInfo.InvariantCulture);
+
+        private static string FormatPrice(decimal price) =>
+            price.ToString("F6", CultureInfo.InvariantCulture).TrimEnd('0').TrimEnd('.');
+
+        private static string FormatQty(decimal qty) =>
+            qty.ToString("F4", CultureInfo.InvariantCulture).TrimEnd('0').TrimEnd('.');
+
+        private static string FormatUsd(decimal value) =>
+            value.ToString("F2", CultureInfo.InvariantCulture);
+
+        private static string FormatSignedUsd(decimal value) =>
+            value.ToString("+0.00;-0.00;0.00", CultureInfo.InvariantCulture);
+
+        private static string FormatPct(decimal value) =>
+            value.ToString("F3", CultureInfo.InvariantCulture);
+    }
+
+    public static class CarryTradeSignalComment
+    {
+        public static bool IsCarryTradeOpenSignal(string signalTypeOpen)
+        {
+            if (string.IsNullOrWhiteSpace(signalTypeOpen))
+            {
+                return false;
+            }
+
+            int first = signalTypeOpen.IndexOf('_');
+            int second = first >= 0 ? signalTypeOpen.IndexOf('_', first + 1) : -1;
+            return first > 0 && second > first + 1;
         }
     }
 
