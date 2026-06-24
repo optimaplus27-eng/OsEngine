@@ -14,7 +14,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.3.8";
+        public const string Version = "1.3.9";
         public const string BotName = "FundingSignalCarryTradeBot";
     }
 
@@ -668,6 +668,12 @@ namespace OsEngine.Robots.Arbitrage
     public static class CarryTradePnlLogic
     {
         /// <summary>
+        /// OsEngine-коннекторы пишут в Funding.CurrentValue долю rate×100 (0.05 = 0.05%).
+        /// Scanner/CSV хранят сырую долю (0.0005). В кэше executor — сырая доля.
+        /// </summary>
+        public static decimal FromOsEngineValue(decimal osEngineValue) => osEngineValue / 100m;
+
+        /// <summary>
         /// Short-нога учитывается в PnL только если settlement в пределах tolerance от long.
         /// Иначе модель: одна нога — funding, вторая — хедж без funding-выплаты.
         /// </summary>
@@ -683,6 +689,65 @@ namespace OsEngine.Robots.Arbitrage
 
             double diffMinutes = Math.Abs((longFundingUtc.ToUniversalTime() - shortFundingUtc.ToUniversalTime()).TotalMinutes);
             return diffMinutes < toleranceMinutes;
+        }
+
+        /// <summary>
+        /// Funding PnL в валюте котировки: long платит rate×notional, short получает rate×notional.
+        /// <paramref name="fundingRateLong"/> и <paramref name="fundingRateShort"/> — доли (0.001 = 0.1%).
+        /// </summary>
+        public static decimal CalculateFundingProfit(
+            decimal fundingRateLong,
+            decimal fundingRateShort,
+            decimal volume,
+            decimal askLong,
+            decimal bidShort,
+            bool includeShortLegFunding)
+        {
+            decimal fundingProfit = -fundingRateLong * volume * askLong;
+            if (includeShortLegFunding)
+            {
+                fundingProfit += fundingRateShort * volume * bidShort;
+            }
+
+            return fundingProfit;
+        }
+
+        /// <summary>
+        /// PnL% после funding и round-trip комиссий; знак и масштаб как у FundingPnlCalculator.
+        /// </summary>
+        public static decimal CalculatePairPnlPercent(
+            decimal fundingRateLong,
+            decimal fundingRateShort,
+            decimal volume,
+            decimal askLong,
+            decimal bidShort,
+            decimal bidLong,
+            decimal askShort,
+            decimal commissionLongFraction,
+            decimal commissionShortFraction,
+            bool includeShortLegFunding)
+        {
+            decimal fundingProfit = CalculateFundingProfit(
+                fundingRateLong,
+                fundingRateShort,
+                volume,
+                askLong,
+                bidShort,
+                includeShortLegFunding);
+
+            decimal totalCommissions =
+                askLong * volume * commissionLongFraction +
+                bidShort * volume * commissionShortFraction +
+                bidLong * volume * commissionLongFraction +
+                askShort * volume * commissionShortFraction;
+
+            decimal totalTrade = (askLong + bidLong) * volume;
+            if (totalTrade <= 0)
+            {
+                return 0m;
+            }
+
+            return (fundingProfit - totalCommissions) / totalTrade * 100m;
         }
     }
 

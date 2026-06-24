@@ -389,7 +389,7 @@ namespace OsEngine.Robots.Arbitrage
                     tab.Funding.FundingIntervalHours > 0)
                 {
                     var funding = tab.Funding;
-                    cache.CurrentValue = funding.CurrentValue;
+                    cache.CurrentValue = CarryTradePnlLogic.FromOsEngineValue(funding.CurrentValue);
                     cache.NextFundingTime = funding.NextFundingTime;
                     cache.FundingIntervalHours = funding.FundingIntervalHours;
                     cache.PreviousValue = funding.PreviousValue;

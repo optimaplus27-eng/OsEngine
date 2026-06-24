@@ -40,7 +40,7 @@ flowchart LR
 
     CSV[(current.csv)]
 
-    subgraph Executor["FundingSignalCarryTradeBot v1.3.8"]
+    subgraph Executor["FundingSignalCarryTradeBot v1.3.9"]
         CSVR[SignalCsvParser\nFileSystemWatcher]
         CON[ConnectionManager\nConnect монет]
         OPEN[TradeExecutor\nOpen LONG + SHORT]
@@ -72,7 +72,7 @@ CoinGlass (топ-N монет)
 ```
 
 > **Scanner v1.4.1** не подключает Screener при сканировании; при **Regime Off** poll timer и async-скан останавливаются.  
-> **Executor v1.3.8** входит за **Max Minutes Before Funding** (default 60) до settlement; PnL игнорирует short leg при Δ ≥ **Funding Leg Tolerance** (default 60 min). Отбор пар — **Open Filters**. При **Regime Off** отписка от `CandleFinishedEvent`.
+> **Executor v1.3.9** — PnL как у scanner (`FundingPnlCalculator`): OsEngine funding `/100`, знак `-long +short`; hedge-only — только выплата long-ноги. Вход за **Max Minutes Before Funding** (default 60); short leg в PnL при Δ &lt; **Funding Leg Tolerance** (default 60 min). Отбор пар — **Open Filters**. При **Regime Off** отписка от `CandleFinishedEvent`.
 
 ---
 
@@ -103,7 +103,7 @@ Chromium устанавливается **автоматически** при п
 
 ---
 
-### 2. Executor — `FundingSignalCarryTradeBot` v1.3.8
+### 2. Executor — `FundingSignalCarryTradeBot` v1.3.9
 
 **Роль:** тонкий исполнитель carry-сделок по CSV. Оркестрация в `FundingSignalCarryTradeBot.cs`; Connect — `FundingSignalConnectionManager`; торговля — `FundingSignalTradeExecutor`.
 
@@ -313,7 +313,7 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 **Ожидаемый лог:**
 
 ```
-✅ FundingSignalCarryTradeBot v1.3.8 инициализирован
+✅ FundingSignalCarryTradeBot v1.3.9 инициализирован
 ⏱️ Вход за 60 мин до funding, выход через 10 мин после settlement
 🔌 Старт: все монеты Disconnect — Connect только по сигналу из CSV
 📥 Загружено 8 пар из CSV
@@ -369,7 +369,8 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | `NullReferenceException` в RiskManager | Гонка `ClearJournals` / `SetNewJournal` при старте | Обновите до v1.2.6+ (пересборка OsEngine) |
 | Ошибка `Collection was modified` | Перечисление `Tabs` во время загрузки Screener | Обновите до v1.2.5+ |
 | Ошибка таблицы Connect | Старая версия пыталась обновить 800+ строк | Обновите до v1.3.5+ |
-| PNL < min, сделка не открыта | Фильтр executor | Снизить `Min PNL %` или проверить комиссии |
+| PNL < min, сделка не открыта | Фильтр executor | Проверить live spread (scanner log `spread=`); Min PNL %; комиссии Ex N% |
+| PNL −10…−50% в логе (до v1.3.9) | Баг масштаба funding ×100 | Обновить до **v1.3.9+**; перезапустить бота |
 | Два scanner | Конфликт записи | Один scanner на один CSV |
 
 ---
@@ -392,7 +393,7 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.4.1** |
-| FundingSignalCarryTradeBot | **1.3.8** |
+| FundingSignalCarryTradeBot | **1.3.9** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
 
@@ -400,6 +401,13 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 
 - **Regime Off:** `StopPolling()` + `CancelActiveScan()` — отмена CoinGlass/REST через CTS, сброс state.
 - **Regime On:** `StartPolling()`; при старте бота polling не запускается, пока Regime Off.
+
+### v1.3.9 (2026-06-24)
+
+- **Fix PnL:** `CarryTradePnlLogic` — funding из OsEngine нормализуется `/100` (коннекторы хранят rate×100); формула `-rate_long×ask + rate_short×bid`, как `FundingPnlCalculator`.
+- **Hedge-only:** при Δ settlement ≥ tolerance в PnL только выплата long (`-rate_long×ask`), не ложный плюс от `+rate_long`.
+- **Кэш:** `UpdateFundingFromOsEngine` пишет долю rate; CSV seed без изменений.
+- **Тесты:** HYUNDAI/SKHYNIX регрессия (−6% / −10% → порядка ±0.1%), сверка с scanner.
 
 ### v1.3.8 (2026-06-24)
 

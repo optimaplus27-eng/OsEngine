@@ -1,4 +1,5 @@
 using OsEngine.Robots.Arbitrage;
+using OsEngine.Robots.Arbitrage.FundingSignals;
 using Xunit;
 
 namespace OsEngine.Tests;
@@ -14,7 +15,7 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.3.8", FundingSignalBotVersion.Version);
+        Assert.Equal("1.3.9", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
@@ -239,5 +240,89 @@ public class FundingSignalCarryTradeSupportTests
     {
         Assert.Equal("bybit|RE", SessionCoinExclusionKey.Build("BYBIT", "re"));
         Assert.Equal("binance|FIDA", SessionCoinExclusionKey.Build("binance", "FIDA"));
+    }
+
+    [Fact]
+    public void CarryTradePnlLogic_FromOsEngineValue_DividesBy100()
+    {
+        Assert.Equal(0.001279m, CarryTradePnlLogic.FromOsEngineValue(0.1279m));
+        Assert.Equal(0.003m, CarryTradePnlLogic.FromOsEngineValue(0.30m));
+    }
+
+    [Fact]
+    public void CarryTradePnlLogic_HyundaiHedgeOnly_NotInflatedToSixPercent()
+    {
+        decimal rateLong = CarryTradePnlLogic.FromOsEngineValue(0.1279m);
+        decimal pnl = CarryTradePnlLogic.CalculatePairPnlPercent(
+            rateLong,
+            0.05m,
+            volume: 1m,
+            askLong: 100m,
+            bidShort: 100m,
+            bidLong: 100m,
+            askShort: 100m,
+            commissionLongFraction: 0m,
+            commissionShortFraction: 0m,
+            includeShortLegFunding: false);
+
+        Assert.InRange(pnl, -0.08m, -0.05m);
+        Assert.True(Math.Abs(pnl) < 1m, "старая формула давала ~+6.4%");
+    }
+
+    [Fact]
+    public void CarryTradePnlLogic_BothLegs_SpreadNotMinusTenPercent()
+    {
+        decimal rateLong = CarryTradePnlLogic.FromOsEngineValue(0.30m);
+        decimal rateShort = CarryTradePnlLogic.FromOsEngineValue(0.50m);
+        decimal pnl = CarryTradePnlLogic.CalculatePairPnlPercent(
+            rateLong,
+            rateShort,
+            volume: 1m,
+            askLong: 100m,
+            bidShort: 100m,
+            bidLong: 100m,
+            askShort: 100m,
+            commissionLongFraction: 0m,
+            commissionShortFraction: 0m,
+            includeShortLegFunding: true);
+
+        Assert.InRange(pnl, 0.08m, 0.12m);
+        Assert.True(pnl > -1m, "старая формула давала ~-10%");
+    }
+
+    [Fact]
+    public void CarryTradePnlLogic_MatchesScannerFundingPnl()
+    {
+        var legA = new PnlLegInput
+        {
+            ExchangeId = "binance",
+            FundingRate = 0.0001m,
+            MarkPrice = 50000m,
+            Commission = 0m
+        };
+        var legB = new PnlLegInput
+        {
+            ExchangeId = "bybit",
+            FundingRate = 0.001m,
+            MarkPrice = 50000m,
+            Commission = 0m
+        };
+
+        Assert.True(FundingPnlCalculator.TryCalculatePnl(10000m, legA, legB, out var signal, "BTC/USDT"));
+
+        decimal volume = 10000m / 50000m;
+        decimal executorPnl = CarryTradePnlLogic.CalculatePairPnlPercent(
+            signal.FundingRateLong,
+            signal.FundingRateShort,
+            volume,
+            askLong: 50000m,
+            bidShort: 50000m,
+            bidLong: 50000m,
+            askShort: 50000m,
+            commissionLongFraction: 0m,
+            commissionShortFraction: 0m,
+            includeShortLegFunding: true);
+
+        Assert.Equal(signal.PnlPct, executorPnl);
     }
 }

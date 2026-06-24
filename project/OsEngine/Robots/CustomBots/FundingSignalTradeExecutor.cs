@@ -537,16 +537,12 @@ namespace OsEngine.Robots.Arbitrage
             decimal fundingLong = _shared.FundingCaches[pair.LongExIdx].TryGetValue(pair.SecurityName, out var fl) ? fl.CurrentValue : pair.FundingLong;
             decimal fundingShort = _shared.FundingCaches[pair.ShortExIdx].TryGetValue(pair.SecurityName, out var fs) ? fs.CurrentValue : pair.FundingShort;
 
-            decimal fundingProfit = fundingLong * volume * askLong;
+            bool includeShortLegFunding = CarryTradePnlLogic.ShouldSubtractShortLegFunding(
+                pair.NextFundingTimeLong,
+                pair.NextFundingTimeShort,
+                _bot.FundingLegToleranceMinutes.ValueInt);
 
-            if (CarryTradePnlLogic.ShouldSubtractShortLegFunding(
-                    pair.NextFundingTimeLong,
-                    pair.NextFundingTimeShort,
-                    _bot.FundingLegToleranceMinutes.ValueInt))
-            {
-                fundingProfit -= fundingShort * volume * bidShort;
-            }
-            else
+            if (!includeShortLegFunding)
             {
                 double diffMinutes = Math.Abs((pair.NextFundingTimeLong.ToUniversalTime() - pair.NextFundingTimeShort.ToUniversalTime()).TotalMinutes);
                 _bot.SendBotLog(
@@ -555,16 +551,17 @@ namespace OsEngine.Robots.Arbitrage
                     LogMessageType.System);
             }
 
-            decimal totalCommissions =
-                askLong * volume * commissionLong +
-                bidShort * volume * commissionShort +
-                bidLong * volume * commissionLong +
-                askShort * volume * commissionShort;
-
-            decimal totalTrade = (askLong + bidLong) * volume;
-            decimal netProfit = fundingProfit - totalCommissions;
-
-            return totalTrade > 0 ? (netProfit / totalTrade) * 100m : 0m;
+            return CarryTradePnlLogic.CalculatePairPnlPercent(
+                fundingLong,
+                fundingShort,
+                volume,
+                askLong,
+                bidShort,
+                bidLong,
+                askShort,
+                commissionLong,
+                commissionShort,
+                includeShortLegFunding);
         }
 
         private bool IsBalanceFiltered(BotTabSimple tab)
