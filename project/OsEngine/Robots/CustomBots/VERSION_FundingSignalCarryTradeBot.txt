@@ -1,7 +1,7 @@
 FundingSignalCarryTradeBot
-Version: 1.3.6
+Version: 1.3.7
 Date: 2026-06-24
 Signal source: C:\FundingArbitrageSignalsBot\data\signals\current.csv
 Scanners: FundingShortListSignalCarryTradeBot v1.4.0 (production)
 Docs: README_FundingCarryTradeBots.md
-Changes: v1.3.6 — эталонный GetVolume (Lot, Round, Deposit percent, Asset in portfolio); fix пропущенного if (volume <= 0) перед PNL.
+Changes: v1.3.7 — Priority Mode (Off/Score/Tier), open filters (Max Open Priority Score, per-exchange/global coin limits), order-book liquidity in score, debug logs, unit tests.

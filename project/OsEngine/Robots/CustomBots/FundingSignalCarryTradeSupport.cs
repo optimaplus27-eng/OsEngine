@@ -14,7 +14,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.3.6";
+        public const string Version = "1.3.7";
         public const string BotName = "FundingSignalCarryTradeBot";
     }
 
@@ -719,6 +719,13 @@ namespace OsEngine.Robots.Arbitrage
         public DateTime NextFundingTimeLong { get; set; }
         public DateTime NextFundingTimeShort { get; set; }
         public string UniqueComment { get; set; } = string.Empty;
+        public int OpenPriorityScore { get; set; }
+        public string OpenPriorityTier { get; set; } = string.Empty;
+        public decimal PriceLegSpreadPct { get; set; }
+        public bool HasBookLiquidity { get; set; }
+        public int PnlPriorityScore { get; set; }
+        public int SpreadPriorityScore { get; set; }
+        public int LiquidityPriorityScore { get; set; }
 
         public string SaveStr() => string.Join("%",
             SecurityName, LongExIdx, ShortExIdx, LongExName, ShortExName,

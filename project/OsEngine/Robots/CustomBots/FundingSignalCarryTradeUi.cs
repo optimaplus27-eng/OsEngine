@@ -160,6 +160,8 @@ namespace OsEngine.Robots.Arbitrage
                         p.LongExName,
                         p.ShortExName,
                         p.EstimatedPnl.ToString("F3"),
+                        FormatPriorityCell(p),
+                        p.PriceLegSpreadPct.ToString("F3"),
                         p.NextFundingTimeLong.ToString("HH:mm:ss"),
                         _shared.ActiveSignalCreatedAt,
                         p.UniqueComment);
@@ -177,7 +179,10 @@ namespace OsEngine.Robots.Arbitrage
                     $"Trades: {_shared.TotalTrades}",
                     $"Success: {_shared.SuccessfulTrades}",
                     _bot.Regime.ValueString,
-                    _bot.SignalsPath.ValueString);
+                    _bot.PriorityMode.ValueString,
+                    string.Empty,
+                    _bot.SignalsPath.ValueString,
+                    string.Empty);
                 statusRow.DefaultCellStyle.BackColor = System.Drawing.Color.LightBlue;
                 _grid.Rows.Add(statusRow);
             }
@@ -252,7 +257,7 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             _grid.Columns.Clear();
-            foreach (var col in new[] { "Coin", "Status", "Position", "LongEx", "ShortEx", "PNL%", "NextFunding", "SignalAt", "Comment" })
+            foreach (var col in new[] { "Coin", "Status", "Position", "LongEx", "ShortEx", "PNL%", "Priority", "Spread%", "NextFunding", "SignalAt", "Comment" })
             {
                 _grid.Columns.Add(new DataGridViewColumn
                 {
@@ -484,6 +489,16 @@ namespace OsEngine.Robots.Arbitrage
 
             bool connect = row.Cells[connectColumnIndex].Value is true;
             _connections.OnManualConnectionChanged(tab, connect);
+        }
+
+        private static string FormatPriorityCell(CarryTradePair pair)
+        {
+            if (!string.IsNullOrEmpty(pair.OpenPriorityTier))
+            {
+                return $"{pair.OpenPriorityTier} ({pair.OpenPriorityScore})";
+            }
+
+            return pair.OpenPriorityScore.ToString();
         }
     }
 }

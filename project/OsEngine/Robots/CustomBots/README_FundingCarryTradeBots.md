@@ -40,7 +40,7 @@ flowchart LR
 
     CSV[(current.csv)]
 
-    subgraph Executor["FundingSignalCarryTradeBot v1.3.6"]
+    subgraph Executor["FundingSignalCarryTradeBot v1.3.7"]
         CSVR[SignalCsvParser\nFileSystemWatcher]
         CON[ConnectionManager\nConnect монет]
         OPEN[TradeExecutor\nOpen LONG + SHORT]
@@ -72,7 +72,7 @@ CoinGlass (топ-N монет)
 ```
 
 > **Scanner v1.4.0** не подключает Screener при сканировании — нагрузка на OsEngine API минимальна.  
-> **Executor v1.3.6** входит за **Max Minutes Before Funding** (default 60) до settlement; PnL игнорирует short leg при Δ ≥ **Funding Leg Tolerance** (default 60 min).
+> **Executor v1.3.7** входит за **Max Minutes Before Funding** (default 60) до settlement; PnL игнорирует short leg при Δ ≥ **Funding Leg Tolerance** (default 60 min). Отбор пар к открытию — **Open Filters** (Priority Mode, coin limits).
 
 ---
 
@@ -103,7 +103,7 @@ Chromium устанавливается **автоматически** при п
 
 ---
 
-### 2. Executor — `FundingSignalCarryTradeBot` v1.3.6
+### 2. Executor — `FundingSignalCarryTradeBot` v1.3.7
 
 **Роль:** тонкий исполнитель carry-сделок по CSV. Оркестрация в `FundingSignalCarryTradeBot.cs`; Connect — `FundingSignalConnectionManager`; торговля — `FundingSignalTradeExecutor`.
 
@@ -112,7 +112,7 @@ Chromium устанавливается **автоматически** при п
 | 1 | Мониторинг | `FileSystemWatcher` + poll — **только при Regime=On** |
 | 2 | Загрузка | Парсит CSV → создаёт `CarryTradePair` |
 | 3 | Connect | Включает `EventsIsOn` **только** для монет из CSV (остальные Disconnect) |
-| 4 | Вход | Когда до ближайшего funding ≤ **Max Minutes Before Funding** (default 60) + Min PNL % |
+| 4 | Вход | Когда до ближайшего funding ≤ **Max Minutes Before Funding** + Min PNL % + **Open Filters** (priority, coin limits) |
 | 5 | Выход | Через **Exit After Hour** мин после фактического settlement funding |
 | 6 | Ожидание | `Idle` → ждёт новый fingerprint CSV |
 
@@ -126,7 +126,22 @@ Chromium устанавливается **автоматически** при п
 
 **Отладка входа (v1.3.1+):** при пропуске открытия — `⚠️ … открытие пропущено — {причина}`. **v1.3.2:** per-leg ready, атомарное открытие long→short с откатом, блок при ask/bid=0.
 
-**Enable Debug Logs** — детали до расчёта PnL (ready, funding, volume).
+**Enable Debug Logs** — детали до расчёта PnL (ready, funding, volume) и **priority breakdown** (score/tier, порог, coin-limit, очередь открытия).
+
+**Open Filters (v1.3.7, вкладка параметров):**
+
+| Параметр | Значения | Назначение |
+|----------|----------|------------|
+| Priority Mode | Off / Score / Tier | Off — без приоритета; Score — сумма 0–15; Tier — классы A/B/C |
+| Max Open Priority Score | < 6 … < 0 | Порог (только при Score/Tier); плохой стакан → +15 → не проходит < 6 |
+| Per Exchange Coin Mode | One coin only / Any coins | На бирже — одна монета (жадно после сортировки) |
+| Global Coin Mode | One coin only / Any coins | Глобально — лучшая монета по priority |
+
+**Score (0–15):** PNL после комиссий (0–5, выше PNL → ниже score) + spread цены ног (0–5) + ликвидность стакана (0 или 15). Ликвидность — объём в `MarketDepth` до цены с **Slippage %** vs `GetVolume()`.
+
+**Tier:** A (liq ok, PNL ≥ 2× min) → score 0; B (liq ok, PNL ≥ min) → 5; C → 10.
+
+**UI grid:** колонки **Priority**, **Spread%**.
 
 **Платформа (v1.2.6):** исправлен `NullReferenceException` в `RiskManager.SetNewJournal` — синхронизация доступа к `_journals` при старте бота.
 
@@ -298,7 +313,7 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 **Ожидаемый лог:**
 
 ```
-✅ FundingSignalCarryTradeBot v1.3.6 инициализирован
+✅ FundingSignalCarryTradeBot v1.3.7 инициализирован
 ⏱️ Вход за 60 мин до funding, выход через 10 мин после settlement
 🔌 Старт: все монеты Disconnect — Connect только по сигналу из CSV
 📥 Загружено 8 пар из CSV
@@ -376,9 +391,17 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.4.0** |
-| FundingSignalCarryTradeBot | **1.3.6** |
+| FundingSignalCarryTradeBot | **1.3.7** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
+
+### v1.3.7 (2026-06-24)
+
+- **Open Filters:** Priority Mode Off / Score / Tier; Max Open Priority Score; Per Exchange / Global Coin Mode (жадный отбор после сортировки).
+- **Score 0–15:** PNL (0–5) + spread ног (0–5) + ликвидность стакана (0 или 15); плохой стакан не проходит порог < 6.
+- **Tier:** A/B/C как альтернатива Score без смены архитектуры.
+- **Логи:** priority breakdown, отсев по порогу/coin-limit, итоговая очередь (Enable Debug Logs).
+- **Тесты:** `CarryTradeOpenPriorityTests` — score, tier, liquidity, greedy coin limits.
 
 ### v1.3.6 (2026-06-24)
 

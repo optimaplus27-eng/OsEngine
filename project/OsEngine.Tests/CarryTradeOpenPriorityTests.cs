@@ -1,0 +1,241 @@
+using System.Collections.Generic;
+using OsEngine.Robots.Arbitrage;
+using Xunit;
+
+namespace OsEngine.Tests;
+
+public class CarryTradeOpenPriorityTests
+{
+    [Fact]
+    public void ScorePnl_HigherPnl_LowerScore()
+    {
+        Assert.Equal(5, CarryTradeOpenPriorityEvaluator.ScorePnl(0.02m, 0.02m));
+        Assert.Equal(0, CarryTradeOpenPriorityEvaluator.ScorePnl(0.10m, 0.02m));
+        Assert.True(CarryTradeOpenPriorityEvaluator.ScorePnl(0.05m, 0.02m) <
+                    CarryTradeOpenPriorityEvaluator.ScorePnl(0.03m, 0.02m));
+    }
+
+    [Fact]
+    public void ScoreSpread_LowerSpread_LowerScore()
+    {
+        Assert.Equal(0, CarryTradeOpenPriorityEvaluator.ScoreSpread(0.01m));
+        Assert.Equal(5, CarryTradeOpenPriorityEvaluator.ScoreSpread(1m));
+    }
+
+    [Fact]
+    public void BadLiquidity_AddsFifteenPoints()
+    {
+        Assert.Equal(15, CarryTradeOpenPriorityEvaluator.ScoreLiquidity(false));
+        Assert.Equal(0, CarryTradeOpenPriorityEvaluator.ScoreLiquidity(true));
+    }
+
+    [Fact]
+    public void EvaluateScore_BadBook_TotalAtLeastFifteen()
+    {
+        var result = CarryTradeOpenPriorityEvaluator.EvaluateScore(
+            0.10m,
+            0.02m,
+            100m,
+            100.01m,
+            hasBookLiquidity: false);
+
+        Assert.Equal(15, result.LiquidityScore);
+        Assert.True(result.TotalScore >= 15);
+        Assert.False(CarryTradeOpenPriorityEvaluator.PassesThreshold(result, 6));
+    }
+
+    [Fact]
+    public void EvaluateScore_GoodBook_CanPassThreshold()
+    {
+        var result = CarryTradeOpenPriorityEvaluator.EvaluateScore(
+            0.10m,
+            0.02m,
+            100m,
+            100.01m,
+            hasBookLiquidity: true);
+
+        Assert.Equal(0, result.LiquidityScore);
+        Assert.True(result.TotalScore < 6);
+    }
+
+    [Fact]
+    public void EvaluateTier_AssignsExpectedClasses()
+    {
+        var tierA = CarryTradeOpenPriorityEvaluator.EvaluateTier(0.10m, 0.02m, 100m, 100.01m, true);
+        var tierB = CarryTradeOpenPriorityEvaluator.EvaluateTier(0.03m, 0.02m, 100m, 100.01m, true);
+        var tierC = CarryTradeOpenPriorityEvaluator.EvaluateTier(0.03m, 0.02m, 100m, 100.01m, false);
+
+        Assert.Equal("A", tierA.Tier);
+        Assert.Equal(0, tierA.TotalScore);
+        Assert.Equal("B", tierB.Tier);
+        Assert.Equal(5, tierB.TotalScore);
+        Assert.Equal("C", tierC.Tier);
+        Assert.Equal(10, tierC.TotalScore);
+    }
+
+    [Fact]
+    public void ParseMaxScoreThreshold_ReadsNumberFromUiValue()
+    {
+        Assert.Equal(6, CarryTradeOpenPriorityEvaluator.ParseMaxScoreThreshold("< 6"));
+        Assert.Equal(3, CarryTradeOpenPriorityEvaluator.ParseMaxScoreThreshold("< 3"));
+    }
+
+    [Fact]
+    public void HasLiquidityForBuyLevels_RequiresEnoughVolumeWithinLimit()
+    {
+        var levels = new List<(decimal Price, decimal Volume)>
+        {
+            (100m, 10m),
+            (100.1m, 10m)
+        };
+
+        Assert.True(OrderBookLiquidityHelper.HasLiquidityForBuyLevels(levels, 100.05m, 5m));
+        Assert.False(OrderBookLiquidityHelper.HasLiquidityForBuyLevels(levels, 100.05m, 15m));
+    }
+
+    [Fact]
+    public void HasLiquidityForSellLevels_RequiresEnoughVolumeWithinLimit()
+    {
+        var levels = new List<(decimal Price, decimal Volume)>
+        {
+            (99.9m, 10m),
+            (99.8m, 10m)
+        };
+
+        Assert.True(OrderBookLiquidityHelper.HasLiquidityForSellLevels(levels, 99.85m, 5m));
+        Assert.False(OrderBookLiquidityHelper.HasLiquidityForSellLevels(levels, 99.85m, 15m));
+    }
+
+    [Fact]
+    public void HasPairLiquidity_RequiresBothLegs()
+    {
+        var longAsks = new List<(decimal Price, decimal Volume)> { (100m, 10m), (100.1m, 10m) };
+        var shortBids = new List<(decimal Price, decimal Volume)> { (99.9m, 1m) };
+
+        bool ok = OrderBookLiquidityHelper.HasPairLiquidity(
+            100m,
+            99.9m,
+            slippagePct: 0.05m,
+            volume: 5m,
+            longAsks,
+            shortBids);
+
+        Assert.False(ok);
+    }
+
+    [Fact]
+    public void HasPairLiquidity_PassesWhenDepthCoversVolume()
+    {
+        var longAsks = new List<(decimal Price, decimal Volume)> { (100m, 10m) };
+        var shortBids = new List<(decimal Price, decimal Volume)> { (99.9m, 10m) };
+
+        bool ok = OrderBookLiquidityHelper.HasPairLiquidity(
+            100m,
+            99.9m,
+            slippagePct: 0.05m,
+            volume: 5m,
+            longAsks,
+            shortBids);
+
+        Assert.True(ok);
+    }
+
+    [Fact]
+    public void HasPairLiquidity_NullDepth_ReturnsFalse()
+    {
+        bool ok = OrderBookLiquidityHelper.HasPairLiquidity(
+            100m,
+            99.9m,
+            slippagePct: 0.05m,
+            volume: 5m,
+            null,
+            null);
+
+        Assert.False(ok);
+    }
+
+    [Fact]
+    public void HasPairLiquidity_ZeroVolume_ReturnsFalse()
+    {
+        bool ok = OrderBookLiquidityHelper.HasPairLiquidity(
+            100m,
+            99.9m,
+            slippagePct: 0.05m,
+            volume: 0m,
+            null,
+            null);
+
+        Assert.False(ok);
+    }
+
+    [Fact]
+    public void ApplyCoinLimits_GlobalOneCoin_KeepsBestCoinOnly()
+    {
+        var candidates = new List<CarryTradeOpenCandidate>
+        {
+            Candidate("BTC", 0, 0.10m),
+            Candidate("ETH", 1, 0.20m),
+            Candidate("BTC", 2, 0.08m)
+        };
+
+        var selected = CarryTradeOpenSelection.ApplyCoinLimits(candidates, oneCoinPerExchange: false, oneCoinGlobal: true);
+
+        Assert.Equal(2, selected.Count);
+        Assert.All(selected, c => Assert.Equal("BTC", c.Pair.SecurityName));
+    }
+
+    [Fact]
+    public void ApplyCoinLimits_PerExchangeOneCoin_GreedyAfterSort()
+    {
+        var candidates = new List<CarryTradeOpenCandidate>
+        {
+            Candidate("BTC", 0, 0.10m, longEx: 0, shortEx: 1),
+            Candidate("ETH", 1, 0.09m, longEx: 0, shortEx: 2),
+            Candidate("BTC", 2, 0.08m, longEx: 1, shortEx: 2)
+        };
+
+        var selected = CarryTradeOpenSelection.ApplyCoinLimits(candidates, oneCoinPerExchange: true, oneCoinGlobal: false);
+
+        Assert.Equal(2, selected.Count);
+        Assert.Contains(selected, c => c.Pair.SecurityName == "BTC" && c.Priority.TotalScore == 0);
+        Assert.Contains(selected, c => c.Pair.SecurityName == "BTC" && c.Priority.TotalScore == 2);
+        Assert.DoesNotContain(selected, c => c.Pair.SecurityName == "ETH");
+    }
+
+    [Fact]
+    public void SortByPriority_OrdersByScoreThenPnl()
+    {
+        var candidates = new List<CarryTradeOpenCandidate>
+        {
+            Candidate("ETH", 5, 0.20m),
+            Candidate("BTC", 2, 0.10m),
+            Candidate("SOL", 2, 0.15m)
+        };
+
+        var sorted = CarryTradeOpenSelection.SortByPriority(candidates);
+
+        Assert.Equal("SOL", sorted[0].Pair.SecurityName);
+        Assert.Equal("BTC", sorted[1].Pair.SecurityName);
+        Assert.Equal("ETH", sorted[2].Pair.SecurityName);
+    }
+
+    private static CarryTradeOpenCandidate Candidate(
+        string coin,
+        int score,
+        decimal pnl,
+        int longEx = 0,
+        int shortEx = 1)
+    {
+        return new CarryTradeOpenCandidate
+        {
+            Pair = new CarryTradePair
+            {
+                SecurityName = coin,
+                LongExIdx = longEx,
+                ShortExIdx = shortEx
+            },
+            Pnl = pnl,
+            Priority = new CarryTradeOpenPriorityResult { TotalScore = score }
+        };
+    }
+}

@@ -1,0 +1,357 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace OsEngine.Robots.Arbitrage
+{
+    public sealed class CarryTradeOpenPriorityResult
+    {
+        public int TotalScore { get; set; }
+        public int PnlScore { get; set; }
+        public int SpreadScore { get; set; }
+        public int LiquidityScore { get; set; }
+        public decimal PriceLegSpreadPct { get; set; }
+        public bool HasBookLiquidity { get; set; }
+        public string Tier { get; set; } = string.Empty;
+        public string Mode { get; set; } = string.Empty;
+
+        public string FormatBreakdown()
+        {
+            if (Mode == CarryTradeOpenPriorityModes.Tier)
+            {
+                return $"tier={Tier} score={TotalScore} spread={PriceLegSpreadPct:F3}% liq={(HasBookLiquidity ? "ok" : "bad")}";
+            }
+
+            return $"total={TotalScore} pnl={PnlScore} spread={SpreadScore}({PriceLegSpreadPct:F3}%) liq={LiquidityScore}";
+        }
+    }
+
+    public sealed class CarryTradeOpenCandidate
+    {
+        public CarryTradePair Pair { get; set; }
+        public decimal Pnl { get; set; }
+        public CarryTradeOpenPriorityResult Priority { get; set; }
+    }
+
+    public static class CarryTradeOpenPriorityModes
+    {
+        public const string Off = "Off";
+        public const string Score = "Score";
+        public const string Tier = "Tier";
+    }
+
+    public static class CarryTradeCoinLimitModes
+    {
+        public const string OneCoinOnly = "One coin only";
+        public const string AnyCoins = "Any coins";
+    }
+
+    public static class CarryTradeOpenPriorityEvaluator
+    {
+        public static decimal CalculatePriceLegSpreadPct(decimal askLong, decimal bidShort)
+        {
+            if (askLong <= 0 || bidShort <= 0)
+            {
+                return 100m;
+            }
+
+            decimal mid = (askLong + bidShort) / 2m;
+            if (mid <= 0)
+            {
+                return 100m;
+            }
+
+            return Math.Abs(askLong - bidShort) / mid * 100m;
+        }
+
+        public static int ScorePnl(decimal pnlPct, decimal minPnlPct)
+        {
+            decimal excess = pnlPct - minPnlPct;
+            if (excess <= 0m)
+            {
+                return 5;
+            }
+
+            if (excess < 0.01m)
+            {
+                return 4;
+            }
+
+            if (excess < 0.02m)
+            {
+                return 3;
+            }
+
+            if (excess < 0.03m)
+            {
+                return 2;
+            }
+
+            if (excess < 0.05m)
+            {
+                return 1;
+            }
+
+            return 0;
+        }
+
+        public static int ScoreSpread(decimal spreadPct)
+        {
+            if (spreadPct <= 0.02m)
+            {
+                return 0;
+            }
+
+            if (spreadPct <= 0.05m)
+            {
+                return 1;
+            }
+
+            if (spreadPct <= 0.10m)
+            {
+                return 2;
+            }
+
+            if (spreadPct <= 0.20m)
+            {
+                return 3;
+            }
+
+            if (spreadPct <= 0.50m)
+            {
+                return 4;
+            }
+
+            return 5;
+        }
+
+        public static int ScoreLiquidity(bool hasLiquidity)
+        {
+            return hasLiquidity ? 0 : 15;
+        }
+
+        public static CarryTradeOpenPriorityResult EvaluateScore(
+            decimal pnlPct,
+            decimal minPnlPct,
+            decimal askLong,
+            decimal bidShort,
+            bool hasBookLiquidity)
+        {
+            decimal spreadPct = CalculatePriceLegSpreadPct(askLong, bidShort);
+            int pnlScore = ScorePnl(pnlPct, minPnlPct);
+            int spreadScore = ScoreSpread(spreadPct);
+            int liquidityScore = ScoreLiquidity(hasBookLiquidity);
+
+            return new CarryTradeOpenPriorityResult
+            {
+                Mode = CarryTradeOpenPriorityModes.Score,
+                PnlScore = pnlScore,
+                SpreadScore = spreadScore,
+                LiquidityScore = liquidityScore,
+                TotalScore = pnlScore + spreadScore + liquidityScore,
+                PriceLegSpreadPct = spreadPct,
+                HasBookLiquidity = hasBookLiquidity
+            };
+        }
+
+        public static CarryTradeOpenPriorityResult EvaluateTier(
+            decimal pnlPct,
+            decimal minPnlPct,
+            decimal askLong,
+            decimal bidShort,
+            bool hasBookLiquidity)
+        {
+            decimal spreadPct = CalculatePriceLegSpreadPct(askLong, bidShort);
+            string tier;
+            int totalScore;
+
+            if (hasBookLiquidity && pnlPct >= minPnlPct * 2m)
+            {
+                tier = "A";
+                totalScore = 0;
+            }
+            else if (hasBookLiquidity && pnlPct >= minPnlPct)
+            {
+                tier = "B";
+                totalScore = 5;
+            }
+            else
+            {
+                tier = "C";
+                totalScore = 10;
+            }
+
+            return new CarryTradeOpenPriorityResult
+            {
+                Mode = CarryTradeOpenPriorityModes.Tier,
+                Tier = tier,
+                TotalScore = totalScore,
+                PriceLegSpreadPct = spreadPct,
+                HasBookLiquidity = hasBookLiquidity,
+                PnlScore = ScorePnl(pnlPct, minPnlPct),
+                SpreadScore = ScoreSpread(spreadPct),
+                LiquidityScore = ScoreLiquidity(hasBookLiquidity)
+            };
+        }
+
+        public static int ParseMaxScoreThreshold(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                return 6;
+            }
+
+            string digits = new string(value.Where(char.IsDigit).ToArray());
+            return int.TryParse(digits, out int threshold) ? threshold : 6;
+        }
+
+        public static bool PassesThreshold(CarryTradeOpenPriorityResult priority, int maxScoreExclusive)
+        {
+            return priority.TotalScore < maxScoreExclusive;
+        }
+    }
+
+    public static class OrderBookLiquidityHelper
+    {
+        public static bool HasLiquidityForBuyLevels(
+            IReadOnlyList<(decimal Price, decimal Volume)> levels,
+            decimal limitPrice,
+            decimal requiredVolume)
+        {
+            if (levels == null || levels.Count == 0 || limitPrice <= 0 || requiredVolume <= 0)
+            {
+                return false;
+            }
+
+            decimal available = 0m;
+            foreach (var level in levels)
+            {
+                if (level.Price > limitPrice)
+                {
+                    break;
+                }
+
+                available += level.Volume;
+                if (available >= requiredVolume)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        public static bool HasLiquidityForSellLevels(
+            IReadOnlyList<(decimal Price, decimal Volume)> levels,
+            decimal limitPrice,
+            decimal requiredVolume)
+        {
+            if (levels == null || levels.Count == 0 || limitPrice <= 0 || requiredVolume <= 0)
+            {
+                return false;
+            }
+
+            decimal available = 0m;
+            foreach (var level in levels)
+            {
+                if (level.Price < limitPrice)
+                {
+                    break;
+                }
+
+                available += level.Volume;
+                if (available >= requiredVolume)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        public static bool HasPairLiquidity(
+            decimal askLong,
+            decimal bidShort,
+            decimal slippagePct,
+            decimal volume,
+            IReadOnlyList<(decimal Price, decimal Volume)> longAsks,
+            IReadOnlyList<(decimal Price, decimal Volume)> shortBids)
+        {
+            if (volume <= 0 || askLong <= 0 || bidShort <= 0)
+            {
+                return false;
+            }
+
+            decimal slip = slippagePct / 100m;
+            decimal buyLimit = askLong * (1m + slip);
+            decimal sellLimit = bidShort * (1m - slip);
+
+            bool longOk = HasLiquidityForBuyLevels(longAsks, buyLimit, volume);
+            bool shortOk = HasLiquidityForSellLevels(shortBids, sellLimit, volume);
+            return longOk && shortOk;
+        }
+    }
+
+    public static class CarryTradeOpenSelection
+    {
+        public static List<CarryTradeOpenCandidate> SortByPriority(IReadOnlyList<CarryTradeOpenCandidate> candidates)
+        {
+            return candidates
+                .OrderBy(c => c.Priority.TotalScore)
+                .ThenByDescending(c => c.Pnl)
+                .ThenBy(c => c.Priority.PriceLegSpreadPct)
+                .ThenBy(c => c.Pair.SecurityName, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+
+        public static List<CarryTradeOpenCandidate> ApplyCoinLimits(
+            IReadOnlyList<CarryTradeOpenCandidate> sortedCandidates,
+            bool oneCoinPerExchange,
+            bool oneCoinGlobal)
+        {
+            if (sortedCandidates == null || sortedCandidates.Count == 0)
+            {
+                return new List<CarryTradeOpenCandidate>();
+            }
+
+            var working = sortedCandidates.ToList();
+
+            if (oneCoinGlobal)
+            {
+                string bestCoin = working[0].Pair.SecurityName;
+                working = working.Where(c => c.Pair.SecurityName == bestCoin).ToList();
+            }
+
+            if (!oneCoinPerExchange)
+            {
+                return working;
+            }
+
+            var selected = new List<CarryTradeOpenCandidate>();
+            var exchangeCoins = new Dictionary<int, string>();
+
+            foreach (var candidate in working)
+            {
+                var pair = candidate.Pair;
+
+                if (exchangeCoins.TryGetValue(pair.LongExIdx, out string longCoin) &&
+                    !string.Equals(longCoin, pair.SecurityName, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (exchangeCoins.TryGetValue(pair.ShortExIdx, out string shortCoin) &&
+                    !string.Equals(shortCoin, pair.SecurityName, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                selected.Add(candidate);
+                exchangeCoins[pair.LongExIdx] = pair.SecurityName;
+                exchangeCoins[pair.ShortExIdx] = pair.SecurityName;
+            }
+
+            return selected;
+        }
+    }
+}

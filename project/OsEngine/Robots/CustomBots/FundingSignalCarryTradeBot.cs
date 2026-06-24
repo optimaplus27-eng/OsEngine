@@ -1,5 +1,5 @@
 /**
- * FundingSignalCarryTradeBot v1.3.6 — EXECUTOR (reader only).
+ * FundingSignalCarryTradeBot v1.3.7 — EXECUTOR (reader only).
  *
  * Читает CSV от FundingShortListSignalCarryTradeBot (production scanner).
  * Не сканирует рынки — только Connect → вход → выход → Disconnect.
@@ -61,6 +61,10 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterInt _apiRequestDelayMs;
         private StrategyParameterString _suffixesToStrip;
         private StrategyParameterBool _enableDebugLogs;
+        private StrategyParameterString _priorityMode;
+        private StrategyParameterString _perExchangeCoinMode;
+        private StrategyParameterString _globalCoinMode;
+        private StrategyParameterString _maxOpenPriorityScore;
 
         private bool _signalMonitoringActive;
         private System.Threading.Timer _pollTimer;
@@ -89,6 +93,10 @@ namespace OsEngine.Robots.Arbitrage
         internal StrategyParameterInt MaxMinutesBeforeFunding => _maxMinutesBeforeFunding;
         internal StrategyParameterInt FundingLegToleranceMinutes => _fundingLegToleranceMinutes;
         internal StrategyParameterBool EnableDebugLogs => _enableDebugLogs;
+        internal StrategyParameterString PriorityMode => _priorityMode;
+        internal StrategyParameterString PerExchangeCoinMode => _perExchangeCoinMode;
+        internal StrategyParameterString GlobalCoinMode => _globalCoinMode;
+        internal StrategyParameterString MaxOpenPriorityScore => _maxOpenPriorityScore;
 
         public FundingSignalCarryTradeBot(string name, StartProgram startProgram) : base(name, startProgram)
         {
@@ -184,6 +192,23 @@ namespace OsEngine.Robots.Arbitrage
             _apiRequestDelayMs = CreateParameter("API Request Delay (ms)", 500, 100, 5000, 100, "Advanced");
             _suffixesToStrip = CreateParameter("Suffixes to Strip", ".P, -USDT-SWAP, USDT, /USDT", tab);
             _enableDebugLogs = CreateParameter("Enable Debug Logs", false, tab);
+            const string openFilters = "Open Filters";
+            _priorityMode = CreateParameter("Priority Mode", "Score", new[] { "Off", "Score", "Tier" }, openFilters);
+            _maxOpenPriorityScore = CreateParameter(
+                "Max Open Priority Score",
+                "< 6",
+                new[] { "< 6", "< 5", "< 4", "< 3", "< 2", "< 1", "< 0" },
+                openFilters);
+            _perExchangeCoinMode = CreateParameter(
+                "Per Exchange Coin Mode",
+                "Any coins",
+                new[] { "One coin only", "Any coins" },
+                openFilters);
+            _globalCoinMode = CreateParameter(
+                "Global Coin Mode",
+                "Any coins",
+                new[] { "One coin only", "Any coins" },
+                openFilters);
         }
 
         private static string DefaultExchangeId(int index)

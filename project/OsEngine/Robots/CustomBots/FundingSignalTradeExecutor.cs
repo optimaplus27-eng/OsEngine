@@ -49,80 +49,27 @@ namespace OsEngine.Robots.Arbitrage
                 }
 
                 _connections.RebuildTabCaches();
-                var pairsToTrade = new List<CarryTradePair>();
+                var candidates = new List<CarryTradeOpenCandidate>();
 
                 foreach (var pair in _shared.TradePairs)
                 {
-                    BotTabSimple tLong;
-                    BotTabSimple tShort;
-
-                    bool longReady = _connections.IsLegReady(pair.LongExIdx, pair.SecurityName);
-                    bool shortReady = _connections.IsLegReady(pair.ShortExIdx, pair.SecurityName);
-                    if (!longReady || !shortReady)
+                    if (!TryBuildOpenCandidate(pair, out CarryTradeOpenCandidate candidate, out string skipReason))
                     {
-                        _bot.SendBotLog(
-                            $"⚠️ {pair.SecurityName}: нога не ready " +
-                            $"(long {pair.LongExName}={longReady}, short {pair.ShortExName}={shortReady})",
-                            LogMessageType.System);
+                        if (!string.IsNullOrEmpty(skipReason))
+                        {
+                            LogDebug($"🔍 {pair.SecurityName}: {skipReason}");
+                        }
+
                         continue;
                     }
 
-                    if (!_shared.FundingCaches[pair.LongExIdx].ContainsKey(pair.SecurityName))
-                    {
-                        LogDebug($"🔍 {pair.SecurityName}: пропуск — нет funding в кэше long ({pair.LongExName})");
-                        continue;
-                    }
-
-                    var lastUpdate = _shared.FundingCaches[pair.LongExIdx][pair.SecurityName].TimeUpdate;
-                    if ((DateTime.UtcNow - lastUpdate).TotalMinutes > 30 && !_bot.UsePaperTrading.ValueBool)
-                    {
-                        _bot.SendBotLog($"⚠️ {pair.SecurityName}: funding устарел (>30 мин)", LogMessageType.System);
-                        continue;
-                    }
-
-                    decimal fundingLong = _shared.FundingCaches[pair.LongExIdx].TryGetValue(pair.SecurityName, out var fl)
-                        ? fl.CurrentValue
-                        : pair.FundingLong;
-                    decimal fundingShort = _shared.FundingCaches[pair.ShortExIdx].TryGetValue(pair.SecurityName, out var fs)
-                        ? fs.CurrentValue
-                        : pair.FundingShort;
-
-                    CarryTradeLegResolver.EnsureFundingOrientation(
-                        pair,
-                        fundingLong,
-                        fundingShort,
-                        _bot.Screeners.Select(s => s.TabName).ToList());
-
-                    tLong = _connections.GetTabOrFind(pair.LongExIdx, pair.SecurityName);
-                    tShort = _connections.GetTabOrFind(pair.ShortExIdx, pair.SecurityName);
-                    if (!TryGetEntryPrices(tLong, tShort, out _, out _, out string priceReason))
-                    {
-                        LogOpenSkip(pair.SecurityName, priceReason);
-                        continue;
-                    }
-
-                    var volume = _bot.GetVolume(tLong);
-                    if (volume <= 0)
-                    {
-                        LogOpenSkip(
-                            pair.SecurityName,
-                            $"volume=0 (long {FormatTabRef(pair.LongExName, tLong)}, ask={tLong?.PriceBestAsk ?? 0})");
-                        continue;
-                    }
-
-                    var pnl = CalculatePairPnlWithFees(pair, volume, tLong, tShort);
-                    pair.EstimatedPnl = pnl;
-
-                    if (pnl >= _bot.MinPnlPercent.ValueDecimal)
-                    {
-                        pairsToTrade.Add(pair);
-                        _bot.SendBotLog($"✅ {pair.SecurityName} PNL {pnl:F3}% — готова", LogMessageType.System);
-                    }
-                    else
-                    {
-                        _bot.SendBotLog($"❌ {pair.SecurityName} PNL {pnl:F3}% < {_bot.MinPnlPercent.ValueDecimal}%", LogMessageType.System);
-                    }
+                    candidates.Add(candidate);
+                    _bot.SendBotLog(
+                        $"✅ {pair.SecurityName} PNL {candidate.Pnl:F3}% — готова",
+                        LogMessageType.System);
                 }
+
+                var pairsToTrade = SelectPairsToOpen(candidates);
 
                 if (pairsToTrade.Count > 0)
                 {
@@ -131,19 +78,19 @@ namespace OsEngine.Robots.Arbitrage
                     if (openedCount == 0)
                     {
                         _bot.SendBotLog(
-                            $"⚠️ {pairsToTrade.Count} пар прошли PNL, но ни одна не открылась — см. логи «открытие пропущено» выше",
+                            $"⚠️ {pairsToTrade.Count} пар прошли фильтры, но ни одна не открылась — см. логи «открытие пропущено» выше",
                             LogMessageType.System);
                     }
                     else if (openedCount < pairsToTrade.Count)
                     {
                         _bot.SendBotLog(
-                            $"⚠️ Открыто {openedCount}/{pairsToTrade.Count} пар после PNL-фильтра",
+                            $"⚠️ Открыто {openedCount}/{pairsToTrade.Count} пар после фильтров",
                             LogMessageType.System);
                     }
                 }
                 else
                 {
-                    LogDebug("🔍 Ни одна пара не прошла фильтры до расчёта PNL");
+                    LogDebug("🔍 Ни одна пара не прошла фильтры открытия");
                 }
 
                 return _shared.TradePairs.Any(p => p.HasOpenPosition);
@@ -210,6 +157,211 @@ namespace OsEngine.Robots.Arbitrage
                 _bot.Ui.UpdatePairsTable();
                 _bot.SavePairsTable();
             }
+        }
+
+        private List<CarryTradePair> SelectPairsToOpen(List<CarryTradeOpenCandidate> candidates)
+        {
+            if (candidates.Count == 0)
+            {
+                return new List<CarryTradePair>();
+            }
+
+            string priorityMode = _bot.PriorityMode.ValueString;
+            bool priorityEnabled = priorityMode != CarryTradeOpenPriorityModes.Off;
+            int maxScore = CarryTradeOpenPriorityEvaluator.ParseMaxScoreThreshold(_bot.MaxOpenPriorityScore.ValueString);
+            var filtered = new List<CarryTradeOpenCandidate>(candidates);
+
+            if (priorityEnabled)
+            {
+                var beforeThreshold = filtered.Count;
+                filtered = filtered
+                    .Where(c => CarryTradeOpenPriorityEvaluator.PassesThreshold(c.Priority, maxScore))
+                    .ToList();
+
+                foreach (var rejected in candidates.Where(c => !CarryTradeOpenPriorityEvaluator.PassesThreshold(c.Priority, maxScore)))
+                {
+                    LogDebug(
+                        $"🔍 {rejected.Pair.SecurityName}: отсев по priority — {rejected.Priority.FormatBreakdown()} " +
+                        $"(порог < {maxScore})");
+                }
+
+                LogDebug(
+                    $"🔍 Priority {priorityMode}: после порога < {maxScore} — {filtered.Count}/{beforeThreshold} пар");
+            }
+
+            var sorted = CarryTradeOpenSelection.SortByPriority(filtered);
+            bool onePerExchange = _bot.PerExchangeCoinMode.ValueString == CarryTradeCoinLimitModes.OneCoinOnly;
+            bool oneGlobal = _bot.GlobalCoinMode.ValueString == CarryTradeCoinLimitModes.OneCoinOnly;
+            var selected = CarryTradeOpenSelection.ApplyCoinLimits(sorted, onePerExchange, oneGlobal);
+
+            if (oneGlobal && sorted.Count > 0)
+            {
+                string bestCoin = sorted[0].Pair.SecurityName;
+                LogDebug($"🔍 Global one coin: выбрана монета {bestCoin}");
+            }
+
+            if (onePerExchange && selected.Count < sorted.Count)
+            {
+                foreach (var skipped in sorted.Except(selected))
+                {
+                    LogDebug(
+                        $"🔍 {skipped.Pair.SecurityName}: отсев coin-limit " +
+                        $"(perEx={onePerExchange}, global={oneGlobal})");
+                }
+            }
+
+            if (selected.Count > 0)
+            {
+                string queue = string.Join(
+                    " | ",
+                    selected.Select(c =>
+                        $"{c.Pair.SecurityName} score={c.Priority.TotalScore} pnl={c.Pnl:F3}%"));
+                LogDebug($"🔍 Очередь открытия ({selected.Count}): {queue}");
+            }
+
+            return selected.Select(c => c.Pair).ToList();
+        }
+
+        private bool TryBuildOpenCandidate(
+            CarryTradePair pair,
+            out CarryTradeOpenCandidate candidate,
+            out string skipReason)
+        {
+            candidate = null;
+            skipReason = string.Empty;
+
+            bool longReady = _connections.IsLegReady(pair.LongExIdx, pair.SecurityName);
+            bool shortReady = _connections.IsLegReady(pair.ShortExIdx, pair.SecurityName);
+            if (!longReady || !shortReady)
+            {
+                _bot.SendBotLog(
+                    $"⚠️ {pair.SecurityName}: нога не ready " +
+                    $"(long {pair.LongExName}={longReady}, short {pair.ShortExName}={shortReady})",
+                    LogMessageType.System);
+                skipReason = "нога не ready";
+                return false;
+            }
+
+            if (!_shared.FundingCaches[pair.LongExIdx].ContainsKey(pair.SecurityName))
+            {
+                skipReason = $"нет funding в кэше long ({pair.LongExName})";
+                return false;
+            }
+
+            var lastUpdate = _shared.FundingCaches[pair.LongExIdx][pair.SecurityName].TimeUpdate;
+            if ((DateTime.UtcNow - lastUpdate).TotalMinutes > 30 && !_bot.UsePaperTrading.ValueBool)
+            {
+                _bot.SendBotLog($"⚠️ {pair.SecurityName}: funding устарел (>30 мин)", LogMessageType.System);
+                skipReason = "funding устарел";
+                return false;
+            }
+
+            decimal fundingLong = _shared.FundingCaches[pair.LongExIdx].TryGetValue(pair.SecurityName, out var fl)
+                ? fl.CurrentValue
+                : pair.FundingLong;
+            decimal fundingShort = _shared.FundingCaches[pair.ShortExIdx].TryGetValue(pair.SecurityName, out var fs)
+                ? fs.CurrentValue
+                : pair.FundingShort;
+
+            CarryTradeLegResolver.EnsureFundingOrientation(
+                pair,
+                fundingLong,
+                fundingShort,
+                _bot.Screeners.Select(s => s.TabName).ToList());
+
+            var tLong = _connections.GetTabOrFind(pair.LongExIdx, pair.SecurityName);
+            var tShort = _connections.GetTabOrFind(pair.ShortExIdx, pair.SecurityName);
+            if (!TryGetEntryPrices(tLong, tShort, out decimal askLong, out decimal bidShort, out string priceReason))
+            {
+                LogOpenSkip(pair.SecurityName, priceReason);
+                skipReason = priceReason;
+                return false;
+            }
+
+            var volume = _bot.GetVolume(tLong);
+            if (volume <= 0)
+            {
+                LogOpenSkip(
+                    pair.SecurityName,
+                    $"volume=0 (long {FormatTabRef(pair.LongExName, tLong)}, ask={tLong?.PriceBestAsk ?? 0})");
+                skipReason = "volume=0";
+                return false;
+            }
+
+            var pnl = CalculatePairPnlWithFees(pair, volume, tLong, tShort);
+            pair.EstimatedPnl = pnl;
+
+            if (pnl < _bot.MinPnlPercent.ValueDecimal)
+            {
+                _bot.SendBotLog($"❌ {pair.SecurityName} PNL {pnl:F3}% < {_bot.MinPnlPercent.ValueDecimal}%", LogMessageType.System);
+                skipReason = "PNL ниже минимума";
+                return false;
+            }
+
+            bool hasLiquidity = OrderBookLiquidityAdapter.HasPairLiquidity(
+                askLong,
+                bidShort,
+                _bot.SlippagePct.ValueDecimal,
+                volume,
+                tLong,
+                tShort);
+
+            string priorityMode = _bot.PriorityMode.ValueString;
+            CarryTradeOpenPriorityResult priority;
+            if (priorityMode == CarryTradeOpenPriorityModes.Tier)
+            {
+                priority = CarryTradeOpenPriorityEvaluator.EvaluateTier(
+                    pnl,
+                    _bot.MinPnlPercent.ValueDecimal,
+                    askLong,
+                    bidShort,
+                    hasLiquidity);
+            }
+            else if (priorityMode == CarryTradeOpenPriorityModes.Score)
+            {
+                priority = CarryTradeOpenPriorityEvaluator.EvaluateScore(
+                    pnl,
+                    _bot.MinPnlPercent.ValueDecimal,
+                    askLong,
+                    bidShort,
+                    hasLiquidity);
+            }
+            else
+            {
+                priority = new CarryTradeOpenPriorityResult
+                {
+                    Mode = CarryTradeOpenPriorityModes.Off,
+                    TotalScore = 0,
+                    PriceLegSpreadPct = CarryTradeOpenPriorityEvaluator.CalculatePriceLegSpreadPct(askLong, bidShort),
+                    HasBookLiquidity = hasLiquidity
+                };
+            }
+
+            ApplyPriorityToPair(pair, priority);
+
+            if (priorityMode != CarryTradeOpenPriorityModes.Off)
+            {
+                LogDebug($"🔍 {pair.SecurityName}: priority {priority.FormatBreakdown()}");
+            }
+
+            candidate = new CarryTradeOpenCandidate
+            {
+                Pair = pair,
+                Pnl = pnl,
+                Priority = priority
+            };
+            return true;
+        }
+
+        private static void ApplyPriorityToPair(CarryTradePair pair, CarryTradeOpenPriorityResult priority)
+        {
+            pair.OpenPriorityScore = priority.TotalScore;
+            pair.OpenPriorityTier = priority.Tier ?? string.Empty;
+            pair.PriceLegSpreadPct = priority.PriceLegSpreadPct;
+            pair.HasBookLiquidity = priority.HasBookLiquidity;
+            pair.PnlPriorityScore = priority.PnlScore;
+            pair.SpreadPriorityScore = priority.SpreadScore;
+            pair.LiquidityPriorityScore = priority.LiquidityScore;
         }
 
         private void ExecuteOpenPositions(List<CarryTradePair> pairs)
