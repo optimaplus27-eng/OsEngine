@@ -15,7 +15,7 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.4.2", FundingSignalBotVersion.Version);
+        Assert.Equal("1.4.3", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
@@ -112,17 +112,45 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void ShouldOpenBeforeFunding_WithinWindow()
     {
-        Assert.True(FundingTimingLogic.ShouldOpenBeforeFunding(30, 60, false));
-        Assert.True(FundingTimingLogic.ShouldOpenBeforeFunding(60, 60, false));
+        Assert.True(FundingTimingLogic.ShouldOpenBeforeFunding(5, 60, 5, false));
+        Assert.True(FundingTimingLogic.ShouldOpenBeforeFunding(3, 60, 5, false));
+        Assert.False(FundingTimingLogic.ShouldOpenBeforeFunding(30, 60, 5, false));
     }
 
     [Fact]
     public void ShouldOpenBeforeFunding_OutsideWindow()
     {
-        Assert.False(FundingTimingLogic.ShouldOpenBeforeFunding(0, 60, false));
-        Assert.False(FundingTimingLogic.ShouldOpenBeforeFunding(-5, 60, false));
-        Assert.False(FundingTimingLogic.ShouldOpenBeforeFunding(61, 60, false));
-        Assert.False(FundingTimingLogic.ShouldOpenBeforeFunding(30, 60, true));
+        Assert.False(FundingTimingLogic.ShouldOpenBeforeFunding(0, 60, 5, false));
+        Assert.False(FundingTimingLogic.ShouldOpenBeforeFunding(-5, 60, 5, false));
+        Assert.False(FundingTimingLogic.ShouldOpenBeforeFunding(61, 60, 5, false));
+        Assert.False(FundingTimingLogic.ShouldOpenBeforeFunding(6, 60, 5, false));
+        Assert.False(FundingTimingLogic.ShouldOpenBeforeFunding(3, 60, 5, true));
+    }
+
+    [Fact]
+    public void CarryTradeFundingTimeLogic_PinsTimeWithinSettlementHour()
+    {
+        DateTime cached = DateTime.MinValue;
+        var now = new DateTime(2026, 6, 24, 18, 0, 0, DateTimeKind.Utc);
+        var settlement = new DateTime(2026, 6, 24, 19, 0, 0, DateTimeKind.Utc);
+
+        Assert.True(CarryTradeFundingTimeLogic.TryApplyNextFundingTime(ref cached, settlement, now));
+        Assert.False(CarryTradeFundingTimeLogic.TryApplyNextFundingTime(
+            ref cached,
+            settlement.AddSeconds(30),
+            now));
+        Assert.Equal(settlement, cached.ToUniversalTime());
+    }
+
+    [Fact]
+    public void HasFundingSettlementInNearestHour_RequiresSettlementWithinSixtyMinutes()
+    {
+        var now = new DateTime(2026, 6, 24, 18, 30, 0, DateTimeKind.Utc);
+        var inHour = now.AddMinutes(25);
+        var tooFar = now.AddMinutes(90);
+
+        Assert.True(FundingTimingLogic.HasFundingSettlementInNearestHour(now, inHour, DateTime.MinValue));
+        Assert.False(FundingTimingLogic.HasFundingSettlementInNearestHour(now, tooFar, DateTime.MinValue));
     }
 
     [Fact]

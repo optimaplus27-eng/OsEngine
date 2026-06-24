@@ -242,6 +242,12 @@ namespace OsEngine.Robots.Arbitrage
                 return false;
             }
 
+            if (!_connections.TryGetFundingDiagnostics(pair, out string fundingReason))
+            {
+                skipReason = fundingReason;
+                return false;
+            }
+
             if (!_shared.FundingCaches[pair.LongExIdx].ContainsKey(pair.SecurityName))
             {
                 skipReason = $"нет funding в кэше long ({pair.LongExName})";

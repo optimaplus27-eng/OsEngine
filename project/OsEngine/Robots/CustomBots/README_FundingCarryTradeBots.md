@@ -41,7 +41,7 @@ flowchart LR
 
     CSV[(current.csv)]
 
-    subgraph Executor["FundingSignalCarryTradeBot v1.4.2"]
+    subgraph Executor["FundingSignalCarryTradeBot v1.4.3"]
         CSVR[SignalCsvParser\nFileSystemWatcher]
         CON[ConnectionManager\nConnect монет]
         LIFE[PositionLifecycle\nOpeningFail / orphans]
@@ -76,7 +76,7 @@ CoinGlass (топ-N монет)
 ```
 
 > **Scanner v1.4.1** не подключает Screener при сканировании; при **Regime Off** poll timer и async-скан останавливаются.  
-> **Executor v1.4.2** — слепок PNL в Telegram: биржи по **Exchange Id**, время **UTC/MSK**, эмодзи. **v1.4.1+** — расчёт funding/комиссий/ROI перед открытием. **v1.4.0+** — защита от сирот. PnL как у scanner (v1.3.9+).
+> **Executor v1.4.3** — точное **NextFundingTime** из OsEngine (pin на settlement-час), вход только при settlement в ближайший час и за **Open At Minutes Before Funding** (default 5, ~:55). **v1.4.2+** — Telegram PNL snapshot. **v1.4.0+** — защита от сирот.
 
 ---
 
@@ -107,7 +107,7 @@ Chromium устанавливается **автоматически** при п
 
 ---
 
-### 2. Executor — `FundingSignalCarryTradeBot` v1.4.2
+### 2. Executor — `FundingSignalCarryTradeBot` v1.4.3
 
 **Роль:** тонкий исполнитель carry-сделок по CSV. Оркестрация в `FundingSignalCarryTradeBot.cs`; Connect — `FundingSignalConnectionManager`; торговля — `FundingSignalTradeExecutor`.
 
@@ -116,7 +116,7 @@ Chromium устанавливается **автоматически** при п
 | 1 | Мониторинг | `FileSystemWatcher` + poll — **только при Regime=On** |
 | 2 | Загрузка | Парсит CSV → создаёт `CarryTradePair` |
 | 3 | Connect | Включает `EventsIsOn` **только** для монет из CSV (остальные Disconnect) |
-| 4 | Вход | Когда до ближайшего funding ≤ **Max Minutes Before Funding** + Min PNL % + **Open Filters** (priority, coin limits) |
+| 4 | Вход | Точное **NextFundingTime** (OsEngine) + settlement в ближайший час + окно **Open At … – Max Minutes Before Funding** + Min PNL % + **Open Filters** |
 | 5 | Выход | Через **Exit After Hour** мин после фактического settlement funding |
 | 6 | Ожидание | `Idle` → ждёт новый fingerprint CSV |
 
@@ -132,7 +132,9 @@ Chromium устанавливается **автоматически** при п
 
 **Защита от сирот (v1.4.0):** `FundingSignalPositionLifecycle` — подписка на `PositionOpeningFailEvent`, откат противоположной ноги; закрытие всех позиций с тем же `UniqueComment`; не более **1 пары на монету** за цикл открытия; новый CSV и завершение цикла блокируются, пока на вкладках есть carry-ноги; при ошибке close состояние цикла сохраняется для повтора.
 
-**Слепок PNL (v1.4.1+):** перед открытием — сообщение **User** в лог (OsEngine → Telegram): long/short, funding, ask/bid, 4 комиссии, итог USDT и ROI%. **v1.4.2:** имена бирж из **Exchange Id** (BYBIT, OKX…), время открытия и funding в **UTC + MSK**, эмодзи в тексте; `EXECUTE` — User-сообщение с биржами и временем.
+**Слепок PNL (v1.4.1+):** перед открытием — сообщение **User** в лог (OsEngine → Telegram). **v1.4.2:** биржи по **Exchange Id**, UTC/MSK, эмодзи.
+
+**Funding time (v1.4.3):** `RefreshFundingFromSignalPairs` на каждом poll; `CarryTradeFundingTimeLogic` закрепляет `NextFundingTime` на settlement-час; без точного future времени хотя бы на одной ноге — **вход запрещён**. Параметр **Open At Minutes Before Funding** (default `5`) — не раньше :55 при funding :00.
 
 **Enable Debug Logs** — детали до расчёта PnL (ready, funding, volume) и **priority breakdown** (score/tier, порог, coin-limit, очередь открытия).
 
@@ -306,6 +308,7 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | **Regime** | `On` | Settings |
 | **Signals Path** | `C:\FundingArbitrageSignalsBot\data\signals\current.csv` | Settings |
 | Max Minutes Before Funding | `60` | Settings |
+| Open At Minutes Before Funding | `5` | Settings |
 | Funding Leg Tolerance (min) | `60` | Settings |
 | Signal Poll Interval (sec) | `10` | Settings |
 | Exit After Hour (min) | `10` *(диапазон 10–15)* | Settings |
@@ -321,12 +324,12 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 **Ожидаемый лог:**
 
 ```
-✅ FundingSignalCarryTradeBot v1.4.2 инициализирован
-⏱️ Вход за 60 мин до funding, выход через 10 мин после settlement
+✅ FundingSignalCarryTradeBot v1.4.3 инициализирован
+⏱️ Вход за 5–60 мин до funding (точное NextFundingTime обязательно), выход через 10 мин после settlement
 🔌 Старт: все монеты Disconnect — Connect только по сигналу из CSV
 📥 Загружено 8 пар из CSV
 ✅ Connect: H на binance (HUSDT), биржа=binance, маска=BTCUSDT
-⏰ 15:30 UTC — до funding H 28 мин (окно ≤60). Открытие...
+⏰ 18:55 UTC — до funding H 5 мин (окно 5–60, settlement 19:00 UTC). Открытие...
 ✅ Позиции открыты в 15:30:12 UTC, target funding 16:00 UTC
 🎯 закрытие позиций
 ✅ Цикл завершён. Ожидание нового CSV-сигнала
@@ -403,9 +406,17 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.4.1** |
-| FundingSignalCarryTradeBot | **1.4.2** |
+| FundingSignalCarryTradeBot | **1.4.3** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
+
+### Executor v1.4.3 (2026-06-24)
+
+- **NextFundingTime:** из `tab.Funding` OsEngine без требования `FundingIntervalHours`; poll `RefreshFundingFromSignalPairs`.
+- **Pin:** `CarryTradeFundingTimeLogic` — время settlement не меняется в течение часа.
+- **Вход:** settlement в ближайшие 60 мин (≥1 нога) + **Open At Minutes Before Funding** (default 5).
+- **CSV:** без fallback `+8h` — без точного времени сделка не открывается.
+- **Тесты:** pin funding time, `HasFundingSettlementInNearestHour`.
 
 ### Executor v1.4.2 (2026-06-24)
 

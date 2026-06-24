@@ -330,47 +330,129 @@ namespace OsEngine.Robots.Arbitrage
 
         public void SeedFundingCacheFromPair(CarryTradePair pair)
         {
-            if (!_shared.FundingCaches[pair.LongExIdx].ContainsKey(pair.SecurityName))
+            SeedFundingLegCache(pair.LongExIdx, pair.SecurityName, pair.FundingLong, pair.NextFundingTimeLong);
+            SeedFundingLegCache(pair.ShortExIdx, pair.SecurityName, pair.FundingShort, pair.NextFundingTimeShort);
+        }
+
+        private void SeedFundingLegCache(int screenerIdx, string coin, decimal rate, DateTime nextFundingUtc)
+        {
+            if (!_shared.FundingCaches[screenerIdx].TryGetValue(coin, out var cache))
             {
-                _shared.FundingCaches[pair.LongExIdx][pair.SecurityName] = new FundingEntity
+                cache = new FundingEntity
                 {
-                    SecurityNameCode = pair.SecurityName,
-                    CurrentValue = pair.FundingLong,
-                    NextFundingTime = pair.NextFundingTimeLong,
+                    SecurityNameCode = coin,
                     TimeUpdate = DateTime.UtcNow
                 };
+                _shared.FundingCaches[screenerIdx][coin] = cache;
             }
 
-            if (!_shared.FundingCaches[pair.ShortExIdx].ContainsKey(pair.SecurityName))
+            if (rate != 0)
             {
-                _shared.FundingCaches[pair.ShortExIdx][pair.SecurityName] = new FundingEntity
-                {
-                    SecurityNameCode = pair.SecurityName,
-                    CurrentValue = pair.FundingShort,
-                    NextFundingTime = pair.NextFundingTimeShort,
-                    TimeUpdate = DateTime.UtcNow
-                };
+                cache.CurrentValue = rate;
             }
+
+            CarryTradeFundingTimeLogic.TryApplyNextFundingTime(ref cache.NextFundingTime, nextFundingUtc, DateTime.UtcNow);
+            cache.TimeUpdate = DateTime.UtcNow;
         }
 
         public void RefreshPairFundingTimes(CarryTradePair pair)
         {
             if (_shared.FundingCaches[pair.LongExIdx].TryGetValue(pair.SecurityName, out var longFunding) &&
-                longFunding.NextFundingTime.Year > 1970)
+                CarryTradeFundingTimeLogic.IsKnownFundingTime(longFunding.NextFundingTime))
             {
-                pair.NextFundingTimeLong = longFunding.NextFundingTime;
-                pair.FundingLong = longFunding.CurrentValue;
+                pair.NextFundingTimeLong = longFunding.NextFundingTime.ToUniversalTime();
+                if (longFunding.CurrentValue != 0)
+                {
+                    pair.FundingLong = longFunding.CurrentValue;
+                }
             }
 
             if (_shared.FundingCaches[pair.ShortExIdx].TryGetValue(pair.SecurityName, out var shortFunding) &&
-                shortFunding.NextFundingTime.Year > 1970)
+                CarryTradeFundingTimeLogic.IsKnownFundingTime(shortFunding.NextFundingTime))
             {
-                pair.NextFundingTimeShort = shortFunding.NextFundingTime;
-                pair.FundingShort = shortFunding.CurrentValue;
+                pair.NextFundingTimeShort = shortFunding.NextFundingTime.ToUniversalTime();
+                if (shortFunding.CurrentValue != 0)
+                {
+                    pair.FundingShort = shortFunding.CurrentValue;
+                }
             }
         }
 
+        /// <summary>
+        /// Обновляет funding из tab.Funding для всех активных пар (каждый poll, без throttle свечей).
+        /// </summary>
+        public void RefreshFundingFromSignalPairs()
+        {
+            var now = DateTime.UtcNow;
+
+            foreach (var pair in _shared.TradePairs.Where(p => p.IsActive))
+            {
+                var tLong = GetTabOrFind(pair.LongExIdx, pair.SecurityName);
+                var tShort = GetTabOrFind(pair.ShortExIdx, pair.SecurityName);
+
+                if (tLong != null)
+                {
+                    UpdateFundingFromOsEngine(tLong, pair.SecurityName, pair.LongExIdx, now);
+                }
+
+                if (tShort != null)
+                {
+                    UpdateFundingFromOsEngine(tShort, pair.SecurityName, pair.ShortExIdx, now);
+                }
+
+                RefreshPairFundingTimes(pair);
+            }
+        }
+
+        public bool TryGetFundingDiagnostics(CarryTradePair pair, out string message)
+        {
+            message = string.Empty;
+            var now = DateTime.UtcNow;
+            RefreshPairFundingTimes(pair);
+
+            bool longOk = CarryTradeFundingTimeLogic.IsFutureFundingTime(now, pair.NextFundingTimeLong);
+            bool shortOk = CarryTradeFundingTimeLogic.IsFutureFundingTime(now, pair.NextFundingTimeShort);
+
+            if (!longOk && !shortOk)
+            {
+                message =
+                    $"нет точного NextFundingTime (long {FormatFundingTime(pair.LongExName, pair.NextFundingTimeLong)}, " +
+                    $"short {FormatFundingTime(pair.ShortExName, pair.NextFundingTimeShort)})";
+                return false;
+            }
+
+            if (!FundingTimingLogic.HasFundingSettlementInNearestHour(
+                    now,
+                    pair.NextFundingTimeLong,
+                    pair.NextFundingTimeShort))
+            {
+                double mins = FundingTimingLogic.MinutesToNearestFunding(
+                    now,
+                    pair.NextFundingTimeLong,
+                    pair.NextFundingTimeShort);
+                message = $"settlement не в ближайший час (Δ{mins:F0} мин)";
+                return false;
+            }
+
+            return true;
+        }
+
+        private static string FormatFundingTime(string exchange, DateTime utc)
+        {
+            if (!CarryTradeFundingTimeLogic.IsKnownFundingTime(utc))
+            {
+                return $"{exchange}:нет";
+            }
+
+            return $"{exchange}:{utc.ToUniversalTime():HH:mm} UTC";
+        }
+
         public void UpdateFundingFromOsEngine(BotTabSimple tab, string securityName, int screenerIdx)
+        {
+            UpdateFundingFromOsEngine(tab, securityName, screenerIdx, DateTime.UtcNow);
+        }
+
+        public void UpdateFundingFromOsEngine(BotTabSimple tab, string securityName, int screenerIdx, DateTime nowUtc)
         {
             try
             {
@@ -384,22 +466,55 @@ namespace OsEngine.Robots.Arbitrage
                 }
 
                 var cache = _shared.FundingCaches[screenerIdx][securityName];
-
-                if (tab?.Funding != null &&
-                    tab.Funding.NextFundingTime.Year > 1970 &&
-                    tab.Funding.FundingIntervalHours > 0)
+                var funding = tab?.Funding;
+                if (funding == null)
                 {
-                    var funding = tab.Funding;
+                    return;
+                }
+
+                bool timePinned = false;
+                if (CarryTradeFundingTimeLogic.IsKnownFundingTime(funding.NextFundingTime))
+                {
+                    timePinned = CarryTradeFundingTimeLogic.TryApplyNextFundingTime(
+                        ref cache.NextFundingTime,
+                        funding.NextFundingTime,
+                        nowUtc);
+                }
+
+                if (funding.CurrentValue != 0)
+                {
                     cache.CurrentValue = CarryTradePnlLogic.FromOsEngineValue(funding.CurrentValue);
-                    cache.NextFundingTime = funding.NextFundingTime;
+                }
+
+                if (funding.FundingIntervalHours > 0)
+                {
                     cache.FundingIntervalHours = funding.FundingIntervalHours;
-                    cache.PreviousValue = funding.PreviousValue;
+                }
+
+                if (timePinned || funding.CurrentValue != 0)
+                {
                     cache.TimeUpdate = DateTime.UtcNow;
 
-                    if (_bot.EnableDebugLogs.ValueBool)
+                    if (_bot.EnableDebugLogs.ValueBool && timePinned)
                     {
-                        _bot.SendBotLog($"💰 {securityName}: funding={funding.CurrentValue:F4}, next={funding.NextFundingTime:HH:mm}", LogMessageType.System);
+                        _bot.SendBotLog(
+                            $"💰 {securityName}@{screenerIdx}: rate={funding.CurrentValue:F4}, " +
+                            $"next={cache.NextFundingTime:yyyy-MM-dd HH:mm:ss} UTC (pinned)",
+                            LogMessageType.System);
                     }
+                }
+                else if (_bot.EnableDebugLogs.ValueBool &&
+                         CarryTradeFundingTimeLogic.IsKnownFundingTime(funding.NextFundingTime))
+                {
+                    _bot.SendBotLog(
+                        $"🔍 {securityName}@{screenerIdx}: funding time unchanged (pin) next={cache.NextFundingTime:HH:mm} UTC",
+                        LogMessageType.System);
+                }
+                else if (_bot.EnableDebugLogs.ValueBool && funding.CurrentValue != 0)
+                {
+                    _bot.SendBotLog(
+                        $"⚠️ {securityName}@{screenerIdx}: rate={funding.CurrentValue:F4}, NextFundingTime не готов (interval={funding.FundingIntervalHours})",
+                        LogMessageType.System);
                 }
             }
             catch (Exception ex)

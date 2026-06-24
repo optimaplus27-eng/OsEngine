@@ -14,7 +14,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.4.2";
+        public const string Version = "1.4.3";
         public const string BotName = "FundingSignalCarryTradeBot";
     }
 
@@ -527,6 +527,87 @@ namespace OsEngine.Robots.Arbitrage
         }
     }
 
+    public static class CarryTradeFundingTimeLogic
+    {
+        private static readonly DateTime Epoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+        public static bool IsKnownFundingTime(DateTime fundingUtc)
+        {
+            return fundingUtc.ToUniversalTime().Year > 1970;
+        }
+
+        public static bool IsFutureFundingTime(DateTime nowUtc, DateTime fundingUtc)
+        {
+            if (!IsKnownFundingTime(fundingUtc))
+            {
+                return false;
+            }
+
+            return fundingUtc.ToUniversalTime() > nowUtc.ToUniversalTime();
+        }
+
+        /// <summary>
+        /// Закрепляет NextFundingTime на текущий settlement-час: после установки не перезаписывает
+        /// мелкими отличиями API, пока settlement не прошёл.
+        /// </summary>
+        public static bool TryApplyNextFundingTime(ref DateTime cachedNextFundingUtc, DateTime candidateUtc, DateTime nowUtc)
+        {
+            DateTime candidate = candidateUtc.ToUniversalTime();
+            DateTime now = nowUtc.ToUniversalTime();
+
+            if (!IsKnownFundingTime(candidate) || candidate <= now)
+            {
+                return false;
+            }
+
+            if (!IsKnownFundingTime(cachedNextFundingUtc))
+            {
+                cachedNextFundingUtc = candidate;
+                return true;
+            }
+
+            DateTime pinned = cachedNextFundingUtc.ToUniversalTime();
+            if (pinned <= now)
+            {
+                cachedNextFundingUtc = candidate;
+                return true;
+            }
+
+            if (IsSameSettlementHour(pinned, candidate))
+            {
+                return false;
+            }
+
+            if (candidate < pinned)
+            {
+                cachedNextFundingUtc = candidate;
+                return true;
+            }
+
+            return false;
+        }
+
+        public static bool IsSameSettlementHour(DateTime aUtc, DateTime bUtc)
+        {
+            aUtc = aUtc.ToUniversalTime();
+            bUtc = bUtc.ToUniversalTime();
+            return aUtc.Year == bUtc.Year &&
+                   aUtc.Month == bUtc.Month &&
+                   aUtc.Day == bUtc.Day &&
+                   aUtc.Hour == bUtc.Hour;
+        }
+
+        public static DateTime NormalizeOsEngineFundingTime(DateTime fundingTime)
+        {
+            if (!IsKnownFundingTime(fundingTime))
+            {
+                return Epoch;
+            }
+
+            return fundingTime.ToUniversalTime();
+        }
+    }
+
     public static class FundingTimingLogic
     {
         /// <summary>
@@ -593,16 +674,64 @@ namespace OsEngine.Robots.Arbitrage
         }
 
         /// <summary>
-        /// Executor: вход, когда ближайший funding в (0, maxMinutesBeforeFunding].
+        /// Executor: вход, когда ближайший funding в (0, maxMinutesBeforeFunding]
+        /// и не раньше чем за openAtMinutesBeforeFunding минут (например 5 → :55 при funding :00).
         /// </summary>
-        public static bool ShouldOpenBeforeFunding(double minutesToNearestFunding, int maxMinutesBeforeFunding, bool positionsOpened)
+        public static bool ShouldOpenBeforeFunding(
+            double minutesToNearestFunding,
+            int maxMinutesBeforeFunding,
+            int openAtMinutesBeforeFunding,
+            bool positionsOpened)
         {
-            if (positionsOpened || maxMinutesBeforeFunding <= 0)
+            if (positionsOpened || maxMinutesBeforeFunding <= 0 || openAtMinutesBeforeFunding <= 0)
             {
                 return false;
             }
 
-            return minutesToNearestFunding > 0 && minutesToNearestFunding <= maxMinutesBeforeFunding;
+            if (minutesToNearestFunding <= 0 || minutesToNearestFunding > maxMinutesBeforeFunding)
+            {
+                return false;
+            }
+
+            return minutesToNearestFunding <= openAtMinutesBeforeFunding;
+        }
+
+        /// <summary>
+        /// Хотя бы одна нога: точное время settlement в ближайшие windowMinutes (default 60).
+        /// </summary>
+        public static bool HasFundingSettlementInNearestHour(
+            DateTime nowUtc,
+            DateTime longFundingUtc,
+            DateTime shortFundingUtc,
+            double windowMinutes = 60)
+        {
+            double mins = MinutesToNearestFunding(nowUtc, longFundingUtc, shortFundingUtc);
+            return mins > 0 && mins <= windowMinutes;
+        }
+
+        /// <summary>
+        /// Для входа нужно валидное будущее время хотя бы на одной ноге.
+        /// </summary>
+        public static bool HasExactFutureFundingTime(
+            DateTime nowUtc,
+            DateTime longFundingUtc,
+            DateTime shortFundingUtc)
+        {
+            return CarryTradeFundingTimeLogic.IsFutureFundingTime(nowUtc, longFundingUtc) ||
+                   CarryTradeFundingTimeLogic.IsFutureFundingTime(nowUtc, shortFundingUtc);
+        }
+
+        [Obsolete("Use overload with openAtMinutesBeforeFunding.")]
+        public static bool ShouldOpenBeforeFunding(
+            double minutesToNearestFunding,
+            int maxMinutesBeforeFunding,
+            bool positionsOpened)
+        {
+            return ShouldOpenBeforeFunding(
+                minutesToNearestFunding,
+                maxMinutesBeforeFunding,
+                openAtMinutesBeforeFunding: 5,
+                positionsOpened);
         }
 
         [Obsolete("Use ShouldOpenBeforeFunding — вход по окну до funding, не по минуте часа.")]
@@ -930,10 +1059,15 @@ namespace OsEngine.Robots.Arbitrage
             sb.AppendLine($"📦 объём: {FormatQty(snapshot.Volume)}");
             sb.AppendLine($"🕐 время открытия: {CarryTradeSnapshotTime.FormatUtcAndMsk(snapshot.OpenTimeUtc)}");
 
-            if (snapshot.NextFundingUtc.HasValue)
+            if (snapshot.NextFundingUtc.HasValue &&
+                CarryTradeFundingTimeLogic.IsKnownFundingTime(snapshot.NextFundingUtc.Value))
             {
                 sb.AppendLine(
                     $"⏰ ближайший funding: {CarryTradeSnapshotTime.FormatUtcAndMsk(snapshot.NextFundingUtc.Value)}");
+            }
+            else
+            {
+                sb.AppendLine("⏰ ближайший funding: нет точного времени (ждём OsEngine)");
             }
 
             sb.AppendLine();

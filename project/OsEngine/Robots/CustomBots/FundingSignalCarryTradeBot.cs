@@ -1,5 +1,5 @@
 /**
- * FundingSignalCarryTradeBot v1.4.2 — EXECUTOR (reader only).
+ * FundingSignalCarryTradeBot v1.4.3 — EXECUTOR (reader only).
  *
  * Читает CSV от FundingShortListSignalCarryTradeBot (production scanner).
  * Не сканирует рынки — только Connect → вход → выход → Disconnect.
@@ -50,6 +50,7 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterInt _signalPollIntervalSec;
         private StrategyParameterDecimal _minPnlPercent;
         private StrategyParameterInt _maxMinutesBeforeFunding;
+        private StrategyParameterInt _openAtMinutesBeforeFunding;
         private StrategyParameterInt _fundingLegToleranceMinutes;
         private StrategyParameterInt _exitAfterHourMinutes;
         private StrategyParameterString _volumeType;
@@ -94,6 +95,7 @@ namespace OsEngine.Robots.Arbitrage
         internal StrategyParameterInt ApiRequestDelayMs => _apiRequestDelayMs;
         internal StrategyParameterString SuffixesToStrip => _suffixesToStrip;
         internal StrategyParameterInt MaxMinutesBeforeFunding => _maxMinutesBeforeFunding;
+        internal StrategyParameterInt OpenAtMinutesBeforeFunding => _openAtMinutesBeforeFunding;
         internal StrategyParameterInt FundingLegToleranceMinutes => _fundingLegToleranceMinutes;
         internal StrategyParameterBool EnableDebugLogs => _enableDebugLogs;
         internal StrategyParameterString PriorityMode => _priorityMode;
@@ -149,7 +151,7 @@ namespace OsEngine.Robots.Arbitrage
             SendBotLog($"✅ {FundingSignalBotVersion.BotName} v{FundingSignalBotVersion.Version} инициализирован", LogMessageType.System);
             SendBotLog($"📁 Signals Path: {_signalsPath.ValueString}", LogMessageType.System);
             SendBotLog("🔌 Старт: все монеты Disconnect — Connect только по сигналу из CSV", LogMessageType.System);
-            SendBotLog($"⏱️ Вход за {_maxMinutesBeforeFunding.ValueInt} мин до funding, выход через {_exitAfterHourMinutes.ValueInt} мин после settlement", LogMessageType.System);
+            SendBotLog($"⏱️ Вход за {_openAtMinutesBeforeFunding.ValueInt}–{_maxMinutesBeforeFunding.ValueInt} мин до funding (точное NextFundingTime обязательно), выход через {_exitAfterHourMinutes.ValueInt} мин после settlement", LogMessageType.System);
         }
 
         internal void SendBotLog(string msg, LogMessageType t) => SendNewLogMessage(msg, t);
@@ -186,6 +188,7 @@ namespace OsEngine.Robots.Arbitrage
             _signalPollIntervalSec = CreateParameter("Signal Poll Interval (sec)", 10, 5, 120, 5, tab);
             _minPnlPercent = CreateParameter("Min PNL % (after fees)", 0.02m, 0.01m, 5m, 0.01m, tab);
             _maxMinutesBeforeFunding = CreateParameter("Max Minutes Before Funding", 60, 1, 120, 1, tab);
+            _openAtMinutesBeforeFunding = CreateParameter("Open At Minutes Before Funding", 5, 1, 60, 1, tab);
             _fundingLegToleranceMinutes = CreateParameter("Funding Leg Tolerance (min)", 60, 1, 240, 1, tab);
             _exitAfterHourMinutes = CreateParameter("Exit After Hour (min)", 10, 10, 15, 1, tab);
             _volumeType = CreateParameter("Volume Type", "Contract currency", new[] { "Contracts", "Contract currency", "Deposit percent" }, tab);
@@ -363,6 +366,7 @@ namespace OsEngine.Robots.Arbitrage
                 {
                     Connections.EnforceSelectiveConnection();
                     Connections.RetryPendingConnects();
+                    Connections.RefreshFundingFromSignalPairs();
                     Ui.UpdateConnectionsTableIfDue();
                     ProcessSignalFile();
                     CheckFundingCycle();
@@ -450,8 +454,8 @@ namespace OsEngine.Robots.Arbitrage
                 }
 
                 string coin = CoinNameNormalizer.GetBaseCoinFromSignalSymbol(record.Symbol, _suffixesToStrip.ValueString);
-                DateTime nextLong = record.NextFundingLongTime ?? DateTime.UtcNow.AddHours(8);
-                DateTime nextShort = record.NextFundingShortTime ?? nextLong;
+                DateTime nextLong = record.NextFundingLongTime?.ToUniversalTime() ?? DateTime.MinValue;
+                DateTime nextShort = record.NextFundingShortTime?.ToUniversalTime() ?? nextLong;
 
                 var pair = new CarryTradePair
                 {
@@ -495,7 +499,15 @@ namespace OsEngine.Robots.Arbitrage
 
                 foreach (var pair in _shared.TradePairs)
                 {
-                    Connections.RefreshPairFundingTimes(pair);
+                    if (!Connections.TryGetFundingDiagnostics(pair, out string fundingReason))
+                    {
+                        if (EnableDebugLogs.ValueBool && !string.IsNullOrEmpty(fundingReason))
+                        {
+                            SendBotLog($"🔍 {pair.SecurityName}: вход ждёт funding — {fundingReason}", LogMessageType.System);
+                        }
+
+                        continue;
+                    }
 
                     double mins = FundingTimingLogic.MinutesToNearestFunding(
                         now,
@@ -505,13 +517,21 @@ namespace OsEngine.Robots.Arbitrage
                     if (!FundingTimingLogic.ShouldOpenBeforeFunding(
                             mins,
                             _maxMinutesBeforeFunding.ValueInt,
+                            _openAtMinutesBeforeFunding.ValueInt,
                             _shared.PositionsOpened))
                     {
                         continue;
                     }
 
+                    var targetFunding = FundingTimingLogic.GetNearestFutureFundingUtc(
+                        now,
+                        pair.NextFundingTimeLong,
+                        pair.NextFundingTimeShort);
+
                     SendBotLog(
-                        $"⏰ {now:HH:mm} UTC — до funding {pair.SecurityName} {mins:F0} мин (окно ≤{_maxMinutesBeforeFunding.ValueInt}). Открытие...",
+                        $"⏰ {now:HH:mm} UTC — до funding {pair.SecurityName} {mins:F0} мин " +
+                        $"(окно {_openAtMinutesBeforeFunding.ValueInt}–{_maxMinutesBeforeFunding.ValueInt}, " +
+                        $"settlement {targetFunding:HH:mm} UTC). Открытие...",
                         LogMessageType.System);
 
                     if (Trade.TryOpenCarryTradePositions())
