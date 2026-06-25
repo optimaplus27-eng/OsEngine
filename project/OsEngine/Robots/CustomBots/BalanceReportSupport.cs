@@ -1,0 +1,510 @@
+/**
+ * Слепки балансов подключённых бирж OsEngine, CSV-хранилище и формирование отчётов.
+ */
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text;
+using OsEngine.Entity;
+using OsEngine.Market;
+using OsEngine.Market.Servers;
+
+namespace OsEngine.Robots.Arbitrage
+{
+    public enum BalanceReportKind
+    {
+        CurrentBrief,
+        CurrentDetailed,
+        OverviewBrief,
+        OverviewDetailed
+    }
+
+    public sealed class BalanceSnapshot
+    {
+        public DateTime TimestampUtc { get; set; }
+        public Dictionary<string, decimal> ExchangeBalances { get; } =
+            new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
+
+        public decimal Total =>
+            ExchangeBalances.TryGetValue(BalanceSnapshotStore.TotalExchangeKey, out decimal total)
+                ? total
+                : ExchangeBalances.Values.Sum();
+    }
+
+    public static class BalanceSnapshotCollector
+    {
+        public static BalanceSnapshot CollectLive(IEnumerable<string> excludedExchanges = null)
+        {
+            var excluded = BuildExclusionSet(excludedExchanges);
+            var snapshot = new BalanceSnapshot
+            {
+                TimestampUtc = DateTime.UtcNow
+            };
+
+            List<IServer> servers = ServerMaster.GetServers();
+            if (servers == null || servers.Count == 0)
+            {
+                snapshot.ExchangeBalances[BalanceSnapshotStore.TotalExchangeKey] = 0m;
+                return snapshot;
+            }
+
+            decimal grandTotal = 0m;
+
+            foreach (IServer server in servers)
+            {
+                if (server == null || server.ServerStatus != ServerConnectStatus.Connect)
+                {
+                    continue;
+                }
+
+                string exchangeName = GetExchangeName(server);
+                if (excluded.Contains(exchangeName))
+                {
+                    continue;
+                }
+
+                decimal serverTotal = 0m;
+                List<Portfolio> portfolios = server.Portfolios;
+                if (portfolios != null)
+                {
+                    foreach (Portfolio portfolio in portfolios)
+                    {
+                        serverTotal += GetPortfolioBalanceUsd(portfolio);
+                    }
+                }
+
+                if (snapshot.ExchangeBalances.ContainsKey(exchangeName))
+                {
+                    snapshot.ExchangeBalances[exchangeName] += serverTotal;
+                }
+                else
+                {
+                    snapshot.ExchangeBalances[exchangeName] = serverTotal;
+                }
+
+                grandTotal += serverTotal;
+            }
+
+            snapshot.ExchangeBalances[BalanceSnapshotStore.TotalExchangeKey] = grandTotal;
+            return snapshot;
+        }
+
+        private static HashSet<string> BuildExclusionSet(IEnumerable<string> excludedExchanges)
+        {
+            var excluded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (excludedExchanges == null)
+            {
+                return excluded;
+            }
+
+            foreach (string item in excludedExchanges)
+            {
+                if (!string.IsNullOrWhiteSpace(item))
+                {
+                    excluded.Add(item.Trim());
+                }
+            }
+
+            return excluded;
+        }
+
+        public static string GetExchangeName(IServer server)
+        {
+            if (!string.IsNullOrWhiteSpace(server.ServerNameAndPrefix))
+            {
+                return server.ServerNameAndPrefix.Trim();
+            }
+
+            return server.ServerType.ToString();
+        }
+
+        public static decimal GetPortfolioBalanceUsd(Portfolio portfolio)
+        {
+            if (portfolio == null)
+            {
+                return 0m;
+            }
+
+            decimal equity = portfolio.ValueCurrent + portfolio.UnrealizedPnl;
+            if (equity > 1m)
+            {
+                return equity;
+            }
+
+            List<PositionOnBoard> positions = portfolio.GetPositionOnBoard();
+            if (positions == null || positions.Count == 0)
+            {
+                return equity;
+            }
+
+            PositionOnBoard usdt = positions.FirstOrDefault(p =>
+                string.Equals(p.SecurityNameCode, "USDT", StringComparison.OrdinalIgnoreCase));
+
+            if (usdt != null)
+            {
+                return usdt.ValueCurrent + usdt.ValueBlocked + portfolio.UnrealizedPnl;
+            }
+
+            return positions.Sum(p => p.ValueCurrent + p.ValueBlocked) + portfolio.UnrealizedPnl;
+        }
+    }
+
+    public static class BalanceSnapshotStore
+    {
+        public const string TotalExchangeKey = "TOTAL";
+        private const string CsvHeader = "timestamp_utc;exchange;balance_usd";
+
+        public static void AppendSnapshot(string path, BalanceSnapshot snapshot)
+        {
+            if (snapshot == null)
+            {
+                return;
+            }
+
+            string directory = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(directory))
+            {
+                Directory.CreateDirectory(directory);
+            }
+
+            bool writeHeader = !File.Exists(path) || new FileInfo(path).Length == 0;
+            var lines = new List<string>();
+            if (writeHeader)
+            {
+                lines.Add(CsvHeader);
+            }
+
+            string timestamp = snapshot.TimestampUtc.ToString("yyyy-MM-ddTHH:mm:ss'Z'", CultureInfo.InvariantCulture);
+
+            foreach (KeyValuePair<string, decimal> pair in snapshot.ExchangeBalances
+                         .Where(p => !string.Equals(p.Key, TotalExchangeKey, StringComparison.OrdinalIgnoreCase))
+                         .OrderBy(p => p.Key, StringComparer.OrdinalIgnoreCase))
+            {
+                lines.Add($"{timestamp};{EscapeCsv(pair.Key)};{pair.Value.ToString(CultureInfo.InvariantCulture)}");
+            }
+
+            lines.Add($"{timestamp};{TotalExchangeKey};{snapshot.Total.ToString(CultureInfo.InvariantCulture)}");
+            File.AppendAllLines(path, lines, Encoding.UTF8);
+        }
+
+        public static List<BalanceSnapshot> LoadSnapshots(string path)
+        {
+            var result = new List<BalanceSnapshot>();
+            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+            {
+                return result;
+            }
+
+            var grouped = new Dictionary<DateTime, BalanceSnapshot>();
+
+            foreach (string rawLine in File.ReadLines(path, Encoding.UTF8))
+            {
+                string line = rawLine?.Trim();
+                if (string.IsNullOrEmpty(line) || line.StartsWith("timestamp_utc", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                string[] parts = line.Split(';');
+                if (parts.Length < 3)
+                {
+                    continue;
+                }
+
+                if (!DateTime.TryParse(parts[0], CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out DateTime timestamp))
+                {
+                    continue;
+                }
+
+                if (!decimal.TryParse(parts[2], NumberStyles.Any, CultureInfo.InvariantCulture, out decimal balance))
+                {
+                    continue;
+                }
+
+                timestamp = DateTime.SpecifyKind(timestamp, DateTimeKind.Utc);
+
+                if (!grouped.TryGetValue(timestamp, out BalanceSnapshot snapshot))
+                {
+                    snapshot = new BalanceSnapshot { TimestampUtc = timestamp };
+                    grouped[timestamp] = snapshot;
+                }
+
+                snapshot.ExchangeBalances[UnescapeCsv(parts[1])] = balance;
+            }
+
+            result.AddRange(grouped.Values.OrderBy(s => s.TimestampUtc));
+            return result;
+        }
+
+        private static string EscapeCsv(string value)
+        {
+            if (string.IsNullOrEmpty(value))
+            {
+                return string.Empty;
+            }
+
+            return value.Contains(';') ? value.Replace(";", ",") : value;
+        }
+
+        private static string UnescapeCsv(string value) => value ?? string.Empty;
+    }
+
+    public static class BalanceReportBuilder
+    {
+        public static string Build(
+            BalanceReportKind kind,
+            string csvPath,
+            int compareHoursAgo,
+            out string error)
+        {
+            error = null;
+            List<BalanceSnapshot> snapshots = BalanceSnapshotStore.LoadSnapshots(csvPath);
+            if (snapshots.Count == 0)
+            {
+                error = "Нет слепков баланса в CSV. Дождитесь первого ежечасного снимка (HH:00 UTC).";
+                return null;
+            }
+
+            BalanceSnapshot current = snapshots[snapshots.Count - 1];
+            bool isHourly = kind is BalanceReportKind.CurrentBrief or BalanceReportKind.CurrentDetailed;
+            int hoursBack = isHourly ? 1 : compareHoursAgo;
+            BalanceSnapshot previous = FindSnapshotHoursAgo(snapshots, current, hoursBack);
+
+            if (previous == null)
+            {
+                string period = isHourly ? "час" : $"{compareHoursAgo} ч";
+                error = $"Недостаточно истории для сравнения ({period} назад).";
+                return null;
+            }
+
+            bool detailed = kind is BalanceReportKind.CurrentDetailed or BalanceReportKind.OverviewDetailed;
+            string title = kind switch
+            {
+                BalanceReportKind.CurrentBrief => "Текущий кратко",
+                BalanceReportKind.CurrentDetailed => "Текущий подробно",
+                BalanceReportKind.OverviewBrief => "Обзор кратко",
+                BalanceReportKind.OverviewDetailed => "Обзор подробно",
+                _ => "Отчёт"
+            };
+
+            string periodLabel = isHourly ? "час-к-часу" : "день-ко-дню";
+            var sb = new StringBuilder();
+            sb.AppendLine($"Balance Report — {title} ({periodLabel}, UTC)");
+            sb.AppendLine($"Сейчас: {FormatTimestamp(current.TimestampUtc)}");
+            sb.AppendLine($"Было:   {FormatTimestamp(previous.TimestampUtc)}");
+            sb.AppendLine();
+
+            if (detailed)
+            {
+                AppendDetailedComparison(sb, current, previous);
+            }
+            else
+            {
+                AppendBriefComparison(sb, current, previous);
+            }
+
+            return sb.ToString().TrimEnd();
+        }
+
+        public static BalanceSnapshot FindSnapshotHoursAgo(
+            IReadOnlyList<BalanceSnapshot> snapshots,
+            BalanceSnapshot current,
+            int hoursAgo)
+        {
+            if (snapshots == null || snapshots.Count == 0 || current == null || hoursAgo <= 0)
+            {
+                return null;
+            }
+
+            DateTime target = current.TimestampUtc.AddHours(-hoursAgo);
+            const double toleranceMinutes = 45;
+
+            return snapshots
+                .Where(s => s.TimestampUtc < current.TimestampUtc
+                            && Math.Abs((s.TimestampUtc - target).TotalMinutes) <= toleranceMinutes)
+                .OrderBy(s => Math.Abs((s.TimestampUtc - target).TotalMinutes))
+                .ThenByDescending(s => s.TimestampUtc)
+                .FirstOrDefault();
+        }
+
+        private static void AppendBriefComparison(StringBuilder sb, BalanceSnapshot current, BalanceSnapshot previous)
+        {
+            BalanceChange total = BuildChange(
+                BalanceSnapshotStore.TotalExchangeKey,
+                GetExchangeBalance(current, BalanceSnapshotStore.TotalExchangeKey),
+                GetExchangeBalance(previous, BalanceSnapshotStore.TotalExchangeKey));
+
+            sb.AppendLine(FormatChangeLine("ИТОГО", total));
+        }
+
+        private static void AppendDetailedComparison(StringBuilder sb, BalanceSnapshot current, BalanceSnapshot previous)
+        {
+            IEnumerable<string> exchanges = current.ExchangeBalances.Keys
+                .Concat(previous.ExchangeBalances.Keys)
+                .Where(k => !string.Equals(k, BalanceSnapshotStore.TotalExchangeKey, StringComparison.OrdinalIgnoreCase))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(k => k, StringComparer.OrdinalIgnoreCase);
+
+            sb.AppendLine("Биржа                 Сейчас        Было          Δ$         Δ%");
+            sb.AppendLine(new string('─', 62));
+
+            foreach (string exchange in exchanges)
+            {
+                BalanceChange change = BuildChange(
+                    exchange,
+                    GetExchangeBalance(current, exchange),
+                    GetExchangeBalance(previous, exchange));
+                sb.AppendLine(FormatDetailedLine(change));
+            }
+
+            sb.AppendLine(new string('─', 62));
+            BalanceChange total = BuildChange(
+                BalanceSnapshotStore.TotalExchangeKey,
+                GetExchangeBalance(current, BalanceSnapshotStore.TotalExchangeKey),
+                GetExchangeBalance(previous, BalanceSnapshotStore.TotalExchangeKey));
+            sb.AppendLine(FormatDetailedLine(total));
+        }
+
+        private static decimal GetExchangeBalance(BalanceSnapshot snapshot, string exchange)
+        {
+            if (snapshot?.ExchangeBalances == null)
+            {
+                return 0m;
+            }
+
+            return snapshot.ExchangeBalances.TryGetValue(exchange, out decimal value) ? value : 0m;
+        }
+
+        private static BalanceChange BuildChange(string name, decimal now, decimal before)
+        {
+            decimal delta = now - before;
+            decimal percent = before != 0m ? delta / before * 100m : 0m;
+            return new BalanceChange(name, now, before, delta, percent);
+        }
+
+        private static string FormatChangeLine(string label, BalanceChange change)
+        {
+            string sign = change.DeltaUsd >= 0m ? "+" : string.Empty;
+            string pctSign = change.DeltaPercent >= 0m ? "+" : string.Empty;
+            return $"{label}: ${FormatMoney(change.NowUsd)} → ${FormatMoney(change.BeforeUsd)}  " +
+                   $"{sign}${FormatMoney(change.DeltaUsd)} ({pctSign}{change.DeltaPercent:F2}%)";
+        }
+
+        private static string FormatDetailedLine(BalanceChange change)
+        {
+            string label = string.Equals(change.Name, BalanceSnapshotStore.TotalExchangeKey, StringComparison.OrdinalIgnoreCase)
+                ? "ИТОГО"
+                : change.Name;
+            if (label.Length > 20)
+            {
+                label = label.Substring(0, 20);
+            }
+
+            string sign = change.DeltaUsd >= 0m ? "+" : string.Empty;
+            string pctSign = change.DeltaPercent >= 0m ? "+" : string.Empty;
+            return string.Format(
+                CultureInfo.InvariantCulture,
+                "{0,-20} {1,12} {2,12} {3,10} {4,9}",
+                label,
+                "$" + FormatMoney(change.NowUsd),
+                "$" + FormatMoney(change.BeforeUsd),
+                sign + "$" + FormatMoney(change.DeltaUsd),
+                pctSign + change.DeltaPercent.ToString("F2", CultureInfo.InvariantCulture) + "%");
+        }
+
+        private static string FormatMoney(decimal value) =>
+            Math.Abs(value).ToString("N2", CultureInfo.InvariantCulture);
+
+        private static string FormatTimestamp(DateTime utc) =>
+            utc.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) + " UTC";
+
+        private readonly struct BalanceChange
+        {
+            public BalanceChange(string name, decimal nowUsd, decimal beforeUsd, decimal deltaUsd, decimal deltaPercent)
+            {
+                Name = name;
+                NowUsd = nowUsd;
+                BeforeUsd = beforeUsd;
+                DeltaUsd = deltaUsd;
+                DeltaPercent = deltaPercent;
+            }
+
+            public string Name { get; }
+            public decimal NowUsd { get; }
+            public decimal BeforeUsd { get; }
+            public decimal DeltaUsd { get; }
+            public decimal DeltaPercent { get; }
+        }
+    }
+
+    public static class BalanceReportTiming
+    {
+        public static bool IsScheduledDayTimeReached(
+            DateTime nowUtc,
+            int scheduledHour,
+            int scheduledMinute,
+            DateTime lastCompletedUtc)
+        {
+            if (nowUtc.Hour < scheduledHour || (nowUtc.Hour == scheduledHour && nowUtc.Minute < scheduledMinute))
+            {
+                return false;
+            }
+
+            if (lastCompletedUtc == DateTime.MinValue)
+            {
+                return true;
+            }
+
+            return lastCompletedUtc.Date < nowUtc.Date;
+        }
+    }
+
+    public static class BalanceReportMessenger
+    {
+        public const int TelegramMaxMessageLength = 4000;
+
+        public static IEnumerable<string> SplitForTelegram(string text)
+        {
+            if (string.IsNullOrEmpty(text))
+            {
+                yield break;
+            }
+
+            if (text.Length <= TelegramMaxMessageLength)
+            {
+                yield return text;
+                yield break;
+            }
+
+            string[] lines = text.Split(new[] { "\r\n", "\n" }, StringSplitOptions.None);
+            var chunk = new StringBuilder();
+
+            foreach (string line in lines)
+            {
+                string candidate = chunk.Length == 0 ? line : chunk + Environment.NewLine + line;
+                if (candidate.Length > TelegramMaxMessageLength && chunk.Length > 0)
+                {
+                    yield return chunk.ToString();
+                    chunk.Clear();
+                    chunk.Append(line);
+                }
+                else
+                {
+                    if (chunk.Length > 0)
+                    {
+                        chunk.AppendLine();
+                    }
+
+                    chunk.Append(line);
+                }
+            }
+
+            if (chunk.Length > 0)
+            {
+                yield return chunk.ToString();
+            }
+        }
+    }
+}

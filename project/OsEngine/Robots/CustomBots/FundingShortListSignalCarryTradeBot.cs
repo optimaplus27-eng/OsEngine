@@ -58,6 +58,17 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterInt _apiRequestDelayMs;
         private StrategyParameterBool _enableDebugLogs;
 
+        private StrategyParameterString _balanceReportRegime;
+        private StrategyParameterString _balanceSnapshotsPath;
+        private StrategyParameterInt _balanceSnapshotAtMinute;
+        private StrategyParameterBool _autoSendCurrentBrief;
+        private StrategyParameterInt _autoSendCurrentBriefMinute;
+        private StrategyParameterBool _autoSendOverviewBrief;
+        private StrategyParameterInt _autoSendOverviewHourUtc;
+        private StrategyParameterInt _autoSendOverviewMinuteUtc;
+        private StrategyParameterInt _overviewCompareHours;
+        private StrategyParameterString _balanceExcludedExchanges;
+
         private System.Threading.Timer _pollTimer;
         private readonly object _pollSync = new object();
         private ShortListScannerState _state = ShortListScannerState.Idle;
@@ -72,9 +83,19 @@ namespace OsEngine.Robots.Arbitrage
         private CancellationTokenSource _scanCts;
 
         private bool _regimeMonitoringActive;
+        private bool _balanceReportMonitoringActive;
+        private bool _pollingActive;
+
+        private DateTime _lastBalanceSnapshotUtc = DateTime.MinValue;
+        private DateTime _lastAutoCurrentBriefUtc = DateTime.MinValue;
+        private DateTime _lastAutoOverviewBriefUtc = DateTime.MinValue;
+        private volatile bool _balanceReportInProgress;
 
         private DataGridView _grid;
         private WindowsFormsHost _host;
+        private WindowsFormsHost _balanceReportHost;
+        private FlowLayoutPanel _balanceReportPanel;
+        private readonly List<Button> _balanceReportButtons = new List<Button>();
 
         public FundingShortListSignalCarryTradeBot(string name, StartProgram startProgram) : base(name, startProgram)
         {
@@ -95,6 +116,7 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             CreateServiceTable();
+            CreateBalanceReportUi();
             ParametrsChangeByUser += OnParametersChangedByUser;
             ApplyRegimeMonitoring();
             DeleteEvent += DeleteBot;
@@ -107,6 +129,7 @@ namespace OsEngine.Robots.Arbitrage
             SendLog("ℹ️ Экспорт: все пары без PnL-фильтров — Top Signals To Export ограничивает CSV", LogMessageType.System);
             SendLog("🎭 Playwright .NET: Chromium auto-install при первом запросе CoinGlass (всегда включено)", LogMessageType.System);
             SendLog($"⏱️ Скан по расписанию: :{_scanAtHourMinute.ValueInt:D2} UTC каждый час", LogMessageType.System);
+            SendLog($"💰 Balance Report: слепок :{_balanceSnapshotAtMinute.ValueInt:D2} UTC, CSV: {_balanceSnapshotsPath.ValueString}", LogMessageType.System);
         }
 
         private void InitializeParameters()
@@ -139,6 +162,21 @@ namespace OsEngine.Robots.Arbitrage
             _suffixesToStrip = CreateParameter("Suffixes to Strip", ".P, -USDT-SWAP, USDT, /USDT", tab);
             _apiRequestDelayMs = CreateParameter("API Request Delay (ms)", 500, 100, 5000, 100, "Advanced");
             _enableDebugLogs = CreateParameter("Enable Debug Logs", false, "Advanced");
+
+            const string balanceTab = "Balance Report";
+            _balanceReportRegime = CreateParameter("Balance Report Regime", "Off", new[] { "Off", "On" }, balanceTab);
+            _balanceSnapshotsPath = CreateParameter(
+                "Balance Snapshots Path",
+                @"C:\FundingArbitrageSignalsBot\data\balances\snapshots.csv",
+                balanceTab);
+            _balanceSnapshotAtMinute = CreateParameter("Snapshot At Hour Minute (UTC)", 0, 0, 59, 1, balanceTab);
+            _autoSendCurrentBrief = CreateParameter("Auto Send Current Brief", true, balanceTab);
+            _autoSendCurrentBriefMinute = CreateParameter("Current Brief At Hour Minute (UTC)", 1, 0, 59, 1, balanceTab);
+            _autoSendOverviewBrief = CreateParameter("Auto Send Overview Brief", true, balanceTab);
+            _autoSendOverviewHourUtc = CreateParameter("Overview Brief At Hour (UTC)", 0, 0, 23, 1, balanceTab);
+            _autoSendOverviewMinuteUtc = CreateParameter("Overview Brief At Minute (UTC)", 2, 0, 59, 1, balanceTab);
+            _overviewCompareHours = CreateParameter("Overview Compare Hours", 24, 1, 168, 1, balanceTab);
+            _balanceExcludedExchanges = CreateParameter("Excluded Exchanges", string.Empty, balanceTab);
         }
 
         private static string DefaultExchangeId(int index)
@@ -165,25 +203,50 @@ namespace OsEngine.Robots.Arbitrage
                 return;
             }
 
-            bool shouldRun = _regime.ValueString == "On";
-            if (shouldRun == _regimeMonitoringActive)
+            bool scannerOn = _regime.ValueString == "On";
+            bool balanceOn = _balanceReportRegime.ValueString == "On";
+            bool shouldPoll = scannerOn || balanceOn;
+
+            if (scannerOn != _regimeMonitoringActive)
             {
-                return;
+                if (scannerOn)
+                {
+                    SendLog("▶️ Regime On — сканер запущен", LogMessageType.System);
+                }
+                else
+                {
+                    CancelActiveScan();
+                    SendLog("⏸️ Regime Off — сканер остановлен", LogMessageType.System);
+                }
+
+                _regimeMonitoringActive = scannerOn;
             }
 
-            if (shouldRun)
+            if (shouldPoll != _pollingActive)
             {
-                StartPolling();
-                SendLog("▶️ Regime On — сканер запущен", LogMessageType.System);
-            }
-            else
-            {
-                CancelActiveScan();
-                StopPolling();
-                SendLog("⏸️ Regime Off — сканер остановлен", LogMessageType.System);
+                if (shouldPoll)
+                {
+                    StartPolling();
+                }
+                else
+                {
+                    StopPolling();
+                }
+
+                _pollingActive = shouldPoll;
             }
 
-            _regimeMonitoringActive = shouldRun;
+            if (balanceOn != _balanceReportMonitoringActive)
+            {
+                SendLog(
+                    balanceOn
+                        ? "💰 Balance Report On — слепки и автоотчёты активны"
+                        : "💰 Balance Report Off — слепки и автоотчёты остановлены",
+                    LogMessageType.System);
+                _balanceReportMonitoringActive = balanceOn;
+            }
+
+            UpdateBalanceReportButtons();
         }
 
         private void CancelActiveScan()
@@ -221,7 +284,14 @@ namespace OsEngine.Robots.Arbitrage
 
         private void OnPollTick()
         {
-            if (_isDisposed || _regime.ValueString != "On")
+            if (_isDisposed)
+            {
+                return;
+            }
+
+            bool scannerOn = _regime.ValueString == "On";
+            bool balanceOn = _balanceReportRegime.ValueString == "On";
+            if (!scannerOn && !balanceOn)
             {
                 return;
             }
@@ -235,33 +305,44 @@ namespace OsEngine.Robots.Arbitrage
 
                 try
                 {
-                    switch (_state)
+                    if (balanceOn)
                     {
-                        case ShortListScannerState.Idle:
-                            TryStartScanCycle();
-                            break;
-                        case ShortListScannerState.FetchingCoinGlass:
-                        case ShortListScannerState.FetchingFundingRest:
-                            // async fetch in progress
-                            break;
-                        case ShortListScannerState.GeneratingSignals:
-                            GenerateAndExportSignals();
-                            break;
-                        case ShortListScannerState.Cooldown:
-                            if (IsScanDue())
-                            {
-                                _state = ShortListScannerState.Idle;
-                            }
-
-                            break;
+                        OnBalanceReportPollTick();
                     }
 
-                    UpdateScanTable();
+                    if (scannerOn)
+                    {
+                        switch (_state)
+                        {
+                            case ShortListScannerState.Idle:
+                                TryStartScanCycle();
+                                break;
+                            case ShortListScannerState.FetchingCoinGlass:
+                            case ShortListScannerState.FetchingFundingRest:
+                                // async fetch in progress
+                                break;
+                            case ShortListScannerState.GeneratingSignals:
+                                GenerateAndExportSignals();
+                                break;
+                            case ShortListScannerState.Cooldown:
+                                if (IsScanDue())
+                                {
+                                    _state = ShortListScannerState.Idle;
+                                }
+
+                                break;
+                        }
+
+                        UpdateScanTable();
+                    }
                 }
                 catch (Exception ex)
                 {
-                    SendLog($"⚠️ Scanner poll error: {ex.Message}", LogMessageType.Error);
-                    ResetToIdle();
+                    SendLog($"⚠️ Poll error: {ex.Message}", LogMessageType.Error);
+                    if (scannerOn)
+                    {
+                        ResetToIdle();
+                    }
                 }
             }
         }
@@ -542,6 +623,230 @@ namespace OsEngine.Robots.Arbitrage
                 .ToList();
         }
 
+        #region Balance Report
+
+        private void OnBalanceReportPollTick()
+        {
+            DateTime nowUtc = DateTime.UtcNow;
+
+            if (IsBalanceSnapshotDue(nowUtc) && !_balanceReportInProgress)
+            {
+                SaveBalanceSnapshot(nowUtc);
+            }
+
+            if (_autoSendCurrentBrief.ValueBool
+                && FundingTimingLogic.IsScheduledHourMinuteReached(
+                    nowUtc,
+                    _autoSendCurrentBriefMinute.ValueInt,
+                    _lastAutoCurrentBriefUtc))
+            {
+                _lastAutoCurrentBriefUtc = nowUtc;
+                SendBalanceReportAsync(BalanceReportKind.CurrentBrief, autoTriggered: true);
+            }
+
+            if (_autoSendOverviewBrief.ValueBool
+                && BalanceReportTiming.IsScheduledDayTimeReached(
+                    nowUtc,
+                    _autoSendOverviewHourUtc.ValueInt,
+                    _autoSendOverviewMinuteUtc.ValueInt,
+                    _lastAutoOverviewBriefUtc))
+            {
+                _lastAutoOverviewBriefUtc = nowUtc;
+                SendBalanceReportAsync(BalanceReportKind.OverviewBrief, autoTriggered: true);
+            }
+        }
+
+        private bool IsBalanceSnapshotDue(DateTime nowUtc)
+        {
+            return FundingTimingLogic.IsScheduledHourMinuteReached(
+                nowUtc,
+                _balanceSnapshotAtMinute.ValueInt,
+                _lastBalanceSnapshotUtc);
+        }
+
+        private void SaveBalanceSnapshot(DateTime nowUtc)
+        {
+            _balanceReportInProgress = true;
+            try
+            {
+                BalanceSnapshot snapshot = BalanceSnapshotCollector.CollectLive(ParseExcludedExchanges());
+                snapshot.TimestampUtc = new DateTime(
+                    nowUtc.Year,
+                    nowUtc.Month,
+                    nowUtc.Day,
+                    nowUtc.Hour,
+                    _balanceSnapshotAtMinute.ValueInt,
+                    0,
+                    DateTimeKind.Utc);
+
+                BalanceSnapshotStore.AppendSnapshot(_balanceSnapshotsPath.ValueString, snapshot);
+                _lastBalanceSnapshotUtc = nowUtc;
+
+                SendLog(
+                    $"💾 Balance snapshot: ${snapshot.Total:N2} ({snapshot.ExchangeBalances.Count - 1} бирж) → {_balanceSnapshotsPath.ValueString}",
+                    LogMessageType.System);
+            }
+            catch (Exception ex)
+            {
+                SendLog($"⚠️ Balance snapshot error: {ex.Message}", LogMessageType.Error);
+            }
+            finally
+            {
+                _balanceReportInProgress = false;
+            }
+        }
+
+        private IEnumerable<string> ParseExcludedExchanges()
+        {
+            return _balanceExcludedExchanges.ValueString
+                .Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries)
+                .Select(x => x.Trim())
+                .Where(x => !string.IsNullOrEmpty(x));
+        }
+
+        private void SendBalanceReportAsync(BalanceReportKind kind, bool autoTriggered)
+        {
+            Task.Run(() =>
+            {
+                try
+                {
+                    string report = BalanceReportBuilder.Build(
+                        kind,
+                        _balanceSnapshotsPath.ValueString,
+                        _overviewCompareHours.ValueInt,
+                        out string error);
+
+                    if (!string.IsNullOrEmpty(error))
+                    {
+                        SendLog($"⚠️ Balance report: {error}", LogMessageType.System);
+                        return;
+                    }
+
+                    SendReportToTelegram(report);
+
+                    string trigger = autoTriggered ? "auto" : "manual";
+                    SendLog($"📨 Balance report ({kind}, {trigger}) отправлен в Telegram", LogMessageType.System);
+                }
+                catch (Exception ex)
+                {
+                    SendLog($"⚠️ Balance report error: {ex.Message}", LogMessageType.Error);
+                }
+            });
+        }
+
+        private void SendReportToTelegram(string reportText)
+        {
+            foreach (string chunk in BalanceReportMessenger.SplitForTelegram(reportText))
+            {
+                SendNewLogMessage(chunk, LogMessageType.User);
+            }
+        }
+
+        private void OnBalanceReportButtonClick(object sender, EventArgs e)
+        {
+            if (sender is not Button button || button.Tag is not BalanceReportKind kind)
+            {
+                return;
+            }
+
+            SendBalanceReportAsync(kind, autoTriggered: false);
+        }
+
+        private void CreateBalanceReportUi()
+        {
+            if (!MainWindow.GetDispatcher.CheckAccess())
+            {
+                MainWindow.GetDispatcher.Invoke(CreateBalanceReportUi);
+                return;
+            }
+
+            try
+            {
+                _balanceReportHost = new WindowsFormsHost();
+                _balanceReportPanel = new FlowLayoutPanel
+                {
+                    Dock = DockStyle.Fill,
+                    FlowDirection = FlowDirection.TopDown,
+                    WrapContents = false,
+                    AutoScroll = true,
+                    Padding = new Padding(8)
+                };
+
+                AddBalanceReportButton("Текущий кратко", BalanceReportKind.CurrentBrief);
+                AddBalanceReportButton("Текущий подробно", BalanceReportKind.CurrentDetailed);
+                AddBalanceReportButton("Обзор кратко", BalanceReportKind.OverviewBrief);
+                AddBalanceReportButton("Обзор подробно", BalanceReportKind.OverviewDetailed);
+
+                _balanceReportHost.Child = _balanceReportPanel;
+                ParamGuiSettings.CreateCustomTab("Balance Report").AddChildren(_balanceReportHost);
+                UpdateBalanceReportButtons();
+            }
+            catch (Exception ex)
+            {
+                SendLog($"Ошибка создания вкладки Balance Report: {ex.Message}", LogMessageType.Error);
+            }
+        }
+
+        private void AddBalanceReportButton(string caption, BalanceReportKind kind)
+        {
+            var button = new Button
+            {
+                Text = caption,
+                Tag = kind,
+                Width = 260,
+                Height = 36,
+                Margin = new Padding(0, 0, 0, 8)
+            };
+            button.Click += OnBalanceReportButtonClick;
+            _balanceReportButtons.Add(button);
+            _balanceReportPanel.Controls.Add(button);
+        }
+
+        private void UpdateBalanceReportButtons()
+        {
+            if (_balanceReportButtons.Count == 0)
+            {
+                return;
+            }
+
+            void Update()
+            {
+                bool enabled = !_isDisposed;
+                foreach (Button button in _balanceReportButtons)
+                {
+                    button.Enabled = enabled;
+                }
+            }
+
+            if (_balanceReportPanel.InvokeRequired)
+            {
+                _balanceReportPanel.Invoke(new Action(Update));
+                return;
+            }
+
+            Update();
+        }
+
+        private void DisposeBalanceReportUi()
+        {
+            foreach (Button button in _balanceReportButtons)
+            {
+                button.Click -= OnBalanceReportButtonClick;
+            }
+
+            _balanceReportButtons.Clear();
+
+            if (_balanceReportHost?.Child != null)
+            {
+                _balanceReportHost.Child = null;
+            }
+
+            _balanceReportPanel = null;
+            _balanceReportHost = null;
+        }
+
+        #endregion
+
         #region UI
 
         private void CreateServiceTable()
@@ -658,10 +963,13 @@ namespace OsEngine.Robots.Arbitrage
 
             _isDisposed = true;
             _regimeMonitoringActive = false;
+            _balanceReportMonitoringActive = false;
+            _pollingActive = false;
             CancelActiveScan();
             StopPolling();
             DeleteEvent -= DeleteBot;
             ParametrsChangeByUser -= OnParametersChangedByUser;
+            DisposeBalanceReportUi();
 
             lock (_sync)
             {
@@ -689,7 +997,7 @@ namespace OsEngine.Robots.Arbitrage
 
     public static class ShortListScannerVersion
     {
-        public const string Version = "1.4.2";
+        public const string Version = "1.5.0";
         public const string BotName = "FundingShortListSignalCarryTradeBot";
     }
 

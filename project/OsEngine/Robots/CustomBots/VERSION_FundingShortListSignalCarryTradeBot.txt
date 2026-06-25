@@ -1,4 +1,5 @@
 FundingShortListSignalCarryTradeBot
-Version: 1.4.1
-Role: Scanner — CoinGlass shortlist → REST funding → CSV export (broad pairs, no PnL filters)
-Changes: v1.4.1 — Regime Off останавливает poll timer и отменяет активный async-скан (CTS).
+Version: 1.5.0
+Role: Scanner — CoinGlass shortlist → REST funding → CSV export (broad pairs, no PnL filters) + Balance Report module
+Changes: v1.5.0 — Balance Report: ежечасные слепки балансов подключённых бирж (HH:00 UTC) в CSV, 4 отчёта (текущий/обзор × кратко/подробно) с Δ$/Δ%, ручной запуск кнопками на вкладке Balance Report, авто-отправка «Текущий кратко» (HH:01) и «Обзор кратко» (00:02) в Telegram. Логика в BalanceReportSupport.cs; ядро OsEngine не модифицируется.
+v1.4.1 — Regime Off останавливает poll timer и отменяет активный async-скан (CTS).

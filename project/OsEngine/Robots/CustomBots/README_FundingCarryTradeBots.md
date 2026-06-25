@@ -30,7 +30,7 @@
 
 ```mermaid
 flowchart LR
-    subgraph Scanner["FundingShortListSignalCarryTradeBot v1.4.1"]
+    subgraph Scanner["FundingShortListSignalCarryTradeBot v1.5.0"]
         CG[CoinGlass FrArbitrage\nPlaywright .NET]
         SL[Shortlist монет]
         REST[REST funding API\nbinance bybit okx bitget]
@@ -82,9 +82,9 @@ CoinGlass (топ-N монет)
 
 ## Основные боты
 
-### 1. Scanner — `FundingShortListSignalCarryTradeBot` v1.4.2
+### 1. Scanner — `FundingShortListSignalCarryTradeBot` v1.5.0
 
-**Роль:** единственный источник сигналов в production-паре (широкий экспорт пар).
+**Роль:** единственный источник сигналов в production-паре (широкий экспорт пар). Дополнительно — модуль **Balance Report** (слепки балансов бирж + отчёты в Telegram, см. ниже).
 
 | # | Этап | Что происходит |
 |---|------|----------------|
@@ -104,6 +104,54 @@ Chromium устанавливается **автоматически** при п
 **Состояния цикла:** `Idle` → `FetchingCoinGlass` → `FetchingFundingRest` → `GeneratingSignals` → `Cooldown`
 
 **Нагрузка API (пример):** 15 монет × 4 биржи ≈ 60 REST-запросов за цикл (вместо тысяч инструментов через Screener).
+
+#### Модуль Balance Report (v1.5.0)
+
+Отдельный, независимый от funding-сканера модуль внутри того же бота. Снимает балансы со **всех подключённых бирж OsEngine** (`ServerMaster.GetServers()` → `IServer.Portfolios`), пишет ежечасные слепки в CSV и шлёт отчёты в Telegram через `SendNewLogMessage(..., LogMessageType.User)`.
+
+**Расписание (UTC):**
+
+| Время | Действие |
+|-------|----------|
+| `HH:00` | Слепок балансов всех бирж → CSV (append) |
+| `HH:01` | Авто «Текущий кратко» (час-к-часу) → Telegram |
+| `00:02` | Авто «Обзор кратко» (день-ко-дню) → Telegram |
+
+**4 отчёта** (строятся из CSV-слепков, не из «живых» данных — для корректного сравнения):
+
+| Отчёт | Содержимое | Сравнение |
+|-------|------------|-----------|
+| Текущий кратко | только итог | час-к-часу, Δ$ и Δ% |
+| Текущий подробно | каждая биржа + итог | час-к-часу, Δ$ и Δ% |
+| Обзор кратко | только итог | день-ко-дню, Δ$ и Δ% |
+| Обзор подробно | каждая биржа + итог | день-ко-дню, Δ$ и Δ% |
+
+**Ручной запуск:** 4 кнопки на кастомной WinForms-вкладке **Balance Report** (ядро OsEngine/`ServerTelegram` не модифицируется — отправляется только готовый текст отчёта). Длинные отчёты бьются на части по лимиту Telegram (~4000 симв).
+
+**Параметры (вкладка Balance Report):**
+
+| Параметр | Значение по умолчанию |
+|----------|----------------------|
+| Balance Report Regime | `Off` |
+| Balance Snapshots Path | `C:\FundingArbitrageSignalsBot\data\balances\snapshots.csv` |
+| Snapshot At Hour Minute (UTC) | `0` |
+| Auto Send Current Brief | `true`, минута `1` |
+| Auto Send Overview Brief | `true`, `00:02` |
+| Overview Compare Hours | `24` |
+| Excluded Exchanges | *(пусто)* |
+
+> Telegram-доставка работает при включённых в настройках рассылки OsEngine **Telegram Send On** + **Telegram User Send On**. Слепки и автоотправка активны только при **Balance Report Regime = On**; кнопки доступны всегда. Суммы трактуются в валюте счёта ($); при разных валютах серверов значения суммируются как есть.
+
+**Формат CSV слепков** (`;`-разделитель, UTF-8, накопительный):
+
+```csv
+timestamp_utc;exchange;balance_usd
+2026-06-25T22:00:00Z;Binance;15234.50
+2026-06-25T22:00:00Z;Bybit;8120.10
+2026-06-25T22:00:00Z;TOTAL;23354.60
+```
+
+**Реализация:** `BalanceReportSupport.cs` — `BalanceSnapshotCollector`, `BalanceSnapshotStore`, `BalanceReportBuilder`, `BalanceReportTiming`, `BalanceReportMessenger`.
 
 ---
 
@@ -411,10 +459,20 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 
 | Компонент | Версия |
 |-----------|--------|
-| FundingShortListSignalCarryTradeBot | **1.4.2** |
+| FundingShortListSignalCarryTradeBot | **1.5.0** |
 | FundingSignalCarryTradeBot | **1.5.6** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
+
+### Scanner v1.5.0 (2026-06-25)
+
+- **Balance Report:** новый модуль отчётов по балансам подключённых бирж OsEngine (см. раздел «Модуль Balance Report»).
+- Ежечасный слепок балансов (`HH:00 UTC`) в CSV через `ServerMaster.GetServers()` / `IServer.Portfolios`.
+- 4 отчёта (текущий/обзор × кратко/подробно) с Δ$ и Δ% (час-к-часу / день-ко-дню), строятся из CSV-слепков.
+- Ручной запуск — 4 кнопки на WinForms-вкладке **Balance Report** (без правки ядра OsEngine/`ServerTelegram`).
+- Авто-отправка «Текущий кратко» (`HH:01 UTC`) и «Обзор кратко» (`00:02 UTC`) в Telegram через `LogMessageType.User`.
+- Poll-таймер бота теперь запускается, если активен сканер **или** модуль балансов; funding-логика не изменена.
+- Реализация вынесена в `BalanceReportSupport.cs`.
 
 ### Scanner v1.4.2 (2026-06-25)
 
@@ -617,7 +675,8 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 
 ```
 CustomBots/
-├── FundingShortListSignalCarryTradeBot.cs   # Scanner (CoinGlass + REST)
+├── FundingShortListSignalCarryTradeBot.cs   # Scanner (CoinGlass + REST) + Balance Report
+├── BalanceReportSupport.cs                  # Слепки балансов бирж, CSV, отчёты
 ├── FundingSignalCarryTradeBot.cs            # Executor — оркестрация
 ├── FundingSignalConnectionManager.cs        # Connect, caches, funding
 ├── FundingSignalCarryTradeUi.cs             # WinForms UI
