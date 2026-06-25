@@ -47,7 +47,7 @@ namespace OsEngine.Robots.Arbitrage
         public int CountReadySignalScreeners()
         {
             var ready = new HashSet<int>();
-            foreach (var pair in _shared.TradePairs.Where(p => p.IsActive))
+            foreach (var pair in SnapshotActiveTradePairs())
             {
                 if (IsLegReady(pair.LongExIdx, pair.SecurityName))
                 {
@@ -285,12 +285,17 @@ namespace OsEngine.Robots.Arbitrage
 
             UpdateFundingFromOsEngine(tab, securityName, screenerIdx, now);
 
-            foreach (var pair in _shared.TradePairs.Where(p =>
-                         p.IsActive &&
-                         p.SecurityName.Equals(securityName, StringComparison.OrdinalIgnoreCase) &&
-                         (p.LongExIdx == screenerIdx || p.ShortExIdx == screenerIdx)))
+            foreach (var pair in SnapshotActiveTradePairs())
             {
-                RefreshPairFundingTimes(pair);
+                if (!pair.SecurityName.Equals(securityName, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (pair.LongExIdx == screenerIdx || pair.ShortExIdx == screenerIdx)
+                {
+                    RefreshPairFundingTimes(pair);
+                }
             }
         }
 
@@ -368,21 +373,23 @@ namespace OsEngine.Robots.Arbitrage
         public HashSet<BotTabSimple> GetAllowedSignalTabs()
         {
             var allowed = new HashSet<BotTabSimple>();
+            SignalBotState state;
+            List<CarryTradePair> pairs = SnapshotActiveTradePairs(out state);
 
-            if (_shared.TradePairs.Count == 0)
+            if (pairs.Count == 0)
             {
                 return allowed;
             }
 
-            if (_shared.State == SignalBotState.Idle || _shared.State == SignalBotState.Cooldown)
+            if (state == SignalBotState.Idle || state == SignalBotState.Cooldown)
             {
                 return allowed;
             }
 
-            foreach (var pair in _shared.TradePairs.Where(p => p.IsActive))
+            foreach (var pair in pairs)
             {
-                BotTabSimple longTab = FindTabForCoin(pair.LongExIdx, pair.SecurityName);
-                BotTabSimple shortTab = FindTabForCoin(pair.ShortExIdx, pair.SecurityName);
+                BotTabSimple longTab = GetTab(pair.LongExIdx, pair.SecurityName);
+                BotTabSimple shortTab = GetTab(pair.ShortExIdx, pair.SecurityName);
 
                 if (longTab != null)
                 {
@@ -395,14 +402,110 @@ namespace OsEngine.Robots.Arbitrage
                 }
             }
 
+            foreach (var tab in _shared.ConnectedTabs)
+            {
+                if (tab != null && tab.EventsIsOn)
+                {
+                    allowed.Add(tab);
+                }
+            }
+
             return allowed;
+        }
+
+        private List<CarryTradePair> SnapshotActiveTradePairs()
+        {
+            return SnapshotActiveTradePairs(out _);
+        }
+
+        private List<CarryTradePair> SnapshotActiveTradePairs(out SignalBotState state)
+        {
+            lock (_bot.Sync)
+            {
+                state = _shared.State;
+                return _shared.TradePairs.Where(p => p.IsActive).ToList();
+            }
+        }
+
+        private List<CarryTradePair> SnapshotAllTradePairs()
+        {
+            lock (_bot.Sync)
+            {
+                return _shared.TradePairs.ToList();
+            }
+        }
+
+        internal IReadOnlyList<CarryTradePair> GetActiveTradePairsSnapshot() => SnapshotActiveTradePairs();
+
+        internal IReadOnlyList<CarryTradePair> GetAllTradePairsSnapshot() => SnapshotAllTradePairs();
+
+        private bool ShouldTabBeConnectedForSignal(BotTabSimple tab)
+        {
+            if (tab?.Connector == null || _shared.ManuallyDisconnectedTabs.Contains(tab))
+            {
+                return false;
+            }
+
+            int screenerIdx = ResolveScreenerIdx(tab);
+            if (screenerIdx < 0)
+            {
+                return false;
+            }
+
+            SignalBotState state;
+            List<CarryTradePair> pairs = SnapshotActiveTradePairs(out state);
+            if (pairs.Count == 0 ||
+                state == SignalBotState.Idle ||
+                state == SignalBotState.Cooldown)
+            {
+                return false;
+            }
+
+            string baseCoin = CoinNameNormalizer.GetBaseCoinName(
+                tab.Connector.SecurityName,
+                _bot.SuffixesToStrip.ValueString);
+
+            if (string.IsNullOrEmpty(baseCoin))
+            {
+                return false;
+            }
+
+            string exchangeId = GetExchangeId(screenerIdx);
+            string symbolExample = screenerIdx < _bot.SymbolExamples.Count
+                ? _bot.SymbolExamples[screenerIdx].ValueString
+                : string.Empty;
+
+            foreach (var pair in pairs)
+            {
+                if (!pair.SecurityName.Equals(baseCoin, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (pair.LongExIdx != screenerIdx && pair.ShortExIdx != screenerIdx)
+                {
+                    continue;
+                }
+
+                if (ExchangeSymbolTemplate.SecurityMatchesCoin(
+                        tab.Connector.SecurityName,
+                        baseCoin,
+                        exchangeId,
+                        symbolExample,
+                        _bot.SuffixesToStrip.ValueString))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         public void ConnectCoinsForCurrentPairs()
         {
             _shared.ConnectedTabs.Clear();
 
-            foreach (var pair in _shared.TradePairs)
+            foreach (var pair in SnapshotAllTradePairs())
             {
                 ConnectCoinOnScreener(pair.LongExIdx, pair.SecurityName);
                 ConnectCoinOnScreener(pair.ShortExIdx, pair.SecurityName);
@@ -552,7 +655,7 @@ namespace OsEngine.Robots.Arbitrage
         {
             var now = DateTime.UtcNow;
 
-            foreach (var pair in _shared.TradePairs.Where(p => p.IsActive))
+            foreach (var pair in SnapshotActiveTradePairs())
             {
                 var tLong = GetTabOrFind(pair.LongExIdx, pair.SecurityName);
                 var tShort = GetTabOrFind(pair.ShortExIdx, pair.SecurityName);
@@ -699,7 +802,9 @@ namespace OsEngine.Robots.Arbitrage
 
             _shared.LastMemoryCleanup = DateTime.UtcNow;
 
-            var activeCoins = new HashSet<string>(_shared.TradePairs.Select(p => p.SecurityName), StringComparer.OrdinalIgnoreCase);
+            var activeCoins = new HashSet<string>(
+                SnapshotAllTradePairs().Select(p => p.SecurityName),
+                StringComparer.OrdinalIgnoreCase);
             if (activeCoins.Count == 0)
             {
                 ClearFundingCaches();
@@ -897,8 +1002,7 @@ namespace OsEngine.Robots.Arbitrage
                 return;
             }
 
-            var allowed = GetAllowedSignalTabs();
-            tab.EventsIsOn = allowed.Contains(tab) && !_shared.ManuallyDisconnectedTabs.Contains(tab);
+            tab.EventsIsOn = ShouldTabBeConnectedForSignal(tab);
             _bot.PositionLifecycle?.WireTab(tab);
             SyncFundingEventSubscriptions();
             _bot.Ui.UpdateConnectionsTable(force: true);
@@ -1086,7 +1190,9 @@ namespace OsEngine.Robots.Arbitrage
 
         private void TrimTabCaches()
         {
-            var activeCoins = new HashSet<string>(_shared.TradePairs.Select(p => p.SecurityName), StringComparer.OrdinalIgnoreCase);
+            var activeCoins = new HashSet<string>(
+                SnapshotAllTradePairs().Select(p => p.SecurityName),
+                StringComparer.OrdinalIgnoreCase);
             if (activeCoins.Count == 0)
             {
                 for (int i = 0; i < _shared.TabCaches.Count; i++)

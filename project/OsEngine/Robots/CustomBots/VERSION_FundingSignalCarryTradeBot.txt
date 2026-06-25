@@ -1,7 +1,7 @@
 Bot: FundingSignalCarryTradeBot
-Version: 1.4.6
+Version: 1.4.7
 Role: Executor (CSV reader, carry-trade open/close)
 Signal source: C:\FundingArbitrageSignalsBot\data\signals\current.csv
 Pair with: FundingShortListSignalCarryTradeBot (scanner/writer)
 
-Changes: v1.4.6 — stale cycle recovery (Idle + CSV reload); reload CSV in WaitingFunding when created_at changes and no open legs.
+Changes: v1.4.7 — fix TradePairs enumeration race (Collection was modified); ShouldTabBeConnectedForSignal without reentrant tab load.

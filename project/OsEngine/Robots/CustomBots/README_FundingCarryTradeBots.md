@@ -41,7 +41,7 @@ flowchart LR
 
     CSV[(current.csv)]
 
-    subgraph Executor["FundingSignalCarryTradeBot v1.4.6"]
+    subgraph Executor["FundingSignalCarryTradeBot v1.4.7"]
         CSVR[SignalCsvParser\nFileSystemWatcher]
         CON[ConnectionManager\nConnect монет]
         LIFE[PositionLifecycle\nOpeningFail / orphans]
@@ -76,7 +76,7 @@ CoinGlass (топ-N монет)
 ```
 
 > **Scanner v1.4.1** не подключает Screener при сканировании; при **Regime Off** poll timer и async-скан останавливаются.  
-> **Executor v1.4.6** — stale cycle recovery + CSV reload в `WaitingFunding`; **FundingChangedEvent** + per-tab throttle; точное **NextFundingTime** (pin settlement-час), вход за **Open At Minutes Before Funding** (default 5). **v1.4.2+** — Telegram PNL snapshot. **v1.4.0+** — защита от сирот.
+> **Executor v1.4.7** — thread-safe `TradePairs` snapshot (fix `Collection was modified`); v1.4.6 recovery + CSV reload; **FundingChangedEvent** + per-tab throttle; точное **NextFundingTime**, вход за **Open At Minutes Before Funding** (default 5).
 
 ---
 
@@ -107,7 +107,7 @@ Chromium устанавливается **автоматически** при п
 
 ---
 
-### 2. Executor — `FundingSignalCarryTradeBot` v1.4.6
+### 2. Executor — `FundingSignalCarryTradeBot` v1.4.7
 
 **Роль:** тонкий исполнитель carry-сделок по CSV. Оркестрация в `FundingSignalCarryTradeBot.cs`; Connect — `FundingSignalConnectionManager`; торговля — `FundingSignalTradeExecutor`.
 
@@ -134,7 +134,7 @@ Chromium устанавливается **автоматически** при п
 
 **Слепок PNL (v1.4.1+):** перед открытием — сообщение **User** в лог (OsEngine → Telegram). **v1.4.2:** биржи по **Exchange Id**, UTC/MSK, эмодзи.
 
-**Funding time (v1.4.6):** `Connector.FundingChangedEvent` (per-tab throttle 2 с); fallback — poll. Pin `NextFundingTime`; **Open At Minutes Before Funding** (default 5).
+**Потокобезопасность (v1.4.7):** snapshot `TradePairs` под lock; `OnScreenerNewTabCreated` без рекурсивного `GetAllowedSignalTabs` / `TryLoadTabs`.
 
 **Recovery (v1.4.6):** новый CSV в `WaitingFunding` без ног; `Stale Cycle Recovery (min)` (default 30) → `Idle` + reload.
 
@@ -330,7 +330,7 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 **Ожидаемый лог:**
 
 ```
-✅ FundingSignalCarryTradeBot v1.4.6 инициализирован
+✅ FundingSignalCarryTradeBot v1.4.7 инициализирован
 ⏱️ Вход за 5–60 мин до funding (точное NextFundingTime обязательно), выход через 10 мин после settlement
 🔌 Старт: все монеты Disconnect — Connect только по сигналу из CSV
 📥 Загружено 8 пар из CSV
@@ -412,9 +412,15 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.4.1** |
-| FundingSignalCarryTradeBot | **1.4.6** |
+| FundingSignalCarryTradeBot | **1.4.7** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
+
+### Executor v1.4.7 (2026-06-25)
+
+- **Thread-safety:** snapshot `TradePairs` под `lock`; исправлен `InvalidOperationException: Collection was modified` при `OnScreenerNewTabCreated` / poll reload.
+- **`ShouldTabBeConnectedForSignal`:** подключение новой вкладки без рекурсивного `FindTabForCoin` → `TryLoadTabs`.
+- **`GetAllowedSignalTabs`:** только `TabCaches` + `ConnectedTabs`, без загрузки Screener во время перечисления.
 
 ### Executor v1.4.6 (2026-06-25)
 

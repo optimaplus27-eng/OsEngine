@@ -1,5 +1,5 @@
 /**
- * FundingSignalCarryTradeBot v1.4.6 — EXECUTOR (reader only).
+ * FundingSignalCarryTradeBot v1.4.7 — EXECUTOR (reader only).
  *
  * Читает CSV от FundingShortListSignalCarryTradeBot (production scanner).
  * Не сканирует рынки — только Connect → вход → выход → Disconnect.
@@ -465,9 +465,12 @@ namespace OsEngine.Robots.Arbitrage
             PositionLifecycle.UnwireAll();
             Connections.ClearFundingCaches();
             Connections.TrimTabThrottleCaches();
-            _shared.TradePairs.Clear();
-            _shared.StaleWaitingFundingSinceUtc = DateTime.MinValue;
-            _shared.State = SignalBotState.Idle;
+            lock (_sync)
+            {
+                _shared.TradePairs.Clear();
+                _shared.StaleWaitingFundingSinceUtc = DateTime.MinValue;
+                _shared.State = SignalBotState.Idle;
+            }
         }
 
         private void ResetStaleCycleToIdle(string reason)
@@ -479,9 +482,9 @@ namespace OsEngine.Robots.Arbitrage
 
         private void LoadPairsFromSignals(IReadOnlyList<SignalCsvRecord> records)
         {
-            _shared.TradePairs.Clear();
             var exchangeIds = _exchangeIds.Select(p => p.ValueString).ToList();
             var tabNames = _screeners.Select(s => s.TabName).ToList();
+            var loadedPairs = new List<CarryTradePair>();
 
             foreach (var record in records)
             {
@@ -521,8 +524,14 @@ namespace OsEngine.Robots.Arbitrage
                     UniqueComment = $"{coin}_{record.CreatedAt?.ToUniversalTime():yyyyMMdd_HHmmss}"
                 };
 
-                _shared.TradePairs.Add(pair);
+                loadedPairs.Add(pair);
                 Connections.SeedFundingCacheFromPair(pair);
+            }
+
+            lock (_sync)
+            {
+                _shared.TradePairs.Clear();
+                _shared.TradePairs.AddRange(loadedPairs);
             }
         }
 
@@ -549,7 +558,7 @@ namespace OsEngine.Robots.Arbitrage
                     return;
                 }
 
-                foreach (var pair in _shared.TradePairs)
+                foreach (var pair in Connections.GetActiveTradePairsSnapshot())
                 {
                     if (!Connections.TryGetFundingDiagnostics(pair, out string fundingReason))
                     {
@@ -669,7 +678,7 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             if (!SignalCycleRecoveryLogic.AllPairsBlockedForEntry(
-                    _shared.TradePairs.Where(p => p.IsActive),
+                    Connections.GetActiveTradePairsSnapshot(),
                     pair => Connections.TryGetFundingDiagnostics(pair, out _)))
             {
                 _shared.StaleWaitingFundingSinceUtc = DateTime.MinValue;
