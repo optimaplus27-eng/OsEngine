@@ -1,8 +1,9 @@
 Bot: FundingSignalCarryTradeBot
-Version: 1.5.5
+Version: 1.5.6
 Role: Executor (CSV reader, carry-trade open/close)
 Signal source: C:\FundingArbitrageSignalsBot\data\signals\current.csv
 Pair with: FundingShortListSignalCarryTradeBot (scanner/writer) v1.4.2
 
+Changes: v1.5.6 — гарантированно уникальный комментарий пары (COIN_yyyyMMdd_HHmmssfff_SEQ) ставится в момент входа: исключает коллизию контроля/закрытия позиций при повторном открытии монеты с одинаковым created_at.
 Changes: v1.5.5 — фикс закрытия: закрытие по фактическим позициям на вкладках (не по индексам CSV), очистка «зомби»-пар без живых ног, троттлинг предупреждения «не подключена» (1 раз в 2 мин вместо спама каждые 10 сек).
 Changes: v1.5.4 — диагностика окна funding (уникальных монет в окне / открыто / отсеяно с причинами).

@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using OsEngine.Robots.Arbitrage;
 using Xunit;
@@ -273,6 +274,31 @@ public class CarryTradeOpenPriorityTests
         Assert.True(CarryTradeSignalComment.IsCarryTradeOpenSignal("SAHARA_20260624_110000"));
         Assert.False(CarryTradeSignalComment.IsCarryTradeOpenSignal("CarryTradeClose"));
         Assert.False(CarryTradeSignalComment.IsCarryTradeOpenSignal(string.Empty));
+    }
+
+    [Fact]
+    public void CarryTradeUniqueComment_IsUniqueAndRecognizedAsOpenSignal()
+    {
+        var moment = new DateTime(2026, 6, 25, 22, 36, 0, DateTimeKind.Utc);
+
+        string a = CarryTradeUniqueComment.Build("LAB", moment);
+        string b = CarryTradeUniqueComment.Build("LAB", moment);
+
+        // Один и тот же момент времени, но счётчик гарантирует уникальность.
+        Assert.NotEqual(a, b);
+        Assert.StartsWith("LAB_", a);
+        Assert.True(CarryTradeSignalComment.IsCarryTradeOpenSignal(a));
+        Assert.True(CarryTradeSignalComment.IsCarryTradeOpenSignal(b));
+    }
+
+    [Fact]
+    public void CarryTradeUniqueComment_ManyBuildsAreAllDistinct()
+    {
+        var set = new HashSet<string>();
+        for (int i = 0; i < 1000; i++)
+        {
+            Assert.True(set.Add(CarryTradeUniqueComment.Build("LAB")));
+        }
     }
 
     private static CarryTradeOpenCandidate Candidate(

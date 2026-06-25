@@ -14,7 +14,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.5.5";
+        public const string Version = "1.5.6";
         public const string BotName = "FundingSignalCarryTradeBot";
     }
 
@@ -1379,6 +1379,28 @@ namespace OsEngine.Robots.Arbitrage
             int first = signalTypeOpen.IndexOf('_');
             int second = first >= 0 ? signalTypeOpen.IndexOf('_', first + 1) : -1;
             return first > 0 && second > first + 1;
+        }
+    }
+
+    /// <summary>
+    /// Генератор гарантированно уникального комментария carry-пары для контроля открытых позиций.
+    /// Формат: COIN_yyyyMMdd_HHmmssfff_SEQ — момент открытия (до мс) + монотонный счётчик процесса.
+    /// Счётчик исключает коллизию даже при одинаковом created_at в CSV или входе в одну мс.
+    /// </summary>
+    public static class CarryTradeUniqueComment
+    {
+        private static long _sequence;
+
+        public static string Build(string coin)
+        {
+            return Build(coin, DateTime.UtcNow);
+        }
+
+        public static string Build(string coin, DateTime momentUtc)
+        {
+            string safeCoin = string.IsNullOrWhiteSpace(coin) ? "PAIR" : coin.Trim();
+            long seq = System.Threading.Interlocked.Increment(ref _sequence);
+            return $"{safeCoin}_{momentUtc:yyyyMMdd_HHmmssfff}_{seq}";
         }
     }
 

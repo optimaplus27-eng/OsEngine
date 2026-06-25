@@ -526,7 +526,7 @@ namespace OsEngine.Robots.Arbitrage
                     EstimatedPnl = record.PnlPct,
                     IsActive = true,
                     HasOpenPosition = false,
-                    UniqueComment = $"{coin}_{record.CreatedAt?.ToUniversalTime():yyyyMMdd_HHmmss}"
+                    UniqueComment = CarryTradeUniqueComment.Build(coin)
                 };
 
                 loadedPairs.Add(pair);

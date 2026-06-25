@@ -495,6 +495,10 @@ namespace OsEngine.Robots.Arbitrage
                     pair.EntryPriceShort = bidShort;
                     pair.EntryTime = DateTime.UtcNow;
 
+                    // Гарантированно уникальный комментарий ставится в момент входа (а не при загрузке CSV),
+                    // чтобы повторное открытие той же монеты не коллизировало по SignalTypeOpen при закрытии.
+                    pair.UniqueComment = CarryTradeUniqueComment.Build(pair.SecurityName, pair.EntryTime);
+
                     LogOpenSnapshot(pair, volume, tLong, tShort, askLong, bidShort);
 
                     if (_bot.UsePaperTrading.ValueBool)
