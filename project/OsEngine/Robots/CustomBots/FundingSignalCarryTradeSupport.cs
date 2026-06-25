@@ -14,7 +14,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.5.1";
+        public const string Version = "1.5.2";
         public const string BotName = "FundingSignalCarryTradeBot";
     }
 
@@ -721,13 +721,14 @@ namespace OsEngine.Robots.Arbitrage
         /// Executor: вход, когда ближайший funding в (0, maxMinutesBeforeFunding]
         /// и не раньше чем за openAtMinutesBeforeFunding минут (например 5 → :55 при funding :00).
         /// </summary>
+        /// <param name="pairAlreadyOpened">Пара уже в позиции — повторный вход запрещён.</param>
         public static bool ShouldOpenBeforeFunding(
             double minutesToNearestFunding,
             int maxMinutesBeforeFunding,
             int openAtMinutesBeforeFunding,
-            bool positionsOpened)
+            bool pairAlreadyOpened)
         {
-            if (positionsOpened || maxMinutesBeforeFunding <= 0 || openAtMinutesBeforeFunding <= 0)
+            if (pairAlreadyOpened || maxMinutesBeforeFunding <= 0 || openAtMinutesBeforeFunding <= 0)
             {
                 return false;
             }
@@ -738,6 +739,22 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return minutesToNearestFunding <= openAtMinutesBeforeFunding;
+        }
+
+        /// <summary>
+        /// Settlement funding прошёл, а пара так и не открылась в своём окне.
+        /// </summary>
+        public static bool ShouldMarkFundingOpenWindowMissed(
+            double minutesToNearestFunding,
+            bool pairAlreadyOpened,
+            bool windowAlreadyMissed)
+        {
+            if (pairAlreadyOpened || windowAlreadyMissed)
+            {
+                return false;
+            }
+
+            return minutesToNearestFunding <= 0;
         }
 
         /// <summary>
@@ -775,7 +792,7 @@ namespace OsEngine.Robots.Arbitrage
                 minutesToNearestFunding,
                 maxMinutesBeforeFunding,
                 openAtMinutesBeforeFunding: 5,
-                positionsOpened);
+                pairAlreadyOpened: positionsOpened);
         }
 
         [Obsolete("Use ShouldOpenBeforeFunding — вход по окну до funding, не по минуте часа.")]
@@ -826,15 +843,74 @@ namespace OsEngine.Robots.Arbitrage
             DateTime nowUtc,
             DateTime targetFundingUtc,
             int exitAfterMinutes,
-            bool positionsOpened,
-            bool positionsClosed)
+            bool pairHasOpenPosition,
+            bool pairCloseCompleted)
         {
-            if (!positionsOpened || positionsClosed || targetFundingUtc.Year <= 1970)
+            if (!pairHasOpenPosition || pairCloseCompleted || targetFundingUtc.Year <= 1970)
             {
                 return false;
             }
 
             return nowUtc >= GetExitDeadlineUtc(targetFundingUtc, exitAfterMinutes);
+        }
+    }
+
+    public static class FundingCycleLogic
+    {
+        public static bool IsPairAwaitingFundingOpen(CarryTradePair pair, DateTime nowUtc)
+        {
+            if (pair == null || !pair.IsActive || pair.FundingOpenWindowMissed)
+            {
+                return false;
+            }
+
+            if (OpenPositionConnectionPolicy.PairHasOpenLegs(pair))
+            {
+                return false;
+            }
+
+            if (!FundingTimingLogic.HasExactFutureFundingTime(
+                    nowUtc,
+                    pair.NextFundingTimeLong,
+                    pair.NextFundingTimeShort))
+            {
+                return false;
+            }
+
+            double mins = FundingTimingLogic.MinutesToNearestFunding(
+                nowUtc,
+                pair.NextFundingTimeLong,
+                pair.NextFundingTimeShort);
+
+            return mins > 0;
+        }
+
+        public static bool IsSignalCycleComplete(IEnumerable<CarryTradePair> pairs, DateTime nowUtc)
+        {
+            if (pairs == null)
+            {
+                return true;
+            }
+
+            foreach (var pair in pairs)
+            {
+                if (!pair.IsActive)
+                {
+                    continue;
+                }
+
+                if (OpenPositionConnectionPolicy.PairHasOpenLegs(pair))
+                {
+                    return false;
+                }
+
+                if (IsPairAwaitingFundingOpen(pair, nowUtc))
+                {
+                    return false;
+                }
+            }
+
+            return true;
         }
     }
 
@@ -1295,6 +1371,8 @@ namespace OsEngine.Robots.Arbitrage
         public int PosShort { get; set; }
         public DateTime NextFundingTimeLong { get; set; }
         public DateTime NextFundingTimeShort { get; set; }
+        public DateTime TargetFundingUtc { get; set; }
+        public bool FundingOpenWindowMissed { get; set; }
         public string UniqueComment { get; set; } = string.Empty;
         public int OpenPriorityScore { get; set; }
         public string OpenPriorityTier { get; set; } = string.Empty;

@@ -31,9 +31,9 @@ namespace OsEngine.Robots.Arbitrage
             _lifecycle = lifecycle;
         }
 
-        public bool TryOpenCarryTradePositions()
+        public bool TryOpenSinglePair(CarryTradePair targetPair)
         {
-            if (_shared.IsDisposed)
+            if (targetPair == null || _shared.IsDisposed)
             {
                 return false;
             }
@@ -46,13 +46,18 @@ namespace OsEngine.Robots.Arbitrage
                 {
                     int ready = _connections.CountReadySignalScreeners();
                     _bot.SendBotLog(
-                        $"⚠️ Недостаточно ready-бирж для сигнала (ready {ready}/{_bot.Screeners.Count}, нужно {MinConnections})",
+                        $"⚠️ {targetPair.SecurityName}: недостаточно ready-бирж (ready {ready}/{_bot.Screeners.Count}, нужно {MinConnections})",
                         LogMessageType.System);
                     return false;
                 }
 
                 _connections.RebuildTabCaches();
                 _lifecycle.WireSignalTabs();
+
+                if (OpenPositionConnectionPolicy.PairHasOpenLegs(targetPair))
+                {
+                    return false;
+                }
 
                 if (!_shared.PositionsOpened && _lifecycle.HasOpenCarryLegs())
                 {
@@ -62,51 +67,105 @@ namespace OsEngine.Robots.Arbitrage
                     return false;
                 }
 
-                var candidates = new List<CarryTradeOpenCandidate>();
+                var openPairs = _shared.TradePairs
+                    .Where(OpenPositionConnectionPolicy.PairHasOpenLegs)
+                    .ToList();
 
-                foreach (var pair in _shared.TradePairs)
+                bool onePerExchange = _bot.PerExchangeCoinMode.ValueString == CarryTradeCoinLimitModes.OneCoinOnly;
+                bool oneGlobal = _bot.GlobalCoinMode.ValueString == CarryTradeCoinLimitModes.OneCoinOnly;
+
+                if (!CarryTradeOpenSelection.CanOpenPairWithCoinLimits(
+                        targetPair,
+                        openPairs,
+                        onePerExchange,
+                        oneGlobal))
                 {
-                    if (!TryBuildOpenCandidate(pair, out CarryTradeOpenCandidate candidate, out string skipReason))
-                    {
-                        if (!string.IsNullOrEmpty(skipReason))
-                        {
-                            LogDebug($"🔍 {pair.SecurityName}: {skipReason}");
-                        }
-
-                        continue;
-                    }
-
-                    candidates.Add(candidate);
-                    _bot.SendBotLog(
-                        $"✅ {pair.SecurityName} PNL {candidate.Pnl:F3}% — готова",
-                        LogMessageType.System);
+                    LogDebug(
+                        $"🔍 {targetPair.SecurityName}: отсев coin-limit " +
+                        $"(perEx={onePerExchange}, global={oneGlobal}, уже открыто {openPairs.Count})");
+                    return false;
                 }
 
-                var pairsToTrade = SelectPairsToOpen(candidates);
-
-                if (pairsToTrade.Count > 0)
+                if (!TryBuildOpenCandidate(targetPair, out CarryTradeOpenCandidate candidate, out string skipReason))
                 {
-                    ExecuteOpenPositions(pairsToTrade);
-                    int openedCount = pairsToTrade.Count(p => p.HasOpenPosition);
-                    if (openedCount == 0)
+                    if (!string.IsNullOrEmpty(skipReason))
                     {
+                        LogDebug($"🔍 {targetPair.SecurityName}: {skipReason}");
+                    }
+
+                    return false;
+                }
+
+                var pairsToTrade = SelectPairsToOpen(new List<CarryTradeOpenCandidate> { candidate });
+                if (pairsToTrade.Count != 1 ||
+                    !string.Equals(pairsToTrade[0].SecurityName, targetPair.SecurityName, StringComparison.OrdinalIgnoreCase))
+                {
+                    LogDebug($"🔍 {targetPair.SecurityName}: не прошла priority/coin фильтры открытия");
+                    return false;
+                }
+
+                _bot.SendBotLog(
+                    $"✅ {targetPair.SecurityName} PNL {candidate.Pnl:F3}% — готова к открытию",
+                    LogMessageType.System);
+
+                ExecuteOpenPositions(pairsToTrade);
+                return OpenPositionConnectionPolicy.PairHasOpenLegs(targetPair);
+            }
+        }
+
+        [Obsolete("Use TryOpenSinglePair — вход по одной паре в её funding-окне.")]
+        public bool TryOpenCarryTradePositions()
+        {
+            if (_shared.IsDisposed || _shared.TradePairs.Count == 0)
+            {
+                return false;
+            }
+
+            var first = _shared.TradePairs.FirstOrDefault(p => p.IsActive);
+            return first != null && TryOpenSinglePair(first);
+        }
+
+        public bool TryCloseSinglePair(CarryTradePair pair)
+        {
+            if (pair == null)
+            {
+                return true;
+            }
+
+            lock (_bot.Sync)
+            {
+                _connections.EnsureOpenLegTabsConnected(pair);
+
+                if (!OpenPositionConnectionPolicy.PairHasOpenLegs(pair))
+                {
+                    return true;
+                }
+
+                try
+                {
+                    if (_lifecycle.TryClosePair(pair, _bot.UsePaperTrading.ValueBool))
+                    {
+                        _shared.SuccessfulTrades++;
                         _bot.SendBotLog(
-                            $"⚠️ {pairsToTrade.Count} пар прошли фильтры, но ни одна не открылась — см. логи «открытие пропущено» выше",
-                            LogMessageType.System);
+                            _bot.UsePaperTrading.ValueBool
+                                ? $"[PAPER] CLOSED {pair.SecurityName}"
+                                : $"CLOSED {pair.SecurityName}",
+                            LogMessageType.Trade);
                     }
-                    else if (openedCount < pairsToTrade.Count)
+                    else
                     {
-                        _bot.SendBotLog(
-                            $"⚠️ Открыто {openedCount}/{pairsToTrade.Count} пар после фильтров",
-                            LogMessageType.System);
+                        return false;
                     }
                 }
-                else
+                catch (Exception ex)
                 {
-                    LogDebug("🔍 Ни одна пара не прошла фильтры открытия");
+                    _bot.SendBotLog($"Ошибка закрытия {pair.SecurityName}: {ex.Message}", LogMessageType.Error);
+                    return false;
                 }
 
-                return _shared.TradePairs.Any(p => p.HasOpenPosition);
+                _bot.Ui.UpdatePairsTable();
+                _bot.SavePairsTable();
+                return true;
             }
         }
 
@@ -120,36 +179,16 @@ namespace OsEngine.Robots.Arbitrage
 
                 foreach (var pair in _shared.TradePairs.ToList())
                 {
-                    if (!pair.HasOpenPosition && pair.PosLong <= 0 && pair.PosShort <= 0)
+                    if (!OpenPositionConnectionPolicy.PairHasOpenLegs(pair))
                     {
                         continue;
                     }
 
-                    try
-                    {
-                        if (_lifecycle.TryClosePair(pair, _bot.UsePaperTrading.ValueBool))
-                        {
-                            _shared.SuccessfulTrades++;
-                            _bot.SendBotLog(
-                                _bot.UsePaperTrading.ValueBool
-                                    ? $"[PAPER] CLOSED {pair.SecurityName}"
-                                    : $"CLOSED {pair.SecurityName}",
-                                LogMessageType.Trade);
-                        }
-                        else
-                        {
-                            allClosed = false;
-                        }
-                    }
-                    catch (Exception ex)
+                    if (!TryCloseSinglePair(pair))
                     {
                         allClosed = false;
-                        _bot.SendBotLog($"Ошибка закрытия {pair.SecurityName}: {ex.Message}", LogMessageType.Error);
                     }
                 }
-
-                _bot.Ui.UpdatePairsTable();
-                _bot.SavePairsTable();
                 return allClosed;
             }
         }
@@ -443,6 +482,7 @@ namespace OsEngine.Robots.Arbitrage
                     if (_bot.UsePaperTrading.ValueBool)
                     {
                         pair.HasOpenPosition = true;
+                        MarkPairTargetFunding(pair);
                         _bot.SendBotLog($"[PAPER] LONG {pair.SecurityName} @ {pair.LongExName} | SHORT @ {pair.ShortExName}", LogMessageType.Trade);
                     }
                     else
@@ -467,11 +507,9 @@ namespace OsEngine.Robots.Arbitrage
                         }
 
                         _lifecycle.RegisterLiveOpen(pair, tLong, tShort, posLong.Number, posShort.Number);
+                        MarkPairTargetFunding(pair);
                         DateTime executeUtc = DateTime.UtcNow;
-                        DateTime nextFunding = FundingTimingLogic.GetNearestFutureFundingUtc(
-                            executeUtc,
-                            pair.NextFundingTimeLong,
-                            pair.NextFundingTimeShort);
+                        DateTime nextFunding = pair.TargetFundingUtc;
                         var executeLines = new List<string>
                         {
                             $"⚡ EXECUTE: {pair.SecurityName}",
@@ -499,6 +537,14 @@ namespace OsEngine.Robots.Arbitrage
             _connections.EnsureAllOpenLegTabsConnected();
             _bot.Ui.UpdatePairsTable();
             _bot.SavePairsTable();
+        }
+
+        private static void MarkPairTargetFunding(CarryTradePair pair)
+        {
+            pair.TargetFundingUtc = FundingTimingLogic.GetNearestFutureFundingUtc(
+                DateTime.UtcNow,
+                pair.NextFundingTimeLong,
+                pair.NextFundingTimeShort);
         }
 
         private void RollbackLongLeg(BotTabSimple tLong, Position posLong, CarryTradePair pair)

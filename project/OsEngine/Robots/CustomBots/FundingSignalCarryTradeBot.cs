@@ -551,9 +551,11 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             var now = DateTime.UtcNow;
-            bool openedThisTick = false;
 
-            if (!_shared.PositionsOpened && (_shared.State == SignalBotState.WaitingFunding || _shared.State == SignalBotState.SignalLoaded))
+            if (_shared.State == SignalBotState.SignalLoaded ||
+                _shared.State == SignalBotState.WaitingFunding ||
+                _shared.State == SignalBotState.PositionsOpen ||
+                _shared.State == SignalBotState.Closing)
             {
                 Connections.UpdateReadyStatus();
 
@@ -562,115 +564,172 @@ namespace OsEngine.Robots.Arbitrage
                     return;
                 }
 
-                foreach (var pair in Connections.GetActiveTradePairsSnapshot())
+                TryOpenPairsInFundingWindow(now);
+                TryClosePairsPastExitDeadline(now);
+                TryCompleteSignalCycle(now);
+            }
+        }
+
+        private void TryOpenPairsInFundingWindow(DateTime now)
+        {
+            foreach (var pair in Connections.GetActiveTradePairsSnapshot())
+            {
+                if (OpenPositionConnectionPolicy.PairHasOpenLegs(pair))
                 {
-                    if (!Connections.TryGetFundingDiagnostics(pair, out string fundingReason))
-                    {
-                        if (EnableDebugLogs.ValueBool && !string.IsNullOrEmpty(fundingReason))
-                        {
-                            SendBotLog($"🔍 {pair.SecurityName}: вход ждёт funding — {fundingReason}", LogMessageType.System);
-                        }
+                    continue;
+                }
 
-                        continue;
+                if (pair.FundingOpenWindowMissed)
+                {
+                    continue;
+                }
+
+                if (!Connections.TryGetFundingDiagnostics(pair, out string fundingReason))
+                {
+                    if (EnableDebugLogs.ValueBool && !string.IsNullOrEmpty(fundingReason))
+                    {
+                        SendBotLog($"🔍 {pair.SecurityName}: вход ждёт funding — {fundingReason}", LogMessageType.System);
                     }
 
-                    double mins = FundingTimingLogic.MinutesToNearestFunding(
-                        now,
-                        pair.NextFundingTimeLong,
-                        pair.NextFundingTimeShort);
+                    continue;
+                }
 
-                    if (!FundingTimingLogic.ShouldOpenBeforeFunding(
-                            mins,
-                            _maxMinutesBeforeFunding.ValueInt,
-                            _openAtMinutesBeforeFunding.ValueInt,
-                            _shared.PositionsOpened))
-                    {
-                        continue;
-                    }
+                double mins = FundingTimingLogic.MinutesToNearestFunding(
+                    now,
+                    pair.NextFundingTimeLong,
+                    pair.NextFundingTimeShort);
 
-                    var targetFunding = FundingTimingLogic.GetNearestFutureFundingUtc(
-                        now,
-                        pair.NextFundingTimeLong,
-                        pair.NextFundingTimeShort);
-
+                if (FundingTimingLogic.ShouldMarkFundingOpenWindowMissed(
+                        mins,
+                        OpenPositionConnectionPolicy.PairHasOpenLegs(pair),
+                        pair.FundingOpenWindowMissed))
+                {
+                    pair.FundingOpenWindowMissed = true;
                     SendBotLog(
-                        $"⏰ {now:HH:mm} UTC — до funding {pair.SecurityName} {mins:F0} мин " +
-                        $"(окно {_openAtMinutesBeforeFunding.ValueInt}–{_maxMinutesBeforeFunding.ValueInt}, " +
-                        $"settlement {targetFunding:HH:mm} UTC). Открытие...",
+                        $"⏭️ {pair.SecurityName}: окно входа пропущено — funding settlement прошёл без открытия",
                         LogMessageType.System);
+                    Ui.UpdatePairsTable();
+                    SavePairsTable();
+                    continue;
+                }
 
-                    if (Trade.TryOpenCarryTradePositions())
+                if (!FundingTimingLogic.ShouldOpenBeforeFunding(
+                        mins,
+                        _maxMinutesBeforeFunding.ValueInt,
+                        _openAtMinutesBeforeFunding.ValueInt,
+                        pairAlreadyOpened: false))
+                {
+                    continue;
+                }
+
+                var targetFunding = FundingTimingLogic.GetNearestFutureFundingUtc(
+                    now,
+                    pair.NextFundingTimeLong,
+                    pair.NextFundingTimeShort);
+
+                SendBotLog(
+                    $"⏰ {now:HH:mm} UTC — до funding {pair.SecurityName} {mins:F0} мин " +
+                    $"(окно {_openAtMinutesBeforeFunding.ValueInt}–{_maxMinutesBeforeFunding.ValueInt}, " +
+                    $"settlement {targetFunding:HH:mm} UTC). Открытие только {pair.SecurityName}...",
+                    LogMessageType.System);
+
+                if (Trade.TryOpenSinglePair(pair))
+                {
+                    _shared.PositionsOpened = PositionLifecycle.HasOpenCarryLegs();
+                    if (_shared.PositionOpenTime == DateTime.MinValue)
                     {
-                        _shared.PositionsOpened = true;
                         _shared.PositionOpenTime = now;
-                        _shared.TargetFundingUtc = FundingTimingLogic.GetNearestFutureFundingUtc(
-                            now,
-                            pair.NextFundingTimeLong,
-                            pair.NextFundingTimeShort);
-                        _shared.State = SignalBotState.PositionsOpen;
-                        openedThisTick = true;
-                        SendBotLog(
-                            $"✅ Позиции открыты в {now:HH:mm:ss} UTC, target funding {_shared.TargetFundingUtc:HH:mm} UTC",
-                            LogMessageType.System);
-                    }
-                    else
-                    {
-                        SendBotLog("⚠️ Вход не выполнен — повтор на следующем poll", LogMessageType.System);
                     }
 
-                    break;
+                    _shared.TargetFundingUtc = pair.TargetFundingUtc;
+                    _shared.State = SignalBotState.PositionsOpen;
+                    SendBotLog(
+                        $"✅ {pair.SecurityName} открыта в {now:HH:mm:ss} UTC, target funding {pair.TargetFundingUtc:HH:mm} UTC",
+                        LogMessageType.System);
+                }
+                else
+                {
+                    SendBotLog(
+                        $"⚠️ {pair.SecurityName}: вход не выполнен — повтор на следующем poll (пока в окне)",
+                        LogMessageType.System);
                 }
             }
+        }
 
-            if (!openedThisTick &&
-                FundingTimingLogic.ShouldCloseExit(
-                    now,
-                    _shared.TargetFundingUtc,
-                    _exitAfterHourMinutes.ValueInt,
-                    _shared.PositionsOpened,
-                    _shared.PositionsClosed))
+        private void TryClosePairsPastExitDeadline(DateTime now)
+        {
+            foreach (var pair in Connections.GetActiveTradePairsSnapshot())
             {
-                var exitAt = FundingTimingLogic.GetExitDeadlineUtc(_shared.TargetFundingUtc, _exitAfterHourMinutes.ValueInt);
-                SendBotLog($"🎯 {now:HH:mm} UTC — закрытие позиций (дедлайн {exitAt:HH:mm} UTC)", LogMessageType.System);
+                if (!OpenPositionConnectionPolicy.PairHasOpenLegs(pair))
+                {
+                    continue;
+                }
+
+                if (pair.TargetFundingUtc.Year <= 1970)
+                {
+                    pair.TargetFundingUtc = FundingTimingLogic.GetNearestFutureFundingUtc(
+                        pair.EntryTime != DateTime.MinValue ? pair.EntryTime : now,
+                        pair.NextFundingTimeLong,
+                        pair.NextFundingTimeShort);
+                }
+
+                if (!FundingTimingLogic.ShouldCloseExit(
+                        now,
+                        pair.TargetFundingUtc,
+                        _exitAfterHourMinutes.ValueInt,
+                        pairHasOpenPosition: true,
+                        pairCloseCompleted: false))
+                {
+                    continue;
+                }
+
+                var exitAt = FundingTimingLogic.GetExitDeadlineUtc(pair.TargetFundingUtc, _exitAfterHourMinutes.ValueInt);
+                SendBotLog(
+                    $"🎯 {now:HH:mm} UTC — закрытие {pair.SecurityName} (дедлайн {exitAt:HH:mm} UTC)",
+                    LogMessageType.System);
                 _shared.State = SignalBotState.Closing;
 
-                if (!Trade.CloseCarryTradePositions())
+                if (!Trade.TryCloseSinglePair(pair))
                 {
                     SendBotLog(
-                        "⚠️ Закрытие не завершено — повтор на следующем poll (состояние цикла сохранено)",
-                        LogMessageType.System);
-                    return;
-                }
-
-                if (PositionLifecycle.HasOpenCarryLegs())
-                {
-                    SendBotLog(
-                        "⚠️ После закрытия остались carry-позиции на вкладках — цикл не завершён",
+                        $"⚠️ {pair.SecurityName}: закрытие не завершено — повтор на следующем poll",
                         LogMessageType.System);
                     _shared.State = SignalBotState.PositionsOpen;
-                    return;
                 }
-
-                _shared.PositionsClosed = true;
-                _shared.TotalTrades++;
-
-                _shared.PositionsOpened = false;
-                _shared.PositionsClosed = false;
-                _shared.PositionOpenTime = DateTime.MinValue;
-                _shared.TargetFundingUtc = DateTime.MinValue;
-                _shared.StaleWaitingFundingSinceUtc = DateTime.MinValue;
-                _shared.TradePairs.Clear();
-                Connections.ClearFundingCaches();
-
-                _shared.State = SignalBotState.Cooldown;
-                Connections.DisconnectCoinsForCurrentPairs();
-                PositionLifecycle.UnwireAll();
-                Connections.TrimTabThrottleCaches();
-                SaveStats();
-                _shared.State = SignalBotState.Idle;
-
-                SendBotLog("✅ Цикл завершён. Ожидание нового CSV-сигнала", LogMessageType.System);
             }
+        }
+
+        private void TryCompleteSignalCycle(DateTime now)
+        {
+            if (!FundingCycleLogic.IsSignalCycleComplete(Connections.GetActiveTradePairsSnapshot(), now))
+            {
+                return;
+            }
+
+            if (PositionLifecycle.HasOpenCarryLegs())
+            {
+                return;
+            }
+
+            _shared.PositionsClosed = true;
+            _shared.TotalTrades++;
+
+            _shared.PositionsOpened = false;
+            _shared.PositionsClosed = false;
+            _shared.PositionOpenTime = DateTime.MinValue;
+            _shared.TargetFundingUtc = DateTime.MinValue;
+            _shared.StaleWaitingFundingSinceUtc = DateTime.MinValue;
+            _shared.TradePairs.Clear();
+            Connections.ClearFundingCaches();
+
+            _shared.State = SignalBotState.Cooldown;
+            Connections.DisconnectCoinsForCurrentPairs();
+            PositionLifecycle.UnwireAll();
+            Connections.TrimTabThrottleCaches();
+            SaveStats();
+            _shared.State = SignalBotState.Idle;
+
+            SendBotLog("✅ Цикл завершён. Ожидание нового CSV-сигнала", LogMessageType.System);
         }
 
         private bool TryRecoverStaleWaitingCycle(DateTime nowUtc)

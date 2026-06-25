@@ -15,7 +15,7 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.5.1", FundingSignalBotVersion.Version);
+        Assert.Equal("1.5.2", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
@@ -474,6 +474,86 @@ public class FundingSignalCarryTradeSupportTests
         Assert.True(OpenPositionConnectionPolicy.RequiresLegPreservation(SignalBotState.WaitingFunding, true));
         Assert.True(OpenPositionConnectionPolicy.RequiresLegPreservation(SignalBotState.PositionsOpen, false));
         Assert.True(OpenPositionConnectionPolicy.RequiresLegPreservation(SignalBotState.Closing, false));
+    }
+
+    [Fact]
+    public void ShouldMarkFundingOpenWindowMissed_WhenSettlementPassedWithoutOpen()
+    {
+        Assert.True(FundingTimingLogic.ShouldMarkFundingOpenWindowMissed(0, false, false));
+        Assert.True(FundingTimingLogic.ShouldMarkFundingOpenWindowMissed(-3, false, false));
+        Assert.False(FundingTimingLogic.ShouldMarkFundingOpenWindowMissed(0, true, false));
+        Assert.False(FundingTimingLogic.ShouldMarkFundingOpenWindowMissed(0, false, true));
+        Assert.False(FundingTimingLogic.ShouldMarkFundingOpenWindowMissed(5, false, false));
+    }
+
+    [Fact]
+    public void FundingCycleLogic_IsPairAwaitingFundingOpen_UntilSettlementOrMissed()
+    {
+        var now = new DateTime(2026, 6, 25, 11, 50, 0, DateTimeKind.Utc);
+        var funding = new DateTime(2026, 6, 25, 12, 0, 0, DateTimeKind.Utc);
+        var pair = new CarryTradePair
+        {
+            SecurityName = "ME",
+            IsActive = true,
+            NextFundingTimeLong = funding,
+            NextFundingTimeShort = funding
+        };
+
+        Assert.True(FundingCycleLogic.IsPairAwaitingFundingOpen(pair, now));
+
+        pair.FundingOpenWindowMissed = true;
+        Assert.False(FundingCycleLogic.IsPairAwaitingFundingOpen(pair, now));
+
+        pair.FundingOpenWindowMissed = false;
+        pair.HasOpenPosition = true;
+        Assert.False(FundingCycleLogic.IsPairAwaitingFundingOpen(pair, now));
+    }
+
+    [Fact]
+    public void FundingCycleLogic_IsSignalCycleComplete_WhenNoOpenAndNoAwaiting()
+    {
+        var now = new DateTime(2026, 6, 25, 12, 30, 0, DateTimeKind.Utc);
+        var funding = new DateTime(2026, 6, 25, 13, 0, 0, DateTimeKind.Utc);
+        var pairs = new[]
+        {
+            new CarryTradePair
+            {
+                SecurityName = "ME",
+                IsActive = true,
+                FundingOpenWindowMissed = true
+            },
+            new CarryTradePair
+            {
+                SecurityName = "LAB",
+                IsActive = true,
+                NextFundingTimeLong = funding,
+                NextFundingTimeShort = funding
+            }
+        };
+
+        Assert.False(FundingCycleLogic.IsSignalCycleComplete(pairs, now));
+
+        pairs[1].FundingOpenWindowMissed = true;
+        Assert.True(FundingCycleLogic.IsSignalCycleComplete(pairs, now));
+    }
+
+    [Fact]
+    public void CanOpenPairWithCoinLimits_GlobalOneCoin_BlocksSecondCoin()
+    {
+        var open = new CarryTradePair { SecurityName = "ME", LongExIdx = 0, ShortExIdx = 1 };
+        var candidate = new CarryTradePair { SecurityName = "LAB", LongExIdx = 0, ShortExIdx = 2 };
+
+        Assert.False(CarryTradeOpenSelection.CanOpenPairWithCoinLimits(
+            candidate,
+            new[] { open },
+            oneCoinPerExchange: false,
+            oneCoinGlobal: true));
+
+        Assert.True(CarryTradeOpenSelection.CanOpenPairWithCoinLimits(
+            candidate,
+            new[] { open },
+            oneCoinPerExchange: false,
+            oneCoinGlobal: false));
     }
 
     [Fact]

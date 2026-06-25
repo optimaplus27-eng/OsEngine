@@ -41,7 +41,7 @@ flowchart LR
 
     CSV[(current.csv)]
 
-    subgraph Executor["FundingSignalCarryTradeBot v1.5.1"]
+    subgraph Executor["FundingSignalCarryTradeBot v1.5.2"]
         CSVR[SignalCsvParser\nFileSystemWatcher]
         CON[ConnectionManager\nConnect монет]
         LIFE[PositionLifecycle\nOpeningFail / orphans]
@@ -76,7 +76,7 @@ CoinGlass (топ-N монет)
 ```
 
 > **Scanner v1.4.1** не подключает Screener при сканировании; при **Regime Off** poll timer и async-скан останавливаются.  
-> **Executor v1.5.1** — не отключать ноги при открытых позициях; Priority Mode **Best PNL**; Coin Connect UI race fix; thread-safe snapshots (v1.4.7+); stale cycle recovery + CSV reload (v1.4.6); **FundingChangedEvent** + per-tab throttle.
+> **Executor v1.5.2** — вход/выход **по funding каждой пары** (не пакетом); v1.5.1 — не отключать ноги при открытых позициях; Priority Mode **Best PNL**; Coin Connect UI race fix.
 
 ---
 
@@ -107,7 +107,7 @@ Chromium устанавливается **автоматически** при п
 
 ---
 
-### 2. Executor — `FundingSignalCarryTradeBot` v1.5.1
+### 2. Executor — `FundingSignalCarryTradeBot` v1.5.2
 
 **Роль:** тонкий исполнитель carry-сделок по CSV. Оркестрация в `FundingSignalCarryTradeBot.cs`; Connect — `FundingSignalConnectionManager`; торговля — `FundingSignalTradeExecutor`.
 
@@ -412,9 +412,15 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.4.1** |
-| FundingSignalCarryTradeBot | **1.5.1** |
+| FundingSignalCarryTradeBot | **1.5.2** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
+
+### Executor v1.5.2 (2026-06-25)
+
+- **Per-pair funding:** каждая пара CSV открывается **только в своём** funding-окне (`NextFundingTimeLong/Short`); закрывается по **своему** `TargetFundingUtc` + Exit After Hour Minutes.
+- Цикл CSV завершается, когда нет открытых ног и ни одна пара не ждёт своё funding-окно (пропущенные помечаются `FundingOpenWindowMissed`).
+- `TryOpenSinglePair` / `TryCloseSinglePair`; coin-limit учитывает уже открытые пары при поочерёдном входе.
 
 ### Executor v1.5.1 (2026-06-25)
 

@@ -389,6 +389,57 @@ namespace OsEngine.Robots.Arbitrage
         }
 
         /// <summary>
+        /// Проверка coin-limit при поочерёдном открытии пар с разным funding.
+        /// </summary>
+        public static bool CanOpenPairWithCoinLimits(
+            CarryTradePair candidate,
+            IReadOnlyList<CarryTradePair> alreadyOpenPairs,
+            bool oneCoinPerExchange,
+            bool oneCoinGlobal)
+        {
+            if (candidate == null)
+            {
+                return false;
+            }
+
+            if (alreadyOpenPairs == null || alreadyOpenPairs.Count == 0)
+            {
+                return true;
+            }
+
+            if (oneCoinGlobal)
+            {
+                string allowedCoin = alreadyOpenPairs[0].SecurityName;
+                if (!string.Equals(allowedCoin, candidate.SecurityName, StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+            }
+
+            if (!oneCoinPerExchange)
+            {
+                return true;
+            }
+
+            foreach (var open in alreadyOpenPairs)
+            {
+                if (open.LongExIdx == candidate.LongExIdx &&
+                    !string.Equals(open.SecurityName, candidate.SecurityName, StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+
+                if (open.ShortExIdx == candidate.ShortExIdx &&
+                    !string.Equals(open.SecurityName, candidate.SecurityName, StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        /// <summary>
         /// Не более одной пары на монету за цикл открытия (первая после сортировки).
         /// </summary>
         public static List<CarryTradeOpenCandidate> ApplyOnePairPerSymbol(IReadOnlyList<CarryTradeOpenCandidate> candidates)
