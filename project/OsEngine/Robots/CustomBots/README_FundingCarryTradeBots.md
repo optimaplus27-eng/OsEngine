@@ -41,7 +41,7 @@ flowchart LR
 
     CSV[(current.csv)]
 
-    subgraph Executor["FundingSignalCarryTradeBot v1.4.7"]
+    subgraph Executor["FundingSignalCarryTradeBot v1.5.0"]
         CSVR[SignalCsvParser\nFileSystemWatcher]
         CON[ConnectionManager\nConnect монет]
         LIFE[PositionLifecycle\nOpeningFail / orphans]
@@ -76,7 +76,7 @@ CoinGlass (топ-N монет)
 ```
 
 > **Scanner v1.4.1** не подключает Screener при сканировании; при **Regime Off** poll timer и async-скан останавливаются.  
-> **Executor v1.4.7** — thread-safe `TradePairs` snapshot (fix `Collection was modified`); v1.4.6 recovery + CSV reload; **FundingChangedEvent** + per-tab throttle; точное **NextFundingTime**, вход за **Open At Minutes Before Funding** (default 5).
+> **Executor v1.5.0** — Priority Mode **Best PNL**; Coin Connect UI race fix; thread-safe snapshots (v1.4.7+); stale cycle recovery + CSV reload (v1.4.6); **FundingChangedEvent** + per-tab throttle.
 
 ---
 
@@ -107,7 +107,7 @@ Chromium устанавливается **автоматически** при п
 
 ---
 
-### 2. Executor — `FundingSignalCarryTradeBot` v1.4.7
+### 2. Executor — `FundingSignalCarryTradeBot` v1.5.0
 
 **Роль:** тонкий исполнитель carry-сделок по CSV. Оркестрация в `FundingSignalCarryTradeBot.cs`; Connect — `FundingSignalConnectionManager`; торговля — `FundingSignalTradeExecutor`.
 
@@ -138,7 +138,7 @@ Chromium устанавливается **автоматически** при п
 
 **Recovery (v1.4.6):** новый CSV в `WaitingFunding` без ног; `Stale Cycle Recovery (min)` (default 30) → `Idle` + reload.
 
-**Память (v1.4.5):** `TrimTabThrottleCaches`, `UnwireAll`, `FundingTabSubscription`.
+**Память (v1.4.5+):** `TrimTabThrottleCaches`, `UnwireAll`, `FundingTabSubscription`; `DisposeUi` сбрасывает pending UI-rebuild; `UpdateConnectionsTable` не выполняется после `IsDisposed`.
 
 **Enable Debug Logs** — детали до расчёта PnL (ready, funding, volume) и **priority breakdown** (score/tier, порог, coin-limit, очередь открытия).
 
@@ -146,7 +146,7 @@ Chromium устанавливается **автоматически** при п
 
 | Параметр | Значения | Назначение |
 |----------|----------|------------|
-| Priority Mode | Off / Score / Tier | Off — без приоритета; Score — сумма 0–15; Tier — классы A/B/C |
+| Priority Mode | Off / Score / Tier / **Best PNL** | Off — без приоритета; Score — сумма 0–15; Tier — классы A/B/C; **Best PNL** — сортировка по максимальному PNL% (порог score не применяется) |
 | Max Open Priority Score | < 6 … < 0 | Порог (только при Score/Tier); плохой стакан → +15 → не проходит < 6 |
 | Per Exchange Coin Mode | One coin only / Any coins | На бирже — одна монета (жадно после сортировки) |
 | Global Coin Mode | One coin only / Any coins | Глобально — лучшая монета по priority |
@@ -385,7 +385,7 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | «нет вкладок» в логе | Screener пуст или вкладки ещё грузятся | Добавить инструменты; бот повторит Connect до 10 мин |
 | `NullReferenceException` в RiskManager | Гонка `ClearJournals` / `SetNewJournal` при старте | Обновите до v1.2.6+ (пересборка OsEngine) |
 | Ошибка `Collection was modified` | Перечисление `Tabs` во время загрузки Screener | Обновите до v1.2.5+ |
-| Ошибка таблицы Connect | Старая версия пыталась обновить 800+ строк | Обновите до v1.3.5+ |
+| Ошибка таблицы Connect | Race при одновременных `UpdateConnectionsTable` / перечислении `TradePairs` | Обновите до **v1.4.8+** |
 | PNL < min, сделка не открыта | Фильтр executor | Проверить live spread (scanner log `spread=`); Min PNL %; комиссии Ex N% |
 | PNL −10…−50% в логе (до v1.3.9) | Баг масштаба funding ×100 | Обновить до **v1.3.9+**; перезапустить бота |
 | Сироты / незакрытые ноги (до v1.4.0) | OpeningFail без отката, дубли монеты в CSV | Обновить до **v1.4.0+**; закрыть вручную остатки |
@@ -412,9 +412,23 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.4.1** |
-| FundingSignalCarryTradeBot | **1.4.7** |
+| FundingSignalCarryTradeBot | **1.5.0** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
+
+### Executor v1.5.0 (2026-06-25)
+
+- **Priority Mode Best PNL:** сортировка пар по максимальному PNL%; порог `Max Open Priority Score` не применяется.
+- **Coin Connect UI:** защита от реентрантного rebuild (coalesce); snapshot строк до обновления грида; `ConnectedTabs` под `lock`.
+- **Память:** `UpdateConnectionsTable` игнорирует вызовы после `IsDisposed`; сброс pending-флагов в `DisposeUi`.
+
+### Executor v1.4.9 (2026-06-25)
+
+- **Priority Mode Best PNL** (вошло в v1.5.0 релиз).
+
+### Executor v1.4.8 (2026-06-25)
+
+- **Coin Connect UI** (вошло в v1.5.0 релиз).
 
 ### Executor v1.4.7 (2026-06-25)
 

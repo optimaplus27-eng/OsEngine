@@ -203,6 +203,34 @@ public class CarryTradeOpenPriorityTests
     }
 
     [Fact]
+    public void SortByPnl_OrdersByHighestPnlFirst()
+    {
+        var candidates = new List<CarryTradeOpenCandidate>
+        {
+            Candidate("ETH", 0, 0.20m),
+            Candidate("BTC", 0, 0.10m),
+            Candidate("SOL", 0, 0.35m)
+        };
+
+        var sorted = CarryTradeOpenSelection.SortByPnl(candidates);
+
+        Assert.Equal("SOL", sorted[0].Pair.SecurityName);
+        Assert.Equal("ETH", sorted[1].Pair.SecurityName);
+        Assert.Equal("BTC", sorted[2].Pair.SecurityName);
+    }
+
+    [Fact]
+    public void EvaluatePnl_StoresPnlForBreakdown()
+    {
+        var result = CarryTradeOpenPriorityEvaluator.EvaluatePnl(0.214m, 100m, 100.01m, true);
+
+        Assert.Equal(CarryTradeOpenPriorityModes.Pnl, result.Mode);
+        Assert.Equal(0.214m, result.PnlPct);
+        Assert.Contains("pnl=", result.FormatBreakdown(), StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("214", result.FormatBreakdown());
+    }
+
+    [Fact]
     public void SortByPriority_OrdersByScoreThenPnl()
     {
         var candidates = new List<CarryTradeOpenCandidate>

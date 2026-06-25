@@ -315,7 +315,11 @@ namespace OsEngine.Robots.Arbitrage
         public void DisconnectAllCoins()
         {
             UnsubscribeAllFundingEvents();
-            _shared.ConnectedTabs.Clear();
+
+            lock (_bot.Sync)
+            {
+                _shared.ConnectedTabs.Clear();
+            }
 
             foreach (var screener in _screeners)
             {
@@ -358,12 +362,15 @@ namespace OsEngine.Robots.Arbitrage
                 }
             }
 
-            _shared.ConnectedTabs.Clear();
-            foreach (var tab in allowed)
+            lock (_bot.Sync)
             {
-                if (tab != null && tab.EventsIsOn && !_shared.ConnectedTabs.Contains(tab))
+                _shared.ConnectedTabs.Clear();
+                foreach (var tab in allowed)
                 {
-                    _shared.ConnectedTabs.Add(tab);
+                    if (tab != null && tab.EventsIsOn && !_shared.ConnectedTabs.Contains(tab))
+                    {
+                        _shared.ConnectedTabs.Add(tab);
+                    }
                 }
             }
 
@@ -402,7 +409,7 @@ namespace OsEngine.Robots.Arbitrage
                 }
             }
 
-            foreach (var tab in _shared.ConnectedTabs)
+            foreach (var tab in SnapshotConnectedTabs())
             {
                 if (tab != null && tab.EventsIsOn)
                 {
@@ -411,6 +418,14 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return allowed;
+        }
+
+        private List<BotTabSimple> SnapshotConnectedTabs()
+        {
+            lock (_bot.Sync)
+            {
+                return _shared.ConnectedTabs.ToList();
+            }
         }
 
         private List<CarryTradePair> SnapshotActiveTradePairs()
@@ -503,7 +518,10 @@ namespace OsEngine.Robots.Arbitrage
 
         public void ConnectCoinsForCurrentPairs()
         {
-            _shared.ConnectedTabs.Clear();
+            lock (_bot.Sync)
+            {
+                _shared.ConnectedTabs.Clear();
+            }
 
             foreach (var pair in SnapshotAllTradePairs())
             {
@@ -523,7 +541,7 @@ namespace OsEngine.Robots.Arbitrage
         {
             UnsubscribeAllFundingEvents();
 
-            foreach (var tab in _shared.ConnectedTabs.ToList())
+            foreach (var tab in SnapshotConnectedTabs())
             {
                 if (tab != null)
                 {
@@ -531,7 +549,10 @@ namespace OsEngine.Robots.Arbitrage
                 }
             }
 
-            _shared.ConnectedTabs.Clear();
+            lock (_bot.Sync)
+            {
+                _shared.ConnectedTabs.Clear();
+            }
 
             for (int i = 0; i < _shared.TabCaches.Count; i++)
             {
@@ -969,16 +990,22 @@ namespace OsEngine.Robots.Arbitrage
             {
                 _shared.ManuallyDisconnectedTabs.Remove(tab);
                 tab.EventsIsOn = true;
-                if (!_shared.ConnectedTabs.Contains(tab))
+                lock (_bot.Sync)
                 {
-                    _shared.ConnectedTabs.Add(tab);
+                    if (!_shared.ConnectedTabs.Contains(tab))
+                    {
+                        _shared.ConnectedTabs.Add(tab);
+                    }
                 }
             }
             else
             {
                 _shared.ManuallyDisconnectedTabs.Add(tab);
                 tab.EventsIsOn = false;
-                _shared.ConnectedTabs.Remove(tab);
+                lock (_bot.Sync)
+                {
+                    _shared.ConnectedTabs.Remove(tab);
+                }
                 for (int i = 0; i < _shared.TabCaches.Count; i++)
                 {
                     string coin = CoinNameNormalizer.GetBaseCoinName(
@@ -1066,9 +1093,12 @@ namespace OsEngine.Robots.Arbitrage
                     tab.EventsIsOn = true;
                 }
 
-                if (!_shared.ConnectedTabs.Contains(tab))
+                lock (_bot.Sync)
                 {
-                    _shared.ConnectedTabs.Add(tab);
+                    if (!_shared.ConnectedTabs.Contains(tab))
+                    {
+                        _shared.ConnectedTabs.Add(tab);
+                    }
                 }
 
                 _bot.SendBotLog(

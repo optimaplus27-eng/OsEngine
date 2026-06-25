@@ -14,12 +14,18 @@ namespace OsEngine.Robots.Arbitrage
         public bool HasBookLiquidity { get; set; }
         public string Tier { get; set; } = string.Empty;
         public string Mode { get; set; } = string.Empty;
+        public decimal PnlPct { get; set; }
 
         public string FormatBreakdown()
         {
             if (Mode == CarryTradeOpenPriorityModes.Tier)
             {
                 return $"tier={Tier} score={TotalScore} spread={PriceLegSpreadPct:F3}% liq={(HasBookLiquidity ? "ok" : "bad")}";
+            }
+
+            if (Mode == CarryTradeOpenPriorityModes.Pnl)
+            {
+                return $"pnl={PnlPct:F3}% spread={PriceLegSpreadPct:F3}% liq={(HasBookLiquidity ? "ok" : "bad")}";
             }
 
             return $"total={TotalScore} pnl={PnlScore} spread={SpreadScore}({PriceLegSpreadPct:F3}%) liq={LiquidityScore}";
@@ -38,6 +44,7 @@ namespace OsEngine.Robots.Arbitrage
         public const string Off = "Off";
         public const string Score = "Score";
         public const string Tier = "Tier";
+        public const string Pnl = "Best PNL";
     }
 
     public static class CarryTradeCoinLimitModes
@@ -188,9 +195,27 @@ namespace OsEngine.Robots.Arbitrage
                 TotalScore = totalScore,
                 PriceLegSpreadPct = spreadPct,
                 HasBookLiquidity = hasBookLiquidity,
+                PnlPct = pnlPct,
                 PnlScore = ScorePnl(pnlPct, minPnlPct),
                 SpreadScore = ScoreSpread(spreadPct),
                 LiquidityScore = ScoreLiquidity(hasBookLiquidity)
+            };
+        }
+
+        public static CarryTradeOpenPriorityResult EvaluatePnl(
+            decimal pnlPct,
+            decimal askLong,
+            decimal bidShort,
+            bool hasBookLiquidity)
+        {
+            decimal spreadPct = CalculatePriceLegSpreadPct(askLong, bidShort);
+
+            return new CarryTradeOpenPriorityResult
+            {
+                Mode = CarryTradeOpenPriorityModes.Pnl,
+                PnlPct = pnlPct,
+                PriceLegSpreadPct = spreadPct,
+                HasBookLiquidity = hasBookLiquidity
             };
         }
 
@@ -299,6 +324,15 @@ namespace OsEngine.Robots.Arbitrage
             return candidates
                 .OrderBy(c => c.Priority.TotalScore)
                 .ThenByDescending(c => c.Pnl)
+                .ThenBy(c => c.Priority.PriceLegSpreadPct)
+                .ThenBy(c => c.Pair.SecurityName, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+
+        public static List<CarryTradeOpenCandidate> SortByPnl(IReadOnlyList<CarryTradeOpenCandidate> candidates)
+        {
+            return candidates
+                .OrderByDescending(c => c.Pnl)
                 .ThenBy(c => c.Priority.PriceLegSpreadPct)
                 .ThenBy(c => c.Pair.SecurityName, StringComparer.OrdinalIgnoreCase)
                 .ToList();

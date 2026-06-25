@@ -160,11 +160,13 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             string priorityMode = _bot.PriorityMode.ValueString;
-            bool priorityEnabled = priorityMode != CarryTradeOpenPriorityModes.Off;
+            bool useScoreThreshold =
+                priorityMode == CarryTradeOpenPriorityModes.Score ||
+                priorityMode == CarryTradeOpenPriorityModes.Tier;
             int maxScore = CarryTradeOpenPriorityEvaluator.ParseMaxScoreThreshold(_bot.MaxOpenPriorityScore.ValueString);
             var filtered = new List<CarryTradeOpenCandidate>(candidates);
 
-            if (priorityEnabled)
+            if (useScoreThreshold)
             {
                 var beforeThreshold = filtered.Count;
                 filtered = filtered
@@ -182,7 +184,9 @@ namespace OsEngine.Robots.Arbitrage
                     $"🔍 Priority {priorityMode}: после порога < {maxScore} — {filtered.Count}/{beforeThreshold} пар");
             }
 
-            var sorted = CarryTradeOpenSelection.SortByPriority(filtered);
+            var sorted = priorityMode == CarryTradeOpenPriorityModes.Pnl
+                ? CarryTradeOpenSelection.SortByPnl(filtered)
+                : CarryTradeOpenSelection.SortByPriority(filtered);
             int beforeSymbolDedup = sorted.Count;
             sorted = CarryTradeOpenSelection.ApplyOnePairPerSymbol(sorted);
             if (sorted.Count < beforeSymbolDedup)
@@ -212,10 +216,14 @@ namespace OsEngine.Robots.Arbitrage
 
             if (selected.Count > 0)
             {
-                string queue = string.Join(
-                    " | ",
-                    selected.Select(c =>
-                        $"{c.Pair.SecurityName} score={c.Priority.TotalScore} pnl={c.Pnl:F3}%"));
+                string queue = priorityMode == CarryTradeOpenPriorityModes.Pnl
+                    ? string.Join(
+                        " | ",
+                        selected.Select(c => $"{c.Pair.SecurityName} pnl={c.Pnl:F3}%"))
+                    : string.Join(
+                        " | ",
+                        selected.Select(c =>
+                            $"{c.Pair.SecurityName} score={c.Priority.TotalScore} pnl={c.Pnl:F3}%"));
                 LogDebug($"🔍 Очередь открытия ({selected.Count}): {queue}");
             }
 
@@ -332,12 +340,21 @@ namespace OsEngine.Robots.Arbitrage
                     bidShort,
                     hasLiquidity);
             }
+            else if (priorityMode == CarryTradeOpenPriorityModes.Pnl)
+            {
+                priority = CarryTradeOpenPriorityEvaluator.EvaluatePnl(
+                    pnl,
+                    askLong,
+                    bidShort,
+                    hasLiquidity);
+            }
             else
             {
                 priority = new CarryTradeOpenPriorityResult
                 {
                     Mode = CarryTradeOpenPriorityModes.Off,
                     TotalScore = 0,
+                    PnlPct = pnl,
                     PriceLegSpreadPct = CarryTradeOpenPriorityEvaluator.CalculatePriceLegSpreadPct(askLong, bidShort),
                     HasBookLiquidity = hasLiquidity
                 };
@@ -678,7 +695,7 @@ namespace OsEngine.Robots.Arbitrage
             decimal commissionLong = _bot.CommissionPercents[pair.LongExIdx].ValueDecimal / 100m;
             decimal commissionShort = _bot.CommissionPercents[pair.ShortExIdx].ValueDecimal / 100m;
 
-            string priorityText = BuildPriorityText(pair);
+            string priorityText = BuildPriorityText(pair, _bot.PriorityMode.ValueString);
             DateTime openUtc = DateTime.UtcNow;
             DateTime nextFunding = FundingTimingLogic.GetNearestFutureFundingUtc(
                 openUtc,
@@ -720,8 +737,13 @@ namespace OsEngine.Robots.Arbitrage
             return CarryTradeSnapshotFormatting.FormatExchangeId(string.Empty, fallbackTabName);
         }
 
-        private static string BuildPriorityText(CarryTradePair pair)
+        private static string BuildPriorityText(CarryTradePair pair, string priorityMode)
         {
+            if (priorityMode == CarryTradeOpenPriorityModes.Pnl)
+            {
+                return $"best pnl {pair.EstimatedPnl:F3}%";
+            }
+
             if (!string.IsNullOrEmpty(pair.OpenPriorityTier))
             {
                 return $"tier {pair.OpenPriorityTier}, score {pair.OpenPriorityScore}";

@@ -203,7 +203,11 @@ namespace OsEngine.Robots.Arbitrage
             _suffixesToStrip = CreateParameter("Suffixes to Strip", ".P, -USDT-SWAP, USDT, /USDT", tab);
             _enableDebugLogs = CreateParameter("Enable Debug Logs", false, tab);
             const string openFilters = "Open Filters";
-            _priorityMode = CreateParameter("Priority Mode", "Score", new[] { "Off", "Score", "Tier" }, openFilters);
+            _priorityMode = CreateParameter(
+                "Priority Mode",
+                "Score",
+                new[] { "Off", "Score", "Tier", "Best PNL" },
+                openFilters);
             _maxOpenPriorityScore = CreateParameter(
                 "Max Open Priority Score",
                 "< 6",

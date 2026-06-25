@@ -30,7 +30,19 @@ namespace OsEngine.Robots.Arbitrage
         private DataGridView _connectionsGrid;
         private WindowsFormsHost _connectionsHost;
         private bool _suppressConnectionsGridUpdate;
+        private bool _connectionsTableUpdateRunning;
+        private bool _connectionsTableUpdatePending;
         private DateTime _lastConnectionsTableUpdateUtc = DateTime.MinValue;
+
+        private sealed class ConnectionsTableRowSnapshot
+        {
+            public BotTabSimple Tab;
+            public string ExchangeName;
+            public string Symbol;
+            public string Coin;
+            public bool InSignal;
+            public bool EventsIsOn;
+        }
 
         public FundingSignalCarryTradeUi(
             FundingSignalCarryTradeBot bot,
@@ -102,14 +114,25 @@ namespace OsEngine.Robots.Arbitrage
 
         public void UpdateConnectionsTable(bool force = false)
         {
-            if (_connectionsGrid == null)
+            if (_shared.IsDisposed || _connectionsGrid == null)
             {
                 return;
             }
 
             if (_connectionsGrid.InvokeRequired)
             {
-                _connectionsGrid.Invoke(() => UpdateConnectionsTable(force));
+                _connectionsGrid.BeginInvoke(new Action(() => UpdateConnectionsTable(force)));
+                return;
+            }
+
+            if (_shared.IsDisposed || _connectionsGrid == null)
+            {
+                return;
+            }
+
+            if (_connectionsTableUpdateRunning)
+            {
+                _connectionsTableUpdatePending = true;
                 return;
             }
 
@@ -247,6 +270,8 @@ namespace OsEngine.Robots.Arbitrage
             _host = null;
             _connectionsGrid = null;
             _connectionsHost = null;
+            _connectionsTableUpdateRunning = false;
+            _connectionsTableUpdatePending = false;
         }
 
         private void BuildTableColumns()
@@ -319,46 +344,13 @@ namespace OsEngine.Robots.Arbitrage
                 return;
             }
 
+            _connectionsTableUpdateRunning = true;
             _connectionsGrid.CellValueChanged -= OnConnectionsCellValueChanged;
 
             try
             {
-                _suppressConnectionsGridUpdate = true;
-                _connectionsGrid.SuspendLayout();
-                _connectionsGrid.Rows.Clear();
-
-                var signalCoins = new HashSet<string>(
-                    _shared.TradePairs.Where(p => p.IsActive).Select(p => p.SecurityName),
-                    StringComparer.OrdinalIgnoreCase);
-                var allowed = _connections.GetAllowedSignalTabs();
-
-                for (int i = 0; i < _bot.Screeners.Count; i++)
-                {
-                    foreach (var tab in _connections.SnapshotScreenerTabs(i))
-                    {
-                        if (tab?.Connector == null)
-                        {
-                            continue;
-                        }
-
-                        string coin = CoinNameNormalizer.GetBaseCoinName(
-                            tab.Connector.SecurityName,
-                            _bot.SuffixesToStrip.ValueString);
-                        bool inSignal = signalCoins.Contains(coin) && allowed.Contains(tab);
-                        if (!ShouldShowInConnectTable(inSignal, tab.EventsIsOn))
-                        {
-                            continue;
-                        }
-
-                        AddConnectionsTableRow(
-                            connectColumnIndex,
-                            _bot.Screeners[i].TabName,
-                            tab,
-                            coin,
-                            inSignal);
-                    }
-                }
-
+                List<ConnectionsTableRowSnapshot> rows = BuildConnectionsTableSnapshot();
+                ApplyConnectionsTableSnapshot(rows, connectColumnIndex);
                 _lastConnectionsTableUpdateUtc = DateTime.UtcNow;
             }
             catch (Exception ex)
@@ -367,29 +359,99 @@ namespace OsEngine.Robots.Arbitrage
             }
             finally
             {
-                _connectionsGrid.ResumeLayout();
-                _suppressConnectionsGridUpdate = false;
+                _connectionsTableUpdateRunning = false;
                 _connectionsGrid.CellValueChanged += OnConnectionsCellValueChanged;
+
+                if (_connectionsTableUpdatePending)
+                {
+                    _connectionsTableUpdatePending = false;
+                    RebuildConnectionsTableFull(connectColumnIndex);
+                }
             }
         }
 
-        private void AddConnectionsTableRow(
-            int connectColumnIndex,
-            string exchangeName,
-            BotTabSimple tab,
-            string coin,
-            bool inSignal)
+        private List<ConnectionsTableRowSnapshot> BuildConnectionsTableSnapshot()
+        {
+            var signalCoins = new HashSet<string>(
+                _connections.GetActiveTradePairsSnapshot().Select(p => p.SecurityName),
+                StringComparer.OrdinalIgnoreCase);
+            var allowed = _connections.GetAllowedSignalTabs();
+            var rows = new List<ConnectionsTableRowSnapshot>();
+
+            for (int i = 0; i < _bot.Screeners.Count; i++)
+            {
+                string exchangeName = _bot.Screeners[i].TabName;
+                foreach (var tab in _connections.SnapshotScreenerTabs(i))
+                {
+                    if (tab?.Connector == null)
+                    {
+                        continue;
+                    }
+
+                    string coin = CoinNameNormalizer.GetBaseCoinName(
+                        tab.Connector.SecurityName,
+                        _bot.SuffixesToStrip.ValueString);
+                    bool inSignal = signalCoins.Contains(coin) && allowed.Contains(tab);
+                    if (!ShouldShowInConnectTable(inSignal, tab.EventsIsOn))
+                    {
+                        continue;
+                    }
+
+                    rows.Add(new ConnectionsTableRowSnapshot
+                    {
+                        Tab = tab,
+                        ExchangeName = exchangeName,
+                        Symbol = tab.Connector.SecurityName,
+                        Coin = coin,
+                        InSignal = inSignal,
+                        EventsIsOn = tab.EventsIsOn
+                    });
+                }
+            }
+
+            return rows;
+        }
+
+        private void ApplyConnectionsTableSnapshot(
+            List<ConnectionsTableRowSnapshot> rows,
+            int connectColumnIndex)
+        {
+            _suppressConnectionsGridUpdate = true;
+            _connectionsGrid.SuspendLayout();
+
+            try
+            {
+                _connectionsGrid.Rows.Clear();
+
+                foreach (ConnectionsTableRowSnapshot snapshot in rows)
+                {
+                    AddConnectionsTableRow(connectColumnIndex, snapshot);
+                }
+            }
+            finally
+            {
+                _connectionsGrid.ResumeLayout();
+                _suppressConnectionsGridUpdate = false;
+            }
+        }
+
+        private void AddConnectionsTableRow(int connectColumnIndex, ConnectionsTableRowSnapshot snapshot)
         {
             int rowIndex = _connectionsGrid.Rows.Add(
-                exchangeName,
-                tab.Connector.SecurityName,
-                coin,
-                inSignal ? "CSV" : "",
-                tab.EventsIsOn);
+                snapshot.ExchangeName,
+                snapshot.Symbol,
+                snapshot.Coin,
+                snapshot.InSignal ? "CSV" : "",
+                snapshot.EventsIsOn);
+
+            if (rowIndex < 0 || rowIndex >= _connectionsGrid.Rows.Count)
+            {
+                return;
+            }
 
             DataGridViewRow row = _connectionsGrid.Rows[rowIndex];
-            row.Tag = tab;
-            if (connectColumnIndex < row.Cells.Count)
+            row.Tag = snapshot.Tab;
+            if (connectColumnIndex >= 0 && connectColumnIndex < row.Cells.Count)
             {
                 row.Cells[connectColumnIndex].ReadOnly = _shared.PositionsOpened;
             }
@@ -491,8 +553,13 @@ namespace OsEngine.Robots.Arbitrage
             _connections.OnManualConnectionChanged(tab, connect);
         }
 
-        private static string FormatPriorityCell(CarryTradePair pair)
+        private string FormatPriorityCell(CarryTradePair pair)
         {
+            if (_bot.PriorityMode.ValueString == CarryTradeOpenPriorityModes.Pnl)
+            {
+                return $"PNL {pair.EstimatedPnl:F3}%";
+            }
+
             if (!string.IsNullOrEmpty(pair.OpenPriorityTier))
             {
                 return $"{pair.OpenPriorityTier} ({pair.OpenPriorityScore})";
