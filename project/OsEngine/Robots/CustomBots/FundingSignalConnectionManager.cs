@@ -341,6 +341,58 @@ namespace OsEngine.Robots.Arbitrage
             _bot.Ui.UpdateConnectionsTable(force: true);
         }
 
+        public void EnsureOpenLegTabsConnected(CarryTradePair pair)
+        {
+            if (!OpenPositionConnectionPolicy.PairHasOpenLegs(pair))
+            {
+                return;
+            }
+
+            bool changed = false;
+            var tabs = new[]
+            {
+                GetTabOrFind(pair.LongExIdx, pair.SecurityName),
+                GetTabOrFind(pair.ShortExIdx, pair.SecurityName)
+            };
+
+            foreach (var tab in tabs)
+            {
+                if (tab == null || _shared.ManuallyDisconnectedTabs.Contains(tab))
+                {
+                    continue;
+                }
+
+                if (!tab.EventsIsOn)
+                {
+                    tab.EventsIsOn = true;
+                    changed = true;
+                }
+
+                lock (_bot.Sync)
+                {
+                    if (!_shared.ConnectedTabs.Contains(tab))
+                    {
+                        _shared.ConnectedTabs.Add(tab);
+                    }
+                }
+            }
+
+            if (changed)
+            {
+                RebuildTabCaches();
+            }
+        }
+
+        public void EnsureAllOpenLegTabsConnected()
+        {
+            foreach (var pair in SnapshotAllTradePairs())
+            {
+                EnsureOpenLegTabsConnected(pair);
+            }
+
+            SyncFundingEventSubscriptions();
+        }
+
         public void EnforceSelectiveConnection()
         {
             var allowed = GetAllowedSignalTabs();
@@ -395,8 +447,13 @@ namespace OsEngine.Robots.Arbitrage
 
             foreach (var pair in pairs)
             {
-                BotTabSimple longTab = GetTab(pair.LongExIdx, pair.SecurityName);
-                BotTabSimple shortTab = GetTab(pair.ShortExIdx, pair.SecurityName);
+                bool pinLegs = OpenPositionConnectionPolicy.PairHasOpenLegs(pair);
+                BotTabSimple longTab = pinLegs
+                    ? GetTabOrFind(pair.LongExIdx, pair.SecurityName)
+                    : GetTab(pair.LongExIdx, pair.SecurityName);
+                BotTabSimple shortTab = pinLegs
+                    ? GetTabOrFind(pair.ShortExIdx, pair.SecurityName)
+                    : GetTab(pair.ShortExIdx, pair.SecurityName);
 
                 if (longTab != null)
                 {
@@ -407,6 +464,11 @@ namespace OsEngine.Robots.Arbitrage
                 {
                     allowed.Add(shortTab);
                 }
+            }
+
+            if (OpenPositionConnectionPolicy.RequiresLegPreservation(state, _shared.PositionsOpened))
+            {
+                CollectOpenPositionLegTabs(allowed);
             }
 
             foreach (var tab in SnapshotConnectedTabs())
@@ -447,6 +509,30 @@ namespace OsEngine.Robots.Arbitrage
             lock (_bot.Sync)
             {
                 return _shared.TradePairs.ToList();
+            }
+        }
+
+        private void CollectOpenPositionLegTabs(HashSet<BotTabSimple> target)
+        {
+            foreach (var pair in SnapshotAllTradePairs())
+            {
+                if (!OpenPositionConnectionPolicy.PairHasOpenLegs(pair))
+                {
+                    continue;
+                }
+
+                var longTab = GetTabOrFind(pair.LongExIdx, pair.SecurityName);
+                var shortTab = GetTabOrFind(pair.ShortExIdx, pair.SecurityName);
+
+                if (longTab != null)
+                {
+                    target.Add(longTab);
+                }
+
+                if (shortTab != null)
+                {
+                    target.Add(shortTab);
+                }
             }
         }
 
@@ -539,6 +625,15 @@ namespace OsEngine.Robots.Arbitrage
 
         public void DisconnectCoinsForCurrentPairs()
         {
+            if (OpenPositionConnectionPolicy.RequiresLegPreservation(_shared.State, _shared.PositionsOpened) ||
+                (_bot.PositionLifecycle?.HasOpenCarryLegs() ?? false))
+            {
+                _bot.SendBotLog(
+                    "🔌 Disconnect пропущен — есть открытые ноги carry",
+                    LogMessageType.System);
+                return;
+            }
+
             UnsubscribeAllFundingEvents();
 
             foreach (var tab in SnapshotConnectedTabs())

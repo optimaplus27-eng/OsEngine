@@ -1,7 +1,7 @@
 Bot: FundingSignalCarryTradeBot
-Version: 1.5.0
+Version: 1.5.1
 Role: Executor (CSV reader, carry-trade open/close)
 Signal source: C:\FundingArbitrageSignalsBot\data\signals\current.csv
 Pair with: FundingShortListSignalCarryTradeBot (scanner/writer)
 
-Changes: v1.5.0 — Best PNL priority mode; Coin Connect UI race fix; dispose-safe table updates.
+Changes: v1.5.1 — не отключать ноги при открытых позициях; pin open legs в EnforceSelectiveConnection.

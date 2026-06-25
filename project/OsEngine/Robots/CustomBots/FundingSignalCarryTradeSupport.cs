@@ -14,7 +14,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.5.0";
+        public const string Version = "1.5.1";
         public const string BotName = "FundingSignalCarryTradeBot";
     }
 
@@ -1309,6 +1309,21 @@ namespace OsEngine.Robots.Arbitrage
             FundingLong, FundingShort, EstimatedPnl,
             IsActive, HasOpenPosition, EntryPriceLong, EntryPriceShort,
             EntryTime.Ticks, PosLong, PosShort, NextFundingTimeLong.Ticks, NextFundingTimeShort.Ticks, UniqueComment);
+    }
+
+  public static class OpenPositionConnectionPolicy
+    {
+        public static bool PairHasOpenLegs(CarryTradePair pair)
+        {
+            return pair != null && (pair.HasOpenPosition || pair.PosLong > 0 || pair.PosShort > 0);
+        }
+
+        public static bool RequiresLegPreservation(SignalBotState state, bool positionsOpened)
+        {
+            return positionsOpened ||
+                   state == SignalBotState.PositionsOpen ||
+                   state == SignalBotState.Closing;
+        }
     }
 
     public static class CarryTradeLegResolver

@@ -114,6 +114,8 @@ namespace OsEngine.Robots.Arbitrage
         {
             lock (_bot.Sync)
             {
+                _connections.EnsureAllOpenLegTabsConnected();
+
                 bool allClosed = true;
 
                 foreach (var pair in _shared.TradePairs.ToList())
@@ -494,6 +496,7 @@ namespace OsEngine.Robots.Arbitrage
                 }
             }
 
+            _connections.EnsureAllOpenLegTabsConnected();
             _bot.Ui.UpdatePairsTable();
             _bot.SavePairsTable();
         }

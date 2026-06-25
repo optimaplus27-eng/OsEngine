@@ -15,7 +15,7 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.5.0", FundingSignalBotVersion.Version);
+        Assert.Equal("1.5.1", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
@@ -444,6 +444,36 @@ public class FundingSignalCarryTradeSupportTests
         Assert.True(SignalCycleRecoveryLogic.ShouldRecoverStaleWaitingCycle(now, since, 30));
         Assert.False(SignalCycleRecoveryLogic.ShouldRecoverStaleWaitingCycle(now, since, 31));
         Assert.False(SignalCycleRecoveryLogic.ShouldRecoverStaleWaitingCycle(now, DateTime.MinValue, 30));
+    }
+
+    [Fact]
+    public void OpenPositionConnectionPolicy_PairHasOpenLegs_WhenAnyLegState()
+    {
+        var pair = new CarryTradePair { SecurityName = "LAB" };
+
+        Assert.False(OpenPositionConnectionPolicy.PairHasOpenLegs(pair));
+        Assert.False(OpenPositionConnectionPolicy.PairHasOpenLegs(null));
+
+        pair.HasOpenPosition = true;
+        Assert.True(OpenPositionConnectionPolicy.PairHasOpenLegs(pair));
+
+        pair.HasOpenPosition = false;
+        pair.PosLong = 50;
+        Assert.True(OpenPositionConnectionPolicy.PairHasOpenLegs(pair));
+
+        pair.PosLong = 0;
+        pair.PosShort = 51;
+        Assert.True(OpenPositionConnectionPolicy.PairHasOpenLegs(pair));
+    }
+
+    [Fact]
+    public void OpenPositionConnectionPolicy_RequiresLegPreservation_DuringOpenAndClose()
+    {
+        Assert.False(OpenPositionConnectionPolicy.RequiresLegPreservation(SignalBotState.Idle, false));
+        Assert.False(OpenPositionConnectionPolicy.RequiresLegPreservation(SignalBotState.WaitingFunding, false));
+        Assert.True(OpenPositionConnectionPolicy.RequiresLegPreservation(SignalBotState.WaitingFunding, true));
+        Assert.True(OpenPositionConnectionPolicy.RequiresLegPreservation(SignalBotState.PositionsOpen, false));
+        Assert.True(OpenPositionConnectionPolicy.RequiresLegPreservation(SignalBotState.Closing, false));
     }
 
     [Fact]

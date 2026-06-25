@@ -132,6 +132,8 @@ namespace OsEngine.Robots.Arbitrage
                 return true;
             }
 
+            _connections.EnsureOpenLegTabsConnected(pair);
+
             var tLong = _connections.GetTabOrFind(pair.LongExIdx, pair.SecurityName);
             var tShort = _connections.GetTabOrFind(pair.ShortExIdx, pair.SecurityName);
 

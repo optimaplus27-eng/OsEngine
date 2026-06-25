@@ -41,7 +41,7 @@ flowchart LR
 
     CSV[(current.csv)]
 
-    subgraph Executor["FundingSignalCarryTradeBot v1.5.0"]
+    subgraph Executor["FundingSignalCarryTradeBot v1.5.1"]
         CSVR[SignalCsvParser\nFileSystemWatcher]
         CON[ConnectionManager\nConnect монет]
         LIFE[PositionLifecycle\nOpeningFail / orphans]
@@ -76,7 +76,7 @@ CoinGlass (топ-N монет)
 ```
 
 > **Scanner v1.4.1** не подключает Screener при сканировании; при **Regime Off** poll timer и async-скан останавливаются.  
-> **Executor v1.5.0** — Priority Mode **Best PNL**; Coin Connect UI race fix; thread-safe snapshots (v1.4.7+); stale cycle recovery + CSV reload (v1.4.6); **FundingChangedEvent** + per-tab throttle.
+> **Executor v1.5.1** — не отключать ноги при открытых позициях; Priority Mode **Best PNL**; Coin Connect UI race fix; thread-safe snapshots (v1.4.7+); stale cycle recovery + CSV reload (v1.4.6); **FundingChangedEvent** + per-tab throttle.
 
 ---
 
@@ -107,7 +107,7 @@ Chromium устанавливается **автоматически** при п
 
 ---
 
-### 2. Executor — `FundingSignalCarryTradeBot` v1.5.0
+### 2. Executor — `FundingSignalCarryTradeBot` v1.5.1
 
 **Роль:** тонкий исполнитель carry-сделок по CSV. Оркестрация в `FundingSignalCarryTradeBot.cs`; Connect — `FundingSignalConnectionManager`; торговля — `FundingSignalTradeExecutor`.
 
@@ -412,9 +412,13 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.4.1** |
-| FundingSignalCarryTradeBot | **1.5.0** |
+| FundingSignalCarryTradeBot | **1.5.1** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
+
+### Executor v1.5.1 (2026-06-25)
+
+- **Открытые ноги:** `EnforceSelectiveConnection` не отключает вкладки с открытыми carry-позициями; `GetTabOrFind` для pinned legs; `EnsureOpenLegTabsConnected` перед закрытием; guard на `DisconnectCoinsForCurrentPairs`.
 
 ### Executor v1.5.0 (2026-06-25)
 
