@@ -15,7 +15,7 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.5.2", FundingSignalBotVersion.Version);
+        Assert.Equal("1.5.4", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
@@ -412,6 +412,89 @@ public class FundingSignalCarryTradeSupportTests
         Assert.Contains("⏰ ближайший funding:", message);
         Assert.Contains("Итоговый PNL:", message);
         Assert.Contains("ROI:", message);
+    }
+
+    [Fact]
+    public void CarryTradeBookSanity_DetectsCrossedBook()
+    {
+        Assert.True(CarryTradeBookSanity.IsBookCrossed(17.777m, 18.394m));
+        Assert.False(CarryTradeBookSanity.IsBookCrossed(18.183m, 18.182m));
+        Assert.False(CarryTradeBookSanity.IsBookCrossed(0m, 18.394m));
+        Assert.False(CarryTradeBookSanity.IsBookCrossed(18.394m, 0m));
+    }
+
+    [Fact]
+    public void CarryTradeBookSanity_ClampsPhantomGainToSpreadCost()
+    {
+        // нормальный стакан: цена-PnL отрицательна (платим спред)
+        Assert.Equal(-0.55m, CarryTradeBookSanity.SafeLegPricePnl(18.183m, 18.182m, 550m), 4);
+
+        // скрещённый стакан: сырая (+339.35) клэмпится до стоимости спреда (-339.35)
+        Assert.Equal(-339.35m, CarryTradeBookSanity.SafeLegPricePnl(17.777m, 18.394m, 550m), 2);
+    }
+
+    [Fact]
+    public void CarryTradeOpenSnapshot_CrossedBook_NoPhantomProfit()
+    {
+        // воспроизводит реальный снапшот LAB/USDT: BYBIT bid 18.394 > ask 17.777
+        var snapshot = CarryTradeOpenSnapshotBuilder.Build(new CarryTradeOpenSnapshotInput
+        {
+            Coin = "LAB",
+            LongExchange = "OKX",
+            ShortExchange = "BYBIT",
+            Volume = 550m,
+            FundingRateLong = -0.002319m,
+            FundingRateShort = -0.000255m,
+            AskLong = 18.183m,
+            BidLong = 18.182m,
+            AskShort = 17.777m,
+            BidShort = 18.394m,
+            CommissionLongFraction = 0.0005m,
+            CommissionShortFraction = 0.00055m,
+            IncludeShortLegFunding = false,
+            PriorityText = "best pnl 0.011%"
+        });
+
+        Assert.True(snapshot.HasCrossedBook);
+        Assert.True(snapshot.ShortLeg.BookCrossed);
+        Assert.False(snapshot.LongLeg.BookCrossed);
+        Assert.False(snapshot.PriceDataReliable);
+
+        // фантомный +328 устранён: short price-PnL не положителен
+        Assert.True(snapshot.ShortLeg.PricePnlUsdt <= 0m);
+        // итог не раздут фантомной прибылью (раньше было ~+341)
+        Assert.True(snapshot.TotalPnlUsdt < 0m);
+
+        string message = CarryTradeOpenSnapshotBuilder.FormatTelegramMessage(snapshot);
+        Assert.Contains("инвертированный стакан", message);
+        Assert.Contains("ненадёжно", message);
+        Assert.Contains("bid > ask", message);
+    }
+
+    [Fact]
+    public void CarryTradeOpenSnapshot_NormalBook_NoCrossedWarning()
+    {
+        var snapshot = CarryTradeOpenSnapshotBuilder.Build(new CarryTradeOpenSnapshotInput
+        {
+            Coin = "ETH",
+            LongExchange = "BYBIT",
+            ShortExchange = "OKX",
+            Volume = 10m,
+            FundingRateLong = -0.0002m,
+            FundingRateShort = 0.0008m,
+            AskLong = 2500.5m,
+            BidLong = 2500.1m,
+            AskShort = 2500.3m,
+            BidShort = 2500.0m,
+            CommissionLongFraction = 0.001m,
+            CommissionShortFraction = 0.001m,
+            IncludeShortLegFunding = true,
+            PriorityText = "score 1"
+        });
+
+        Assert.False(snapshot.HasCrossedBook);
+        Assert.True(snapshot.PriceDataReliable);
+        Assert.DoesNotContain("инвертированный стакан", CarryTradeOpenSnapshotBuilder.FormatTelegramMessage(snapshot));
     }
 
     [Fact]

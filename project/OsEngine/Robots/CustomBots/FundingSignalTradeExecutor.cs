@@ -33,8 +33,16 @@ namespace OsEngine.Robots.Arbitrage
 
         public bool TryOpenSinglePair(CarryTradePair targetPair)
         {
+            return TryOpenSinglePair(targetPair, out _);
+        }
+
+        public bool TryOpenSinglePair(CarryTradePair targetPair, out string skipReason)
+        {
+            skipReason = string.Empty;
+
             if (targetPair == null || _shared.IsDisposed)
             {
+                skipReason = "пара null/disposed";
                 return false;
             }
 
@@ -45,6 +53,7 @@ namespace OsEngine.Robots.Arbitrage
                 if (!_connections.CanTradeSignalPairs)
                 {
                     int ready = _connections.CountReadySignalScreeners();
+                    skipReason = $"ready-бирж {ready}/{_bot.Screeners.Count} (нужно {MinConnections})";
                     _bot.SendBotLog(
                         $"⚠️ {targetPair.SecurityName}: недостаточно ready-бирж (ready {ready}/{_bot.Screeners.Count}, нужно {MinConnections})",
                         LogMessageType.System);
@@ -56,11 +65,13 @@ namespace OsEngine.Robots.Arbitrage
 
                 if (OpenPositionConnectionPolicy.PairHasOpenLegs(targetPair))
                 {
+                    skipReason = "уже открыта";
                     return false;
                 }
 
                 if (!_shared.PositionsOpened && _lifecycle.HasOpenCarryLegs())
                 {
+                    skipReason = "carry-сироты на вкладках";
                     _bot.SendBotLog(
                         "⚠️ Открытие пропущено — на вкладках остались carry-позиции (сироты). Закройте вручную или дождитесь закрытия",
                         LogMessageType.System);
@@ -80,17 +91,17 @@ namespace OsEngine.Robots.Arbitrage
                         onePerExchange,
                         oneGlobal))
                 {
-                    LogDebug(
-                        $"🔍 {targetPair.SecurityName}: отсев coin-limit " +
-                        $"(perEx={onePerExchange}, global={oneGlobal}, уже открыто {openPairs.Count})");
+                    skipReason = $"coin-limit (perEx={onePerExchange}, global={oneGlobal}, открыто {openPairs.Count})";
+                    LogDebug($"🔍 {targetPair.SecurityName}: отсев {skipReason}");
                     return false;
                 }
 
-                if (!TryBuildOpenCandidate(targetPair, out CarryTradeOpenCandidate candidate, out string skipReason))
+                if (!TryBuildOpenCandidate(targetPair, out CarryTradeOpenCandidate candidate, out string buildSkipReason))
                 {
-                    if (!string.IsNullOrEmpty(skipReason))
+                    skipReason = string.IsNullOrEmpty(buildSkipReason) ? "не прошла фильтры кандидата" : buildSkipReason;
+                    if (!string.IsNullOrEmpty(buildSkipReason))
                     {
-                        LogDebug($"🔍 {targetPair.SecurityName}: {skipReason}");
+                        LogDebug($"🔍 {targetPair.SecurityName}: {buildSkipReason}");
                     }
 
                     return false;
@@ -100,7 +111,8 @@ namespace OsEngine.Robots.Arbitrage
                 if (pairsToTrade.Count != 1 ||
                     !string.Equals(pairsToTrade[0].SecurityName, targetPair.SecurityName, StringComparison.OrdinalIgnoreCase))
                 {
-                    LogDebug($"🔍 {targetPair.SecurityName}: не прошла priority/coin фильтры открытия");
+                    skipReason = "не прошла priority/coin фильтры";
+                    LogDebug($"🔍 {targetPair.SecurityName}: {skipReason} открытия");
                     return false;
                 }
 
@@ -109,7 +121,13 @@ namespace OsEngine.Robots.Arbitrage
                     LogMessageType.System);
 
                 ExecuteOpenPositions(pairsToTrade);
-                return OpenPositionConnectionPolicy.PairHasOpenLegs(targetPair);
+                if (!OpenPositionConnectionPolicy.PairHasOpenLegs(targetPair))
+                {
+                    skipReason = "ордера не исполнены (см. «открытие пропущено»)";
+                    return false;
+                }
+
+                return true;
             }
         }
 

@@ -14,7 +14,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.5.2";
+        public const string Version = "1.5.4";
         public const string BotName = "FundingSignalCarryTradeBot";
     }
 
@@ -1000,6 +1000,29 @@ namespace OsEngine.Robots.Arbitrage
         }
     }
 
+    /// <summary>
+    /// Защита от скрещённого/устаревшего стакана (bid выше ask на одной бирже —
+    /// невозможно на живом рынке) при расчёте price-PnL снапшота.
+    /// </summary>
+    public static class CarryTradeBookSanity
+    {
+        public static bool IsBookCrossed(decimal ask, decimal bid)
+        {
+            return ask > 0m && bid > 0m && bid > ask;
+        }
+
+        /// <summary>
+        /// Price-PnL ноги = (bid − ask) · vol. На нормальном стакане это всегда стоимость
+        /// (bid &lt; ask → минус). При скрещённом стакане сырая формула даёт фантомную прибыль —
+        /// клэмпим её к стоимости спреда (никогда не плюс).
+        /// </summary>
+        public static decimal SafeLegPricePnl(decimal ask, decimal bid, decimal volume)
+        {
+            decimal raw = (bid - ask) * volume;
+            return IsBookCrossed(ask, bid) ? -Math.Abs(raw) : raw;
+        }
+    }
+
     public sealed class CarryTradeOpenSnapshotLeg
     {
         public decimal FundingRateFraction { get; set; }
@@ -1010,6 +1033,7 @@ namespace OsEngine.Robots.Arbitrage
         public decimal CommissionOpenUsdt { get; set; }
         public decimal CommissionCloseUsdt { get; set; }
         public decimal TradePnlUsdt { get; set; }
+        public bool BookCrossed { get; set; }
     }
 
     public sealed class CarryTradeOpenSnapshot
@@ -1025,6 +1049,8 @@ namespace OsEngine.Robots.Arbitrage
         public decimal RoiPercent { get; set; }
         public decimal ExecutorPnlPercent { get; set; }
         public bool IncludeShortLegFunding { get; set; }
+        public bool HasCrossedBook { get; set; }
+        public bool PriceDataReliable => !HasCrossedBook;
         public DateTime OpenTimeUtc { get; set; }
         public DateTime? NextFundingUtc { get; set; }
     }
@@ -1181,8 +1207,11 @@ namespace OsEngine.Robots.Arbitrage
             decimal shortCommOpen = input.BidShort * volume * input.CommissionShortFraction;
             decimal shortCommClose = input.AskShort * volume * input.CommissionShortFraction;
 
-            decimal longPricePnl = (input.BidLong - input.AskLong) * volume;
-            decimal shortPricePnl = (input.BidShort - input.AskShort) * volume;
+            bool longBookCrossed = CarryTradeBookSanity.IsBookCrossed(input.AskLong, input.BidLong);
+            bool shortBookCrossed = CarryTradeBookSanity.IsBookCrossed(input.AskShort, input.BidShort);
+
+            decimal longPricePnl = CarryTradeBookSanity.SafeLegPricePnl(input.AskLong, input.BidLong, volume);
+            decimal shortPricePnl = CarryTradeBookSanity.SafeLegPricePnl(input.AskShort, input.BidShort, volume);
 
             decimal longTradePnl = longPricePnl - longCommOpen - longCommClose;
             decimal shortTradePnl = shortPricePnl - shortCommOpen - shortCommClose;
@@ -1220,7 +1249,8 @@ namespace OsEngine.Robots.Arbitrage
                     PricePnlUsdt = longPricePnl,
                     CommissionOpenUsdt = longCommOpen,
                     CommissionCloseUsdt = longCommClose,
-                    TradePnlUsdt = longTradePnl
+                    TradePnlUsdt = longTradePnl,
+                    BookCrossed = longBookCrossed
                 },
                 ShortLeg = new CarryTradeOpenSnapshotLeg
                 {
@@ -1231,11 +1261,13 @@ namespace OsEngine.Robots.Arbitrage
                     PricePnlUsdt = shortPricePnl,
                     CommissionOpenUsdt = shortCommOpen,
                     CommissionCloseUsdt = shortCommClose,
-                    TradePnlUsdt = shortTradePnl
+                    TradePnlUsdt = shortTradePnl,
+                    BookCrossed = shortBookCrossed
                 },
                 TotalPnlUsdt = totalPnlUsdt,
                 RoiPercent = roiPercent,
                 ExecutorPnlPercent = executorPnlPercent,
+                HasCrossedBook = longBookCrossed || shortBookCrossed,
                 OpenTimeUtc = CarryTradeSnapshotTime.NormalizeUtc(input.OpenTimeUtc),
                 NextFundingUtc = CarryTradeSnapshotTime.NormalizeUtc(input.NextFundingUtc)
             };
@@ -1275,11 +1307,20 @@ namespace OsEngine.Robots.Arbitrage
                 sb.AppendLine("ℹ️ short funding: hedge-only (не в расчёте)");
             }
 
+            if (snapshot.HasCrossedBook)
+            {
+                sb.AppendLine();
+                sb.AppendLine("⚠️ инвертированный стакан (bid > ask) — цены ненадёжны");
+                sb.AppendLine("⚠️ price-PnL занижен до стоимости спреда; ориентир — модель бота ниже");
+            }
+
             sb.AppendLine();
             sb.AppendLine(
-                $"{CarryTradeSnapshotFormatting.PnlEmoji(snapshot.TotalPnlUsdt)} Итоговый PNL: {FormatSignedUsd(snapshot.TotalPnlUsdt)} USDT");
+                $"{CarryTradeSnapshotFormatting.PnlEmoji(snapshot.TotalPnlUsdt)} Итоговый PNL: {FormatSignedUsd(snapshot.TotalPnlUsdt)} USDT" +
+                (snapshot.HasCrossedBook ? " ⚠️ ненадёжно" : string.Empty));
             sb.AppendLine(
-                $"{CarryTradeSnapshotFormatting.PnlEmoji(snapshot.RoiPercent)} ROI: {FormatPct(snapshot.RoiPercent)}%");
+                $"{CarryTradeSnapshotFormatting.PnlEmoji(snapshot.RoiPercent)} ROI: {FormatPct(snapshot.RoiPercent)}%" +
+                (snapshot.HasCrossedBook ? " ⚠️ ненадёжно" : string.Empty));
             sb.AppendLine($"📊 PNL% (funding+fees, модель бота): {FormatPct(snapshot.ExecutorPnlPercent)}%");
             return sb.ToString().TrimEnd();
         }
@@ -1298,7 +1339,9 @@ namespace OsEngine.Robots.Arbitrage
             sb.AppendLine($"📊 funding rate: {FormatFundingRatePct(leg.FundingRateFraction)}%");
             sb.AppendLine($"💵 {fundingLabel}: {FormatSignedUsd(leg.FundingUsdt)} USDT");
             sb.AppendLine($"🔼 цена ask: {FormatPrice(leg.Ask)}");
-            sb.AppendLine($"🔽 цена bid: {FormatPrice(leg.Bid)}");
+            sb.AppendLine(
+                $"🔽 цена bid: {FormatPrice(leg.Bid)}" +
+                (leg.BookCrossed ? " ⚠️ bid > ask (стакан скрещён)" : string.Empty));
             sb.AppendLine(
                 $"{CarryTradeSnapshotFormatting.PnlEmoji(leg.TradePnlUsdt)} PNL открытие/закрытие: {FormatSignedUsd(leg.TradePnlUsdt)} USDT");
             sb.AppendLine(

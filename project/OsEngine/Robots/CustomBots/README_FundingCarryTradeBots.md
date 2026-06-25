@@ -41,7 +41,7 @@ flowchart LR
 
     CSV[(current.csv)]
 
-    subgraph Executor["FundingSignalCarryTradeBot v1.5.2"]
+    subgraph Executor["FundingSignalCarryTradeBot v1.5.4"]
         CSVR[SignalCsvParser\nFileSystemWatcher]
         CON[ConnectionManager\nConnect монет]
         LIFE[PositionLifecycle\nOpeningFail / orphans]
@@ -76,13 +76,13 @@ CoinGlass (топ-N монет)
 ```
 
 > **Scanner v1.4.1** не подключает Screener при сканировании; при **Regime Off** poll timer и async-скан останавливаются.  
-> **Executor v1.5.2** — вход/выход **по funding каждой пары** (не пакетом); v1.5.1 — не отключать ноги при открытых позициях; Priority Mode **Best PNL**; Coin Connect UI race fix.
+> **Executor v1.5.4** — диагностика окна funding (монет в окне / открыто / отсеяно); v1.5.3 — защита снапшота от скрещённого стакана (bid > ask); v1.5.2 — вход/выход **по funding каждой пары**; v1.5.1 — не отключать ноги при открытых позициях.
 
 ---
 
 ## Основные боты
 
-### 1. Scanner — `FundingShortListSignalCarryTradeBot` v1.4.1
+### 1. Scanner — `FundingShortListSignalCarryTradeBot` v1.4.2
 
 **Роль:** единственный источник сигналов в production-паре (широкий экспорт пар).
 
@@ -107,7 +107,7 @@ Chromium устанавливается **автоматически** при п
 
 ---
 
-### 2. Executor — `FundingSignalCarryTradeBot` v1.5.2
+### 2. Executor — `FundingSignalCarryTradeBot` v1.5.4
 
 **Роль:** тонкий исполнитель carry-сделок по CSV. Оркестрация в `FundingSignalCarryTradeBot.cs`; Connect — `FundingSignalConnectionManager`; торговля — `FundingSignalTradeExecutor`.
 
@@ -288,7 +288,7 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | Scan At Hour Minute | `35` | Scan |
 | Shortlist Size | `15` | Scan |
 | API Request Delay (ms) | `500` | Advanced |
-| Top Signals To Export | `10` | Export |
+| Top Signals To Export | `20` | Export |
 | CoinGlass URL | `https://www.coinglass.com/ru/FrArbitrage` | CoinGlass |
 | CoinGlass Timeout (sec) | `120` | CoinGlass |
 | Fallback Coin List | `BTC,ETH,SOL` | CoinGlass |
@@ -411,10 +411,26 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 
 | Компонент | Версия |
 |-----------|--------|
-| FundingShortListSignalCarryTradeBot | **1.4.1** |
-| FundingSignalCarryTradeBot | **1.5.2** |
+| FundingShortListSignalCarryTradeBot | **1.4.2** |
+| FundingSignalCarryTradeBot | **1.5.4** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
+
+### Scanner v1.4.2 (2026-06-25)
+
+- **Top Signals To Export = 20** (было 10) — больше уникальных монет в CSV, чтобы в funding-окно попадало несколько монет.
+
+### Executor v1.5.4 (2026-06-25)
+
+- **Диагностика окна funding:** в конце каждого poll-тика с активным окном — сводка `📊 Окно funding HH:mm — уникальных монет в окне: N (...); открыто: M (...); отсеяно: K (монета: причина)`.
+- Причины отсева берутся из `TryOpenSinglePair` (ready-биржи, coin-limit, PNL ниже минимума, priority, ордера не исполнены и т.д.).
+- Сводка троттлится: пишется только при изменении состава окна/результата (без спама каждые 2 сек).
+
+### Executor v1.5.3 (2026-06-25)
+
+- **Защита снапшота от скрещённого стакана:** `CarryTradeBookSanity` определяет `bid > ask` (устаревший/битый тик); фантомный price-PnL клэмпится до стоимости спреда (никогда не плюс).
+- Снапшот помечается `HasCrossedBook`; в Telegram добавляется предупреждение «инвертированный стакан», «Итоговый PNL»/ROI помечаются ⚠️ ненадёжно, ориентир — `PNL% модель бота` (funding + fees).
+- Решение об открытии и так использует модель бота (`CalculatePairPnlPercent`), price-PnL — только справочно в снапшоте.
 
 ### Executor v1.5.2 (2026-06-25)
 

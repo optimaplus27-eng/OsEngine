@@ -1,7 +1,7 @@
 Bot: FundingSignalCarryTradeBot
-Version: 1.5.2
+Version: 1.5.4
 Role: Executor (CSV reader, carry-trade open/close)
 Signal source: C:\FundingArbitrageSignalsBot\data\signals\current.csv
-Pair with: FundingShortListSignalCarryTradeBot (scanner/writer)
+Pair with: FundingShortListSignalCarryTradeBot (scanner/writer) v1.4.2
 
-Changes: v1.5.2 — per-pair funding window open/close; одна пара за своё funding-окно.
+Changes: v1.5.4 — диагностика окна funding (уникальных монет в окне / открыто / отсеяно с причинами).

@@ -70,6 +70,7 @@ namespace OsEngine.Robots.Arbitrage
 
         private bool _signalMonitoringActive;
         private bool _candleEventsSubscribed;
+        private string _lastWindowDiagSignature = string.Empty;
 
         private System.Threading.Timer _pollTimer;
         private FileSystemWatcher _signalWatcher;
@@ -572,6 +573,10 @@ namespace OsEngine.Robots.Arbitrage
 
         private void TryOpenPairsInFundingWindow(DateTime now)
         {
+            var inWindowCoins = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var openedCoins = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var skippedReasons = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
             foreach (var pair in Connections.GetActiveTradePairsSnapshot())
             {
                 if (OpenPositionConnectionPolicy.PairHasOpenLegs(pair))
@@ -622,6 +627,8 @@ namespace OsEngine.Robots.Arbitrage
                     continue;
                 }
 
+                inWindowCoins.Add(pair.SecurityName);
+
                 var targetFunding = FundingTimingLogic.GetNearestFutureFundingUtc(
                     now,
                     pair.NextFundingTimeLong,
@@ -633,8 +640,9 @@ namespace OsEngine.Robots.Arbitrage
                     $"settlement {targetFunding:HH:mm} UTC). Открытие только {pair.SecurityName}...",
                     LogMessageType.System);
 
-                if (Trade.TryOpenSinglePair(pair))
+                if (Trade.TryOpenSinglePair(pair, out string openSkipReason))
                 {
+                    openedCoins.Add(pair.SecurityName);
                     _shared.PositionsOpened = PositionLifecycle.HasOpenCarryLegs();
                     if (_shared.PositionOpenTime == DateTime.MinValue)
                     {
@@ -649,11 +657,59 @@ namespace OsEngine.Robots.Arbitrage
                 }
                 else
                 {
+                    if (!string.IsNullOrEmpty(openSkipReason))
+                    {
+                        skippedReasons[pair.SecurityName] = openSkipReason;
+                    }
+
                     SendBotLog(
                         $"⚠️ {pair.SecurityName}: вход не выполнен — повтор на следующем poll (пока в окне)",
                         LogMessageType.System);
                 }
             }
+
+            LogFundingWindowDiagnostics(now, inWindowCoins, openedCoins, skippedReasons);
+        }
+
+        private void LogFundingWindowDiagnostics(
+            DateTime now,
+            HashSet<string> inWindowCoins,
+            HashSet<string> openedCoins,
+            Dictionary<string, string> skippedReasons)
+        {
+            if (inWindowCoins.Count == 0)
+            {
+                _lastWindowDiagSignature = string.Empty;
+                return;
+            }
+
+            // монеты в окне, которые сейчас не открылись (для отчёта по причинам)
+            var rejected = skippedReasons
+                .Where(kv => !openedCoins.Contains(kv.Key))
+                .Select(kv => $"{kv.Key}: {kv.Value}")
+                .OrderBy(s => s, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            string inWindowList = string.Join(", ", inWindowCoins.OrderBy(s => s, StringComparer.OrdinalIgnoreCase));
+            string openedList = openedCoins.Count > 0
+                ? string.Join(", ", openedCoins.OrderBy(s => s, StringComparer.OrdinalIgnoreCase))
+                : "—";
+            string rejectedList = rejected.Count > 0 ? string.Join("; ", rejected) : "—";
+
+            // троттлинг: пишем сводку только при изменении состава окна/результата
+            string signature = $"{inWindowList}|{openedList}|{rejectedList}";
+            if (signature == _lastWindowDiagSignature)
+            {
+                return;
+            }
+
+            _lastWindowDiagSignature = signature;
+
+            SendBotLog(
+                $"📊 Окно funding {now:HH:mm} UTC — уникальных монет в окне: {inWindowCoins.Count} ({inWindowList}); " +
+                $"открыто: {openedCoins.Count} ({openedList}); " +
+                $"отсеяно: {rejected.Count} ({rejectedList})",
+                LogMessageType.System);
         }
 
         private void TryClosePairsPastExitDeadline(DateTime now)
