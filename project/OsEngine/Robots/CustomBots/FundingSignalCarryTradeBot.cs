@@ -1,5 +1,5 @@
 /**
- * FundingSignalCarryTradeBot v1.4.5 — EXECUTOR (reader only).
+ * FundingSignalCarryTradeBot v1.4.6 — EXECUTOR (reader only).
  *
  * Читает CSV от FundingShortListSignalCarryTradeBot (production scanner).
  * Не сканирует рынки — только Connect → вход → выход → Disconnect.
@@ -53,6 +53,7 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterInt _openAtMinutesBeforeFunding;
         private StrategyParameterInt _fundingLegToleranceMinutes;
         private StrategyParameterInt _exitAfterHourMinutes;
+        private StrategyParameterInt _staleCycleRecoveryMinutes;
         private StrategyParameterString _volumeType;
         private StrategyParameterDecimal _volume;
         private StrategyParameterString _tradeAssetInPortfolio;
@@ -191,6 +192,7 @@ namespace OsEngine.Robots.Arbitrage
             _openAtMinutesBeforeFunding = CreateParameter("Open At Minutes Before Funding", 5, 1, 60, 1, tab);
             _fundingLegToleranceMinutes = CreateParameter("Funding Leg Tolerance (min)", 60, 1, 240, 1, tab);
             _exitAfterHourMinutes = CreateParameter("Exit After Hour (min)", 10, 10, 15, 1, tab);
+            _staleCycleRecoveryMinutes = CreateParameter("Stale Cycle Recovery (min)", 30, 5, 120, 5, tab);
             _volumeType = CreateParameter("Volume Type", "Contract currency", new[] { "Contracts", "Contract currency", "Deposit percent" }, tab);
             _volume = CreateParameter("Volume", 100m, 0.0001m, 1000000m, 0.0001m, tab);
             _tradeAssetInPortfolio = CreateParameter("Asset in portfolio", "Prime", tab);
@@ -370,8 +372,8 @@ namespace OsEngine.Robots.Arbitrage
                     Connections.RetryPendingConnects();
                     Connections.RefreshFundingFromSignalPairs();
                     Ui.UpdateConnectionsTableIfDue();
-                    ProcessSignalFile();
                     CheckFundingCycle();
+                    ProcessSignalFile();
                     Connections.TrimFundingCaches();
                 }
                 catch (Exception ex)
@@ -383,17 +385,7 @@ namespace OsEngine.Robots.Arbitrage
 
         private void ProcessSignalFile()
         {
-            if (_shared.State != SignalBotState.Idle && _shared.State != SignalBotState.Cooldown)
-            {
-                return;
-            }
-
-            if (_shared.PositionsOpened)
-            {
-                return;
-            }
-
-            if (PositionLifecycle.HasOpenCarryLegs())
+            if (!CanReloadSignalWithoutOpenLegs() || !CanProcessSignalInCurrentState())
             {
                 return;
             }
@@ -410,6 +402,39 @@ namespace OsEngine.Robots.Arbitrage
                 return;
             }
 
+            bool wasWaiting = _shared.State == SignalBotState.WaitingFunding ||
+                              _shared.State == SignalBotState.SignalLoaded;
+
+            if (wasWaiting)
+            {
+                SendBotLog(
+                    "🔄 Новый CSV при ожидании funding — перезагрузка пар (без открытых ног)",
+                    LogMessageType.System);
+                ResetWaitingCycleBeforeReload();
+            }
+
+            ApplySignalRecords(records, fingerprint);
+        }
+
+        private bool CanReloadSignalWithoutOpenLegs()
+        {
+            return !_shared.PositionsOpened && !PositionLifecycle.HasOpenCarryLegs();
+        }
+
+        private bool CanProcessSignalInCurrentState()
+        {
+            if (_shared.State == SignalBotState.Idle || _shared.State == SignalBotState.Cooldown)
+            {
+                return true;
+            }
+
+            return (_shared.State == SignalBotState.WaitingFunding ||
+                    _shared.State == SignalBotState.SignalLoaded) &&
+                   CanReloadSignalWithoutOpenLegs();
+        }
+
+        private void ApplySignalRecords(IReadOnlyList<SignalCsvRecord> records, string fingerprint)
+        {
             LoadPairsFromSignals(records);
             if (_shared.TradePairs.Count == 0)
             {
@@ -421,6 +446,7 @@ namespace OsEngine.Robots.Arbitrage
             _shared.ActiveSignalCreatedAt = records.FirstOrDefault()?.CreatedAt?.ToUniversalTime().ToString("O") ?? DateTime.UtcNow.ToString("O");
             _shared.ManuallyDisconnectedTabs.Clear();
             _shared.PendingConnects.Clear();
+            _shared.StaleWaitingFundingSinceUtc = DateTime.MinValue;
             _shared.State = SignalBotState.SignalLoaded;
 
             Connections.ConnectCoinsForCurrentPairs();
@@ -431,6 +457,24 @@ namespace OsEngine.Robots.Arbitrage
             SendBotLog($"📥 Загружено {_shared.TradePairs.Count} пар из CSV (created_at={_shared.ActiveSignalCreatedAt})", LogMessageType.System);
             Ui.UpdatePairsTable();
             Ui.UpdateConnectionsTable(force: true);
+        }
+
+        private void ResetWaitingCycleBeforeReload()
+        {
+            Connections.DisconnectCoinsForCurrentPairs();
+            PositionLifecycle.UnwireAll();
+            Connections.ClearFundingCaches();
+            Connections.TrimTabThrottleCaches();
+            _shared.TradePairs.Clear();
+            _shared.StaleWaitingFundingSinceUtc = DateTime.MinValue;
+            _shared.State = SignalBotState.Idle;
+        }
+
+        private void ResetStaleCycleToIdle(string reason)
+        {
+            SendBotLog($"♻️ Stale cycle recovery: {reason}", LogMessageType.System);
+            ResetWaitingCycleBeforeReload();
+            _shared.LastSignalFingerprint = string.Empty;
         }
 
         private void LoadPairsFromSignals(IReadOnlyList<SignalCsvRecord> records)
@@ -499,6 +543,11 @@ namespace OsEngine.Robots.Arbitrage
             if (!_shared.PositionsOpened && (_shared.State == SignalBotState.WaitingFunding || _shared.State == SignalBotState.SignalLoaded))
             {
                 Connections.UpdateReadyStatus();
+
+                if (TryRecoverStaleWaitingCycle(now))
+                {
+                    return;
+                }
 
                 foreach (var pair in _shared.TradePairs)
                 {
@@ -596,6 +645,7 @@ namespace OsEngine.Robots.Arbitrage
                 _shared.PositionsClosed = false;
                 _shared.PositionOpenTime = DateTime.MinValue;
                 _shared.TargetFundingUtc = DateTime.MinValue;
+                _shared.StaleWaitingFundingSinceUtc = DateTime.MinValue;
                 _shared.TradePairs.Clear();
                 Connections.ClearFundingCaches();
 
@@ -608,6 +658,41 @@ namespace OsEngine.Robots.Arbitrage
 
                 SendBotLog("✅ Цикл завершён. Ожидание нового CSV-сигнала", LogMessageType.System);
             }
+        }
+
+        private bool TryRecoverStaleWaitingCycle(DateTime nowUtc)
+        {
+            if (!CanReloadSignalWithoutOpenLegs() || _staleCycleRecoveryMinutes.ValueInt <= 0)
+            {
+                _shared.StaleWaitingFundingSinceUtc = DateTime.MinValue;
+                return false;
+            }
+
+            if (!SignalCycleRecoveryLogic.AllPairsBlockedForEntry(
+                    _shared.TradePairs.Where(p => p.IsActive),
+                    pair => Connections.TryGetFundingDiagnostics(pair, out _)))
+            {
+                _shared.StaleWaitingFundingSinceUtc = DateTime.MinValue;
+                return false;
+            }
+
+            if (_shared.StaleWaitingFundingSinceUtc == DateTime.MinValue)
+            {
+                _shared.StaleWaitingFundingSinceUtc = nowUtc;
+                return false;
+            }
+
+            if (!SignalCycleRecoveryLogic.ShouldRecoverStaleWaitingCycle(
+                    nowUtc,
+                    _shared.StaleWaitingFundingSinceUtc,
+                    _staleCycleRecoveryMinutes.ValueInt))
+            {
+                return false;
+            }
+
+            ResetStaleCycleToIdle(
+                $"все пары без входа ≥{_staleCycleRecoveryMinutes.ValueInt} мин — ожидание нового CSV");
+            return true;
         }
 
         #endregion

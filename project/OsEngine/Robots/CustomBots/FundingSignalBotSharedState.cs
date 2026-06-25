@@ -36,6 +36,7 @@ namespace OsEngine.Robots.Arbitrage
         public DateTime LastApiCallTime = DateTime.MinValue;
         public int ApiCallCount;
         public DateTime ApiCallCountResetTime = DateTime.MinValue;
+        public DateTime StaleWaitingFundingSinceUtc = DateTime.MinValue;
     }
 
     internal sealed class PendingCoinConnect

@@ -15,7 +15,7 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.4.5", FundingSignalBotVersion.Version);
+        Assert.Equal("1.4.6", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
@@ -419,6 +419,31 @@ public class FundingSignalCarryTradeSupportTests
     {
         Assert.Equal("BYBIT", CarryTradeSnapshotFormatting.FormatExchangeId("bybit", "v134tab3"));
         Assert.Equal("v134tab1", CarryTradeSnapshotFormatting.FormatExchangeId("", "v134tab1"));
+    }
+
+    [Fact]
+    public void SignalCycleRecoveryLogic_AllPairsBlocked_WhenNoneReady()
+    {
+        var pairs = new[]
+        {
+            new CarryTradePair { IsActive = true, SecurityName = "LAB" },
+            new CarryTradePair { IsActive = true, SecurityName = "ME" }
+        };
+
+        Assert.True(SignalCycleRecoveryLogic.AllPairsBlockedForEntry(pairs, _ => false));
+        Assert.False(SignalCycleRecoveryLogic.AllPairsBlockedForEntry(pairs, p => p.SecurityName == "ME"));
+        Assert.False(SignalCycleRecoveryLogic.AllPairsBlockedForEntry(Array.Empty<CarryTradePair>(), _ => false));
+    }
+
+    [Fact]
+    public void SignalCycleRecoveryLogic_ShouldRecover_AfterConfiguredMinutes()
+    {
+        var since = new DateTime(2026, 6, 25, 0, 0, 0, DateTimeKind.Utc);
+        var now = since.AddMinutes(30);
+
+        Assert.True(SignalCycleRecoveryLogic.ShouldRecoverStaleWaitingCycle(now, since, 30));
+        Assert.False(SignalCycleRecoveryLogic.ShouldRecoverStaleWaitingCycle(now, since, 31));
+        Assert.False(SignalCycleRecoveryLogic.ShouldRecoverStaleWaitingCycle(now, DateTime.MinValue, 30));
     }
 
     [Fact]

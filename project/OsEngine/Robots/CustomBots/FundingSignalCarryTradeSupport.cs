@@ -14,7 +14,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.4.5";
+        public const string Version = "1.4.6";
         public const string BotName = "FundingSignalCarryTradeBot";
     }
 
@@ -26,6 +26,50 @@ namespace OsEngine.Robots.Arbitrage
         PositionsOpen,
         Closing,
         Cooldown
+    }
+
+    public static class SignalCycleRecoveryLogic
+    {
+        public static bool AllPairsBlockedForEntry<TPair>(
+            IEnumerable<TPair> pairs,
+            Func<TPair, bool> canEnterByFunding)
+            where TPair : class
+        {
+            if (pairs == null || canEnterByFunding == null)
+            {
+                return false;
+            }
+
+            bool hasActive = false;
+            foreach (var pair in pairs)
+            {
+                if (pair == null)
+                {
+                    continue;
+                }
+
+                hasActive = true;
+                if (canEnterByFunding(pair))
+                {
+                    return false;
+                }
+            }
+
+            return hasActive;
+        }
+
+        public static bool ShouldRecoverStaleWaitingCycle(
+            DateTime nowUtc,
+            DateTime blockedSinceUtc,
+            int staleMinutes)
+        {
+            if (staleMinutes <= 0 || blockedSinceUtc == DateTime.MinValue)
+            {
+                return false;
+            }
+
+            return (nowUtc - blockedSinceUtc.ToUniversalTime()).TotalMinutes >= staleMinutes;
+        }
     }
 
     public sealed class SignalCsvRecord
