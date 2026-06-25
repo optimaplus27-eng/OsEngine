@@ -41,7 +41,7 @@ flowchart LR
 
     CSV[(current.csv)]
 
-    subgraph Executor["FundingSignalCarryTradeBot v1.5.4"]
+    subgraph Executor["FundingSignalCarryTradeBot v1.5.5"]
         CSVR[SignalCsvParser\nFileSystemWatcher]
         CON[ConnectionManager\nConnect монет]
         LIFE[PositionLifecycle\nOpeningFail / orphans]
@@ -76,7 +76,7 @@ CoinGlass (топ-N монет)
 ```
 
 > **Scanner v1.4.1** не подключает Screener при сканировании; при **Regime Off** poll timer и async-скан останавливаются.  
-> **Executor v1.5.4** — диагностика окна funding (монет в окне / открыто / отсеяно); v1.5.3 — защита снапшота от скрещённого стакана (bid > ask); v1.5.2 — вход/выход **по funding каждой пары**; v1.5.1 — не отключать ноги при открытых позициях.
+> **Executor v1.5.5** — фикс закрытия (по фактическим позициям, очистка «зомби»-пар, троттлинг алертов); v1.5.4 — диагностика окна funding (монет в окне / открыто / отсеяно); v1.5.3 — защита снапшота от скрещённого стакана (bid > ask); v1.5.2 — вход/выход **по funding каждой пары**; v1.5.1 — не отключать ноги при открытых позициях.
 
 ---
 
@@ -107,7 +107,7 @@ Chromium устанавливается **автоматически** при п
 
 ---
 
-### 2. Executor — `FundingSignalCarryTradeBot` v1.5.4
+### 2. Executor — `FundingSignalCarryTradeBot` v1.5.5
 
 **Роль:** тонкий исполнитель carry-сделок по CSV. Оркестрация в `FundingSignalCarryTradeBot.cs`; Connect — `FundingSignalConnectionManager`; торговля — `FundingSignalTradeExecutor`.
 
@@ -412,13 +412,20 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.4.2** |
-| FundingSignalCarryTradeBot | **1.5.4** |
+| FundingSignalCarryTradeBot | **1.5.5** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
 
 ### Scanner v1.4.2 (2026-06-25)
 
 - **Top Signals To Export = 20** (было 10) — больше уникальных монет в CSV, чтобы в funding-окно попадало несколько монет.
+
+### Executor v1.5.5 (2026-06-25)
+
+- **Фикс закрытия позиций.** Причина бага: при выходе нога искалась строго по `LongExIdx`/`ShortExIdx` из CSV; если эта вкладка была не `IsConnected` (или индекс указывал на дубликат/переставленную ногу), закрытие падало и в Telegram уходил спам `закрытие пропущено — … не подключена` каждые ~10 сек.
+- Теперь `TryClosePair` закрывает по **фактическим** carry-позициям на вкладках (поиск по `UniqueComment` + номерам ног), а не по индексам CSV.
+- **Очистка «зомби»-пар:** если живых carry-позиций пары нет ни на одной вкладке, состояние сбрасывается (`HasOpenPosition=false`) — устаревший дедлайн больше не крутится бесконечно (было видно `дедлайн 19:10` в 21:30).
+- **Троттлинг алерта:** предупреждение о переподключении ноги пишется **1 раз в 2 минуты** на пару/биржу как `System` (не `Error`), без спама в Telegram.
 
 ### Executor v1.5.4 (2026-06-25)
 

@@ -12,10 +12,13 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     internal sealed class FundingSignalPositionLifecycle
     {
+        private static readonly TimeSpan CloseWarnThrottle = TimeSpan.FromMinutes(2);
+
         private readonly FundingSignalCarryTradeBot _bot;
         private readonly FundingSignalBotSharedState _shared;
         private readonly FundingSignalConnectionManager _connections;
         private readonly HashSet<BotTabSimple> _wiredTabs = new HashSet<BotTabSimple>();
+        private readonly Dictionary<string, DateTime> _lastCloseWarn = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
 
         public FundingSignalPositionLifecycle(
             FundingSignalCarryTradeBot bot,
@@ -134,44 +137,74 @@ namespace OsEngine.Robots.Arbitrage
 
             _connections.EnsureOpenLegTabsConnected(pair);
 
-            var tLong = _connections.GetTabOrFind(pair.LongExIdx, pair.SecurityName);
-            var tShort = _connections.GetTabOrFind(pair.ShortExIdx, pair.SecurityName);
+            // Закрываем по ФАКТИЧЕСКИМ позициям на вкладках, а не по LongExIdx/ShortExIdx из CSV:
+            // ноги могли быть переставлены при funding-ориентации, либо индекс указывает на дубликат-вкладку.
+            var tabsWithPositions = CollectPairPositionTabs(pair);
 
-            bool longOk = TryCloseLeg(tLong, pair, pair.PosLong);
-            bool shortOk = TryCloseLeg(tShort, pair, pair.PosShort);
+            if (tabsWithPositions.Count == 0)
+            {
+                // Ни на одной вкладке нет живых carry-позиций пары — считаем закрытой и чистим «зомби»-состояние,
+                // чтобы остановить бесконечные попытки закрытия по устаревшему дедлайну.
+                ClearPairOpenState(pair);
+                ClearCloseWarn(pair);
+                return true;
+            }
 
-            if (longOk && shortOk)
+            bool allOk = true;
+            foreach (var kvp in tabsWithPositions)
+            {
+                if (!CloseTabPositions(kvp.Key, pair, kvp.Value))
+                {
+                    allOk = false;
+                }
+            }
+
+            if (allOk)
             {
                 ClearPairOpenState(pair);
+                ClearCloseWarn(pair);
                 return true;
             }
 
             return false;
         }
 
-        private bool TryCloseLeg(BotTabSimple tab, CarryTradePair pair, int positionNumber)
+        private Dictionary<BotTabSimple, List<Position>> CollectPairPositionTabs(CarryTradePair pair)
         {
-            if (tab == null)
+            var map = new Dictionary<BotTabSimple, List<Position>>();
+            var seen = new HashSet<BotTabSimple>();
+
+            foreach (var tab in EnumerateSignalTabs())
             {
-                return positionNumber <= 0;
+                if (tab == null || !seen.Add(tab))
+                {
+                    continue;
+                }
+
+                var positions = FindOpenPositionsForPair(tab, pair);
+                if (positions.Count > 0)
+                {
+                    map[tab] = positions;
+                }
             }
 
-            if (!tab.IsConnected)
+            return map;
+        }
+
+        private bool CloseTabPositions(BotTabSimple tab, CarryTradePair pair, List<Position> positions)
+        {
+            if (positions == null || positions.Count == 0)
             {
-                _bot.SendBotLog(
-                    $"⚠️ {pair.SecurityName}: закрытие пропущено — {tab.Connector?.SecurityName} не подключена",
-                    LogMessageType.Error);
+                return true;
+            }
+
+            if (tab == null || !tab.IsConnected)
+            {
+                WarnCloseSkippedThrottled(pair, tab);
                 return false;
             }
 
             bool allOk = true;
-            var positions = FindOpenPositionsForPair(tab, pair, positionNumber);
-
-            if (positions.Count == 0)
-            {
-                return positionNumber <= 0;
-            }
-
             foreach (var pos in positions)
             {
                 try
@@ -190,7 +223,38 @@ namespace OsEngine.Robots.Arbitrage
             return allOk;
         }
 
-        private static List<Position> FindOpenPositionsForPair(BotTabSimple tab, CarryTradePair pair, int positionNumber)
+        private void WarnCloseSkippedThrottled(CarryTradePair pair, BotTabSimple tab)
+        {
+            string security = tab?.Connector?.SecurityName ?? pair.SecurityName;
+            string key = $"{pair.SecurityName}|{security}";
+            var now = DateTime.UtcNow;
+
+            if (_lastCloseWarn.TryGetValue(key, out var last) && (now - last) < CloseWarnThrottle)
+            {
+                return;
+            }
+
+            _lastCloseWarn[key] = now;
+            _bot.SendBotLog(
+                $"⚠️ {pair.SecurityName}: закрытие отложено — {security} переподключается, повтор автоматически",
+                LogMessageType.System);
+        }
+
+        private void ClearCloseWarn(CarryTradePair pair)
+        {
+            if (pair == null)
+            {
+                return;
+            }
+
+            var prefix = pair.SecurityName + "|";
+            foreach (var key in _lastCloseWarn.Keys.Where(k => k.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)).ToList())
+            {
+                _lastCloseWarn.Remove(key);
+            }
+        }
+
+        private static List<Position> FindOpenPositionsForPair(BotTabSimple tab, CarryTradePair pair)
         {
             var result = new List<Position>();
             if (tab?.PositionsAll == null)
@@ -205,13 +269,12 @@ namespace OsEngine.Robots.Arbitrage
                     continue;
                 }
 
-                if (string.Equals(pos.SignalTypeOpen, pair.UniqueComment, StringComparison.Ordinal))
-                {
-                    result.Add(pos);
-                    continue;
-                }
+                bool match =
+                    string.Equals(pos.SignalTypeOpen, pair.UniqueComment, StringComparison.Ordinal) ||
+                    (pair.PosLong > 0 && pos.Number == pair.PosLong) ||
+                    (pair.PosShort > 0 && pos.Number == pair.PosShort);
 
-                if (positionNumber > 0 && pos.Number == positionNumber)
+                if (match)
                 {
                     result.Add(pos);
                 }
