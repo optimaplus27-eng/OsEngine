@@ -33,6 +33,7 @@ namespace OsEngine.Robots.Arbitrage
         private const int MaxScreeners = 10;
         private static readonly TimeSpan HandleCandleThrottle = TimeSpan.FromSeconds(5);
         private static readonly TimeSpan MemoryCleanupInterval = TimeSpan.FromMinutes(5);
+        private static readonly TimeSpan WatchdogInterval = TimeSpan.FromMinutes(5);
         private static readonly TimeSpan WatcherDebounce = TimeSpan.FromMilliseconds(500);
 
         private readonly List<BotTabScreener> _screeners = new List<BotTabScreener>();
@@ -71,6 +72,7 @@ namespace OsEngine.Robots.Arbitrage
         private bool _signalMonitoringActive;
         private bool _candleEventsSubscribed;
         private string _lastWindowDiagSignature = string.Empty;
+        private DateTime _lastWatchdogUtc = DateTime.MinValue;
 
         private System.Threading.Timer _pollTimer;
         private FileSystemWatcher _signalWatcher;
@@ -380,12 +382,59 @@ namespace OsEngine.Robots.Arbitrage
                     CheckFundingCycle();
                     ProcessSignalFile();
                     Connections.TrimFundingCaches();
+                    LogWatchdogHeartbeat();
                 }
                 catch (Exception ex)
                 {
                     SendBotLog($"⚠️ Ошибка poll tick: {ex.Message}", LogMessageType.Error);
                 }
             }
+        }
+
+        private void LogWatchdogHeartbeat()
+        {
+            var now = DateTime.UtcNow;
+            if (_lastWatchdogUtc != DateTime.MinValue && (now - _lastWatchdogUtc) < WatchdogInterval)
+            {
+                return;
+            }
+
+            _lastWatchdogUtc = now;
+
+            int activePairs;
+            int openPairs;
+            DateTime nearestFunding = DateTime.MaxValue;
+            string nearestCoin = null;
+
+            lock (_sync)
+            {
+                var pairs = _shared.TradePairs.Where(p => p.IsActive).ToList();
+                activePairs = pairs.Count;
+                openPairs = pairs.Count(OpenPositionConnectionPolicy.PairHasOpenLegs);
+
+                foreach (var pair in pairs)
+                {
+                    var funding = FundingTimingLogic.GetNearestFutureFundingUtc(
+                        now,
+                        pair.NextFundingTimeLong,
+                        pair.NextFundingTimeShort);
+
+                    if (funding > now && funding < nearestFunding)
+                    {
+                        nearestFunding = funding;
+                        nearestCoin = pair.SecurityName;
+                    }
+                }
+            }
+
+            string nearestText = nearestCoin != null
+                ? $"ближайший funding {nearestCoin} в {nearestFunding:HH:mm} UTC (через {(nearestFunding - now).TotalMinutes:F0} мин)"
+                : "ближайший funding неизвестен (нет точного времени на ногах)";
+
+            SendBotLog(
+                $"💓 watchdog {now:HH:mm:ss} UTC — жив, state={_shared.State}, " +
+                $"пар активно {activePairs} (с позициями {openPairs}); {nearestText}",
+                LogMessageType.System);
         }
 
         private void ProcessSignalFile()
