@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Drawing;
 using System.Linq;
 using System.Windows.Forms;
 using System.Windows.Forms.Integration;
@@ -20,6 +21,19 @@ namespace OsEngine.Robots.Arbitrage
         private static readonly TimeSpan ConnectionsTableFastRefreshInterval = TimeSpan.FromSeconds(15);
         private static readonly TimeSpan ConnectionsTableSlowRefreshInterval = TimeSpan.FromSeconds(60);
         private const string ConnectColumnName = "Connect";
+
+        // Фирменная палитра OsEngine (как в DataGridFactory / сканере v140).
+        private static readonly Color OsBackDark = Color.FromArgb(17, 18, 23);
+        private static readonly Color OsBackLight = Color.FromArgb(21, 26, 30);
+        private static readonly Color OsBorder = Color.FromArgb(53, 57, 67);
+        private static readonly Color OsTextGray = Color.FromArgb(154, 156, 158);
+        private static readonly Color OsTextWhite = Color.FromArgb(238, 239, 255);
+        private static readonly Color OsAccent = Color.FromArgb(255, 85, 0);
+        private static readonly Color OsHover = Color.FromArgb(30, 36, 42);
+        private static readonly Color OsDisabledBorder = Color.FromArgb(40, 42, 48);
+        private static readonly Color OsRowOpen = Color.FromArgb(28, 44, 32);
+
+        private readonly List<Button> _themeButtons = new List<Button>();
 
         private readonly FundingSignalCarryTradeBot _bot;
         private readonly FundingSignalBotSharedState _shared;
@@ -66,8 +80,14 @@ namespace OsEngine.Robots.Arbitrage
             {
                 _host = new WindowsFormsHost();
                 _grid = DataGridFactory.GetDataGridView(DataGridViewSelectionMode.FullRowSelect, DataGridViewAutoSizeRowsMode.AllCellsExceptHeaders);
-                _host.Child = _grid;
                 BuildTableColumns();
+
+                Button refresh = CreateThemeButton("Обновить", (s, e) => UpdatePairsTable());
+                _host.Child = BuildTabContainer(
+                    _grid,
+                    "SIGNAL CARRY PAIRS",
+                    "Активные пары из CSV-сигнала: статус, ноги, ожидаемый PNL и время ближайшего funding",
+                    refresh);
                 _bot.ParamGuiSettings.CreateCustomTab("Signal Carry Pairs").AddChildren(_host);
             }
             catch (Exception ex)
@@ -90,9 +110,15 @@ namespace OsEngine.Robots.Arbitrage
                 _connectionsGrid = DataGridFactory.GetDataGridView(
                     DataGridViewSelectionMode.FullRowSelect,
                     DataGridViewAutoSizeRowsMode.AllCellsExceptHeaders);
-                _connectionsHost.Child = _connectionsGrid;
                 BuildConnectionsTableColumns();
                 _connectionsGrid.CellValueChanged += OnConnectionsCellValueChanged;
+
+                Button refresh = CreateThemeButton("Обновить", (s, e) => UpdateConnectionsTable(force: true));
+                _connectionsHost.Child = BuildTabContainer(
+                    _connectionsGrid,
+                    "COIN CONNECT",
+                    "Подключение ног по монетам: галочка Connect включает/выключает вкладку биржи",
+                    refresh);
                 _bot.ParamGuiSettings.CreateCustomTab("Coin Connect").AddChildren(_connectionsHost);
                 UpdateConnectionsTable(force: true);
             }
@@ -188,7 +214,8 @@ namespace OsEngine.Robots.Arbitrage
                         p.NextFundingTimeLong.ToString("HH:mm:ss"),
                         _shared.ActiveSignalCreatedAt,
                         p.UniqueComment);
-                    row.DefaultCellStyle.BackColor = p.HasOpenPosition ? System.Drawing.Color.LightGreen : System.Drawing.Color.White;
+                    row.DefaultCellStyle.BackColor = p.HasOpenPosition ? OsRowOpen : OsBackLight;
+                    row.DefaultCellStyle.ForeColor = p.HasOpenPosition ? OsTextWhite : OsTextGray;
                     _grid.Rows.Add(row);
                 }
 
@@ -206,7 +233,8 @@ namespace OsEngine.Robots.Arbitrage
                     string.Empty,
                     _bot.SignalsPath.ValueString,
                     string.Empty);
-                statusRow.DefaultCellStyle.BackColor = System.Drawing.Color.LightBlue;
+                statusRow.DefaultCellStyle.BackColor = OsHover;
+                statusRow.DefaultCellStyle.ForeColor = OsAccent;
                 _grid.Rows.Add(statusRow);
             }
             catch (Exception ex)
@@ -251,6 +279,14 @@ namespace OsEngine.Robots.Arbitrage
 
         public void DisposeUi()
         {
+            foreach (Button button in _themeButtons)
+            {
+                button.MouseEnter -= OnThemeButtonMouseEnter;
+                button.MouseLeave -= OnThemeButtonMouseLeave;
+                button.EnabledChanged -= OnThemeButtonEnabledChanged;
+            }
+            _themeButtons.Clear();
+
             if (_connectionsGrid != null)
             {
                 _connectionsGrid.CellValueChanged -= OnConnectionsCellValueChanged;
@@ -272,6 +308,147 @@ namespace OsEngine.Robots.Arbitrage
             _connectionsHost = null;
             _connectionsTableUpdateRunning = false;
             _connectionsTableUpdatePending = false;
+        }
+
+        private Control BuildTabContainer(Control content, string title, string description, params Button[] buttons)
+        {
+            bool hasButtons = buttons != null && buttons.Length > 0;
+
+            var root = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = OsBackDark,
+                ColumnCount = 1,
+                RowCount = 2,
+                Padding = new Padding(0)
+            };
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            root.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+
+            var header = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                FlowDirection = FlowDirection.TopDown,
+                WrapContents = false,
+                BackColor = OsBackDark,
+                Padding = new Padding(14, 12, 14, 10)
+            };
+
+            header.Controls.Add(CreateThemeLabel(
+                title,
+                new Font("Segoe UI", 11F, FontStyle.Bold),
+                OsAccent,
+                new Padding(2, 0, 0, 2)));
+            header.Controls.Add(CreateThemeLabel(
+                description,
+                new Font("Segoe UI", 8.25F, FontStyle.Regular),
+                OsTextGray,
+                new Padding(2, 0, 0, hasButtons ? 10 : 2)));
+
+            if (hasButtons)
+            {
+                var buttonsRow = new FlowLayoutPanel
+                {
+                    AutoSize = true,
+                    AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                    FlowDirection = FlowDirection.LeftToRight,
+                    WrapContents = false,
+                    BackColor = OsBackDark,
+                    Margin = new Padding(0)
+                };
+
+                foreach (Button button in buttons)
+                {
+                    buttonsRow.Controls.Add(button);
+                }
+
+                header.Controls.Add(buttonsRow);
+            }
+
+            content.Dock = DockStyle.Fill;
+
+            root.Controls.Add(header, 0, 0);
+            root.Controls.Add(content, 0, 1);
+            return root;
+        }
+
+        private static Label CreateThemeLabel(string text, Font font, Color color, Padding margin)
+        {
+            return new Label
+            {
+                Text = text,
+                AutoSize = true,
+                Font = font,
+                ForeColor = color,
+                BackColor = Color.Transparent,
+                Margin = margin
+            };
+        }
+
+        private Button CreateThemeButton(string caption, EventHandler onClick)
+        {
+            var button = new Button
+            {
+                Text = caption,
+                Width = 160,
+                Height = 34,
+                Margin = new Padding(0, 0, 8, 0),
+                Font = new Font("Segoe UI", 9.75F, FontStyle.Regular),
+                TextAlign = ContentAlignment.MiddleLeft,
+                Padding = new Padding(12, 0, 0, 0),
+                Cursor = Cursors.Hand,
+                FlatStyle = FlatStyle.Flat,
+                BackColor = OsBackLight,
+                ForeColor = OsTextWhite,
+                UseVisualStyleBackColor = false
+            };
+            button.FlatAppearance.BorderSize = 1;
+            button.FlatAppearance.BorderColor = OsBorder;
+            button.FlatAppearance.MouseOverBackColor = OsHover;
+            button.FlatAppearance.MouseDownBackColor = OsAccent;
+
+            button.MouseEnter += OnThemeButtonMouseEnter;
+            button.MouseLeave += OnThemeButtonMouseLeave;
+            button.EnabledChanged += OnThemeButtonEnabledChanged;
+            if (onClick != null)
+            {
+                button.Click += onClick;
+            }
+
+            _themeButtons.Add(button);
+            return button;
+        }
+
+        private void OnThemeButtonMouseEnter(object sender, EventArgs e)
+        {
+            if (sender is Button button && button.Enabled)
+            {
+                button.FlatAppearance.BorderColor = OsAccent;
+                button.ForeColor = OsAccent;
+            }
+        }
+
+        private void OnThemeButtonMouseLeave(object sender, EventArgs e)
+        {
+            if (sender is Button button)
+            {
+                button.FlatAppearance.BorderColor = button.Enabled ? OsBorder : OsDisabledBorder;
+                button.ForeColor = button.Enabled ? OsTextWhite : OsTextGray;
+            }
+        }
+
+        private void OnThemeButtonEnabledChanged(object sender, EventArgs e)
+        {
+            if (sender is not Button button)
+            {
+                return;
+            }
+
+            button.BackColor = button.Enabled ? OsBackLight : OsBackDark;
+            button.ForeColor = button.Enabled ? OsTextWhite : OsTextGray;
+            button.FlatAppearance.BorderColor = button.Enabled ? OsBorder : OsDisabledBorder;
         }
 
         private void BuildTableColumns()

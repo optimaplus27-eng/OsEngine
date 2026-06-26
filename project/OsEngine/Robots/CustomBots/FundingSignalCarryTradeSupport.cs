@@ -3,19 +3,207 @@
  * Вынесена в отдельный файл для unit-тестирования без UI OsEngine.
  */
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Net.Http;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
+using OsEngine.Logging;
 
 namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.5.7";
+        public const string Version = "1.5.9";
         public const string BotName = "FundingSignalCarryTradeBot";
+    }
+
+    /// <summary>
+    /// Дополнительный (второй) канал Telegram, настраиваемый прямо из UI робота.
+    /// Работает независимо от основного бота OsEngine (Engine\telegramSet.txt):
+    /// свой bot-token и chat id, отдельный фоновый поток отправки, без MarkdownV2 —
+    /// сообщения уходят как plain text, чтобы спецсимволы снапшотов не ломали доставку.
+    /// </summary>
+    public sealed class SecondaryTelegramNotifier
+    {
+        private const int TelegramMaxLength = 3900;
+
+        private readonly HttpClient _httpClient;
+        private readonly ConcurrentQueue<string> _queue = new ConcurrentQueue<string>();
+        private readonly object _workerSync = new object();
+
+        private Thread _worker;
+        private volatile bool _disposed;
+
+        private volatile bool _enabled;
+        private volatile string _botToken = string.Empty;
+        private volatile string _chatId = string.Empty;
+
+        public SecondaryTelegramNotifier()
+        {
+            _httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+        }
+
+        public bool IsConfigured =>
+            _enabled && _botToken.Length > 0 && _chatId.Length > 0;
+
+        /// <summary>
+        /// Применить текущие настройки из UI (вызывается при старте и при изменении параметров).
+        /// </summary>
+        public void Configure(bool enabled, string botToken, string chatId)
+        {
+            _enabled = enabled;
+            _botToken = (botToken ?? string.Empty).Trim();
+            _chatId = (chatId ?? string.Empty).Trim();
+        }
+
+        public void Send(string text)
+        {
+            if (_disposed || !IsConfigured || string.IsNullOrWhiteSpace(text))
+            {
+                return;
+            }
+
+            foreach (string chunk in SplitForTelegram(text))
+            {
+                _queue.Enqueue(chunk);
+            }
+
+            EnsureWorker();
+        }
+
+        private void EnsureWorker()
+        {
+            if (_worker != null || _disposed)
+            {
+                return;
+            }
+
+            lock (_workerSync)
+            {
+                if (_worker != null || _disposed)
+                {
+                    return;
+                }
+
+                _worker = new Thread(Pump)
+                {
+                    IsBackground = true,
+                    Name = "FundingSecondaryTelegram"
+                };
+                _worker.Start();
+            }
+        }
+
+        private void Pump()
+        {
+            while (!_disposed)
+            {
+                try
+                {
+                    if (_queue.TryDequeue(out string text))
+                    {
+                        SendNow(text);
+                    }
+                    else
+                    {
+                        Thread.Sleep(400);
+                    }
+                }
+                catch
+                {
+                    Thread.Sleep(1000);
+                }
+            }
+        }
+
+        private void SendNow(string text)
+        {
+            string token = _botToken;
+            string chat = _chatId;
+
+            if (token.Length == 0 || chat.Length == 0)
+            {
+                return;
+            }
+
+            try
+            {
+                string url = $"https://api.telegram.org/bot{token}/sendMessage" +
+                             $"?chat_id={Uri.EscapeDataString(chat)}" +
+                             $"&text={Uri.EscapeDataString(text)}" +
+                             $"&disable_web_page_preview=true";
+
+                HttpResponseMessage response = _httpClient.GetAsync(url).Result;
+                _ = response.Content.ReadAsStringAsync().Result;
+            }
+            catch
+            {
+                // Сетевые ошибки второго канала не должны влиять на торговлю — просто пропускаем.
+            }
+        }
+
+        private static IEnumerable<string> SplitForTelegram(string text)
+        {
+            if (text.Length <= TelegramMaxLength)
+            {
+                yield return text;
+                yield break;
+            }
+
+            int index = 0;
+            while (index < text.Length)
+            {
+                int length = Math.Min(TelegramMaxLength, text.Length - index);
+                yield return text.Substring(index, length);
+                index += length;
+            }
+        }
+
+        public void Dispose()
+        {
+            _disposed = true;
+            try
+            {
+                _httpClient?.Dispose();
+            }
+            catch
+            {
+                // ignore
+            }
+        }
+    }
+
+    /// <summary>
+    /// Допустимые уровни зеркалирования сообщений во второй Telegram-канал.
+    /// </summary>
+    public static class SecondaryTelegramLevels
+    {
+        public const string UserOnly = "User";
+        public const string UserError = "User+Error";
+        public const string All = "User+System+Error";
+
+        public static readonly string[] All3 = { UserOnly, UserError, All };
+
+        public static bool ShouldMirror(string level, LogMessageType type)
+        {
+            switch (level)
+            {
+                case All:
+                    return type == LogMessageType.User
+                        || type == LogMessageType.System
+                        || type == LogMessageType.Error;
+                case UserError:
+                    return type == LogMessageType.User || type == LogMessageType.Error;
+                case UserOnly:
+                default:
+                    return type == LogMessageType.User;
+            }
+        }
     }
 
     public enum SignalBotState

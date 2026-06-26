@@ -69,6 +69,12 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterString _globalCoinMode;
         private StrategyParameterString _maxOpenPriorityScore;
 
+        private StrategyParameterBool _secondTgEnabled;
+        private StrategyParameterString _secondTgBotToken;
+        private StrategyParameterString _secondTgChatId;
+        private StrategyParameterString _secondTgLevel;
+        private readonly SecondaryTelegramNotifier _secondaryTelegram = new SecondaryTelegramNotifier();
+
         private bool _signalMonitoringActive;
         private bool _candleEventsSubscribed;
         private string _lastWindowDiagSignature = string.Empty;
@@ -149,6 +155,7 @@ namespace OsEngine.Robots.Arbitrage
             Connections.StartStartupConnectionEnforcement();
             ParametrsChangeByUser += OnParametersChangedByUser;
             ApplyRegimeMonitoring();
+            ConfigureSecondaryTelegram();
 
             DeleteEvent += DeleteBot;
 
@@ -158,9 +165,17 @@ namespace OsEngine.Robots.Arbitrage
             SendBotLog($"⏱️ Вход за {_openAtMinutesBeforeFunding.ValueInt}–{_maxMinutesBeforeFunding.ValueInt} мин до funding (точное NextFundingTime обязательно), выход через {_exitAfterHourMinutes.ValueInt} мин после settlement", LogMessageType.System);
         }
 
-        internal void SendBotLog(string msg, LogMessageType t) => SendNewLogMessage(msg, t);
+        internal void SendBotLog(string msg, LogMessageType t)
+        {
+            SendNewLogMessage(msg, t);
+            MirrorToSecondaryTelegram(msg, t);
+        }
 
-        internal void SendUserLog(string msg) => SendNewLogMessage(msg, LogMessageType.User);
+        internal void SendUserLog(string msg)
+        {
+            SendNewLogMessage(msg, LogMessageType.User);
+            MirrorToSecondaryTelegram(msg, LogMessageType.User);
+        }
 
         internal void SavePairsTable()
         {
@@ -226,6 +241,42 @@ namespace OsEngine.Robots.Arbitrage
                 "Any coins",
                 new[] { "One coin only", "Any coins" },
                 openFilters);
+
+            const string telegramTab = "Telegram (доп.)";
+            _secondTgEnabled = CreateParameter("Доп. Telegram вкл.", false, telegramTab);
+            _secondTgBotToken = CreateParameter("Доп. Telegram Bot Token", string.Empty, telegramTab);
+            _secondTgChatId = CreateParameter("Доп. Telegram Chat Id", string.Empty, telegramTab);
+            _secondTgLevel = CreateParameter(
+                "Доп. Telegram уровень",
+                SecondaryTelegramLevels.UserError,
+                SecondaryTelegramLevels.All3,
+                telegramTab);
+        }
+
+        private void ConfigureSecondaryTelegram()
+        {
+            if (_secondTgEnabled == null)
+            {
+                return;
+            }
+
+            _secondaryTelegram.Configure(
+                _secondTgEnabled.ValueBool,
+                _secondTgBotToken.ValueString,
+                _secondTgChatId.ValueString);
+        }
+
+        private void MirrorToSecondaryTelegram(string msg, LogMessageType type)
+        {
+            if (_secondTgLevel == null || !_secondaryTelegram.IsConfigured)
+            {
+                return;
+            }
+
+            if (SecondaryTelegramLevels.ShouldMirror(_secondTgLevel.ValueString, type))
+            {
+                _secondaryTelegram.Send(msg);
+            }
         }
 
         private static string DefaultExchangeId(int index)
@@ -255,6 +306,7 @@ namespace OsEngine.Robots.Arbitrage
         private void OnParametersChangedByUser()
         {
             ApplyRegimeMonitoring();
+            ConfigureSecondaryTelegram();
         }
 
         private void ApplyRegimeMonitoring()
@@ -1197,6 +1249,7 @@ namespace OsEngine.Robots.Arbitrage
 
             SaveStats();
             SendBotLog("🛑 FundingSignalCarryTradeBot остановлен", LogMessageType.System);
+            _secondaryTelegram.Dispose();
         }
 
         public override string GetNameStrategyType() => FundingSignalBotVersion.BotName;

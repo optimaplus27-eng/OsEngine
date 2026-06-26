@@ -30,7 +30,7 @@
 
 ```mermaid
 flowchart LR
-    subgraph Scanner["FundingShortListSignalCarryTradeBot v1.5.1"]
+    subgraph Scanner["FundingShortListSignalCarryTradeBot v1.5.2"]
         CG[CoinGlass FrArbitrage\nPlaywright .NET]
         SL[Shortlist монет]
         REST[REST funding API\nbinance bybit okx bitget]
@@ -41,7 +41,7 @@ flowchart LR
 
     CSV[(current.csv)]
 
-    subgraph Executor["FundingSignalCarryTradeBot v1.5.7"]
+    subgraph Executor["FundingSignalCarryTradeBot v1.5.9"]
         CSVR[SignalCsvParser\nFileSystemWatcher]
         CON[ConnectionManager\nConnect монет]
         LIFE[PositionLifecycle\nOpeningFail / orphans]
@@ -75,14 +75,14 @@ CoinGlass (топ-N монет)
     → executor: ориентация long/short по live funding → Min PNL % → вход за N мин до funding
 ```
 
-> **Scanner v1.4.1** не подключает Screener при сканировании; при **Regime Off** poll timer и async-скан останавливаются.  
-> **Executor v1.5.7** — watchdog-heartbeat (раз в 5 мин: жив / пар / ближайший funding); v1.5.6 — гарантированно уникальный комментарий пары (контроль/закрытие без коллизий); v1.5.5 — фикс закрытия (по фактическим позициям, очистка «зомби»-пар, троттлинг алертов); v1.5.4 — диагностика окна funding (монет в окне / открыто / отсеяно); v1.5.3 — защита снапшота от скрещённого стакана (bid > ask); v1.5.2 — вход/выход **по funding каждой пары**; v1.5.1 — не отключать ноги при открытых позициях.
+> **Scanner v1.5.2** — дополнительный Telegram-канал из UI (свой bot-token/chat id, независимый от OsEngine); v1.5.1 — Balance Report UI в фирменном стиле; v1.4.1 — Regime Off останавливает poll timer и async-скан.  
+> **Executor v1.5.9** — дополнительный Telegram-канал из UI (свой bot-token/chat id, независимый от OsEngine); v1.5.8 — UI-вкладки в фирменном стиле OsEngine (тёмная палитра, оранжевый акцент, шапки, плоские кнопки); v1.5.7 — watchdog-heartbeat (раз в 5 мин: жив / пар / ближайший funding); v1.5.7 — watchdog-heartbeat (раз в 5 мин: жив / пар / ближайший funding); v1.5.6 — гарантированно уникальный комментарий пары (контроль/закрытие без коллизий); v1.5.5 — фикс закрытия (по фактическим позициям, очистка «зомби»-пар, троттлинг алертов); v1.5.4 — диагностика окна funding (монет в окне / открыто / отсеяно); v1.5.3 — защита снапшота от скрещённого стакана (bid > ask); v1.5.2 — вход/выход **по funding каждой пары**; v1.5.1 — не отключать ноги при открытых позициях.
 
 ---
 
 ## Основные боты
 
-### 1. Scanner — `FundingShortListSignalCarryTradeBot` v1.5.1
+### 1. Scanner — `FundingShortListSignalCarryTradeBot` v1.5.2
 
 **Роль:** единственный источник сигналов в production-паре (широкий экспорт пар). Дополнительно — модуль **Balance Report** (слепки балансов бирж + отчёты в Telegram, см. ниже).
 
@@ -155,7 +155,7 @@ timestamp_utc;exchange;balance_usd
 
 ---
 
-### 2. Executor — `FundingSignalCarryTradeBot` v1.5.7
+### 2. Executor — `FundingSignalCarryTradeBot` v1.5.9
 
 **Роль:** тонкий исполнитель carry-сделок по CSV. Оркестрация в `FundingSignalCarryTradeBot.cs`; Connect — `FundingSignalConnectionManager`; торговля — `FundingSignalTradeExecutor`.
 
@@ -459,10 +459,17 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 
 | Компонент | Версия |
 |-----------|--------|
-| FundingShortListSignalCarryTradeBot | **1.5.1** |
-| FundingSignalCarryTradeBot | **1.5.7** |
+| FundingShortListSignalCarryTradeBot | **1.5.2** |
+| FundingSignalCarryTradeBot | **1.5.9** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
+
+### Scanner v1.5.2 (2026-06-26)
+
+- **Дополнительный (второй) Telegram-канал из UI.** Новая вкладка параметров **«Telegram (доп.)»**: `Доп. Telegram вкл.`, `Доп. Telegram Bot Token`, `Доп. Telegram Chat Id`, `Доп. Telegram уровень` (`User` / `User+Error` / `User+System+Error`).
+- Работает **независимо** от основного бота OsEngine (`Engine\telegramSet.txt`): свой bot-token и chat id, отдельный фоновый поток отправки. Основной токен по-прежнему настраивается в OsEngine, дополнительный — прямо в роботе.
+- Balance Report и логи (по выбранному уровню) дублируются во второй бот. Сообщения уходят plain text (без MarkdownV2), чтобы спецсимволы не ломали доставку; длинные режутся на части ≤3900.
+- Реализация в общем классе `SecondaryTelegramNotifier` (`FundingSignalCarryTradeSupport.cs`); ядро OsEngine не модифицируется.
 
 ### Scanner v1.5.1 (2026-06-26)
 
@@ -483,6 +490,21 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 ### Scanner v1.4.2 (2026-06-25)
 
 - **Top Signals To Export = 20** (было 10) — больше уникальных монет в CSV, чтобы в funding-окно попадало несколько монет.
+
+### Executor v1.5.9 (2026-06-26)
+
+- **Дополнительный (второй) Telegram-канал из UI.** Новая вкладка параметров **«Telegram (доп.)»**: `Доп. Telegram вкл.`, `Доп. Telegram Bot Token`, `Доп. Telegram Chat Id`, `Доп. Telegram уровень` (`User` / `User+Error` / `User+System+Error`).
+- Работает **независимо** от основного бота OsEngine (`Engine\telegramSet.txt`): свой bot-token и chat id, отдельный фоновый поток отправки. Основной токен — в OsEngine, дополнительный — прямо в роботе.
+- Снапшоты сделок (`SendUserLog`) и логи (по выбранному уровню) дублируются во второй бот. Plain text без MarkdownV2; длинные сообщения режутся на части ≤3900.
+- Общий класс `SecondaryTelegramNotifier` (`FundingSignalCarryTradeSupport.cs`), используется и сканером, и executor'ом; ядро OsEngine не модифицируется.
+
+### Executor v1.5.8 (2026-06-26)
+
+- **UI-вкладки в фирменном стиле OsEngine.** Вкладки `Coin Connect` и `Signal Carry Pairs` оформлены в палитре движка (взято из `DataGridFactory` / сканера v140):
+  - фон панели `#111217`, кнопки `#151a1e`, рамки `#353943`, текст `#EEEFFF` / серый `#9A9C9E`, акцент оранжевый `#FF5500`;
+  - **шапка вкладки** — оранжевый жирный заголовок + серое описание;
+  - **кнопка «Обновить»** на каждой вкладке: `FlatStyle.Flat`, тёмный фон, светлый текст с левым выравниванием, курсор-рука; hover — оранжевая рамка и текст; press — оранжевая заливка; при `Disabled` — приглушённые цвета;
+  - тёмные цвета строк таблицы пар (открытая позиция — тёмно-зелёная, статус-строка — оранжевый акцент) вместо прежних светлых.
 
 ### Executor v1.5.7 (2026-06-26)
 

@@ -70,6 +70,12 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterInt _overviewCompareHours;
         private StrategyParameterString _balanceExcludedExchanges;
 
+        private StrategyParameterBool _secondTgEnabled;
+        private StrategyParameterString _secondTgBotToken;
+        private StrategyParameterString _secondTgChatId;
+        private StrategyParameterString _secondTgLevel;
+        private readonly SecondaryTelegramNotifier _secondaryTelegram = new SecondaryTelegramNotifier();
+
         private System.Threading.Timer _pollTimer;
         private readonly object _pollSync = new object();
         private ShortListScannerState _state = ShortListScannerState.Idle;
@@ -120,6 +126,7 @@ namespace OsEngine.Robots.Arbitrage
             CreateBalanceReportUi();
             ParametrsChangeByUser += OnParametersChangedByUser;
             ApplyRegimeMonitoring();
+            ConfigureSecondaryTelegram();
             DeleteEvent += DeleteBot;
 
             SendLog($"✅ FundingShortListSignalCarryTradeBot v{ShortListScannerVersion.Version} инициализирован", LogMessageType.System);
@@ -178,6 +185,42 @@ namespace OsEngine.Robots.Arbitrage
             _autoSendOverviewMinuteUtc = CreateParameter("Overview Brief At Minute (UTC)", 2, 0, 59, 1, balanceTab);
             _overviewCompareHours = CreateParameter("Overview Compare Hours", 24, 1, 168, 1, balanceTab);
             _balanceExcludedExchanges = CreateParameter("Excluded Exchanges", string.Empty, balanceTab);
+
+            const string telegramTab = "Telegram (доп.)";
+            _secondTgEnabled = CreateParameter("Доп. Telegram вкл.", false, telegramTab);
+            _secondTgBotToken = CreateParameter("Доп. Telegram Bot Token", string.Empty, telegramTab);
+            _secondTgChatId = CreateParameter("Доп. Telegram Chat Id", string.Empty, telegramTab);
+            _secondTgLevel = CreateParameter(
+                "Доп. Telegram уровень",
+                SecondaryTelegramLevels.UserError,
+                SecondaryTelegramLevels.All3,
+                telegramTab);
+        }
+
+        private void ConfigureSecondaryTelegram()
+        {
+            if (_secondTgEnabled == null)
+            {
+                return;
+            }
+
+            _secondaryTelegram.Configure(
+                _secondTgEnabled.ValueBool,
+                _secondTgBotToken.ValueString,
+                _secondTgChatId.ValueString);
+        }
+
+        private void MirrorToSecondaryTelegram(string msg, LogMessageType type)
+        {
+            if (_secondTgLevel == null || !_secondaryTelegram.IsConfigured)
+            {
+                return;
+            }
+
+            if (SecondaryTelegramLevels.ShouldMirror(_secondTgLevel.ValueString, type))
+            {
+                _secondaryTelegram.Send(msg);
+            }
         }
 
         private static string DefaultExchangeId(int index)
@@ -195,6 +238,7 @@ namespace OsEngine.Robots.Arbitrage
         private void OnParametersChangedByUser()
         {
             ApplyRegimeMonitoring();
+            ConfigureSecondaryTelegram();
         }
 
         private void ApplyRegimeMonitoring()
@@ -740,6 +784,7 @@ namespace OsEngine.Robots.Arbitrage
             foreach (string chunk in BalanceReportMessenger.SplitForTelegram(reportText))
             {
                 SendNewLogMessage(chunk, LogMessageType.User);
+                MirrorToSecondaryTelegram(chunk, LogMessageType.User);
             }
         }
 
@@ -1070,16 +1115,22 @@ namespace OsEngine.Robots.Arbitrage
             _grid = null;
             _host = null;
             SendLog("🛑 FundingShortListSignalCarryTradeBot остановлен", LogMessageType.System);
+            _secondaryTelegram.Dispose();
         }
 
         public override string GetNameStrategyType() => ShortListScannerVersion.BotName;
         public override void ShowIndividualSettingsDialog() { }
-        private void SendLog(string msg, LogMessageType t) => SendNewLogMessage(msg, t);
+
+        private void SendLog(string msg, LogMessageType t)
+        {
+            SendNewLogMessage(msg, t);
+            MirrorToSecondaryTelegram(msg, t);
+        }
     }
 
     public static class ShortListScannerVersion
     {
-        public const string Version = "1.5.1";
+        public const string Version = "1.5.2";
         public const string BotName = "FundingShortListSignalCarryTradeBot";
     }
 

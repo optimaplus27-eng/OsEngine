@@ -1,9 +1,11 @@
 Bot: FundingSignalCarryTradeBot
-Version: 1.5.7
+Version: 1.5.9
 Role: Executor (CSV reader, carry-trade open/close)
 Signal source: C:\FundingArbitrageSignalsBot\data\signals\current.csv
-Pair with: FundingShortListSignalCarryTradeBot (scanner/writer) v1.4.2
+Pair with: FundingShortListSignalCarryTradeBot (scanner/writer) v1.5.2
 
+Changes: v1.5.9 — дополнительный (второй) Telegram-канал, настраиваемый из UI (вкладка «Telegram (доп.)»): свой bot-token и chat id, независимый от основного бота OsEngine. Уровень зеркалирования (User / User+Error / Все). Снапшоты сделок и логи дублируются во второй бот.
+v1.5.8 — UI-вкладки (Coin Connect, Signal Carry Pairs) в фирменном стиле OsEngine: тёмная палитра #111217/#151a1e, оранжевый акцент #FF5500, шапка вкладки (оранжевый жирный заголовок + серое описание), плоские кнопки FlatStyle.Flat (hover — оранжевая рамка/текст, press — оранжевая заливка, курсор-рука, приглушение при Disabled), тёмные цвета строк таблицы пар.
 Changes: v1.5.7 — watchdog-лог: раз в 5 мин в poll-tick пишется «💓 жив, state, пар активно N (с позициями M), ближайший funding COIN в HH:MM». Отсутствие heartbeat сразу показывает тихое зависание poll-цикла.
 Changes: v1.5.6 — гарантированно уникальный комментарий пары (COIN_yyyyMMdd_HHmmssfff_SEQ) ставится в момент входа: исключает коллизию контроля/закрытия позиций при повторном открытии монеты с одинаковым created_at.
 Changes: v1.5.5 — фикс закрытия: закрытие по фактическим позициям на вкладках (не по индексам CSV), очистка «зомби»-пар без живых ног, троттлинг предупреждения «не подключена» (1 раз в 2 мин вместо спама каждые 10 сек).

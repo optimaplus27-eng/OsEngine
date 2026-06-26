@@ -1,6 +1,7 @@
 FundingShortListSignalCarryTradeBot
-Version: 1.5.1
+Version: 1.5.2
 Role: Scanner — CoinGlass shortlist → REST funding → CSV export (broad pairs, no PnL filters) + Balance Report module
-Changes: v1.5.1 — Balance Report UI в фирменном стиле OsEngine: тёмная панель (#111217), плоские кнопки (#151a1e) с оранжевым hover/press (#FF5500), заголовок и подпись; корректная отписка от событий кнопок в DisposeBalanceReportUi.
+Changes: v1.5.2 — дополнительный (второй) Telegram-канал, настраиваемый из UI (вкладка «Telegram (доп.)»): свой bot-token и chat id, независимый от основного бота OsEngine. Уровень зеркалирования (User / User+Error / Все). Balance Report и логи дублируются во второй бот.
+v1.5.1 — Balance Report UI в фирменном стиле OsEngine: тёмная панель (#111217), плоские кнопки (#151a1e) с оранжевым hover/press (#FF5500), заголовок и подпись; корректная отписка от событий кнопок в DisposeBalanceReportUi.
 v1.5.0 — Balance Report: ежечасные слепки балансов подключённых бирж (HH:00 UTC) в CSV, 4 отчёта (текущий/обзор × кратко/подробно) с Δ$/Δ%, ручной запуск кнопками на вкладке Balance Report, авто-отправка «Текущий кратко» (HH:01) и «Обзор кратко» (00:02) в Telegram. Логика в BalanceReportSupport.cs; ядро OsEngine не модифицируется.
 v1.4.1 — Regime Off останавливает poll timer и отменяет активный async-скан (CTS).
