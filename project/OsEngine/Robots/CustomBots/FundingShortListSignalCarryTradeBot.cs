@@ -126,6 +126,7 @@ namespace OsEngine.Robots.Arbitrage
             CreateBalanceReportUi();
             ParametrsChangeByUser += OnParametersChangedByUser;
             ApplyRegimeMonitoring();
+            _secondaryTelegram.CommandReceived += OnSecondaryTelegramCommand;
             ConfigureSecondaryTelegram();
             DeleteEvent += DeleteBot;
 
@@ -197,6 +198,14 @@ namespace OsEngine.Robots.Arbitrage
                 telegramTab);
         }
 
+        private static readonly TelegramMenuCommand[] SecondaryTelegramMenu =
+        {
+            new TelegramMenuCommand("command1", "Отчёт кратко"),
+            new TelegramMenuCommand("command2", "Отчёт подробно"),
+            new TelegramMenuCommand("command3", "Сводка кратко"),
+            new TelegramMenuCommand("command4", "Сводка подробно")
+        };
+
         private void ConfigureSecondaryTelegram()
         {
             if (_secondTgEnabled == null)
@@ -208,6 +217,33 @@ namespace OsEngine.Robots.Arbitrage
                 _secondTgEnabled.ValueBool,
                 _secondTgBotToken.ValueString,
                 _secondTgChatId.ValueString);
+
+            _secondaryTelegram.ConfigureCommands(SecondaryTelegramMenu);
+        }
+
+        private void OnSecondaryTelegramCommand(string command)
+        {
+            if (_isDisposed)
+            {
+                return;
+            }
+
+            BalanceReportKind? kind = command switch
+            {
+                "command1" => BalanceReportKind.CurrentBrief,
+                "command2" => BalanceReportKind.CurrentDetailed,
+                "command3" => BalanceReportKind.OverviewBrief,
+                "command4" => BalanceReportKind.OverviewDetailed,
+                _ => null
+            };
+
+            if (kind == null)
+            {
+                return;
+            }
+
+            SendLog($"📲 Telegram-команда /{command} → {kind}", LogMessageType.System);
+            SendBalanceReportAsync(kind.Value, autoTriggered: false);
         }
 
         private void MirrorToSecondaryTelegram(string msg, LogMessageType type)
@@ -1115,6 +1151,7 @@ namespace OsEngine.Robots.Arbitrage
             _grid = null;
             _host = null;
             SendLog("🛑 FundingShortListSignalCarryTradeBot остановлен", LogMessageType.System);
+            _secondaryTelegram.CommandReceived -= OnSecondaryTelegramCommand;
             _secondaryTelegram.Dispose();
         }
 
@@ -1130,7 +1167,7 @@ namespace OsEngine.Robots.Arbitrage
 
     public static class ShortListScannerVersion
     {
-        public const string Version = "1.5.2";
+        public const string Version = "1.5.3";
         public const string BotName = "FundingShortListSignalCarryTradeBot";
     }
 

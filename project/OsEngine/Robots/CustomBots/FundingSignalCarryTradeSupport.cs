@@ -12,6 +12,7 @@ using System.Net.Http;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
+using Newtonsoft.Json;
 using OsEngine.Logging;
 
 namespace OsEngine.Robots.Arbitrage
@@ -28,6 +29,21 @@ namespace OsEngine.Robots.Arbitrage
     /// свой bot-token и chat id, отдельный фоновый поток отправки, без MarkdownV2 —
     /// сообщения уходят как plain text, чтобы спецсимволы снапшотов не ломали доставку.
     /// </summary>
+    /// <summary>
+    /// Пункт меню команд Telegram: имя команды (/command1) и её описание для меню/кнопки.
+    /// </summary>
+    public sealed class TelegramMenuCommand
+    {
+        public TelegramMenuCommand(string command, string description)
+        {
+            Command = command;
+            Description = description;
+        }
+
+        public string Command { get; }
+        public string Description { get; }
+    }
+
     public sealed class SecondaryTelegramNotifier
     {
         private const int TelegramMaxLength = 3900;
@@ -35,17 +51,30 @@ namespace OsEngine.Robots.Arbitrage
         private readonly HttpClient _httpClient;
         private readonly ConcurrentQueue<string> _queue = new ConcurrentQueue<string>();
         private readonly object _workerSync = new object();
+        private readonly object _pollSync = new object();
 
         private Thread _worker;
+        private Thread _pollWorker;
         private volatile bool _disposed;
 
         private volatile bool _enabled;
         private volatile string _botToken = string.Empty;
         private volatile string _chatId = string.Empty;
 
+        private TelegramMenuCommand[] _menuCommands = Array.Empty<TelegramMenuCommand>();
+        private volatile string _keyboardJson = string.Empty;
+        private volatile bool _commandsConfigured;
+        private volatile string _registeredForToken = string.Empty;
+        private long _lastUpdateId;
+
+        /// <summary>
+        /// Срабатывает при получении команды из второго Telegram-бота (имя команды без «/»).
+        /// </summary>
+        public event Action<string> CommandReceived;
+
         public SecondaryTelegramNotifier()
         {
-            _httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+            _httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(35) };
         }
 
         public bool IsConfigured =>
@@ -59,6 +88,26 @@ namespace OsEngine.Robots.Arbitrage
             _enabled = enabled;
             _botToken = (botToken ?? string.Empty).Trim();
             _chatId = (chatId ?? string.Empty).Trim();
+        }
+
+        /// <summary>
+        /// Задать меню команд (setMyCommands) и reply-клавиатуру второго бота, включить приём команд.
+        /// </summary>
+        public void ConfigureCommands(IReadOnlyList<TelegramMenuCommand> commands)
+        {
+            _menuCommands = commands == null
+                ? Array.Empty<TelegramMenuCommand>()
+                : commands.ToArray();
+            _keyboardJson = BuildKeyboardJson(_menuCommands);
+            _commandsConfigured = _menuCommands.Length > 0;
+
+            // Перерегистрировать меню в Telegram при следующей итерации опроса.
+            _registeredForToken = string.Empty;
+
+            if (_commandsConfigured)
+            {
+                EnsurePollWorker();
+            }
         }
 
         public void Send(string text)
@@ -138,6 +187,12 @@ namespace OsEngine.Robots.Arbitrage
                              $"&text={Uri.EscapeDataString(text)}" +
                              $"&disable_web_page_preview=true";
 
+                string keyboard = _keyboardJson;
+                if (keyboard.Length > 0)
+                {
+                    url += $"&reply_markup={Uri.EscapeDataString(keyboard)}";
+                }
+
                 HttpResponseMessage response = _httpClient.GetAsync(url).Result;
                 _ = response.Content.ReadAsStringAsync().Result;
             }
@@ -145,6 +200,173 @@ namespace OsEngine.Robots.Arbitrage
             {
                 // Сетевые ошибки второго канала не должны влиять на торговлю — просто пропускаем.
             }
+        }
+
+        private void EnsurePollWorker()
+        {
+            if (_pollWorker != null || _disposed)
+            {
+                return;
+            }
+
+            lock (_pollSync)
+            {
+                if (_pollWorker != null || _disposed)
+                {
+                    return;
+                }
+
+                _pollWorker = new Thread(PollLoop)
+                {
+                    IsBackground = true,
+                    Name = "FundingSecondaryTelegramPoll"
+                };
+                _pollWorker.Start();
+            }
+        }
+
+        private void PollLoop()
+        {
+            while (!_disposed)
+            {
+                try
+                {
+                    if (!IsConfigured || !_commandsConfigured)
+                    {
+                        Thread.Sleep(1500);
+                        continue;
+                    }
+
+                    string token = _botToken;
+
+                    if (_registeredForToken != token)
+                    {
+                        RegisterCommands(token);
+                        _registeredForToken = token;
+                        // Однократно показать клавиатуру в чате после (пере)регистрации меню.
+                        Send("📋 Меню отчётов готово. Выберите команду.");
+                    }
+
+                    string url = $"https://api.telegram.org/bot{token}/getUpdates" +
+                                 $"?offset={_lastUpdateId + 1}" +
+                                 $"&timeout=20" +
+                                 $"&allowed_updates=[\"message\"]";
+
+                    HttpResponseMessage response = _httpClient.GetAsync(url).Result;
+                    string content = response.Content.ReadAsStringAsync().Result;
+
+                    Response updates = JsonConvert.DeserializeAnonymousType(content, new Response());
+                    if (updates?.result == null)
+                    {
+                        continue;
+                    }
+
+                    for (int i = 0; i < updates.result.Length; i++)
+                    {
+                        ResultTelegram update = updates.result[i];
+                        if (update.message?.text != null)
+                        {
+                            DispatchCommand(update.message.text);
+                        }
+
+                        _lastUpdateId = update.update_id;
+                    }
+                }
+                catch
+                {
+                    Thread.Sleep(2000);
+                }
+            }
+        }
+
+        private void DispatchCommand(string rawText)
+        {
+            if (string.IsNullOrWhiteSpace(rawText))
+            {
+                return;
+            }
+
+            string text = rawText.Trim();
+            string asCommand = text;
+
+            if (asCommand.StartsWith("/", StringComparison.Ordinal))
+            {
+                asCommand = asCommand.Substring(1);
+            }
+
+            int at = asCommand.IndexOf('@');
+            if (at > 0)
+            {
+                asCommand = asCommand.Substring(0, at);
+            }
+
+            TelegramMenuCommand[] commands = _menuCommands;
+            for (int i = 0; i < commands.Length; i++)
+            {
+                TelegramMenuCommand command = commands[i];
+                bool matchesCommand = string.Equals(asCommand, command.Command, StringComparison.OrdinalIgnoreCase);
+                bool matchesLabel = string.Equals(text, command.Description, StringComparison.OrdinalIgnoreCase);
+
+                if (matchesCommand || matchesLabel)
+                {
+                    try
+                    {
+                        CommandReceived?.Invoke(command.Command);
+                    }
+                    catch
+                    {
+                        // обработчик команды не должен ронять поток опроса
+                    }
+
+                    return;
+                }
+            }
+        }
+
+        private void RegisterCommands(string token)
+        {
+            try
+            {
+                TelegramMenuCommand[] commands = _menuCommands;
+                var payload = commands
+                    .Select(c => new { command = c.Command, description = c.Description })
+                    .ToArray();
+
+                string json = JsonConvert.SerializeObject(payload);
+                string url = $"https://api.telegram.org/bot{token}/setMyCommands" +
+                             $"?commands={Uri.EscapeDataString(json)}";
+
+                HttpResponseMessage response = _httpClient.GetAsync(url).Result;
+                _ = response.Content.ReadAsStringAsync().Result;
+            }
+            catch
+            {
+                // регистрация меню необязательна — кнопки клавиатуры работают и без неё
+            }
+        }
+
+        private static string BuildKeyboardJson(TelegramMenuCommand[] commands)
+        {
+            if (commands == null || commands.Length == 0)
+            {
+                return string.Empty;
+            }
+
+            var rows = new List<string[]>();
+            for (int i = 0; i < commands.Length; i += 2)
+            {
+                if (i + 1 < commands.Length)
+                {
+                    rows.Add(new[] { commands[i].Description, commands[i + 1].Description });
+                }
+                else
+                {
+                    rows.Add(new[] { commands[i].Description });
+                }
+            }
+
+            var keyboard = new { keyboard = rows, resize_keyboard = true };
+            return JsonConvert.SerializeObject(keyboard);
         }
 
         private static IEnumerable<string> SplitForTelegram(string text)
