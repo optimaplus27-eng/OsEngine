@@ -242,9 +242,20 @@ namespace OsEngine.Robots.Arbitrage
                 return;
             }
 
+            // Мгновенный отклик в тот же бот, чтобы нажатие кнопки всегда давало обратную связь.
+            _secondaryTelegram.Send($"⏳ {ReportTitle(kind.Value)}: готовлю отчёт…");
             SendLog($"📲 Telegram-команда /{command} → {kind}", LogMessageType.System);
             SendBalanceReportAsync(kind.Value, autoTriggered: false);
         }
+
+        private static string ReportTitle(BalanceReportKind kind) => kind switch
+        {
+            BalanceReportKind.CurrentBrief => "Отчёт кратко",
+            BalanceReportKind.CurrentDetailed => "Отчёт подробно",
+            BalanceReportKind.OverviewBrief => "Сводка кратко",
+            BalanceReportKind.OverviewDetailed => "Сводка подробно",
+            _ => "Отчёт"
+        };
 
         private void MirrorToSecondaryTelegram(string msg, LogMessageType type)
         {
@@ -799,7 +810,14 @@ namespace OsEngine.Robots.Arbitrage
 
                     if (!string.IsNullOrEmpty(error))
                     {
-                        SendLog($"⚠️ Balance report: {error}", LogMessageType.System);
+                        // Истории в CSV пока нет — отдаём live-балансы «сейчас», чтобы кнопка всегда работала.
+                        string live = BalanceReportBuilder.BuildLiveCurrent(
+                            kind,
+                            ParseExcludedExchanges(),
+                            $"⚠️ Сравнение с историей недоступно: {error}");
+
+                        SendReportToTelegram(live);
+                        SendLog($"📨 Balance report ({kind}) → live (нет истории CSV): {error}", LogMessageType.System);
                         return;
                     }
 
@@ -1167,7 +1185,7 @@ namespace OsEngine.Robots.Arbitrage
 
     public static class ShortListScannerVersion
     {
-        public const string Version = "1.5.3";
+        public const string Version = "1.5.4";
         public const string BotName = "FundingShortListSignalCarryTradeBot";
     }
 

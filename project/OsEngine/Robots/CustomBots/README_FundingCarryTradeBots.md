@@ -30,7 +30,7 @@
 
 ```mermaid
 flowchart LR
-    subgraph Scanner["FundingShortListSignalCarryTradeBot v1.5.3"]
+    subgraph Scanner["FundingShortListSignalCarryTradeBot v1.5.4"]
         CG[CoinGlass FrArbitrage\nPlaywright .NET]
         SL[Shortlist монет]
         REST[REST funding API\nbinance bybit okx bitget]
@@ -75,14 +75,14 @@ CoinGlass (топ-N монет)
     → executor: ориентация long/short по live funding → Min PNL % → вход за N мин до funding
 ```
 
-> **Scanner v1.5.3** — меню команд во втором Telegram-боте (/command1../command4 + reply-клавиатура → Balance Report); v1.5.2 — дополнительный Telegram-канал из UI (свой bot-token/chat id, независимый от OsEngine); v1.5.1 — Balance Report UI в фирменном стиле; v1.4.1 — Regime Off останавливает poll timer и async-скан.  
+> **Scanner v1.5.4** — кнопки Telegram всегда отвечают (ack + live-фоллбэк текущих балансов + доставка ошибок); v1.5.3 — меню команд во втором Telegram-боте (/command1../command4 + reply-клавиатура → Balance Report); v1.5.2 — дополнительный Telegram-канал из UI (свой bot-token/chat id, независимый от OsEngine); v1.5.1 — Balance Report UI в фирменном стиле; v1.4.1 — Regime Off останавливает poll timer и async-скан.  
 > **Executor v1.5.9** — дополнительный Telegram-канал из UI (свой bot-token/chat id, независимый от OsEngine); v1.5.8 — UI-вкладки в фирменном стиле OsEngine (тёмная палитра, оранжевый акцент, шапки, плоские кнопки); v1.5.7 — watchdog-heartbeat (раз в 5 мин: жив / пар / ближайший funding); v1.5.7 — watchdog-heartbeat (раз в 5 мин: жив / пар / ближайший funding); v1.5.6 — гарантированно уникальный комментарий пары (контроль/закрытие без коллизий); v1.5.5 — фикс закрытия (по фактическим позициям, очистка «зомби»-пар, троттлинг алертов); v1.5.4 — диагностика окна funding (монет в окне / открыто / отсеяно); v1.5.3 — защита снапшота от скрещённого стакана (bid > ask); v1.5.2 — вход/выход **по funding каждой пары**; v1.5.1 — не отключать ноги при открытых позициях.
 
 ---
 
 ## Основные боты
 
-### 1. Scanner — `FundingShortListSignalCarryTradeBot` v1.5.3
+### 1. Scanner — `FundingShortListSignalCarryTradeBot` v1.5.4
 
 **Роль:** единственный источник сигналов в production-паре (широкий экспорт пар). Дополнительно — модуль **Balance Report** (слепки балансов бирж + отчёты в Telegram, см. ниже).
 
@@ -459,10 +459,19 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 
 | Компонент | Версия |
 |-----------|--------|
-| FundingShortListSignalCarryTradeBot | **1.5.3** |
+| FundingShortListSignalCarryTradeBot | **1.5.4** |
 | FundingSignalCarryTradeBot | **1.5.9** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
+
+### Scanner v1.5.4 (2026-06-26)
+
+- **Кнопки Telegram теперь всегда отвечают.** Раньше нажатие кнопки при пустой истории CSV не давало ответа (ошибка уходила только в `System`-лог и не зеркалилась во второй бот).
+  - **Мгновенный ack** в тот же бот: «⏳ <Отчёт>: готовлю отчёт…».
+  - **Live-фоллбэк:** если в CSV ещё нет двух слепков для дельт, отправляется отчёт по **текущим балансам «сейчас»** (`BalanceSnapshotCollector.CollectLive` → `ServerMaster.GetServers()`), с пометкой что сравнение с историей недоступно.
+  - Ошибки доставляются во второй бот (а не только в лог).
+  - Работает **без накопленной истории и без Balance Report Regime** — достаточно подключённых бирж в OsEngine.
+- Реализация: `BalanceReportBuilder.BuildLiveCurrent(...)`, обновлён `SendBalanceReportAsync` (ветка ошибки → live), `OnSecondaryTelegramCommand` (ack).
 
 ### Scanner v1.5.3 (2026-06-26)
 

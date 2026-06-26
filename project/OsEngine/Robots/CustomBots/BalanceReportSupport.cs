@@ -308,6 +308,64 @@ namespace OsEngine.Robots.Arbitrage
             return sb.ToString().TrimEnd();
         }
 
+        /// <summary>
+        /// Отчёт по текущим балансам «здесь и сейчас» (live, без сравнения с историей).
+        /// Используется как ответ на кнопку/команду, когда в CSV ещё нет двух слепков для дельт.
+        /// </summary>
+        public static string BuildLiveCurrent(
+            BalanceReportKind kind,
+            IEnumerable<string> excludedExchanges,
+            string note = null)
+        {
+            BalanceSnapshot live = BalanceSnapshotCollector.CollectLive(excludedExchanges);
+            bool detailed = kind is BalanceReportKind.CurrentDetailed or BalanceReportKind.OverviewDetailed;
+
+            var sb = new StringBuilder();
+            sb.AppendLine("Balance Report — текущие балансы (live, UTC)");
+            sb.AppendLine($"Сейчас: {FormatTimestamp(live.TimestampUtc)}");
+            if (!string.IsNullOrEmpty(note))
+            {
+                sb.AppendLine(note);
+            }
+            sb.AppendLine();
+
+            decimal total = GetExchangeBalance(live, BalanceSnapshotStore.TotalExchangeKey);
+
+            if (detailed)
+            {
+                IEnumerable<string> exchanges = live.ExchangeBalances.Keys
+                    .Where(k => !string.Equals(k, BalanceSnapshotStore.TotalExchangeKey, StringComparison.OrdinalIgnoreCase))
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .OrderBy(k => k, StringComparer.OrdinalIgnoreCase);
+
+                sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "{0,-24} {1,14}", "Биржа", "Баланс"));
+                sb.AppendLine(new string('─', 40));
+
+                foreach (string exchange in exchanges)
+                {
+                    string label = exchange.Length > 24 ? exchange.Substring(0, 24) : exchange;
+                    sb.AppendLine(string.Format(
+                        CultureInfo.InvariantCulture,
+                        "{0,-24} {1,14}",
+                        label,
+                        "$" + FormatMoney(GetExchangeBalance(live, exchange))));
+                }
+
+                sb.AppendLine(new string('─', 40));
+                sb.AppendLine(string.Format(
+                    CultureInfo.InvariantCulture,
+                    "{0,-24} {1,14}",
+                    "ИТОГО",
+                    "$" + FormatMoney(total)));
+            }
+            else
+            {
+                sb.AppendLine($"ИТОГО: ${FormatMoney(total)}");
+            }
+
+            return sb.ToString().TrimEnd();
+        }
+
         public static BalanceSnapshot FindSnapshotHoursAgo(
             IReadOnlyList<BalanceSnapshot> snapshots,
             BalanceSnapshot current,
