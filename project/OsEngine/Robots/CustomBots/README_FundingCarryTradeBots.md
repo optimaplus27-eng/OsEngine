@@ -30,7 +30,7 @@
 
 ```mermaid
 flowchart LR
-    subgraph Scanner["FundingShortListSignalCarryTradeBot v1.5.0"]
+    subgraph Scanner["FundingShortListSignalCarryTradeBot v1.5.1"]
         CG[CoinGlass FrArbitrage\nPlaywright .NET]
         SL[Shortlist монет]
         REST[REST funding API\nbinance bybit okx bitget]
@@ -82,7 +82,7 @@ CoinGlass (топ-N монет)
 
 ## Основные боты
 
-### 1. Scanner — `FundingShortListSignalCarryTradeBot` v1.5.0
+### 1. Scanner — `FundingShortListSignalCarryTradeBot` v1.5.1
 
 **Роль:** единственный источник сигналов в production-паре (широкий экспорт пар). Дополнительно — модуль **Balance Report** (слепки балансов бирж + отчёты в Telegram, см. ниже).
 
@@ -126,7 +126,7 @@ Chromium устанавливается **автоматически** при п
 | Обзор кратко | только итог | день-ко-дню, Δ$ и Δ% |
 | Обзор подробно | каждая биржа + итог | день-ко-дню, Δ$ и Δ% |
 
-**Ручной запуск:** 4 кнопки на кастомной WinForms-вкладке **Balance Report** (ядро OsEngine/`ServerTelegram` не модифицируется — отправляется только готовый текст отчёта). Длинные отчёты бьются на части по лимиту Telegram (~4000 симв).
+**Ручной запуск:** 4 кнопки на кастомной WinForms-вкладке **Balance Report** (ядро OsEngine/`ServerTelegram` не модифицируется — отправляется только готовый текст отчёта). Длинные отчёты бьются на части по лимиту Telegram (~4000 симв). Вкладка оформлена в фирменном стиле OsEngine (тёмная панель, плоские кнопки с оранжевым hover/press).
 
 **Параметры (вкладка Balance Report):**
 
@@ -459,10 +459,16 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 
 | Компонент | Версия |
 |-----------|--------|
-| FundingShortListSignalCarryTradeBot | **1.5.0** |
+| FundingShortListSignalCarryTradeBot | **1.5.1** |
 | FundingSignalCarryTradeBot | **1.5.6** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
+
+### Scanner v1.5.1 (2026-06-26)
+
+- **Balance Report UI в стиле OsEngine:** вкладка оформлена в фирменной тёмной теме — фон `#111217`, кнопки `#151a1e` со светлым текстом, оранжевый акцент `#FF5500` на hover (рамка + текст) и press (заливка); заголовок «ОТЧЁТЫ ПО БАЛАНСУ» + подпись-описание.
+- Палитра взята из `DataGridFactory` OsEngine; ядро/`ServerTelegram` не модифицируются.
+- Корректная отписка от событий кнопок (`MouseEnter/Leave`, `EnabledChanged`, `Click`) в `DisposeBalanceReportUi`.
 
 ### Scanner v1.5.0 (2026-06-25)
 

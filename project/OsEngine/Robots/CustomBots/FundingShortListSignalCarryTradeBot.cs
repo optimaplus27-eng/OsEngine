@@ -15,6 +15,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Drawing;
 using System.Windows.Forms;
 using System.Windows.Forms.Integration;
 using OsEngine;
@@ -752,6 +753,13 @@ namespace OsEngine.Robots.Arbitrage
             SendBalanceReportAsync(kind, autoTriggered: false);
         }
 
+        private static readonly System.Drawing.Color OsBackDark = System.Drawing.Color.FromArgb(17, 18, 23);
+        private static readonly System.Drawing.Color OsBackLight = System.Drawing.Color.FromArgb(21, 26, 30);
+        private static readonly System.Drawing.Color OsBorder = System.Drawing.Color.FromArgb(53, 57, 67);
+        private static readonly System.Drawing.Color OsTextGray = System.Drawing.Color.FromArgb(154, 156, 158);
+        private static readonly System.Drawing.Color OsTextWhite = System.Drawing.Color.FromArgb(238, 239, 255);
+        private static readonly System.Drawing.Color OsAccent = System.Drawing.Color.FromArgb(255, 85, 0);
+
         private void CreateBalanceReportUi()
         {
             if (!MainWindow.GetDispatcher.CheckAccess())
@@ -769,8 +777,20 @@ namespace OsEngine.Robots.Arbitrage
                     FlowDirection = FlowDirection.TopDown,
                     WrapContents = false,
                     AutoScroll = true,
-                    Padding = new Padding(8)
+                    BackColor = OsBackDark,
+                    Padding = new Padding(14)
                 };
+
+                _balanceReportPanel.Controls.Add(CreateBalanceReportLabel(
+                    "ОТЧЁТЫ ПО БАЛАНСУ",
+                    new Font("Segoe UI", 11F, FontStyle.Bold),
+                    OsAccent,
+                    new Padding(2, 0, 0, 2)));
+                _balanceReportPanel.Controls.Add(CreateBalanceReportLabel(
+                    "Отправка отчёта в Telegram из ежечасных слепков балансов бирж",
+                    new Font("Segoe UI", 8.25F, FontStyle.Regular),
+                    OsTextGray,
+                    new Padding(2, 0, 0, 12)));
 
                 AddBalanceReportButton("Текущий кратко", BalanceReportKind.CurrentBrief);
                 AddBalanceReportButton("Текущий подробно", BalanceReportKind.CurrentDetailed);
@@ -787,19 +807,78 @@ namespace OsEngine.Robots.Arbitrage
             }
         }
 
+        private static Label CreateBalanceReportLabel(string text, Font font, System.Drawing.Color color, Padding margin)
+        {
+            return new Label
+            {
+                Text = text,
+                AutoSize = true,
+                Font = font,
+                ForeColor = color,
+                BackColor = System.Drawing.Color.Transparent,
+                Margin = margin
+            };
+        }
+
         private void AddBalanceReportButton(string caption, BalanceReportKind kind)
         {
             var button = new Button
             {
                 Text = caption,
                 Tag = kind,
-                Width = 260,
-                Height = 36,
-                Margin = new Padding(0, 0, 0, 8)
+                Width = 280,
+                Height = 38,
+                Margin = new Padding(0, 0, 0, 8),
+                Font = new Font("Segoe UI", 9.75F, FontStyle.Regular),
+                TextAlign = ContentAlignment.MiddleLeft,
+                Padding = new Padding(12, 0, 0, 0),
+                Cursor = Cursors.Hand,
+                FlatStyle = FlatStyle.Flat,
+                BackColor = OsBackLight,
+                ForeColor = OsTextWhite,
+                UseVisualStyleBackColor = false
             };
+            button.FlatAppearance.BorderSize = 1;
+            button.FlatAppearance.BorderColor = OsBorder;
+            button.FlatAppearance.MouseOverBackColor = System.Drawing.Color.FromArgb(30, 36, 42);
+            button.FlatAppearance.MouseDownBackColor = OsAccent;
+
+            button.MouseEnter += OnBalanceReportButtonMouseEnter;
+            button.MouseLeave += OnBalanceReportButtonMouseLeave;
+            button.EnabledChanged += OnBalanceReportButtonEnabledChanged;
             button.Click += OnBalanceReportButtonClick;
             _balanceReportButtons.Add(button);
             _balanceReportPanel.Controls.Add(button);
+        }
+
+        private void OnBalanceReportButtonMouseEnter(object sender, EventArgs e)
+        {
+            if (sender is Button button && button.Enabled)
+            {
+                button.FlatAppearance.BorderColor = OsAccent;
+                button.ForeColor = OsAccent;
+            }
+        }
+
+        private void OnBalanceReportButtonMouseLeave(object sender, EventArgs e)
+        {
+            if (sender is Button button)
+            {
+                button.FlatAppearance.BorderColor = button.Enabled ? OsBorder : System.Drawing.Color.FromArgb(40, 42, 48);
+                button.ForeColor = button.Enabled ? OsTextWhite : OsTextGray;
+            }
+        }
+
+        private void OnBalanceReportButtonEnabledChanged(object sender, EventArgs e)
+        {
+            if (sender is not Button button)
+            {
+                return;
+            }
+
+            button.BackColor = button.Enabled ? OsBackLight : OsBackDark;
+            button.ForeColor = button.Enabled ? OsTextWhite : OsTextGray;
+            button.FlatAppearance.BorderColor = button.Enabled ? OsBorder : System.Drawing.Color.FromArgb(40, 42, 48);
         }
 
         private void UpdateBalanceReportButtons()
@@ -832,6 +911,9 @@ namespace OsEngine.Robots.Arbitrage
             foreach (Button button in _balanceReportButtons)
             {
                 button.Click -= OnBalanceReportButtonClick;
+                button.MouseEnter -= OnBalanceReportButtonMouseEnter;
+                button.MouseLeave -= OnBalanceReportButtonMouseLeave;
+                button.EnabledChanged -= OnBalanceReportButtonEnabledChanged;
             }
 
             _balanceReportButtons.Clear();
@@ -997,7 +1079,7 @@ namespace OsEngine.Robots.Arbitrage
 
     public static class ShortListScannerVersion
     {
-        public const string Version = "1.5.0";
+        public const string Version = "1.5.1";
         public const string BotName = "FundingShortListSignalCarryTradeBot";
     }
 
