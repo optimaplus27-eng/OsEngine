@@ -23,6 +23,9 @@ namespace OsEngine.Robots.Arbitrage
         // Fix D: периодичность сканера сирот.
         private static readonly TimeSpan OrphanSweepInterval = TimeSpan.FromSeconds(60);
 
+        // Срок хранения записей троттл-словарей (ключи по номеру позиции/бирже) — защита от роста за долгую сессию.
+        private static readonly TimeSpan ThrottleMapRetention = TimeSpan.FromMinutes(10);
+
         private readonly FundingSignalCarryTradeBot _bot;
         private readonly FundingSignalBotSharedState _shared;
         private readonly FundingSignalConnectionManager _connections;
@@ -342,6 +345,7 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             _lastOrphanSweepUtc = now;
+            PruneThrottleMaps(now);
 
             var ownedComments = new HashSet<string>(StringComparer.Ordinal);
             var ownedNumbers = new HashSet<int>();
@@ -433,6 +437,30 @@ namespace OsEngine.Robots.Arbitrage
                 _bot.SendBotLog(
                     $"⚠️ Orphan sweep: не удалось закрыть {security} #{pos.Number}: {ex.Message}",
                     LogMessageType.Error);
+            }
+        }
+
+        /// <summary>
+        /// Удаляет устаревшие записи троттл-словарей. Ключи `_lastOrphanSweepClose`/`_lastForceCloseAttempt`
+        /// привязаны к номерам позиций/биржам и иначе накапливались бы бесконечно за длинную сессию 24/7.
+        /// </summary>
+        private void PruneThrottleMaps(DateTime now)
+        {
+            PruneOlderThan(_lastForceCloseAttempt, now, ThrottleMapRetention);
+            PruneOlderThan(_lastOrphanSweepClose, now, ThrottleMapRetention);
+            PruneOlderThan(_lastCloseWarn, now, ThrottleMapRetention);
+        }
+
+        private static void PruneOlderThan(Dictionary<string, DateTime> map, DateTime now, TimeSpan retention)
+        {
+            if (map.Count == 0)
+            {
+                return;
+            }
+
+            foreach (var key in map.Where(kv => (now - kv.Value) > retention).Select(kv => kv.Key).ToList())
+            {
+                map.Remove(key);
             }
         }
 

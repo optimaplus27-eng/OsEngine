@@ -1,9 +1,10 @@
 Bot: FundingSignalCarryTradeBot
-Version: 1.6.0
+Version: 1.6.1
 Role: Executor (CSV reader, carry-trade open/close)
 Signal source: C:\FundingArbitrageSignalsBot\data\signals\current.csv
 Pair with: FundingShortListSignalCarryTradeBot (scanner/writer) v1.5.2
 
+Changes: v1.6.1 — устранён медленный рост памяти за длинную сессию (24/7): троттл-словари с ключами по номеру позиции/бирже (_lastOrphanSweepClose, _lastForceCloseAttempt, _lastCloseWarn) теперь чистятся от записей старше 10 мин (PruneThrottleMaps в SweepOrphans раз в 60 c); лог-троттлеры по монете (_lastEntryWaitLog, _lastCloseIncompleteLog) очищаются при завершении цикла и в DeleteBot. Аудит подтвердил отсутствие утечек по событиям/таймерам/потокам/UI.
 Changes: v1.6.0 — фикс осиротевших ног и незакрытых позиций (по анализу логов v134 26.06):
   A. Надёжное закрытие: при IsConnected=false вкладка ноги форс-переподключается; если закрытие застряло ≥3 мин — форс-закрытие по рынку (CloseAtMarket) с троттлингом 30 сек и одноразовым ORPHAN-алертом в Telegram (вместо тихого вечного «не завершено»). Закрытие ищет позиции по ВСЕМ вкладкам скринеров (даже отключённым).
   B. Дедупликация пар по монете при загрузке CSV: одна монета → одна пара (макс |funding spread|, при равенстве — наименьшее расхождение времени фандинга ног). Устраняет несколько коротких ног на общей вкладке (AGLD×3, LSK×2 и т.п.).

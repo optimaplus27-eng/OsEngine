@@ -41,7 +41,7 @@ flowchart LR
 
     CSV[(current.csv)]
 
-    subgraph Executor["FundingSignalCarryTradeBot v1.6.0"]
+    subgraph Executor["FundingSignalCarryTradeBot v1.6.1"]
         CSVR[SignalCsvParser\nFileSystemWatcher]
         CON[ConnectionManager\nConnect монет]
         LIFE[PositionLifecycle\nOpeningFail / orphans]
@@ -76,7 +76,7 @@ CoinGlass (топ-N монет)
 ```
 
 > **Scanner v1.5.5** — Balance Report: визуализация «было/стало» бар-графиком из emoji (🟦 было=100%, 🟩 стало↑, 🟥 стало↓); v1.5.4 — кнопки Telegram всегда отвечают (ack + live-фоллбэк текущих балансов + доставка ошибок); v1.5.3 — меню команд во втором Telegram-боте (/command1../command4 + reply-клавиатура → Balance Report); v1.5.2 — дополнительный Telegram-канал из UI (свой bot-token/chat id, независимый от OsEngine); v1.5.1 — Balance Report UI в фирменном стиле; v1.4.1 — Regime Off останавливает poll timer и async-скан.  
-> **Executor v1.6.0** — фикс осиротевших ног: надёжное закрытие с форс-переподключением и форс-закрытием по рынку ≥3 мин + ORPHAN-алерт; дедупликация пар по монете при загрузке CSV; усиленная защита от сирот (скан всех вкладок); сканер сирот self-heal (60 сек); корректность paper-режима; троттлинг логов. v1.5.9 — дополнительный Telegram-канал из UI (свой bot-token/chat id, независимый от OsEngine); v1.5.8 — UI-вкладки в фирменном стиле OsEngine (тёмная палитра, оранжевый акцент, шапки, плоские кнопки); v1.5.7 — watchdog-heartbeat (раз в 5 мин: жив / пар / ближайший funding); v1.5.7 — watchdog-heartbeat (раз в 5 мин: жив / пар / ближайший funding); v1.5.6 — гарантированно уникальный комментарий пары (контроль/закрытие без коллизий); v1.5.5 — фикс закрытия (по фактическим позициям, очистка «зомби»-пар, троттлинг алертов); v1.5.4 — диагностика окна funding (монет в окне / открыто / отсеяно); v1.5.3 — защита снапшота от скрещённого стакана (bid > ask); v1.5.2 — вход/выход **по funding каждой пары**; v1.5.1 — не отключать ноги при открытых позициях.
+> **Executor v1.6.1** — устранён медленный рост памяти за длинную сессию (очистка троттл-словарей по номеру позиции/монете); аудит без утечек по событиям/таймерам/потокам/UI. v1.6.0 — фикс осиротевших ног: надёжное закрытие с форс-переподключением и форс-закрытием по рынку ≥3 мин + ORPHAN-алерт; дедупликация пар по монете при загрузке CSV; усиленная защита от сирот (скан всех вкладок); сканер сирот self-heal (60 сек); корректность paper-режима; троттлинг логов. v1.5.9 — дополнительный Telegram-канал из UI (свой bot-token/chat id, независимый от OsEngine); v1.5.8 — UI-вкладки в фирменном стиле OsEngine (тёмная палитра, оранжевый акцент, шапки, плоские кнопки); v1.5.7 — watchdog-heartbeat (раз в 5 мин: жив / пар / ближайший funding); v1.5.7 — watchdog-heartbeat (раз в 5 мин: жив / пар / ближайший funding); v1.5.6 — гарантированно уникальный комментарий пары (контроль/закрытие без коллизий); v1.5.5 — фикс закрытия (по фактическим позициям, очистка «зомби»-пар, троттлинг алертов); v1.5.4 — диагностика окна funding (монет в окне / открыто / отсеяно); v1.5.3 — защита снапшота от скрещённого стакана (bid > ask); v1.5.2 — вход/выход **по funding каждой пары**; v1.5.1 — не отключать ноги при открытых позициях.
 
 ---
 
@@ -169,7 +169,7 @@ timestamp_utc;exchange;balance_usd
 
 ---
 
-### 2. Executor — `FundingSignalCarryTradeBot` v1.6.0
+### 2. Executor — `FundingSignalCarryTradeBot` v1.6.1
 
 **Роль:** тонкий исполнитель carry-сделок по CSV. Оркестрация в `FundingSignalCarryTradeBot.cs`; Connect — `FundingSignalConnectionManager`; торговля — `FundingSignalTradeExecutor`.
 
@@ -474,7 +474,7 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.5.5** |
-| FundingSignalCarryTradeBot | **1.6.0** |
+| FundingSignalCarryTradeBot | **1.6.1** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
 
@@ -533,6 +533,14 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 ### Scanner v1.4.2 (2026-06-25)
 
 - **Top Signals To Export = 20** (было 10) — больше уникальных монет в CSV, чтобы в funding-окно попадало несколько монет.
+
+### Executor v1.6.1 (2026-06-27)
+
+**Аудит утечек памяти + устранение медленного роста за длинную сессию (24/7).**
+
+- **Троттл-словари с ключами по номеру позиции/бирже** (`_lastOrphanSweepClose`, `_lastForceCloseAttempt`, `_lastCloseWarn`) ранее накапливали записи по постоянно растущим номерам позиций и не очищались. Добавлен `PruneThrottleMaps` (удаление записей старше 10 мин), вызывается раз в 60 c в `SweepOrphans`.
+- **Лог-троттлеры по монете** (`_lastEntryWaitLog`, `_lastCloseIncompleteLog`) теперь очищаются при завершении цикла (`TryCompleteSignalCycle`) и в `DeleteBot`.
+- Аудит подтвердил отсутствие утечек: все `+=` имеют парные `-=`, таймеры/`FileSystemWatcher`/`CancellationTokenSource` корректно `Dispose`, фоновые потоки второго Telegram — `IsBackground` + флаг `_disposed` + один переиспользуемый `HttpClient`, WinForms UI освобождается в `DisposeUi`/`DisposeBalanceReportUi`, кэши funding/вкладок подрезаются `TrimFundingCaches`.
 
 ### Executor v1.6.0 (2026-06-27)
 

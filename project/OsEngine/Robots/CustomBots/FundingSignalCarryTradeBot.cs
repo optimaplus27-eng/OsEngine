@@ -1,5 +1,5 @@
 /**
- * FundingSignalCarryTradeBot v1.6.0 — EXECUTOR (reader only).
+ * FundingSignalCarryTradeBot v1.6.1 — EXECUTOR (reader only).
  *
  * Читает CSV от FundingShortListSignalCarryTradeBot (production scanner).
  * Не сканирует рынки — только Connect → вход → выход → Disconnect.
@@ -969,6 +969,8 @@ namespace OsEngine.Robots.Arbitrage
             _shared.TargetFundingUtc = DateTime.MinValue;
             _shared.StaleWaitingFundingSinceUtc = DateTime.MinValue;
             _shared.TradePairs.Clear();
+            _lastEntryWaitLog.Clear();
+            _lastCloseIncompleteLog.Clear();
             Connections.ClearFundingCaches();
 
             _shared.State = SignalBotState.Cooldown;
@@ -1324,6 +1326,8 @@ namespace OsEngine.Robots.Arbitrage
                 _shared.TradePairs.Clear();
                 _shared.ConnectedTabs.Clear();
                 Connections.ClearFundingCaches();
+                _lastEntryWaitLog.Clear();
+                _lastCloseIncompleteLog.Clear();
                 _shared.LastHandleCandleCallByTab.Clear();
                 _shared.LastFundingEventByTab.Clear();
                 for (int i = 0; i < _shared.TabCaches.Count; i++)
