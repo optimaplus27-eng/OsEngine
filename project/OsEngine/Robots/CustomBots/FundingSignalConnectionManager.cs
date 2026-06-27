@@ -1014,6 +1014,48 @@ namespace OsEngine.Robots.Arbitrage
             return _shared.TabCaches[idx].TryGetValue(coin, out var tab) ? tab : null;
         }
 
+        /// <summary>
+        /// Все вкладки всех скринеров (без дублей) — для сканера сирот и усиленной проверки открытых ног.
+        /// </summary>
+        public IEnumerable<BotTabSimple> EnumerateAllScreenerTabs()
+        {
+            var seen = new HashSet<BotTabSimple>();
+            for (int i = 0; i < _screeners.Count; i++)
+            {
+                foreach (var tab in SnapshotScreenerTabs(i))
+                {
+                    if (tab != null && seen.Add(tab))
+                    {
+                        yield return tab;
+                    }
+                }
+            }
+        }
+
+        /// <summary>
+        /// Форсированное переподключение вкладки открытой ноги (для восстановления закрытия при IsConnected=false).
+        /// </summary>
+        public void ForceReconnectTab(BotTabSimple tab)
+        {
+            if (tab == null || _shared.ManuallyDisconnectedTabs.Contains(tab))
+            {
+                return;
+            }
+
+            if (!tab.EventsIsOn)
+            {
+                tab.EventsIsOn = true;
+            }
+
+            lock (_bot.Sync)
+            {
+                if (!_shared.ConnectedTabs.Contains(tab))
+                {
+                    _shared.ConnectedTabs.Add(tab);
+                }
+            }
+        }
+
         public void RebuildTabCaches()
         {
             for (int i = 0; i < _shared.TabCaches.Count; i++)

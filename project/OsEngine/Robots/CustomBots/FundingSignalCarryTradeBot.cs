@@ -1,5 +1,5 @@
 /**
- * FundingSignalCarryTradeBot v1.4.7 — EXECUTOR (reader only).
+ * FundingSignalCarryTradeBot v1.6.0 — EXECUTOR (reader only).
  *
  * Читает CSV от FundingShortListSignalCarryTradeBot (production scanner).
  * Не сканирует рынки — только Connect → вход → выход → Disconnect.
@@ -79,6 +79,11 @@ namespace OsEngine.Robots.Arbitrage
         private bool _candleEventsSubscribed;
         private string _lastWindowDiagSignature = string.Empty;
         private DateTime _lastWatchdogUtc = DateTime.MinValue;
+
+        // Fix F: троттлинг повторяющихся логов (раз в минуту на монету), чтобы не засорять журнал.
+        private static readonly TimeSpan RepeatLogThrottle = TimeSpan.FromMinutes(1);
+        private readonly Dictionary<string, DateTime> _lastEntryWaitLog = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, DateTime> _lastCloseIncompleteLog = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
 
         private System.Threading.Timer _pollTimer;
         private FileSystemWatcher _signalWatcher;
@@ -169,6 +174,18 @@ namespace OsEngine.Robots.Arbitrage
         {
             SendNewLogMessage(msg, t);
             MirrorToSecondaryTelegram(msg, t);
+        }
+
+        private bool LogThrottlePassed(Dictionary<string, DateTime> store, string key)
+        {
+            var now = DateTime.UtcNow;
+            if (store.TryGetValue(key, out var last) && (now - last) < RepeatLogThrottle)
+            {
+                return false;
+            }
+
+            store[key] = now;
+            return true;
         }
 
         internal void SendUserLog(string msg)
@@ -432,6 +449,7 @@ namespace OsEngine.Robots.Arbitrage
                     Connections.RefreshFundingFromSignalPairs();
                     Ui.UpdateConnectionsTableIfDue();
                     CheckFundingCycle();
+                    PositionLifecycle.SweepOrphans();
                     ProcessSignalFile();
                     Connections.TrimFundingCaches();
                     LogWatchdogHeartbeat();
@@ -631,14 +649,83 @@ namespace OsEngine.Robots.Arbitrage
                 };
 
                 loadedPairs.Add(pair);
+            }
+
+            // Fix B: одна монета — одна пара. CSV экспортирует все биржевые комбинации монеты
+            // (напр. AGLD bitget/bybit + binance/bitget + bitget/okx), которые делят общие ноги.
+            // Несколько пар на общей короткой ноге ломают закрытие и плодят сирот — оставляем лучшую.
+            var dedupedPairs = DeduplicatePairsPerCoin(loadedPairs);
+
+            foreach (var pair in dedupedPairs)
+            {
                 Connections.SeedFundingCacheFromPair(pair);
             }
 
             lock (_sync)
             {
                 _shared.TradePairs.Clear();
-                _shared.TradePairs.AddRange(loadedPairs);
+                _shared.TradePairs.AddRange(dedupedPairs);
             }
+        }
+
+        /// <summary>
+        /// Оставляет по одной паре на монету: максимальный |funding spread| (лучший carry),
+        /// при равенстве — наименьшее расхождение времени фандинга ног (наиболее «выровненный» хедж).
+        /// </summary>
+        private List<CarryTradePair> DeduplicatePairsPerCoin(List<CarryTradePair> pairs)
+        {
+            var best = new Dictionary<string, CarryTradePair>(StringComparer.OrdinalIgnoreCase);
+            int dropped = 0;
+
+            foreach (var pair in pairs)
+            {
+                if (!best.TryGetValue(pair.SecurityName, out var current))
+                {
+                    best[pair.SecurityName] = pair;
+                    continue;
+                }
+
+                if (IsBetterPairForCoin(pair, current))
+                {
+                    best[pair.SecurityName] = pair;
+                }
+
+                dropped++;
+            }
+
+            if (dropped > 0)
+            {
+                SendBotLog(
+                    $"🔁 Дедупликация пар по монете: оставлено {best.Count}, отброшено дублей {dropped}",
+                    LogMessageType.System);
+            }
+
+            return best.Values.ToList();
+        }
+
+        private static bool IsBetterPairForCoin(CarryTradePair candidate, CarryTradePair current)
+        {
+            decimal candSpread = Math.Abs(candidate.FundingShort - candidate.FundingLong);
+            decimal curSpread = Math.Abs(current.FundingShort - current.FundingLong);
+
+            if (candSpread != curSpread)
+            {
+                return candSpread > curSpread;
+            }
+
+            double candDiff = SettlementDivergenceMinutes(candidate);
+            double curDiff = SettlementDivergenceMinutes(current);
+            return candDiff < curDiff;
+        }
+
+        private static double SettlementDivergenceMinutes(CarryTradePair pair)
+        {
+            if (pair.NextFundingTimeLong == DateTime.MinValue || pair.NextFundingTimeShort == DateTime.MinValue)
+            {
+                return double.MaxValue;
+            }
+
+            return Math.Abs((pair.NextFundingTimeLong - pair.NextFundingTimeShort).TotalMinutes);
         }
 
         #endregion
@@ -692,7 +779,8 @@ namespace OsEngine.Robots.Arbitrage
 
                 if (!Connections.TryGetFundingDiagnostics(pair, out string fundingReason))
                 {
-                    if (EnableDebugLogs.ValueBool && !string.IsNullOrEmpty(fundingReason))
+                    if (EnableDebugLogs.ValueBool && !string.IsNullOrEmpty(fundingReason) &&
+                        LogThrottlePassed(_lastEntryWaitLog, pair.SecurityName))
                     {
                         SendBotLog($"🔍 {pair.SecurityName}: вход ждёт funding — {fundingReason}", LogMessageType.System);
                     }
@@ -848,9 +936,13 @@ namespace OsEngine.Robots.Arbitrage
 
                 if (!Trade.TryCloseSinglePair(pair))
                 {
-                    SendBotLog(
-                        $"⚠️ {pair.SecurityName}: закрытие не завершено — повтор на следующем poll",
-                        LogMessageType.System);
+                    if (LogThrottlePassed(_lastCloseIncompleteLog, pair.SecurityName))
+                    {
+                        SendBotLog(
+                            $"⚠️ {pair.SecurityName}: закрытие не завершено — повтор на следующем poll",
+                            LogMessageType.System);
+                    }
+
                     _shared.State = SignalBotState.PositionsOpen;
                 }
             }

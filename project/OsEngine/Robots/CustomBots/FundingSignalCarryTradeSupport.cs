@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.5.9";
+        public const string Version = "1.6.0";
         public const string BotName = "FundingSignalCarryTradeBot";
     }
 
@@ -1848,6 +1848,11 @@ namespace OsEngine.Robots.Arbitrage
         public DateTime NextFundingTimeShort { get; set; }
         public DateTime TargetFundingUtc { get; set; }
         public bool FundingOpenWindowMissed { get; set; }
+
+        // Runtime-only (не сериализуется в SaveStr): отслеживание зависшего закрытия и алерта о сироте.
+        public DateTime ClosingSinceUtc { get; set; }
+        public bool OrphanAlerted { get; set; }
+
         public string UniqueComment { get; set; } = string.Empty;
         public int OpenPriorityScore { get; set; }
         public string OpenPriorityTier { get; set; } = string.Empty;

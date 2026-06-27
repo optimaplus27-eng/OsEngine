@@ -14,11 +14,23 @@ namespace OsEngine.Robots.Arbitrage
     {
         private static readonly TimeSpan CloseWarnThrottle = TimeSpan.FromMinutes(2);
 
+        // Fix A: после этого времени застрявшего закрытия включается форс-закрытие (CloseAtMarket вне зависимости от IsConnected) + ORPHAN-алерт.
+        private static readonly TimeSpan ForceCloseAfter = TimeSpan.FromMinutes(3);
+
+        // Fix A: троттлинг повторных форс-попыток, чтобы не плодить рыночные ордера каждые 10 сек.
+        private static readonly TimeSpan ForceCloseAttemptThrottle = TimeSpan.FromSeconds(30);
+
+        // Fix D: периодичность сканера сирот.
+        private static readonly TimeSpan OrphanSweepInterval = TimeSpan.FromSeconds(60);
+
         private readonly FundingSignalCarryTradeBot _bot;
         private readonly FundingSignalBotSharedState _shared;
         private readonly FundingSignalConnectionManager _connections;
         private readonly HashSet<BotTabSimple> _wiredTabs = new HashSet<BotTabSimple>();
         private readonly Dictionary<string, DateTime> _lastCloseWarn = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, DateTime> _lastForceCloseAttempt = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, DateTime> _lastOrphanSweepClose = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        private DateTime _lastOrphanSweepUtc = DateTime.MinValue;
 
         public FundingSignalPositionLifecycle(
             FundingSignalCarryTradeBot bot,
@@ -88,7 +100,9 @@ namespace OsEngine.Robots.Arbitrage
                 return true;
             }
 
-            foreach (var tab in EnumerateSignalTabs())
+            // Fix C: сканируем ВСЕ вкладки скринеров (а не только подключённые/активные пары),
+            // чтобы «осиротевшая» нога на отключённой вкладке не становилась невидимой и не разблокировала reload.
+            foreach (var tab in EnumerateAllCandidateTabs())
             {
                 if (tab?.PositionsAll == null)
                 {
@@ -117,6 +131,30 @@ namespace OsEngine.Robots.Arbitrage
             return false;
         }
 
+        /// <summary>
+        /// Объединение подключённых/привязанных вкладок и всех вкладок скринеров (без дублей).
+        /// </summary>
+        private IEnumerable<BotTabSimple> EnumerateAllCandidateTabs()
+        {
+            var seen = new HashSet<BotTabSimple>();
+
+            foreach (var tab in EnumerateSignalTabs())
+            {
+                if (tab != null && seen.Add(tab))
+                {
+                    yield return tab;
+                }
+            }
+
+            foreach (var tab in _connections.EnumerateAllScreenerTabs())
+            {
+                if (tab != null && seen.Add(tab))
+                {
+                    yield return tab;
+                }
+            }
+        }
+
         public bool TryClosePair(CarryTradePair pair, bool paperMode)
         {
             if (pair == null)
@@ -129,12 +167,6 @@ namespace OsEngine.Robots.Arbitrage
                 return true;
             }
 
-            if (paperMode)
-            {
-                ClearPairOpenState(pair);
-                return true;
-            }
-
             _connections.EnsureOpenLegTabsConnected(pair);
 
             // Закрываем по ФАКТИЧЕСКИМ позициям на вкладках, а не по LongExIdx/ShortExIdx из CSV:
@@ -143,17 +175,29 @@ namespace OsEngine.Robots.Arbitrage
 
             if (tabsWithPositions.Count == 0)
             {
+                // Fix E: paper-режим закрывает «в уме» ТОЛЬКО когда реальных позиций на вкладках нет.
+                // Если позиции есть (эмулятор/боевой коннектор) — закрываем их по-настоящему ниже.
                 // Ни на одной вкладке нет живых carry-позиций пары — считаем закрытой и чистим «зомби»-состояние,
                 // чтобы остановить бесконечные попытки закрытия по устаревшему дедлайну.
                 ClearPairOpenState(pair);
                 ClearCloseWarn(pair);
+                pair.ClosingSinceUtc = DateTime.MinValue;
+                pair.OrphanAlerted = false;
                 return true;
             }
+
+            // Fix A: засекаем момент начала закрытия для дедлайна форс-закрытия.
+            if (pair.ClosingSinceUtc == DateTime.MinValue)
+            {
+                pair.ClosingSinceUtc = DateTime.UtcNow;
+            }
+
+            bool forceClose = (DateTime.UtcNow - pair.ClosingSinceUtc) >= ForceCloseAfter;
 
             bool allOk = true;
             foreach (var kvp in tabsWithPositions)
             {
-                if (!CloseTabPositions(kvp.Key, pair, kvp.Value))
+                if (!CloseTabPositions(kvp.Key, pair, kvp.Value, forceClose))
                 {
                     allOk = false;
                 }
@@ -163,6 +207,8 @@ namespace OsEngine.Robots.Arbitrage
             {
                 ClearPairOpenState(pair);
                 ClearCloseWarn(pair);
+                pair.ClosingSinceUtc = DateTime.MinValue;
+                pair.OrphanAlerted = false;
                 return true;
             }
 
@@ -174,7 +220,9 @@ namespace OsEngine.Robots.Arbitrage
             var map = new Dictionary<BotTabSimple, List<Position>>();
             var seen = new HashSet<BotTabSimple>();
 
-            foreach (var tab in EnumerateSignalTabs())
+            // Ищем по всем вкладкам скринеров (а не только подключённым), чтобы найти ногу,
+            // даже если её вкладка отключилась — совпадение строго по комментарию/номеру позиции.
+            foreach (var tab in EnumerateAllCandidateTabs())
             {
                 if (tab == null || !seen.Add(tab))
                 {
@@ -191,17 +239,37 @@ namespace OsEngine.Robots.Arbitrage
             return map;
         }
 
-        private bool CloseTabPositions(BotTabSimple tab, CarryTradePair pair, List<Position> positions)
+        private bool CloseTabPositions(BotTabSimple tab, CarryTradePair pair, List<Position> positions, bool forceClose)
         {
             if (positions == null || positions.Count == 0)
             {
                 return true;
             }
 
-            if (tab == null || !tab.IsConnected)
+            if (tab == null)
             {
-                WarnCloseSkippedThrottled(pair, tab);
+                WarnCloseSkippedThrottled(pair, null);
                 return false;
+            }
+
+            if (!tab.IsConnected)
+            {
+                // Fix A: инициируем переподключение вкладки ноги (IsConnected=false ← _mySeries не пересоздан).
+                _connections.ForceReconnectTab(tab);
+
+                if (!forceClose)
+                {
+                    WarnCloseSkippedThrottled(pair, tab);
+                    return false;
+                }
+
+                // Дедлайн истёк: пытаемся закрыть рыночным ордером несмотря на статус, с троттлингом и алертом.
+                if (!ShouldAttemptForceClose(pair, tab))
+                {
+                    return false;
+                }
+
+                AlertOrphanOnce(pair, tab, positions);
             }
 
             bool allOk = true;
@@ -221,6 +289,151 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return allOk;
+        }
+
+        private bool ShouldAttemptForceClose(CarryTradePair pair, BotTabSimple tab)
+        {
+            string security = tab?.Connector?.SecurityName ?? pair.SecurityName;
+            string key = $"{pair.SecurityName}|{security}";
+            var now = DateTime.UtcNow;
+
+            if (_lastForceCloseAttempt.TryGetValue(key, out var last) && (now - last) < ForceCloseAttemptThrottle)
+            {
+                return false;
+            }
+
+            _lastForceCloseAttempt[key] = now;
+            return true;
+        }
+
+        private void AlertOrphanOnce(CarryTradePair pair, BotTabSimple tab, List<Position> positions)
+        {
+            if (pair.OrphanAlerted)
+            {
+                return;
+            }
+
+            pair.OrphanAlerted = true;
+            string security = tab?.Connector?.SecurityName ?? pair.SecurityName;
+            string numbers = string.Join(", ", positions.Select(p => "#" + p.Number));
+            _bot.SendUserLog(
+                $"🛑 ORPHAN {pair.SecurityName}: нога {security} не закрывается ≥{ForceCloseAfter.TotalMinutes:F0} мин " +
+                $"({numbers}). Форс-закрытие по рынку; проверьте позицию вручную.");
+            _bot.SendBotLog(
+                $"🛑 ORPHAN {pair.SecurityName}: форс-закрытие ноги {security} ({numbers}) — IsConnected=false, дедлайн истёк",
+                LogMessageType.Error);
+        }
+
+        /// <summary>
+        /// Fix D: периодический сканер сирот. Закрывает carry-позиции на любой вкладке скринера,
+        /// которые не принадлежат ни одной активной паре (остались после reload/очистки состояния).
+        /// </summary>
+        public void SweepOrphans()
+        {
+            if (_shared.IsDisposed)
+            {
+                return;
+            }
+
+            var now = DateTime.UtcNow;
+            if (_lastOrphanSweepUtc != DateTime.MinValue && (now - _lastOrphanSweepUtc) < OrphanSweepInterval)
+            {
+                return;
+            }
+
+            _lastOrphanSweepUtc = now;
+
+            var ownedComments = new HashSet<string>(StringComparer.Ordinal);
+            var ownedNumbers = new HashSet<int>();
+            lock (_bot.Sync)
+            {
+                foreach (var p in _shared.TradePairs)
+                {
+                    if (!string.IsNullOrEmpty(p.UniqueComment))
+                    {
+                        ownedComments.Add(p.UniqueComment);
+                    }
+
+                    if (p.PosLong > 0)
+                    {
+                        ownedNumbers.Add(p.PosLong);
+                    }
+
+                    if (p.PosShort > 0)
+                    {
+                        ownedNumbers.Add(p.PosShort);
+                    }
+                }
+            }
+
+            foreach (var tab in EnumerateAllCandidateTabs())
+            {
+                if (tab?.PositionsAll == null)
+                {
+                    continue;
+                }
+
+                foreach (var pos in tab.PositionsAll.ToList())
+                {
+                    if (pos == null)
+                    {
+                        continue;
+                    }
+
+                    if (pos.State != PositionStateType.Open && pos.State != PositionStateType.Opening)
+                    {
+                        continue;
+                    }
+
+                    if (!CarryTradeSignalComment.IsCarryTradeOpenSignal(pos.SignalTypeOpen))
+                    {
+                        continue;
+                    }
+
+                    // Принадлежит активной паре — её закрывает обычный funding-цикл, не трогаем.
+                    if (ownedComments.Contains(pos.SignalTypeOpen) || ownedNumbers.Contains(pos.Number))
+                    {
+                        continue;
+                    }
+
+                    CloseOrphanPosition(tab, pos);
+                }
+            }
+        }
+
+        private void CloseOrphanPosition(BotTabSimple tab, Position pos)
+        {
+            string security = tab?.Connector?.SecurityName ?? "?";
+            string key = $"{security}|{pos.Number}";
+            var now = DateTime.UtcNow;
+
+            if (_lastOrphanSweepClose.TryGetValue(key, out var last) && (now - last) < ForceCloseAttemptThrottle)
+            {
+                return;
+            }
+
+            _lastOrphanSweepClose[key] = now;
+
+            if (!tab.IsConnected)
+            {
+                _connections.ForceReconnectTab(tab);
+            }
+
+            try
+            {
+                tab.CloseAtMarket(pos, pos.OpenVolume, "CarryTradeOrphanSweep");
+                _bot.SendUserLog(
+                    $"🧹 Сирота закрыта: {security} #{pos.Number} ({pos.Direction}) — нет активной пары.");
+                _bot.SendBotLog(
+                    $"🧹 Orphan sweep: закрытие {security} #{pos.Number} (comment={pos.SignalTypeOpen})",
+                    LogMessageType.System);
+            }
+            catch (Exception ex)
+            {
+                _bot.SendBotLog(
+                    $"⚠️ Orphan sweep: не удалось закрыть {security} #{pos.Number}: {ex.Message}",
+                    LogMessageType.Error);
+            }
         }
 
         private void WarnCloseSkippedThrottled(CarryTradePair pair, BotTabSimple tab)
