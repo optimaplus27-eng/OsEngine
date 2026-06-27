@@ -32,12 +32,14 @@ namespace OsEngine.Robots.Arbitrage
                 ? total
                 : ExchangeBalances.Values.Sum();
 
-        // Слепок «осмысленный», если содержит хотя бы одну биржу (а не только TOTAL=0).
-        // Пустой слепок означает, что в момент снимка не было подключённых бирж —
-        // использовать его в сравнении «было/стало» нельзя (даёт ложный «стало $0.00 (-100%)»).
-        public bool HasExchangeData =>
-            ExchangeBalances.Keys.Any(k =>
-                !string.Equals(k, BalanceSnapshotStore.TotalExchangeKey, StringComparison.OrdinalIgnoreCase));
+        // Слепок «осмысленный», только если хотя бы одна биржа имеет ПОЛОЖИТЕЛЬНЫЙ баланс.
+        // Недостаточно наличия ключа биржи: после старта/реконнекта сервер бывает в статусе
+        // Connect, но портфели ещё не прогружены (баланс 0) — такой нулевой слепок нельзя
+        // ни записывать, ни использовать в сравнении «было/стало» (даёт ложный «стало $0.00 (-100%)»).
+        public bool HasFunds =>
+            ExchangeBalances.Any(kv =>
+                !string.Equals(kv.Key, BalanceSnapshotStore.TotalExchangeKey, StringComparison.OrdinalIgnoreCase)
+                && kv.Value > 0m);
     }
 
     public static class BalanceSnapshotCollector
@@ -269,13 +271,14 @@ namespace OsEngine.Robots.Arbitrage
             error = null;
             List<BalanceSnapshot> snapshots = BalanceSnapshotStore.LoadSnapshots(csvPath);
 
-            // Игнорируем «пустые» слепки (записаны при отсутствии подключённых бирж — только TOTAL=0).
-            // Иначе такой слепок становится «текущим» и портит сравнение: «стало $0.00 (-100%)».
-            snapshots = snapshots.Where(s => s.HasExchangeData).ToList();
+            // Игнорируем «нулевые» слепки (нет ни одной биржи с положительным балансом —
+            // биржи были отключены либо портфели не успели прогрузиться). Иначе такой слепок
+            // становится «текущим» и портит сравнение ложным «стало $0.00 (-100%)».
+            snapshots = snapshots.Where(s => s.HasFunds).ToList();
 
             if (snapshots.Count == 0)
             {
-                error = "Нет слепков баланса в CSV. Дождитесь первого ежечасного снимка (HH:00 UTC).";
+                error = "Нет валидных слепков баланса в CSV. Дождитесь снимка с подключёнными биржами (HH:00 UTC).";
                 return null;
             }
 
@@ -409,7 +412,6 @@ namespace OsEngine.Robots.Arbitrage
                 GetExchangeBalance(previous, BalanceSnapshotStore.TotalExchangeKey));
 
             AppendEntityBlock(sb, "💼", "ИТОГО", total);
-            sb.AppendLine();
             AppendBarLegend(sb);
             AppendChangeBars(sb, "ИТОГО", total);
         }
@@ -448,11 +450,9 @@ namespace OsEngine.Robots.Arbitrage
                     exchange,
                     GetExchangeBalance(current, exchange),
                     GetExchangeBalance(previous, exchange));
-                sb.AppendLine();
                 AppendChangeBars(sb, change.Name, change);
             }
 
-            sb.AppendLine();
             AppendChangeBars(sb, "ИТОГО", total);
         }
 
@@ -482,6 +482,9 @@ namespace OsEngine.Robots.Arbitrage
 
         private static bool IsPercentMeaningful(BalanceChange change) =>
             change.BeforeUsd > MinBaselineForPercentUsd &&
+            // «было > 0 → стало 0» почти всегда означает недоступность биржи в момент снимка
+            // (реконнект/портфель не прогружен), а не реальную потерю всех денег → показываем «н/д».
+            change.NowUsd > 0m &&
             Math.Abs(change.DeltaPercent) <= MaxMeaningfulPercent;
 
         private static string FormatDelta(BalanceChange change) =>

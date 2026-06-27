@@ -11,7 +11,7 @@
 
 > **Production — только два бота:** `FundingShortListSignalCarryTradeBot` + `FundingSignalCarryTradeBot`.
 
-> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.6.4`, Executor `v1.6.2`.
+> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.6.5`, Executor `v1.6.2`.
 
 ### Разработка и правки кода
 
@@ -475,10 +475,19 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 
 | Компонент | Версия |
 |-----------|--------|
-| FundingShortListSignalCarryTradeBot | **1.6.4** |
+| FundingShortListSignalCarryTradeBot | **1.6.5** |
 | FundingSignalCarryTradeBot | **1.6.2** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
+
+### Scanner v1.6.5 (2026-06-27)
+
+- **Исправлен повторный ложный «стало $0.00 (-100%)»** в Balance Report (отчёт час-к-часу), хотя на счетах реально были деньги (~$300).
+  - **Причина:** критерий «годности» слепка проверял лишь наличие *ключа* биржи. После старта/реконнекта сервер бывает в статусе `Connect`, но портфели ещё не прогружены (баланс `0`). Такой нулевой слепок (`BinanceFutures=0, BitGet=0, OKX=0`, `TOTAL=0`) проходил проверку `v1.6.2`, записывался в CSV и становился «текущим» → ложное обнуление «стало».
+  - **Фикс критерия:** `BalanceSnapshot.HasExchangeData → HasFunds` — слепок осмыслен ТОЛЬКО если есть хотя бы одна биржа с **положительным** балансом. Нулевые слепки не пишутся в CSV (`SaveBalanceSnapshot`) и игнорируются при построении отчёта (`BalanceReportBuilder.Build`).
+  - **Защита по бирже:** «было > 0 → стало ровно 0» трактуется как недоступность биржи в момент снимка (реконнект), показывается «н/д» вместо «-100%».
+- **Уменьшены вертикальные промежутки** между блоками отчёта: убраны пустые строки-разделители в визуализации баров (детальный отчёт) и в кратком отчёте — блоки идут компактно, разделяясь только заголовком.
+- Реализация: `BalanceReportSupport.cs`, `FundingShortListSignalCarryTradeBot.SaveBalanceSnapshot`; funding-сканер и исполнение не затронуты.
 
 ### Scanner v1.6.4 (2026-06-27)
 

@@ -857,14 +857,15 @@ namespace OsEngine.Robots.Arbitrage
             {
                 BalanceSnapshot snapshot = BalanceSnapshotCollector.CollectLive(ParseExcludedExchanges());
 
-                // Не записываем «пустой» слепок (нет подключённых бирж): иначе нулевой снимок
-                // попадёт в CSV и испортит отчёт «час-к-часу» ложным «стало $0.00 (-100%)».
-                // _lastBalanceSnapshotUtc не обновляем — повторим снимок на следующем тике,
-                // когда биржи подключатся (self-heal в пределах часа).
-                if (!snapshot.HasExchangeData)
+                // Не записываем «нулевой» слепок (ни одной биржи с положительным балансом):
+                // биржи отключены либо портфели не успели прогрузиться после старта/реконнекта.
+                // Иначе нулевой снимок попадёт в CSV и испортит отчёт «час-к-часу» ложным
+                // «стало $0.00 (-100%)». _lastBalanceSnapshotUtc не обновляем — повторим снимок
+                // на следующем тике, когда балансы появятся (self-heal в пределах часа).
+                if (!snapshot.HasFunds)
                 {
                     SendLog(
-                        "⚠️ Balance snapshot пропущен: нет подключённых бирж — нулевой слепок не записан, повтор на следующем тике.",
+                        "⚠️ Balance snapshot пропущен: нет бирж с положительным балансом — нулевой слепок не записан, повтор на следующем тике.",
                         LogMessageType.System);
                     return;
                 }
@@ -1296,7 +1297,7 @@ namespace OsEngine.Robots.Arbitrage
 
     public static class ShortListScannerVersion
     {
-        public const string Version = "1.6.4";
+        public const string Version = "1.6.5";
         public const string BotName = "FundingShortListSignalCarryTradeBot";
     }
 
