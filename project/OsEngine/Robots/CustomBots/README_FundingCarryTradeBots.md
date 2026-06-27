@@ -11,6 +11,8 @@
 
 > **Production — только два бота:** `FundingShortListSignalCarryTradeBot` + `FundingSignalCarryTradeBot`.
 
+> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.6.2`, Executor `v1.6.2`.
+
 ### Разработка и правки кода
 
 | Файл | Статус |
@@ -30,7 +32,7 @@
 
 ```mermaid
 flowchart LR
-    subgraph Scanner["FundingShortListSignalCarryTradeBot v1.5.5"]
+    subgraph Scanner["FundingShortListSignalCarryTradeBot v1.6.2"]
         CG[CoinGlass FrArbitrage\nPlaywright .NET]
         SL[Shortlist монет]
         REST[REST funding API\nbinance bybit okx bitget]
@@ -41,7 +43,7 @@ flowchart LR
 
     CSV[(current.csv)]
 
-    subgraph Executor["FundingSignalCarryTradeBot v1.6.1"]
+    subgraph Executor["FundingSignalCarryTradeBot v1.6.2"]
         CSVR[SignalCsvParser\nFileSystemWatcher]
         CON[ConnectionManager\nConnect монет]
         LIFE[PositionLifecycle\nOpeningFail / orphans]
@@ -82,7 +84,7 @@ CoinGlass (топ-N монет)
 
 ## Основные боты
 
-### 1. Scanner — `FundingShortListSignalCarryTradeBot` v1.5.5
+### 1. Scanner — `FundingShortListSignalCarryTradeBot` v1.6.2
 
 **Роль:** единственный источник сигналов в production-паре (широкий экспорт пар). Дополнительно — модуль **Balance Report** (слепки балансов бирж + отчёты в Telegram, см. ниже).
 
@@ -169,7 +171,7 @@ timestamp_utc;exchange;balance_usd
 
 ---
 
-### 2. Executor — `FundingSignalCarryTradeBot` v1.6.1
+### 2. Executor — `FundingSignalCarryTradeBot` v1.6.2
 
 **Роль:** тонкий исполнитель carry-сделок по CSV. Оркестрация в `FundingSignalCarryTradeBot.cs`; Connect — `FundingSignalConnectionManager`; торговля — `FundingSignalTradeExecutor`.
 
@@ -473,10 +475,18 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 
 | Компонент | Версия |
 |-----------|--------|
-| FundingShortListSignalCarryTradeBot | **1.5.5** |
-| FundingSignalCarryTradeBot | **1.6.1** |
+| FundingShortListSignalCarryTradeBot | **1.6.2** |
+| FundingSignalCarryTradeBot | **1.6.2** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
+
+### Scanner v1.6.2 (2026-06-27)
+
+- **Исправлена ошибка отображения баланса** в отчёте «час-к-часу» (ложное «стало $0.00 (-100%)»).
+  - **Причина:** при кратком отключении бирж в момент ежечасного снимка (HH:00) `CollectLive` не находил подключённых серверов и в CSV писался «пустой» слепок (только `TOTAL=0`, без бирж). Такой слепок становился «текущим» в сравнении и обнулял колонку «стало».
+  - **Запись:** пустой слепок больше не сохраняется; `_lastBalanceSnapshotUtc` не обновляется → снимок повторяется на следующем тике, пока биржи не подключатся (self-heal в пределах часа).
+  - **Построение отчёта:** `BalanceReportBuilder.Build` игнорирует пустые слепки (новое свойство `BalanceSnapshot.HasExchangeData`), поэтому уже записанные «битые» строки не используются.
+  - Реализация: `BalanceReportSupport.cs`, `FundingShortListSignalCarryTradeBot.SaveBalanceSnapshot`; funding-сканер и исполнение не затронуты.
 
 ### Scanner v1.5.5 (2026-06-27)
 

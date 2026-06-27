@@ -31,17 +31,12 @@ using System.Windows.Media;
 using System.Windows.Threading;
 using System.Text.Json;
 using OsEngine.UpdateModule;
+using OsEngine.MCP;
 
 namespace OsEngine
 {
-
-    /// <summary>
-    /// Application start screen
-    /// Стартовое окно приложения
-    /// </summary>
     public partial class MainWindow
     {
-
         private static MainWindow _window;
 
         private UpdateResponse _updServerResp;
@@ -55,11 +50,9 @@ namespace OsEngine
 
         public static bool DebuggerIsWork;
 
-        /// <summary>
-        ///  is application running
-        /// работает ли приложение или закрывается
-        /// </summary>
         public static bool ProccesIsWorked;
+
+        private StartProgram _startProgram = StartProgram.IsMainWindow;
 
         public MainWindow()
         {
@@ -134,6 +127,17 @@ namespace OsEngine
             ChangeText();
             OsLocalization.LocalizationTypeChangeEvent += ChangeText;
 
+            if (BlockMaster.IsBlocked == true)
+            {
+                BlockInterface();
+            }
+            else
+            {
+                UnblockInterface();
+            }
+
+            StartMcpHost();
+
             CommandLineInterfaceProcess();
 
             Task.Run(ClearOptimizerWorkResults);
@@ -144,15 +148,6 @@ namespace OsEngine
             GlobalGUILayout.Listen(this, "mainWindow");
 
             VideoGrid.MouseDown += VideoGrid_MouseDown;
-
-            if (BlockMaster.IsBlocked == true)
-            {
-                BlockInterface();
-            }
-            else
-            {
-                UnblockInterface();
-            }
 
             if (InteractiveInstructions.MainMenu.AllInstructionsInClass == null
               || InteractiveInstructions.MainMenu.AllInstructionsInClass.Count == 0)
@@ -173,49 +168,35 @@ namespace OsEngine
             StartButtonBlinkAnimation();
         }
 
-        private void StartButtonBlinkAnimation()
+        private void MainWindow_Closing(object sender, System.ComponentModel.CancelEventArgs e)
         {
             try
             {
-                DispatcherTimer timer = new DispatcherTimer();
-                int blinkCount = 0;
-                bool isGreenVisible = true;
+                _mcpMaster?.SendTerminalStopped("shutting_down");
 
-                timer.Interval = TimeSpan.FromMilliseconds(300);
-                timer.Tick += (s, e) =>
+                StopMcpHost();
+
+                GlobalGUILayout.IsClosed = true;
+
+                if (ProccesIsWorked == true)
                 {
-                    try
+                    ProccesIsWorked = false;
+
+                    if (this.IsVisible == false)
                     {
-                        if (blinkCount >= 20)
-                        {
-                            timer.Stop();
-                            GreenCollectionMenu.Opacity = 1;
-                            WhiteCollectionMenu.Opacity = 0;
-                            return;
-                        }
+                        _awaitUiBotsInfoLoading = new AwaitObject(OsLocalization.Trader.Label391, 100, 0, true);
+                        AwaitUi ui = new AwaitUi(_awaitUiBotsInfoLoading);
 
-                        if (isGreenVisible)
-                        {
-                            GreenCollectionMenu.Opacity = 0;
-                            WhiteCollectionMenu.Opacity = 1;
-                        }
-                        else
-                        {
-                            GreenCollectionMenu.Opacity = 1;
-                            WhiteCollectionMenu.Opacity = 0;
-                        }
+                        Thread worker = new Thread(Await7Seconds);
+                        worker.Start();
 
-                        isGreenVisible = !isGreenVisible;
-                        blinkCount++;
+                        ui.ShowDialog();
                     }
-                    catch (Exception ex)
-                    {
-                        ServerMaster.SendNewLogMessage(ex.ToString(), Logging.LogMessageType.Error);
-                        timer.Stop();
-                    }
-                };
+                }
 
-                timer.Start();
+                Thread.Sleep(5000);
+
+                Process.GetCurrentProcess().Kill();
             }
             catch (Exception ex)
             {
@@ -223,9 +204,442 @@ namespace OsEngine
             }
         }
 
-        private void GifT_MediaEnded(object sender, RoutedEventArgs e)
+        private AwaitObject _awaitUiBotsInfoLoading;
+
+        private void Await7Seconds()
         {
-            GifT.Pause(); // останавливаем на последнем кадре
+            // Это нужно чтобы потоки сохраняющие данные в файловую систему штатно завершили свою работу
+            // This is necessary for threads saving data to the file system to complete their work properly
+            Thread.Sleep(7000);
+            _awaitUiBotsInfoLoading.Dispose();
+        }
+
+        private void MainWindow_ContentRendered(object sender, EventArgs e)
+        {
+            Task.Run(() =>
+            {
+                Thread.Sleep(1000);
+                try
+                {
+                    ChangeText();
+                }
+                catch
+                {
+                    // ignore
+                }
+            });
+        }
+
+        private void ChangeText()
+        {
+
+            if (ImageGear.Dispatcher.CheckAccess() == false)
+            {
+                ImageGear.Dispatcher.Invoke(new Action(ChangeText));
+                return;
+            }
+
+            Title = OsLocalization.MainWindow.Title;
+            BlockDataLabel.Content = OsLocalization.MainWindow.BlockDataLabel;
+            BlockTestingLabel.Content = OsLocalization.MainWindow.BlockTestingLabel;
+            BlockTradingLabel.Content = OsLocalization.MainWindow.BlockTradingLabel;
+            ButtonData.Content = OsLocalization.MainWindow.OsDataName;
+            ButtonConverter.Content = OsLocalization.MainWindow.OsConverter;
+            ButtonTester.Content = OsLocalization.MainWindow.OsTesterName;
+            ButtonOptimizer.Content = OsLocalization.MainWindow.OsOptimizerName;
+
+            ButtonRobot.Content = OsLocalization.MainWindow.OsBotStationName;
+            ButtonApi.Content = OsLocalization.MainWindow.OsApiButtonName;
+            ButtonCandleConverter.Content = OsLocalization.MainWindow.OsCandleConverter;
+
+            ButtonTesterLight.Content = OsLocalization.MainWindow.OsTesterLiteName;
+            ButtonRobotLight.Content = OsLocalization.MainWindow.OsBotStationLiteName;
+
+            ChangeButtonCommits();
+
+            if (OsLocalization.CurLocalization == OsLocalization.OsLocalType.Ru)
+            {
+                VideoGrid.Visibility = Visibility.Visible;
+                this.Height = 430;
+                GifT.Play();
+            }
+            else
+            {
+                this.Height = 315;
+                VideoGrid.Visibility = Visibility.Collapsed;
+            }
+        }
+
+        void CurrentDomain_UnhandledException(object sender, UnhandledExceptionEventArgs e)
+        {
+            string message = OsLocalization.MainWindow.Message5 + " THREAD " + e.ExceptionObject;
+
+            message = _startProgram + "  " + message;
+
+            message = System.Reflection.Assembly.GetExecutingAssembly() + "\n" + message;
+
+            _messageToCrashServer = "Crash% " + message;
+            Thread worker = new Thread(SendMessageInCrashServer);
+            worker.Start();
+
+            if (PrimeSettingsMaster.RebootTradeUiLight == true &&
+                RobotUiLite.IsRobotUiLightStart)
+            {
+                Reboot(message);
+            }
+            else
+            {
+                MessageBox.Show(message);
+            }
+        }
+
+        private void TaskScheduler_UnobservedTaskException(object sender, UnobservedTaskExceptionEventArgs e)
+        {
+            if (e.Exception != null
+                && e.Exception.ToString().Contains("(995):") == true)
+            { // игнорируем прерывания потока за делом по кансел токену
+                return;
+            }
+
+            string message = OsLocalization.MainWindow.Message5 + " TASK " + e.Exception.ToString();
+
+            message = _startProgram + "  " + message;
+
+            message = System.Reflection.Assembly.GetExecutingAssembly() + "\n" + message;
+
+            _messageToCrashServer = "Crash% " + message;
+            Thread worker = new Thread(SendMessageInCrashServer);
+            worker.Start();
+
+            if (PrimeSettingsMaster.RebootTradeUiLight == true &&
+                RobotUiLite.IsRobotUiLightStart)
+            {
+                Reboot(message);
+            }
+            else
+            {
+                MessageBox.Show(message);
+            }
+        }
+
+        #region MCP Host
+
+        private McpMaster _mcpMaster;
+
+        private McpApiUi _mcpApiUi;
+
+        private int _mcpPort = McpSettings.Port;
+
+        private string _mcpApiKey = McpSettings.ApiKey;
+
+        private Window _activeModeWindow;
+
+        private bool _isProgrammaticClose;
+
+        /// <summary>
+        /// Indicates that the terminal is being closed programmatically (e.g. via MCP terminal_stop).
+        /// Mode windows can use this flag to skip user confirmation dialogs.
+        /// </summary>
+        public bool IsProgrammaticClose => _isProgrammaticClose;
+
+        private void StartMcpHost()
+        {
+            try
+            {
+                int port = McpSettings.Port;
+                string apiKey = McpSettings.ApiKey;
+
+                ParseMcpCommandLineArgs(ref port, ref apiKey);
+
+                _mcpPort = port;
+                _mcpApiKey = apiKey;
+
+                _mcpMaster = new McpMaster(
+                    port,
+                    apiKey,
+                    RestartMcpHost,
+                    GetTerminalStatusForMcp,
+                    LaunchTerminalProgram,
+                    StopTerminalProgram,
+                    KillTerminalProgram,
+                    OpenModeForMcp);
+
+                if (McpSettings.IsEnabled)
+                {
+                    _mcpMaster.Start();
+                }
+            }
+            catch (Exception ex)
+            {
+                // Log as System to avoid a MessageBox during startup if no log subscribers exist yet.
+                ServerMaster.SendNewLogMessage($"MCP host start failed: {ex}", Logging.LogMessageType.System);
+            }
+        }
+
+        public void RestartMcpHost()
+        {
+            try
+            {
+                StopMcpHost();
+                StartMcpHost();
+            }
+            catch (Exception ex)
+            {
+                ServerMaster.SendNewLogMessage(ex.ToString(), Logging.LogMessageType.Error);
+            }
+        }
+
+        private void LaunchTerminalProgram(string mode)
+        {
+            try
+            {
+                StopMcpHost();
+
+                string arguments = GetLaunchArguments(mode);
+                arguments += $" -mcpPort {_mcpPort}";
+                arguments += $" -mcpApiKey {_mcpApiKey}";
+
+                string exePath = Process.GetCurrentProcess().MainModule.FileName;
+
+                Process process = new Process();
+                process.StartInfo.FileName = exePath;
+                process.StartInfo.Arguments = arguments;
+                process.Start();
+
+                Process.GetCurrentProcess().Kill();
+            }
+            catch (Exception ex)
+            {
+                ServerMaster.SendNewLogMessage(ex.ToString(), Logging.LogMessageType.Error);
+            }
+        }
+
+        private string GetLaunchArguments(string mode)
+        {
+            switch (mode?.ToLowerInvariant())
+            {
+                case "tester":
+                    return "-tester";
+                case "testerlight":
+                    return "-testerlight";
+                case "robots":
+                    return "-robots";
+                case "robotslight":
+                    return "-robotslight";
+                case "data":
+                    return "-data";
+                case "optimizer":
+                    return "-optimizer";
+                case "converter":
+                    return "-converter";
+                default:
+                    return string.Empty;
+            }
+        }
+
+        private void StopTerminalProgram()
+        {
+            try
+            {
+                if (Dispatcher.CheckAccess())
+                {
+                    StopTerminalProgramInternal();
+                }
+                else
+                {
+                    Dispatcher.Invoke(StopTerminalProgramInternal);
+                }
+            }
+            catch (Exception ex)
+            {
+                ServerMaster.SendNewLogMessage(ex.ToString(), Logging.LogMessageType.Error);
+            }
+        }
+
+        private void StopTerminalProgramInternal()
+        {
+            _isProgrammaticClose = true;
+            ProccesIsWorked = false;
+
+            try
+            {
+                _activeModeWindow?.Close();
+            }
+            catch (Exception ex)
+            {
+                ServerMaster.SendNewLogMessage(ex.ToString(), Logging.LogMessageType.Error);
+            }
+
+            Close();
+        }
+
+        private void KillTerminalProgram()
+        {
+            try
+            {
+                Process.GetCurrentProcess().Kill();
+            }
+            catch (Exception ex)
+            {
+                ServerMaster.SendNewLogMessage(ex.ToString(), Logging.LogMessageType.Error);
+            }
+        }
+
+        private void OpenModeForMcp(string mode)
+        {
+            try
+            {
+                if (Dispatcher.CheckAccess())
+                {
+                    OpenMode(mode);
+                }
+                else
+                {
+                    Dispatcher.Invoke(() => OpenMode(mode));
+                }
+            }
+            catch (Exception ex)
+            {
+                ServerMaster.SendNewLogMessage(ex.ToString(), Logging.LogMessageType.Error);
+            }
+        }
+
+        private void OpenMode(string mode)
+        {
+            try
+            {
+                if (_startProgram != StartProgram.IsMainWindow)
+                {
+                    ServerMaster.SendNewLogMessage("terminal_open_mode is available only from MainWindow", Logging.LogMessageType.Error);
+                    return;
+                }
+
+                switch (mode?.ToLowerInvariant())
+                {
+                    case "tester":
+                        ButtonTesterCandleOne_Click(null, null);
+                        break;
+                    case "testerlight":
+                        ButtonTesterLight_Click(null, null);
+                        break;
+                    case "robots":
+                        ButtonRobotCandleOne_Click(null, null);
+                        break;
+                    case "robotslight":
+                        ButtonRobotLight_Click(null, null);
+                        break;
+                    case "data":
+                        ButtonData_Click(null, null);
+                        break;
+                    case "optimizer":
+                        ButtonOptimizer_Click(null, null);
+                        break;
+                    case "converter":
+                        ButtonConverter_Click(null, null);
+                        break;
+                    default:
+                        ServerMaster.SendNewLogMessage($"Unknown mode for terminal_open_mode: {mode}", Logging.LogMessageType.Error);
+                        break;
+                }
+            }
+            catch (Exception ex)
+            {
+                ServerMaster.SendNewLogMessage(ex.ToString(), Logging.LogMessageType.Error);
+            }
+        }
+
+        private void StopMcpHost()
+        {
+            try
+            {
+                _mcpMaster?.Stop();
+                _mcpMaster = null;
+            }
+            catch (Exception ex)
+            {
+                ServerMaster.SendNewLogMessage(ex.ToString(), Logging.LogMessageType.Error);
+            }
+        }
+
+        private McpTerminalStatus GetTerminalStatusForMcp()
+        {
+            var status = new McpTerminalStatus
+            {
+                Mode = _startProgram.ToString(),
+                Version = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version.ToString(),
+                ProcessStarted = Process.GetCurrentProcess().StartTime,
+                IsMainWindowVisible = false
+            };
+
+            try
+            {
+                if (Dispatcher.CheckAccess())
+                {
+                    status.IsMainWindowVisible = IsVisible;
+                }
+                else
+                {
+                    Dispatcher.Invoke(() => { status.IsMainWindowVisible = IsVisible; });
+                }
+            }
+            catch
+            {
+                // ignore
+            }
+
+            return status;
+        }
+
+        private void ParseMcpCommandLineArgs(ref int port, ref string apiKey)
+        {
+            try
+            {
+                string[] args = Environment.GetCommandLineArgs();
+
+                for (int i = 0; i < args.Length; i++)
+                {
+                    if (args[i].Equals("-mcpPort", StringComparison.OrdinalIgnoreCase)
+                        && i + 1 < args.Length)
+                    {
+                        if (int.TryParse(args[i + 1], out int parsedPort))
+                        {
+                            port = parsedPort;
+                        }
+                    }
+                    else if (args[i].Equals("-mcpApiKey", StringComparison.OrdinalIgnoreCase)
+                        && i + 1 < args.Length)
+                    {
+                        apiKey = args[i + 1];
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                ServerMaster.SendNewLogMessage(ex.ToString(), Logging.LogMessageType.Error);
+            }
+        }
+
+        #endregion
+
+        private void Reboot(string message)
+        {
+
+            if (!CheckAccess())
+            {
+                Dispatcher.Invoke(() =>
+                {
+                    Reboot(message);
+                });
+                return;
+            }
+
+            App.app.Shutdown();
+            Process process = new Process();
+            process.StartInfo.FileName = Directory.GetCurrentDirectory() + "\\OsEngine.exe";
+            process.StartInfo.Arguments = " -error " + message;
+            process.Start();
+
+            Process.GetCurrentProcess().Kill();
         }
 
         #region Block and Unblock interface
@@ -243,6 +657,7 @@ namespace OsEngine
             ImagePadlock.MouseLeave += ImagePadlock_MouseLeave;
             ImagePadlock.MouseDown += ImagePadlock_MouseDown;
             ButtonSettings.IsEnabled = false;
+            ButtonApi.IsEnabled = false;
             ButtonRobot.IsEnabled = false;
             ButtonTester.IsEnabled = false;
             ButtonData.IsEnabled = false;
@@ -295,6 +710,7 @@ namespace OsEngine
 
             ImagePadlock.Visibility = Visibility.Hidden;
             ButtonSettings.IsEnabled = true;
+            ButtonApi.IsEnabled = true;
             ButtonRobot.IsEnabled = true;
             ButtonTester.IsEnabled = true;
             ButtonData.IsEnabled = true;
@@ -310,119 +726,8 @@ namespace OsEngine
 
         #endregion
 
-        private void VideoGrid_MouseDown(object sender, System.Windows.Input.MouseButtonEventArgs e)
-        {
-            try
-            {
-                Process.Start(new ProcessStartInfo("https://www.tbank.ru/invest") { UseShellExecute = true });
-            }
-            catch
-            {
-                // ignore
-            }
-        }
+        #region Check system on start program
 
-        private void MainWindow_Closing(object sender, System.ComponentModel.CancelEventArgs e)
-        {
-            try
-            {
-                GlobalGUILayout.IsClosed = true;
-
-                if (ProccesIsWorked == true)
-                {
-                    ProccesIsWorked = false;
-
-                    if (this.IsVisible == false)
-                    {
-                        _awaitUiBotsInfoLoading = new AwaitObject(OsLocalization.Trader.Label391, 100, 0, true);
-                        AwaitUi ui = new AwaitUi(_awaitUiBotsInfoLoading);
-
-                        Thread worker = new Thread(Await7Seconds);
-                        worker.Start();
-
-                        ui.ShowDialog();
-                    }
-                }
-
-                Thread.Sleep(500);
-
-                Process.GetCurrentProcess().Kill();
-            }
-            catch (Exception ex)
-            {
-                ServerMaster.SendNewLogMessage(ex.ToString(), Logging.LogMessageType.Error);
-            }
-        }
-
-        AwaitObject _awaitUiBotsInfoLoading;
-
-        private void Await7Seconds()
-        {
-            // Это нужно чтобы потоки сохраняющие данные в файловую систему штатно завершили свою работу
-            // This is necessary for threads saving data to the file system to complete their work properly
-            Thread.Sleep(7000);
-            _awaitUiBotsInfoLoading.Dispose();
-        }
-
-        private void MainWindow_ContentRendered(object sender, EventArgs e)
-        {
-            Task.Run(() =>
-            {
-                Thread.Sleep(1000);
-                try
-                {
-                    ChangeText();
-                }
-                catch
-                {
-                    // ignore
-                }
-            });
-        }
-
-        private void ChangeText()
-        {
-
-            if (ImageGear.Dispatcher.CheckAccess() == false)
-            {
-                ImageGear.Dispatcher.Invoke(new Action(ChangeText));
-                return;
-            }
-
-            Title = OsLocalization.MainWindow.Title;
-            BlockDataLabel.Content = OsLocalization.MainWindow.BlockDataLabel;
-            BlockTestingLabel.Content = OsLocalization.MainWindow.BlockTestingLabel;
-            BlockTradingLabel.Content = OsLocalization.MainWindow.BlockTradingLabel;
-            ButtonData.Content = OsLocalization.MainWindow.OsDataName;
-            ButtonConverter.Content = OsLocalization.MainWindow.OsConverter;
-            ButtonTester.Content = OsLocalization.MainWindow.OsTesterName;
-            ButtonOptimizer.Content = OsLocalization.MainWindow.OsOptimizerName;
-
-            ButtonRobot.Content = OsLocalization.MainWindow.OsBotStationName;
-            ButtonCandleConverter.Content = OsLocalization.MainWindow.OsCandleConverter;
-
-            ButtonTesterLight.Content = OsLocalization.MainWindow.OsTesterLiteName;
-            ButtonRobotLight.Content = OsLocalization.MainWindow.OsBotStationLiteName;
-
-            ChangeButtonCommits();
-
-            if (OsLocalization.CurLocalization == OsLocalization.OsLocalType.Ru)
-            {
-                VideoGrid.Visibility = Visibility.Visible;
-                this.Height = 430;
-                GifT.Play();
-            }
-            else
-            {
-                this.Height = 315;
-                VideoGrid.Visibility = Visibility.Collapsed;
-            }
-        }
-
-        /// <summary>
-        /// check the version of dotnet
-        /// проверить версию дотНет
-        /// </summary>
         private bool CheckDotNetVersion()
         {
             using (RegistryKey ndpKey = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry32).OpenSubKey("SOFTWARE\\Microsoft\\NET Framework Setup\\NDP\\v4\\Full\\"))
@@ -472,10 +777,6 @@ namespace OsEngine
             return true;
         }
 
-        /// <summary>
-        /// check the permission of the program to create files in the directory
-        /// проверяем разрешение программы создавать файлы в директории
-        /// </summary>
         private bool CheckWorkWithDirectory()
         {
             try
@@ -576,80 +877,9 @@ namespace OsEngine
             }
         }
 
-        void CurrentDomain_UnhandledException(object sender, UnhandledExceptionEventArgs e)
-        {
-            string message = OsLocalization.MainWindow.Message5 + " THREAD " + e.ExceptionObject;
+        #endregion
 
-            message = _startProgram + "  " + message;
-
-            message = System.Reflection.Assembly.GetExecutingAssembly() + "\n" + message;
-
-            _messageToCrashServer = "Crash% " + message;
-            Thread worker = new Thread(SendMessageInCrashServer);
-            worker.Start();
-
-            if (PrimeSettingsMaster.RebootTradeUiLight == true &&
-                RobotUiLite.IsRobotUiLightStart)
-            {
-                Reboot(message);
-            }
-            else
-            {
-                MessageBox.Show(message);
-            }
-        }
-
-        private void TaskScheduler_UnobservedTaskException(object sender, UnobservedTaskExceptionEventArgs e)
-        {
-            if (e.Exception != null
-                && e.Exception.ToString().Contains("(995):") == true)
-            { // игнорируем прерывания потока за делом по кансел токену
-                return;
-            }
-
-            string message = OsLocalization.MainWindow.Message5 + " TASK " + e.Exception.ToString();
-
-            message = _startProgram + "  " + message;
-
-            message = System.Reflection.Assembly.GetExecutingAssembly() + "\n" + message;
-
-            _messageToCrashServer = "Crash% " + message;
-            Thread worker = new Thread(SendMessageInCrashServer);
-            worker.Start();
-
-            if (PrimeSettingsMaster.RebootTradeUiLight == true &&
-                RobotUiLite.IsRobotUiLightStart)
-            {
-                Reboot(message);
-            }
-            else
-            {
-                MessageBox.Show(message);
-            }
-        }
-
-        private StartProgram _startProgram;
-
-        private void Reboot(string message)
-        {
-
-            if (!CheckAccess())
-            {
-                Dispatcher.Invoke(() =>
-                {
-                    Reboot(message);
-                });
-                return;
-            }
-
-            App.app.Shutdown();
-            Process process = new Process();
-            process.StartInfo.FileName = Directory.GetCurrentDirectory() + "\\OsEngine.exe";
-            process.StartInfo.Arguments = " -error " + message;
-            process.Start();
-
-            Process.GetCurrentProcess().Kill();
-        }
+        #region Open program buttons
 
         private void ButtonTesterCandleOne_Click(object sender, RoutedEventArgs e)
         {
@@ -658,8 +888,11 @@ namespace OsEngine
                 _startProgram = StartProgram.IsTester;
                 ServerMaster.TesterStarted();
                 Hide();
+                _mcpMaster?.SendTerminalModeChanged(_startProgram);
                 TesterUi candleOneUi = new TesterUi();
+                _activeModeWindow = candleOneUi;
                 candleOneUi.ShowDialog();
+                _activeModeWindow = null;
                 Close();
                 ProccesIsWorked = false;
                 Thread.Sleep(5000);
@@ -678,8 +911,11 @@ namespace OsEngine
                 _startProgram = StartProgram.IsTester;
                 ServerMaster.TesterStarted();
                 Hide();
+                _mcpMaster?.SendTerminalModeChanged(_startProgram);
                 TesterUiLite candleOneUi = new TesterUiLite();
+                _activeModeWindow = candleOneUi;
                 candleOneUi.ShowDialog();
+                _activeModeWindow = null;
                 Close();
                 ProccesIsWorked = false;
                 Thread.Sleep(5000);
@@ -698,8 +934,11 @@ namespace OsEngine
                 _startProgram = StartProgram.IsOsTrader;
                 ServerMaster.RealStarted();
                 Hide();
+                _mcpMaster?.SendTerminalModeChanged(_startProgram);
                 RobotUi candleOneUi = new RobotUi();
+                _activeModeWindow = candleOneUi;
                 candleOneUi.ShowDialog();
+                _activeModeWindow = null;
                 Close();
                 ProccesIsWorked = false;
                 Thread.Sleep(5000);
@@ -718,8 +957,11 @@ namespace OsEngine
                 _startProgram = StartProgram.IsOsTrader;
                 ServerMaster.RealStarted();
                 Hide();
+                _mcpMaster?.SendTerminalModeChanged(_startProgram);
                 RobotUiLite candleOneUi = new RobotUiLite();
+                _activeModeWindow = candleOneUi;
                 candleOneUi.ShowDialog();
+                _activeModeWindow = null;
                 Close();
                 ProccesIsWorked = false;
                 Thread.Sleep(5000);
@@ -737,8 +979,13 @@ namespace OsEngine
             {
                 _startProgram = StartProgram.IsOsData;
                 Hide();
+                _mcpMaster?.SendTerminalModeChanged(_startProgram);
                 OsDataUi ui = new OsDataUi();
+                _activeModeWindow = ui;
+                _mcpMaster?.SetOsDataMaster(ui.Master);
                 ui.ShowDialog();
+                _activeModeWindow = null;
+                _mcpMaster?.SetOsDataMaster(null);
                 Close();
                 ProccesIsWorked = false;
                 Thread.Sleep(5000);
@@ -756,8 +1003,11 @@ namespace OsEngine
             {
                 _startProgram = StartProgram.IsOsConverter;
                 Hide();
+                _mcpMaster?.SendTerminalModeChanged(_startProgram);
                 OsConverterUi ui = new OsConverterUi();
+                _activeModeWindow = ui;
                 ui.ShowDialog();
+                _activeModeWindow = null;
                 Close();
                 ProccesIsWorked = false;
                 Thread.Sleep(10000);
@@ -776,8 +1026,11 @@ namespace OsEngine
                 _startProgram = StartProgram.IsOsOptimizer;
                 ServerMaster.OptimizerStarted();
                 Hide();
+                _mcpMaster?.SendTerminalModeChanged(_startProgram);
                 OptimizerUi ui = new OptimizerUi();
+                _activeModeWindow = ui;
                 ui.ShowDialog();
+                _activeModeWindow = null;
                 Close();
                 ProccesIsWorked = false;
                 Thread.Sleep(10000);
@@ -787,47 +1040,6 @@ namespace OsEngine
                 MessageBox.Show(error.ToString());
             }
             Process.GetCurrentProcess().Kill();
-        }
-
-        private async void ThreadAreaGreeting()
-        {
-            try
-            {
-                await Task.Delay(1000);
-                double angle = 5;
-
-                for (int i = 0; i < 7; i++)
-                {
-                    RotatePic(angle);
-                    await Task.Delay(50);
-                    angle += 10;
-                }
-
-                for (int i = 0; i < 7; i++)
-                {
-                    RotatePic(angle);
-                    await Task.Delay(100);
-                    angle += 10;
-                }
-
-                await Task.Delay(100);
-                RotatePic(angle);
-            }
-            catch (Exception ex)
-            {
-                ServerMaster.SendNewLogMessage(ex.ToString(), Logging.LogMessageType.Error);
-            }
-        }
-
-        private void RotatePic(double angle)
-        {
-            if (ImageGear.Dispatcher.CheckAccess() == false)
-            {
-                ImageGear.Dispatcher.Invoke(new Action<double>(RotatePic), angle);
-                return;
-            }
-
-            ImageGear.RenderTransform = new RotateTransform(angle, 12, 12);
         }
 
         private void ButtonSettings_Click(object sender, RoutedEventArgs e)
@@ -852,6 +1064,27 @@ namespace OsEngine
         }
 
         private PrimeSettingsMasterUi _settingsUi;
+
+        private void ButtonApi_Click(object sender, RoutedEventArgs e)
+        {
+            try
+            {
+                if (_mcpApiUi == null)
+                {
+                    _mcpApiUi = new McpApiUi(_mcpMaster, RestartMcpHost);
+                    _mcpApiUi.Show();
+                    _mcpApiUi.Closing += delegate { _mcpApiUi = null; };
+                }
+                else
+                {
+                    _mcpApiUi.Activate();
+                }
+            }
+            catch (Exception ex)
+            {
+                ServerMaster.SendNewLogMessage(ex.ToString(), Logging.LogMessageType.Error);
+            }
+        }
 
         private void CandleConverter_Click(object sender, RoutedEventArgs e)
         {
@@ -888,6 +1121,22 @@ namespace OsEngine
                 else if (Array.Exists(args, a => a.Equals("-robotslight")))
                 {
                     ButtonRobotLight_Click(this, default);
+                }
+                else if (Array.Exists(args, a => a.Equals("-testerlight")))
+                {
+                    ButtonTesterLight_Click(this, default);
+                }
+                else if (Array.Exists(args, a => a.Equals("-data")))
+                {
+                    ButtonData_Click(this, default);
+                }
+                else if (Array.Exists(args, a => a.Equals("-optimizer")))
+                {
+                    ButtonOptimizer_Click(this, default);
+                }
+                else if (Array.Exists(args, a => a.Equals("-converter")))
+                {
+                    ButtonConverter_Click(this, default);
                 }
                 else if (Array.Exists(args, a => a.Equals("-error")) && PrimeSettingsMaster.RebootTradeUiLight)
                 {
@@ -950,6 +1199,10 @@ namespace OsEngine
             }
         }
 
+        #endregion
+
+        #region Crash server
+
         string _messageToCrashServer;
 
         private void SendMessageInCrashServer()
@@ -967,6 +1220,118 @@ namespace OsEngine
                 byte[] sendBytes = Encoding.UTF8.GetBytes(_messageToCrashServer);
                 tcpStream.Write(sendBytes, 0, sendBytes.Length);
                 newClient.Close();
+            }
+            catch
+            {
+                // ignore
+            }
+        }
+
+        #endregion
+
+        #region Pictures and visual 
+
+        private async void ThreadAreaGreeting()
+        {
+            try
+            {
+                await Task.Delay(1000);
+                double angle = 5;
+
+                for (int i = 0; i < 7; i++)
+                {
+                    RotatePic(angle);
+                    await Task.Delay(50);
+                    angle += 10;
+                }
+
+                for (int i = 0; i < 7; i++)
+                {
+                    RotatePic(angle);
+                    await Task.Delay(100);
+                    angle += 10;
+                }
+
+                await Task.Delay(100);
+                RotatePic(angle);
+            }
+            catch (Exception ex)
+            {
+                ServerMaster.SendNewLogMessage(ex.ToString(), Logging.LogMessageType.Error);
+            }
+        }
+
+        private void RotatePic(double angle)
+        {
+            if (ImageGear.Dispatcher.CheckAccess() == false)
+            {
+                ImageGear.Dispatcher.Invoke(new Action<double>(RotatePic), angle);
+                return;
+            }
+
+            ImageGear.RenderTransform = new RotateTransform(angle, 12, 12);
+        }
+
+        private void StartButtonBlinkAnimation()
+        {
+            try
+            {
+                DispatcherTimer timer = new DispatcherTimer();
+                int blinkCount = 0;
+                bool isGreenVisible = true;
+
+                timer.Interval = TimeSpan.FromMilliseconds(300);
+                timer.Tick += (s, e) =>
+                {
+                    try
+                    {
+                        if (blinkCount >= 20)
+                        {
+                            timer.Stop();
+                            GreenCollectionMenu.Opacity = 1;
+                            WhiteCollectionMenu.Opacity = 0;
+                            return;
+                        }
+
+                        if (isGreenVisible)
+                        {
+                            GreenCollectionMenu.Opacity = 0;
+                            WhiteCollectionMenu.Opacity = 1;
+                        }
+                        else
+                        {
+                            GreenCollectionMenu.Opacity = 1;
+                            WhiteCollectionMenu.Opacity = 0;
+                        }
+
+                        isGreenVisible = !isGreenVisible;
+                        blinkCount++;
+                    }
+                    catch (Exception ex)
+                    {
+                        ServerMaster.SendNewLogMessage(ex.ToString(), Logging.LogMessageType.Error);
+                        timer.Stop();
+                    }
+                };
+
+                timer.Start();
+            }
+            catch (Exception ex)
+            {
+                ServerMaster.SendNewLogMessage(ex.ToString(), Logging.LogMessageType.Error);
+            }
+        }
+
+        private void GifT_MediaEnded(object sender, RoutedEventArgs e)
+        {
+            GifT.Pause(); // останавливаем на последнем кадре
+        }
+
+        private void VideoGrid_MouseDown(object sender, System.Windows.Input.MouseButtonEventArgs e)
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo("https://www.tbank.ru/invest") { UseShellExecute = true });
             }
             catch
             {
@@ -1021,6 +1386,8 @@ namespace OsEngine
             }
         }
 
+        #endregion
+
         #region Posts collection
 
         private InstructionsUi _instructionsUi;
@@ -1067,10 +1434,16 @@ namespace OsEngine
         #endregion
 
         #region Updater
+
         private async void GetUpdateInfo()
         {
             try
             {
+                if (Debugger.IsAttached && Process.GetProcessesByName("devenv").Length > 0)
+                {
+                    return;
+                }
+
                 DateTime insideVersionDate = File.GetLastWriteTimeUtc(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "OsEngine.exe"));
 
                 if (!File.Exists(@"Engine\Updater\LastUpdatesInfo.txt")) // модуль запустили первый раз, значит сборка актуальная

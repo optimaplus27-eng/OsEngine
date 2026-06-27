@@ -1,5 +1,0 @@
-c:\OsEngine-master\project\OsEngine\Robots\CustomBots\FundingSignalCarryTradeSupport.cs(189,24): warning CS8603: ╨Æ╨╛╨╖╨╝╨╛╨╢╨╜╨╛, ╨▓╨╛╨╖╨▓╤Ç╨░╤é ╤ü╤ü╤ï╨╗╨║╨╕, ╨┤╨╛╨┐╤â╤ü╨║╨░╤Ä╤ë╨╡╨╣ ╨╖╨╜╨░╤ç╨╡╨╜╨╕╨╡ NULL. [c:\OsEngine-master\project\OsEngine.Tests\OsEngine.Tests.csproj]
-╨ó╨╡╤ü╤é╨╛╨▓╤ï╨╣ ╨╖╨░╨┐╤â╤ü╨║ ╨┤╨╗╤Å c:\OsEngine-master\project\OsEngine.Tests\bin\Debug\net9.0\OsEngine.Tests.dll (.NETCoreApp,Version=v9.0)
-╨₧╨▒╤ë╨╡╨╡ ╨║╨╛╨╗╨╕╤ç╨╡╤ü╤é╨▓╨╛ ╤é╨╡╤ü╤é╨╛╨▓╤ï╤à ╤ä╨░╨╣╨╗╨╛╨▓ (1), ╤ü╨╛╨╛╤é╨▓╨╡╤é╤ü╤é╨▓╤â╤Ä╤ë╨╕╤à ╤â╨║╨░╨╖╨░╨╜╨╜╨╛╨╝╤â ╤ê╨░╨▒╨╗╨╛╨╜╤â.
-
-╨ƒ╤Ç╨╛╨╣╨┤╨╡╨╜!   : ╨╜╨╡ ╨┐╤Ç╨╛╨╣╨┤╨╡╨╜╨╛     0, ╨┐╤Ç╨╛╨╣╨┤╨╡╨╜╨╛    13, ╨┐╤Ç╨╛╨┐╤â╤ë╨╡╨╜╨╛     0, ╨▓╤ü╨╡╨│╨╛    13, ╨┤╨╗╨╕╤é╨╡╨╗╤î╨╜╨╛╤ü╤é╤î 77 ms. - OsEngine.Tests.dll (net9.0)

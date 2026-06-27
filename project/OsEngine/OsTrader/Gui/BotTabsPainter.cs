@@ -141,6 +141,13 @@ namespace OsEngine.OsTrader.Gui
             colum11.AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill;
             newGrid.Columns.Add(colum11);
 
+            DataGridViewButtonColumn colum12 = new DataGridViewButtonColumn();
+            // colum09.CellTemplate = cell0;
+            //colum09.HeaderText = "Action";
+            colum12.ReadOnly = true;
+            colum12.AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill;
+            newGrid.Columns.Add(colum12);
+
             _grid = newGrid;
             _host.Child = _grid;
 
@@ -300,6 +307,12 @@ namespace OsEngine.OsTrader.Gui
 
                     _master.DeleteRobotByNum(rowIndex);
                 }
+                else if (coluIndex == 10 &&
+                    rowIndex < botsCount)
+                { // вызываем журнал конкретного робота
+                    bot.ShowJournalDialog();
+                    return;
+                }
 
                 if (rowIndex == botsCount + 1)
                 { // последняя строка
@@ -347,6 +360,29 @@ namespace OsEngine.OsTrader.Gui
                        rowIndex == botsCount + 1)
                     { // вызываем добавление нового бота
                         _master.CreateNewBot();
+                    }
+                    else if (coluIndex == 10 &&
+                       rowIndex == botsCount + 1 &&
+                       _master._startProgram != StartProgram.IsOsTrader)
+                    { // Save preset
+                        SaveFileDialog dialog = new SaveFileDialog();
+                        dialog.Filter = "Txt files|*.txt";
+                        if (dialog.ShowDialog() == DialogResult.OK)
+                        {
+                            _master.SaveBotsPreset(dialog.FileName);
+                        }
+                    }
+                }
+
+                if (rowIndex == botsCount + 2 &&
+                    coluIndex == 10 &&
+                    _master._startProgram == StartProgram.IsOsTrader)
+                { // Load preset
+                    OpenFileDialog dialog = new OpenFileDialog();
+                    dialog.Filter = "Txt files|*.txt";
+                    if (dialog.ShowDialog() == DialogResult.OK)
+                    {
+                        _master.LoadBotsPreset(dialog.FileName);
                     }
                 }
 
@@ -485,43 +521,7 @@ namespace OsEngine.OsTrader.Gui
         {
             try
             {
-                string journalName =
-                    "Journal2Ui_" + _lastSelectedBot.NameStrategyUniq + _master._startProgram.ToString();
-
-                for (int i = 0; i < _journalUi.Count; i++)
-                {
-                    if (_journalUi[i].JournalName == journalName)
-                    {
-                        _journalUi[i].Activate();
-                        return;
-                    }
-                }
-
-                List<BotPanelJournal> panelsJournal = new List<BotPanelJournal>();
-
-                List<Journal.Journal> journals = _lastSelectedBot.GetJournals();
-
-
-                BotPanelJournal botPanel = new BotPanelJournal();
-                botPanel.BotName = _lastSelectedBot.NameStrategyUniq;
-                botPanel.BotClass = _lastSelectedBot.GetNameStrategyType();
-
-                botPanel._Tabs = new List<BotTabJournal>();
-
-                for (int i2 = 0; journals != null && i2 < journals.Count; i2++)
-                {
-                    BotTabJournal botTabJournal = new BotTabJournal();
-                    botTabJournal.TabNum = i2;
-                    botTabJournal.Journal = journals[i2];
-                    botPanel._Tabs.Add(botTabJournal);
-                }
-
-                panelsJournal.Add(botPanel);
-
-                _journalUi.Add(new JournalUi2(panelsJournal, _lastSelectedBot.StartProgram));
-                _journalUi[_journalUi.Count - 1].Closed += _journalUi_Closed;
-                _journalUi[_journalUi.Count - 1].LogMessageEvent += _journalUi_LogMessageEvent;
-                _journalUi[_journalUi.Count - 1].Show();
+                _lastSelectedBot.ShowJournalDialog();
             }
             catch (Exception error)
             {
@@ -830,6 +830,11 @@ namespace OsEngine.OsTrader.Gui
 
                 _grid.Rows.Add(GetAddRow());
 
+                if (_master._startProgram == StartProgram.IsOsTrader)
+                {
+                    _grid.Rows.Add(GetLoadRow());
+                }
+
                 if (lastShowRowIndex > 0 &&
                     lastShowRowIndex < _grid.Rows.Count)
                 {
@@ -863,7 +868,7 @@ colum06.HeaderText = "Emulator on/off";
 
 colum07.HeaderText = "Chart";
 colum08.HeaderText = "Parameters";
-colum9.HeaderText = "Journal";
+colum9.HeaderText = "Journal common";
 colum10.HeaderText = "Action";
 */
             DataGridViewRow row = new DataGridViewRow();
@@ -911,6 +916,9 @@ colum10.HeaderText = "Action";
             row.Cells.Add(new DataGridViewButtonCell());
             row.Cells[9].Value = OsLocalization.Trader.Label39;//"Delete";
 
+            row.Cells.Add(new DataGridViewButtonCell());
+            row.Cells[10].Value = OsLocalization.Trader.Label40; //"Journal";
+
             if (num % 2 == 0)
             {
                 for (int i = 0; i < row.Cells.Count; i++)
@@ -953,7 +961,7 @@ colum9.HeaderText = "Journal";
             row.Cells.Add(new DataGridViewButtonCell());
             row.Cells.Add(new DataGridViewButtonCell());
             row.Cells.Add(new DataGridViewButtonCell());
-
+            row.Cells.Add(new DataGridViewButtonCell());
             return row;
         }
 
@@ -1007,9 +1015,37 @@ colum9.HeaderText = "Journal";
             }
 
             row.Cells.Add(new DataGridViewButtonCell());
-            row.Cells[8].Value = OsLocalization.Trader.Label40; //"Journal";
+            row.Cells[8].Value = OsLocalization.Trader.Label747; //"Journal common";
             row.Cells.Add(new DataGridViewButtonCell());
             row.Cells[9].Value = OsLocalization.Trader.Label38; //"Add New...";
+            row.Cells.Add(new DataGridViewButtonCell());
+
+            if (_master._startProgram != StartProgram.IsOsTrader)
+            {
+                row.Cells[10].Value = OsLocalization.Trader.Label748;  // "Save bots";
+            }
+
+            return row;
+        }
+
+        private DataGridViewRow GetLoadRow()
+        {
+            DataGridViewRow row = new DataGridViewRow();
+
+            row.Cells.Add(new DataGridViewTextBoxCell());
+            row.Cells.Add(new DataGridViewTextBoxCell());
+            row.Cells.Add(new DataGridViewTextBoxCell());
+            row.Cells.Add(new DataGridViewTextBoxCell());
+            row.Cells.Add(new DataGridViewTextBoxCell());
+            row.Cells.Add(new DataGridViewTextBoxCell());
+            row.Cells[5].Value = "";
+            row.Cells.Add(new DataGridViewTextBoxCell());
+            row.Cells[6].Value = "";
+            row.Cells.Add(new DataGridViewButtonCell());
+            row.Cells.Add(new DataGridViewButtonCell());
+            row.Cells.Add(new DataGridViewButtonCell());
+            row.Cells.Add(new DataGridViewButtonCell());
+            row.Cells[10].Value = OsLocalization.Trader.Label749;  // "Load bots";
 
             return row;
         }

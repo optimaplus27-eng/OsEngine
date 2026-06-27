@@ -6,7 +6,6 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Linq;
 using System.Threading.Tasks;
 using OsEngine.Entity;
 using OsEngine.Logging;
@@ -141,10 +140,7 @@ namespace OsEngine.OsTrader.RiskManager
         /// </summary>
         public void ClearJournals()
         {
-            lock (_journalsSync)
-            {
-                _journals = null;
-            }
+            _journals = null;
         }
 
         /// <summary>
@@ -152,22 +148,13 @@ namespace OsEngine.OsTrader.RiskManager
         /// </summary>
         public void SetNewJournal(Journal.Journal newJournal)
         {
-            if (newJournal == null)
-            {
-                return;
-            }
-
             try
             {
-                lock (_journalsSync)
+                if (_journals == null)
                 {
-                    if (_journals == null)
-                    {
-                        _journals = new List<Journal.Journal>();
-                    }
-
-                    _journals.Add(newJournal);
+                    _journals = new List<Journal.Journal>();
                 }
+                _journals.Add(newJournal);
             }
             catch (Exception error)
             {
@@ -179,8 +166,6 @@ namespace OsEngine.OsTrader.RiskManager
         /// Risk manager journals
         /// </summary>
         private List<Journal.Journal> _journals;
-
-        private readonly object _journalsSync = new object();
 
         /// <summary>
         /// Save
@@ -292,22 +277,16 @@ namespace OsEngine.OsTrader.RiskManager
                     return;
                 }
 
-                List<Journal.Journal> journalsSnapshot;
-                lock (_journalsSync)
+                if (_journals == null)
                 {
-                    if (_journals == null)
-                    {
-                        return;
-                    }
-
-                    journalsSnapshot = _journals.ToList();
+                    return;
                 }
 
                 decimal profit = 0;
 
-                for (int i = 0; i < journalsSnapshot.Count; i++)
+                for (int i = 0; i < _journals.Count; i++)
                 {
-                    profit += journalsSnapshot[i].GetProfitFromThatDayInPercent();
+                    profit += _journals[i].GetProfitFromThatDayInPercent();
                 }
 
                 if (profit < -Math.Abs(MaxDrowDownToDayPersent))
