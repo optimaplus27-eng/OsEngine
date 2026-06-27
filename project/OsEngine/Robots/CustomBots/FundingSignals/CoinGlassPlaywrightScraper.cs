@@ -16,7 +16,9 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
         public const string DefaultUrl = "https://www.coinglass.com/ru/FrArbitrage";
 
         public string Url { get; set; } = DefaultUrl;
-        public int TopN { get; set; } = 15;
+
+        // 0 = без ограничения (берём все монеты со страницы).
+        public int TopN { get; set; } = 0;
         public int TimeoutMs { get; set; } = 120_000;
         public int RenderWaitMs { get; set; } = 5_000;
     }
@@ -46,12 +48,18 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
 
         public static List<string> ParseRowKeys(IEnumerable<string> rowKeys, int topN)
         {
-            return rowKeys
+            var parsed = rowKeys
                 .Select(RowKeyToStandardSymbol)
                 .Where(s => !string.IsNullOrWhiteSpace(s))
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .Take(Math.Max(topN, 1))
-                .ToList();
+                .Distinct(StringComparer.OrdinalIgnoreCase);
+
+            // topN <= 0 → без ограничения: берём полный список монет со страницы.
+            if (topN > 0)
+            {
+                parsed = parsed.Take(topN);
+            }
+
+            return parsed.ToList();
         }
     }
 

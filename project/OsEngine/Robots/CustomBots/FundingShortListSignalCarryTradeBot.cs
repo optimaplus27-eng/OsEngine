@@ -167,9 +167,9 @@ namespace OsEngine.Robots.Arbitrage
                 @"C:\FundingArbitrageSignalsBot\data\signals\current.csv",
                 tab);
             _scanAtHourMinute = CreateParameter("Scan At Hour Minute", 35, 0, 59, 1, scan);
-            _shortlistSize = CreateParameter("Shortlist Size", 15, 3, 50, 1, scan);
+            _shortlistSize = CreateParameter("Shortlist Size (0 = all)", 0, 0, 500, 1, scan);
             _scanFundingWindowHours = CreateParameter("Scan Funding Window (hours)", 8, 1, 24, 1, scan);
-            _topSignalsToExport = CreateParameter("Top Signals To Export", 20, 1, 50, 1, exportTab);
+            _topSignalsToExport = CreateParameter("Top Signals To Export (0 = all)", 0, 0, 500, 1, exportTab);
             _fallbackCoinList = CreateParameter("Fallback Coin List", "BTC,ETH,SOL", coinglass);
             _coinGlassUrl = CreateParameter(
                 "CoinGlass URL",
@@ -752,8 +752,11 @@ namespace OsEngine.Robots.Arbitrage
 
             var filteredMetrics = FundingShortlistBuilder.FilterMetricsToShortlist(_scanMetrics, _shortlist);
             var exchangeIds = _exchangeIds.Select(p => p.ValueString).Where(x => !string.IsNullOrWhiteSpace(x)).ToList();
-            var signals = FundingSignalEngine.GenerateExportSignals(filteredMetrics, exchangeIds)
-                .Take(_topSignalsToExport.ValueInt)
+            var exportSignals = FundingSignalEngine.GenerateExportSignals(filteredMetrics, exchangeIds);
+            // Top Signals To Export = 0 → без ограничения: экспортируем все пары.
+            var signals = (_topSignalsToExport.ValueInt > 0
+                    ? exportSignals.Take(_topSignalsToExport.ValueInt)
+                    : exportSignals)
                 .ToList();
             _lastSignals.Clear();
             _lastSignals.AddRange(signals);
@@ -1293,7 +1296,7 @@ namespace OsEngine.Robots.Arbitrage
 
     public static class ShortListScannerVersion
     {
-        public const string Version = "1.6.2";
+        public const string Version = "1.6.3";
         public const string BotName = "FundingShortListSignalCarryTradeBot";
     }
 

@@ -12,7 +12,9 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
     public sealed class CoinGlassShortlistOptions
     {
         public string CoinGlassUrl { get; set; } = CoinGlassScrapeOptions.DefaultUrl;
-        public int TopN { get; set; } = 15;
+
+        // 0 = без ограничения (берём все монеты со страницы).
+        public int TopN { get; set; } = 0;
         public int CacheTtlMinutes { get; set; } = 30;
         public int TimeoutSeconds { get; set; } = 120;
         public IReadOnlyList<string> FallbackCoins { get; set; } = Array.Empty<string>();
@@ -243,7 +245,6 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
                 .Select(s => FundingSymbolNormalizer.ToStandardSymbol(s?.Trim() ?? string.Empty))
                 .Where(s => !string.IsNullOrWhiteSpace(s))
                 .Distinct(StringComparer.OrdinalIgnoreCase)
-                .Take(100)
                 .ToList();
         }
     }

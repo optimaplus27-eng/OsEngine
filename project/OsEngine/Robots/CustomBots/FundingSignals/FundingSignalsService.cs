@@ -709,7 +709,13 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
                 ranked = manualEntries.Concat(autoEntries).ToList();
             }
 
-            int take = Math.Max(options.ShortlistSize, 1);
+            // ShortlistSize <= 0 → без ограничения: возвращаем весь сформированный список.
+            if (options.ShortlistSize <= 0)
+            {
+                return ranked.ToList();
+            }
+
+            int take = options.ShortlistSize;
             return ranked.Take(take).ToList();
         }
 

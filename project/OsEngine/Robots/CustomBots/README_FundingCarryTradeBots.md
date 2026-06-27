@@ -11,7 +11,7 @@
 
 > **Production — только два бота:** `FundingShortListSignalCarryTradeBot` + `FundingSignalCarryTradeBot`.
 
-> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.6.2`, Executor `v1.6.2`.
+> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.6.3`, Executor `v1.6.2`.
 
 ### Разработка и правки кода
 
@@ -32,9 +32,9 @@
 
 ```mermaid
 flowchart LR
-    subgraph Scanner["FundingShortListSignalCarryTradeBot v1.6.2"]
+    subgraph Scanner["FundingShortListSignalCarryTradeBot v1.6.3"]
         CG[CoinGlass FrArbitrage\nPlaywright .NET]
-        SL[Shortlist монет]
+        SL[Полный список монет]
         REST[REST funding API\nbinance bybit okx bitget]
         ENG[FundingSignalEngine\nвсе пары без PnL-фильтров]
         CSVW[SignalCsvWriter]
@@ -70,10 +70,10 @@ flowchart LR
 ### Поток данных
 
 ```
-CoinGlass (топ-N монет)
+CoinGlass (полный список монет со страницы; ограничение снято)
     → публичные REST API бирж (funding + mark price, только shortlist)
     → все кросс-биржевые пары (без PnL/liquidity/spread-фильтров)
-    → Top N в current.csv
+    → все пары в current.csv (по умолчанию без лимита; Top Signals To Export=0)
     → executor: ориентация long/short по live funding → Min PNL % → вход за N мин до funding
 ```
 
@@ -84,16 +84,16 @@ CoinGlass (топ-N монет)
 
 ## Основные боты
 
-### 1. Scanner — `FundingShortListSignalCarryTradeBot` v1.6.2
+### 1. Scanner — `FundingShortListSignalCarryTradeBot` v1.6.3
 
 **Роль:** единственный источник сигналов в production-паре (широкий экспорт пар). Дополнительно — модуль **Balance Report** (слепки балансов бирж + отчёты в Telegram, см. ниже).
 
 | # | Этап | Что происходит |
 |---|------|----------------|
 | 1 | CoinGlass | Headless Chromium открывает [FrArbitrage](https://www.coinglass.com/ru/FrArbitrage), парсит `tr[data-row-key]` |
-| 2 | Shortlist | Топ-N монет → нормализация `H` → `H/USDT` |
+| 2 | Shortlist | **Полный список** монет со страницы (ограничение снято; `Shortlist Size=0`) → нормализация `H` → `H/USDT` |
 | 3 | REST funding | `FundingRestFetcher` — публичные API binance/bybit/okx/bitget |
-| 4 | Экспорт | `GenerateExportSignals` — все пары бирж на монету, сортировка по \|spread\|, лимит **Top Signals To Export** |
+| 4 | Экспорт | `GenerateExportSignals` — все пары бирж на монету, сортировка по \|spread\|, лимит **Top Signals To Export** (`0` = без лимита) |
 | 5 | CSV | Перезаписывает `current.csv` (PnL в CSV = 0 — расчёт в executor) |
 
 **Не делает:** PnL/liquidity/spread-фильтры, BestSignalPerSymbol, открытие/закрытие позиций.
@@ -105,7 +105,7 @@ Chromium устанавливается **автоматически** при п
 
 **Состояния цикла:** `Idle` → `FetchingCoinGlass` → `FetchingFundingRest` → `GeneratingSignals` → `Cooldown`
 
-**Нагрузка API (пример):** 15 монет × 4 биржи ≈ 60 REST-запросов за цикл (вместо тысяч инструментов через Screener).
+**Нагрузка API (пример):** полный список ≈ N монет × 4 биржи REST-запросов за цикл (раньше топ-15; теперь без лимита — нагрузка пропорциональна числу монет на странице CoinGlass).
 
 #### Модуль Balance Report (v1.5.0)
 
@@ -350,9 +350,9 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | **Regime** | `On` | Settings |
 | **Signals Output Path** | `C:\FundingArbitrageSignalsBot\data\signals\current.csv` | Settings |
 | Scan At Hour Minute | `35` | Scan |
-| Shortlist Size | `15` | Scan |
+| Shortlist Size (0 = all) | `0` *(весь список со страницы)* | Scan |
 | API Request Delay (ms) | `500` | Advanced |
-| Top Signals To Export | `20` | Export |
+| Top Signals To Export (0 = all) | `0` *(все пары)* | Export |
 | CoinGlass URL | `https://www.coinglass.com/ru/FrArbitrage` | CoinGlass |
 | CoinGlass Timeout (sec) | `120` | CoinGlass |
 | Fallback Coin List | `BTC,ETH,SOL` | CoinGlass |
@@ -475,10 +475,20 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 
 | Компонент | Версия |
 |-----------|--------|
-| FundingShortListSignalCarryTradeBot | **1.6.2** |
+| FundingShortListSignalCarryTradeBot | **1.6.3** |
 | FundingSignalCarryTradeBot | **1.6.2** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
+
+### Scanner v1.6.3 (2026-06-27)
+
+- **Снято ограничение на количество монет** — сканер использует **полный список** монет со страницы CoinGlass FrArbitrage, а не топ-N.
+  - **Парсер** (`CoinGlassPlaywrightScraper.ParseRowKeys`): при `TopN <= 0` берутся все строки `tr[data-row-key]` (дефолт `CoinGlassScrapeOptions.TopN = 0`).
+  - **Shortlist-клиент** (`CoinGlassShortlistClient`): убран внутренний кап `.Take(100)`; дефолт `TopN = 0`.
+  - **Формирование shortlist** (`FundingShortlistBuilder.BuildShortlist`): при `ShortlistSize <= 0` возвращается весь список без обрезки.
+  - **Экспорт пар:** `Top Signals To Export = 0` экспортирует все пары без лимита.
+  - **Параметры UI:** «Shortlist Size (0 = all)» и «Top Signals To Export (0 = all)» по умолчанию `0` (без ограничения); значение `>0` по-прежнему задаёт жёсткий лимит.
+  - Реализация: `CoinGlassPlaywrightScraper.cs`, `CoinGlassShortlistClient.cs`, `FundingSignalsService.cs`, `FundingShortListSignalCarryTradeBot.cs`; ядро OsEngine не модифицируется.
 
 ### Scanner v1.6.2 (2026-06-27)
 
