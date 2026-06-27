@@ -395,6 +395,8 @@ namespace OsEngine.Robots.Arbitrage
                 GetExchangeBalance(previous, BalanceSnapshotStore.TotalExchangeKey));
 
             sb.AppendLine(FormatChangeLine("ИТОГО", total));
+            sb.AppendLine();
+            AppendChangeBars(sb, "ИТОГО", total);
         }
 
         private static void AppendDetailedComparison(StringBuilder sb, BalanceSnapshot current, BalanceSnapshot previous)
@@ -403,7 +405,8 @@ namespace OsEngine.Robots.Arbitrage
                 .Concat(previous.ExchangeBalances.Keys)
                 .Where(k => !string.Equals(k, BalanceSnapshotStore.TotalExchangeKey, StringComparison.OrdinalIgnoreCase))
                 .Distinct(StringComparer.OrdinalIgnoreCase)
-                .OrderBy(k => k, StringComparer.OrdinalIgnoreCase);
+                .OrderBy(k => k, StringComparer.OrdinalIgnoreCase)
+                .ToList();
 
             sb.AppendLine("Биржа                 Сейчас        Было          Δ$         Δ%");
             sb.AppendLine(new string('─', 62));
@@ -423,6 +426,101 @@ namespace OsEngine.Robots.Arbitrage
                 GetExchangeBalance(current, BalanceSnapshotStore.TotalExchangeKey),
                 GetExchangeBalance(previous, BalanceSnapshotStore.TotalExchangeKey));
             sb.AppendLine(FormatDetailedLine(total));
+
+            sb.AppendLine();
+            sb.AppendLine("Визуализация изменений:");
+            AppendBarLegend(sb);
+            foreach (string exchange in exchanges)
+            {
+                BalanceChange change = BuildChange(
+                    exchange,
+                    GetExchangeBalance(current, exchange),
+                    GetExchangeBalance(previous, exchange));
+                sb.AppendLine();
+                AppendChangeBars(sb, change.Name, change);
+            }
+
+            sb.AppendLine();
+            AppendChangeBars(sb, "ИТОГО", total);
+        }
+
+        // Визуализация «было/стало»: голубой бар — «было» = 100% (опорная длина),
+        // зелёный/красный бар — «стало», длина пропорциональна new/old, цвет по знаку Δ.
+        private const int BarBaseCells = 10;   // 100% = 10 ячеек
+        private const int BarMaxCells = 30;    // защита от гигантских баров при кратном росте
+        private const string BlueCell = "🟦";
+        private const string GreenCell = "🟩";
+        private const string RedCell = "🟥";
+
+        private static void AppendBarLegend(StringBuilder sb)
+        {
+            sb.AppendLine($"{BlueCell} было (100%)  {GreenCell} стало ↑  {RedCell} стало ↓");
+        }
+
+        private static void AppendChangeBars(StringBuilder sb, string name, BalanceChange change)
+        {
+            string label = string.Equals(name, BalanceSnapshotStore.TotalExchangeKey, StringComparison.OrdinalIgnoreCase)
+                ? "ИТОГО"
+                : name;
+
+            sb.AppendLine(label);
+            sb.AppendLine($"было  {BuildBar(BlueCell, BarBaseCells)} ${FormatMoney(change.BeforeUsd)} (100%)");
+
+            int cells = ComputeNowCells(change.BeforeUsd, change.NowUsd);
+            string cell = change.DeltaUsd >= 0m ? GreenCell : RedCell;
+            string pctSign = change.DeltaPercent >= 0m ? "+" : string.Empty;
+            sb.AppendLine(
+                $"стало {BuildBar(cell, cells)} ${FormatMoney(change.NowUsd)} ({pctSign}{change.DeltaPercent:F2}%)");
+        }
+
+        private static int ComputeNowCells(decimal before, decimal now)
+        {
+            decimal ratio;
+            if (before <= 0m)
+            {
+                // База неизвестна/нулевая: показываем полный бар при положительном балансе, иначе пусто.
+                ratio = now > 0m ? 1m : 0m;
+            }
+            else
+            {
+                ratio = now / before;
+            }
+
+            if (ratio < 0m)
+            {
+                ratio = 0m;
+            }
+
+            int cells = (int)Math.Round(ratio * BarBaseCells, MidpointRounding.AwayFromZero);
+
+            // Ненулевой остаток должен быть виден хотя бы одной ячейкой.
+            if (cells == 0 && now > 0m)
+            {
+                cells = 1;
+            }
+
+            if (cells > BarMaxCells)
+            {
+                cells = BarMaxCells;
+            }
+
+            return cells;
+        }
+
+        private static string BuildBar(string cell, int count)
+        {
+            if (count <= 0)
+            {
+                return string.Empty;
+            }
+
+            var sb = new StringBuilder(count * cell.Length);
+            for (int i = 0; i < count; i++)
+            {
+                sb.Append(cell);
+            }
+
+            return sb.ToString();
         }
 
         private static decimal GetExchangeBalance(BalanceSnapshot snapshot, string exchange)
