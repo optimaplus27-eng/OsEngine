@@ -1,0 +1,1354 @@
+/**
+ * FundingSignalCarryTradeBot v1.6.1 — EXECUTOR (reader only).
+ *
+ * Читает CSV от FundingShortListSignalCarryTradeBot (production scanner).
+ * Не сканирует рынки — только Connect → вход → выход → Disconnect.
+ *
+ * Архитектура v1.3.0:
+ * - FundingSignalCarryTradeBot — оркестрация, параметры, lifecycle
+ * - FundingSignalConnectionManager — Connect, caches, session exclusions
+ * - FundingSignalCarryTradeUi — Coin Connect + Pairs grid
+ * - FundingSignalTradeExecutor — open/close/PnL (редактируемый production-код)
+ * - FundingSignalCarryTradeSupport — CSV, timing, CarryTradePair
+ */
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using OsEngine;
+using OsEngine.Entity;
+using OsEngine.Market;
+using OsEngine.Market.Servers;
+using OsEngine.Logging;
+using OsEngine.OsTrader.Panels;
+using OsEngine.OsTrader.Panels.Attributes;
+using OsEngine.OsTrader.Panels.Tab;
+
+namespace OsEngine.Robots.Arbitrage
+{
+    [Bot("FundingSignalCarryTradeBot")]
+    public class FundingSignalCarryTradeBot : BotPanel
+    {
+        private const int MaxScreeners = 10;
+        private static readonly TimeSpan HandleCandleThrottle = TimeSpan.FromSeconds(5);
+        private static readonly TimeSpan MemoryCleanupInterval = TimeSpan.FromMinutes(5);
+        private static readonly TimeSpan WatchdogInterval = TimeSpan.FromMinutes(5);
+        private static readonly TimeSpan WatcherDebounce = TimeSpan.FromMilliseconds(500);
+
+        private readonly List<BotTabScreener> _screeners = new List<BotTabScreener>();
+        private readonly List<StrategyParameterString> _exchangeIds = new List<StrategyParameterString>();
+        private readonly List<StrategyParameterString> _symbolExamples = new List<StrategyParameterString>();
+        private readonly List<StrategyParameterDecimal> _commissionPercents = new List<StrategyParameterDecimal>();
+        private readonly FundingSignalBotSharedState _shared = new FundingSignalBotSharedState();
+        private readonly object _sync = new object();
+        private readonly object _pollSync = new object();
+        private readonly string _statsFilePath;
+
+        private StrategyParameterInt _screenerCount;
+        private StrategyParameterString _regime;
+        private StrategyParameterString _signalsPath;
+        private StrategyParameterInt _signalPollIntervalSec;
+        private StrategyParameterDecimal _minPnlPercent;
+        private StrategyParameterInt _maxMinutesBeforeFunding;
+        private StrategyParameterInt _openAtMinutesBeforeFunding;
+        private StrategyParameterInt _fundingLegToleranceMinutes;
+        private StrategyParameterInt _exitAfterHourMinutes;
+        private StrategyParameterInt _staleCycleRecoveryMinutes;
+        private StrategyParameterString _volumeType;
+        private StrategyParameterDecimal _volume;
+        private StrategyParameterString _tradeAssetInPortfolio;
+        private StrategyParameterDecimal _slippagePct;
+        private StrategyParameterBool _usePaperTrading;
+        private StrategyParameterDecimal _maxPoses;
+        private StrategyParameterInt _apiRequestDelayMs;
+        private StrategyParameterString _suffixesToStrip;
+        private StrategyParameterBool _enableDebugLogs;
+        private StrategyParameterString _priorityMode;
+        private StrategyParameterString _perExchangeCoinMode;
+        private StrategyParameterString _globalCoinMode;
+        private StrategyParameterString _maxOpenPriorityScore;
+
+        private StrategyParameterBool _secondTgEnabled;
+        private StrategyParameterString _secondTgBotToken;
+        private StrategyParameterString _secondTgChatId;
+        private StrategyParameterString _secondTgLevel;
+        private readonly SecondaryTelegramNotifier _secondaryTelegram = new SecondaryTelegramNotifier();
+
+        private bool _signalMonitoringActive;
+        private bool _candleEventsSubscribed;
+        private string _lastWindowDiagSignature = string.Empty;
+        private DateTime _lastWatchdogUtc = DateTime.MinValue;
+
+        // Fix F: троттлинг повторяющихся логов (раз в минуту на монету), чтобы не засорять журнал.
+        private static readonly TimeSpan RepeatLogThrottle = TimeSpan.FromMinutes(1);
+        private readonly Dictionary<string, DateTime> _lastEntryWaitLog = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, DateTime> _lastCloseIncompleteLog = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+
+        private System.Threading.Timer _pollTimer;
+        private FileSystemWatcher _signalWatcher;
+        private DateTime _lastWatcherSignalUtc = DateTime.MinValue;
+
+        internal FundingSignalConnectionManager Connections { get; private set; }
+        internal FundingSignalPositionLifecycle PositionLifecycle { get; private set; }
+        internal FundingSignalTradeExecutor Trade { get; private set; }
+        internal FundingSignalCarryTradeUi Ui { get; private set; }
+
+        internal object Sync => _sync;
+        internal IReadOnlyList<BotTabScreener> Screeners => _screeners;
+        internal IReadOnlyList<StrategyParameterString> ExchangeIds => _exchangeIds;
+        internal IReadOnlyList<StrategyParameterString> SymbolExamples => _symbolExamples;
+        internal IReadOnlyList<StrategyParameterDecimal> CommissionPercents => _commissionPercents;
+        internal StrategyParameterString Regime => _regime;
+        internal StrategyParameterString SignalsPath => _signalsPath;
+        internal StrategyParameterDecimal MinPnlPercent => _minPnlPercent;
+        internal StrategyParameterString VolumeType => _volumeType;
+        internal StrategyParameterDecimal Volume => _volume;
+        internal StrategyParameterDecimal SlippagePct => _slippagePct;
+        internal StrategyParameterBool UsePaperTrading => _usePaperTrading;
+        internal StrategyParameterDecimal MaxPoses => _maxPoses;
+        internal StrategyParameterInt ApiRequestDelayMs => _apiRequestDelayMs;
+        internal StrategyParameterString SuffixesToStrip => _suffixesToStrip;
+        internal StrategyParameterInt MaxMinutesBeforeFunding => _maxMinutesBeforeFunding;
+        internal StrategyParameterInt OpenAtMinutesBeforeFunding => _openAtMinutesBeforeFunding;
+        internal StrategyParameterInt FundingLegToleranceMinutes => _fundingLegToleranceMinutes;
+        internal StrategyParameterBool EnableDebugLogs => _enableDebugLogs;
+        internal StrategyParameterString PriorityMode => _priorityMode;
+        internal StrategyParameterString PerExchangeCoinMode => _perExchangeCoinMode;
+        internal StrategyParameterString GlobalCoinMode => _globalCoinMode;
+        internal StrategyParameterString MaxOpenPriorityScore => _maxOpenPriorityScore;
+
+        public FundingSignalCarryTradeBot(string name, StartProgram startProgram) : base(name, startProgram)
+        {
+            if (startProgram is StartProgram.IsOsOptimizer or StartProgram.IsTester)
+            {
+                return;
+            }
+
+            _statsFilePath = $@"Engine\{name}_Stats.txt";
+            InitializeParameters();
+
+            int count = _screenerCount.ValueInt;
+            for (int i = 0; i < count; i++)
+            {
+                TabCreate(BotTabType.Screener);
+                _screeners.Add(TabsScreener[i]);
+            }
+
+            for (int i = 0; i < count; i++)
+            {
+                _shared.FundingCaches.Add(new Dictionary<string, OsEngine.Entity.Funding>());
+                _shared.TabCaches.Add(new Dictionary<string, BotTabSimple>());
+                _shared.IsReady.Add(false);
+                _exchangeIds.Add(CreateParameter($"Exchange Id {i + 1}", DefaultExchangeId(i), "Exchange Mapping"));
+                _symbolExamples.Add(CreateParameter(
+                    $"Symbol Example Ex {i + 1}",
+                    DefaultSymbolExample(i),
+                    "Exchange Mapping"));
+                _commissionPercents.Add(CreateParameter($"Commission Ex{i + 1}%", 0.1m, 0m, 1m, 0.01m, "Commissions"));
+            }
+
+            Connections = new FundingSignalConnectionManager(this, _shared, _screeners);
+            PositionLifecycle = new FundingSignalPositionLifecycle(this, _shared, Connections);
+            Trade = new FundingSignalTradeExecutor(this, _shared, Connections, PositionLifecycle);
+            Ui = new FundingSignalCarryTradeUi(this, _shared, Connections);
+
+            Ui.CreateServiceTable();
+            Ui.CreateConnectionsTable();
+            LoadStats();
+            Connections.SubscribeScreenerTabEvents(count);
+            Connections.StartStartupConnectionEnforcement();
+            ParametrsChangeByUser += OnParametersChangedByUser;
+            ApplyRegimeMonitoring();
+            ConfigureSecondaryTelegram();
+
+            DeleteEvent += DeleteBot;
+
+            SendBotLog($"✅ {FundingSignalBotVersion.BotName} v{FundingSignalBotVersion.Version} инициализирован", LogMessageType.System);
+            SendBotLog($"📁 Signals Path: {_signalsPath.ValueString}", LogMessageType.System);
+            SendBotLog("🔌 Старт: все монеты Disconnect — Connect только по сигналу из CSV", LogMessageType.System);
+            SendBotLog($"⏱️ Вход за {_openAtMinutesBeforeFunding.ValueInt}–{_maxMinutesBeforeFunding.ValueInt} мин до funding (точное NextFundingTime обязательно), выход через {_exitAfterHourMinutes.ValueInt} мин после settlement", LogMessageType.System);
+        }
+
+        internal void SendBotLog(string msg, LogMessageType t)
+        {
+            SendNewLogMessage(msg, t);
+            MirrorToSecondaryTelegram(msg, t);
+        }
+
+        private bool LogThrottlePassed(Dictionary<string, DateTime> store, string key)
+        {
+            var now = DateTime.UtcNow;
+            if (store.TryGetValue(key, out var last) && (now - last) < RepeatLogThrottle)
+            {
+                return false;
+            }
+
+            store[key] = now;
+            return true;
+        }
+
+        internal void SendUserLog(string msg)
+        {
+            SendNewLogMessage(msg, LogMessageType.User);
+            MirrorToSecondaryTelegram(msg, LogMessageType.User);
+        }
+
+        internal void SavePairsTable()
+        {
+            try
+            {
+                lock (_sync)
+                {
+                    File.WriteAllLines($@"Engine\{NameStrategyUniq}_PairsTable.txt", _shared.TradePairs.Select(p => p.SaveStr()));
+                }
+            }
+            catch (Exception ex)
+            {
+                SendBotLog($"Ошибка сохранения пар: {ex.Message}", LogMessageType.Error);
+            }
+        }
+
+        #region Parameters
+
+        private void InitializeParameters()
+        {
+            ParamGuiSettings.Title = "Funding Signal Carry Trade Bot";
+            ParamGuiSettings.Height = 950;
+            ParamGuiSettings.Width = 800;
+            const string tab = "Settings";
+
+            _screenerCount = CreateParameter("Screener Count", 4, 2, MaxScreeners, 1, tab);
+            _regime = CreateParameter("Regime", "Off", new[] { "Off", "On" }, tab);
+            _signalsPath = CreateParameter("Signals Path", @"C:\FundingArbitrageSignalsBot\data\signals\current.csv", tab);
+            _signalPollIntervalSec = CreateParameter("Signal Poll Interval (sec)", 10, 5, 120, 5, tab);
+            _minPnlPercent = CreateParameter("Min PNL % (after fees)", 0.02m, 0.01m, 5m, 0.01m, tab);
+            _maxMinutesBeforeFunding = CreateParameter("Max Minutes Before Funding", 60, 1, 120, 1, tab);
+            _openAtMinutesBeforeFunding = CreateParameter("Open At Minutes Before Funding", 5, 1, 60, 1, tab);
+            _fundingLegToleranceMinutes = CreateParameter("Funding Leg Tolerance (min)", 60, 1, 240, 1, tab);
+            _exitAfterHourMinutes = CreateParameter("Exit After Hour (min)", 10, 10, 15, 1, tab);
+            _staleCycleRecoveryMinutes = CreateParameter("Stale Cycle Recovery (min)", 30, 5, 120, 5, tab);
+            _volumeType = CreateParameter("Volume Type", "Contract currency", new[] { "Contracts", "Contract currency", "Deposit percent" }, tab);
+            _volume = CreateParameter("Volume", 100m, 0.0001m, 1000000m, 0.0001m, tab);
+            _tradeAssetInPortfolio = CreateParameter("Asset in portfolio", "Prime", tab);
+            _slippagePct = CreateParameter("Slippage %", 0.05m, 0.01m, 1m, 0.01m, tab);
+            _usePaperTrading = CreateParameter("Paper Trading", true, tab);
+            _maxPoses = CreateParameter("Max Portfolio Exposure %", 70m, 1m, 100m, 0.1m, tab);
+            _apiRequestDelayMs = CreateParameter("API Request Delay (ms)", 500, 100, 5000, 100, "Advanced");
+            _suffixesToStrip = CreateParameter("Suffixes to Strip", ".P, -USDT-SWAP, USDT, /USDT", tab);
+            _enableDebugLogs = CreateParameter("Enable Debug Logs", false, tab);
+            const string openFilters = "Open Filters";
+            _priorityMode = CreateParameter(
+                "Priority Mode",
+                "Score",
+                new[] { "Off", "Score", "Tier", "Best PNL" },
+                openFilters);
+            _maxOpenPriorityScore = CreateParameter(
+                "Max Open Priority Score",
+                "< 6",
+                new[] { "< 6", "< 5", "< 4", "< 3", "< 2", "< 1", "< 0" },
+                openFilters);
+            _perExchangeCoinMode = CreateParameter(
+                "Per Exchange Coin Mode",
+                "Any coins",
+                new[] { "One coin only", "Any coins" },
+                openFilters);
+            _globalCoinMode = CreateParameter(
+                "Global Coin Mode",
+                "Any coins",
+                new[] { "One coin only", "Any coins" },
+                openFilters);
+
+            const string telegramTab = "Telegram (доп.)";
+            _secondTgEnabled = CreateParameter("Доп. Telegram вкл.", false, telegramTab);
+            _secondTgBotToken = CreateParameter("Доп. Telegram Bot Token", string.Empty, telegramTab);
+            _secondTgChatId = CreateParameter("Доп. Telegram Chat Id", string.Empty, telegramTab);
+            _secondTgLevel = CreateParameter(
+                "Доп. Telegram уровень",
+                SecondaryTelegramLevels.UserError,
+                SecondaryTelegramLevels.All3,
+                telegramTab);
+        }
+
+        private void ConfigureSecondaryTelegram()
+        {
+            if (_secondTgEnabled == null)
+            {
+                return;
+            }
+
+            _secondaryTelegram.Configure(
+                _secondTgEnabled.ValueBool,
+                _secondTgBotToken.ValueString,
+                _secondTgChatId.ValueString);
+        }
+
+        private void MirrorToSecondaryTelegram(string msg, LogMessageType type)
+        {
+            if (_secondTgLevel == null || !_secondaryTelegram.IsConfigured)
+            {
+                return;
+            }
+
+            if (SecondaryTelegramLevels.ShouldMirror(_secondTgLevel.ValueString, type))
+            {
+                _secondaryTelegram.Send(msg);
+            }
+        }
+
+        private static string DefaultExchangeId(int index)
+        {
+            return index switch
+            {
+                0 => "binance",
+                1 => "bybit",
+                2 => "okx",
+                3 => "bitget",
+                _ => string.Empty
+            };
+        }
+
+        private static string DefaultSymbolExample(int index)
+        {
+            return index switch
+            {
+                0 => "BTCUSDT",
+                1 => "BTCUSDT",
+                2 => "BTC-USDT-SWAP",
+                3 => "BTCUSDT",
+                _ => "BTCUSDT"
+            };
+        }
+
+        private void OnParametersChangedByUser()
+        {
+            ApplyRegimeMonitoring();
+            ConfigureSecondaryTelegram();
+        }
+
+        private void ApplyRegimeMonitoring()
+        {
+            if (_shared.IsDisposed)
+            {
+                return;
+            }
+
+            bool shouldRun = _regime.ValueString == "On";
+            if (shouldRun == _signalMonitoringActive)
+            {
+                return;
+            }
+
+            if (shouldRun)
+            {
+                StartSignalMonitoring();
+                SubscribeCandleEventsIfNeeded();
+                Connections.SyncFundingEventSubscriptions();
+                SendBotLog("▶️ Regime On — мониторинг CSV запущен", LogMessageType.System);
+            }
+            else
+            {
+                StopSignalMonitoring();
+                UnsubscribeCandleEventsIfNeeded();
+                Connections.UnsubscribeAllFundingEvents();
+                ReleaseMonitoringResources();
+                SendBotLog("⏸️ Regime Off — мониторинг CSV остановлен", LogMessageType.System);
+            }
+
+            _signalMonitoringActive = shouldRun;
+        }
+
+        private void ReleaseMonitoringResources()
+        {
+            Connections.ReleaseMonitoringResources();
+            _shared.PositionOpenTime = DateTime.MinValue;
+        }
+
+        #endregion
+
+        #region Signal Monitoring
+
+        private void StartSignalMonitoring()
+        {
+            StopSignalMonitoring();
+
+            string path = _signalsPath.ValueString;
+            string dir = Path.GetDirectoryName(path);
+
+            if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
+            {
+                _signalWatcher = new FileSystemWatcher(dir)
+                {
+                    Filter = Path.GetFileName(path),
+                    NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.FileName
+                };
+                _signalWatcher.Changed += SignalWatcher_OnChanged;
+                _signalWatcher.Created += SignalWatcher_OnChanged;
+                _signalWatcher.EnableRaisingEvents = true;
+            }
+
+            _pollTimer = new System.Threading.Timer(_ => OnPollTick(), null, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(_signalPollIntervalSec.ValueInt));
+
+            Connections.DisconnectAllCoins();
+            _shared.State = SignalBotState.Idle;
+        }
+
+        private void SignalWatcher_OnChanged(object sender, FileSystemEventArgs e)
+        {
+            if (_shared.IsDisposed)
+            {
+                return;
+            }
+
+            _lastWatcherSignalUtc = DateTime.UtcNow;
+        }
+
+        private void StopSignalMonitoring()
+        {
+            if (_pollTimer != null)
+            {
+                _pollTimer.Change(Timeout.Infinite, Timeout.Infinite);
+                _pollTimer.Dispose();
+                _pollTimer = null;
+            }
+
+            if (_signalWatcher != null)
+            {
+                _signalWatcher.EnableRaisingEvents = false;
+                _signalWatcher.Changed -= SignalWatcher_OnChanged;
+                _signalWatcher.Created -= SignalWatcher_OnChanged;
+                _signalWatcher.Dispose();
+                _signalWatcher = null;
+            }
+        }
+
+        private void OnPollTick()
+        {
+            if (_shared.IsDisposed || _regime.ValueString != "On")
+            {
+                return;
+            }
+
+            if (_lastWatcherSignalUtc != DateTime.MinValue &&
+                (DateTime.UtcNow - _lastWatcherSignalUtc) < WatcherDebounce)
+            {
+                return;
+            }
+
+            lock (_pollSync)
+            {
+                if (_shared.IsDisposed)
+                {
+                    return;
+                }
+
+                try
+                {
+                    Connections.EnforceSelectiveConnection();
+                    Connections.RetryPendingConnects();
+                    Connections.RefreshFundingFromSignalPairs();
+                    Ui.UpdateConnectionsTableIfDue();
+                    CheckFundingCycle();
+                    PositionLifecycle.SweepOrphans();
+                    ProcessSignalFile();
+                    Connections.TrimFundingCaches();
+                    LogWatchdogHeartbeat();
+                }
+                catch (Exception ex)
+                {
+                    SendBotLog($"⚠️ Ошибка poll tick: {ex.Message}", LogMessageType.Error);
+                }
+            }
+        }
+
+        private void LogWatchdogHeartbeat()
+        {
+            var now = DateTime.UtcNow;
+            if (_lastWatchdogUtc != DateTime.MinValue && (now - _lastWatchdogUtc) < WatchdogInterval)
+            {
+                return;
+            }
+
+            _lastWatchdogUtc = now;
+
+            int activePairs;
+            int openPairs;
+            DateTime nearestFunding = DateTime.MaxValue;
+            string nearestCoin = null;
+
+            lock (_sync)
+            {
+                var pairs = _shared.TradePairs.Where(p => p.IsActive).ToList();
+                activePairs = pairs.Count;
+                openPairs = pairs.Count(OpenPositionConnectionPolicy.PairHasOpenLegs);
+
+                foreach (var pair in pairs)
+                {
+                    var funding = FundingTimingLogic.GetNearestFutureFundingUtc(
+                        now,
+                        pair.NextFundingTimeLong,
+                        pair.NextFundingTimeShort);
+
+                    if (funding > now && funding < nearestFunding)
+                    {
+                        nearestFunding = funding;
+                        nearestCoin = pair.SecurityName;
+                    }
+                }
+            }
+
+            string nearestText = nearestCoin != null
+                ? $"ближайший funding {nearestCoin} в {nearestFunding:HH:mm} UTC (через {(nearestFunding - now).TotalMinutes:F0} мин)"
+                : "ближайший funding неизвестен (нет точного времени на ногах)";
+
+            SendBotLog(
+                $"💓 watchdog {now:HH:mm:ss} UTC — жив, state={_shared.State}, " +
+                $"пар активно {activePairs} (с позициями {openPairs}); {nearestText}",
+                LogMessageType.System);
+        }
+
+        private void ProcessSignalFile()
+        {
+            if (!CanReloadSignalWithoutOpenLegs() || !CanProcessSignalInCurrentState())
+            {
+                return;
+            }
+
+            var records = SignalCsvParser.ParseFile(_signalsPath.ValueString);
+            if (records.Count == 0)
+            {
+                return;
+            }
+
+            string fingerprint = SignalCsvParser.BuildFingerprint(records);
+            if (string.IsNullOrEmpty(fingerprint) || fingerprint == _shared.LastSignalFingerprint)
+            {
+                return;
+            }
+
+            bool wasWaiting = _shared.State == SignalBotState.WaitingFunding ||
+                              _shared.State == SignalBotState.SignalLoaded;
+
+            if (wasWaiting)
+            {
+                SendBotLog(
+                    "🔄 Новый CSV при ожидании funding — перезагрузка пар (без открытых ног)",
+                    LogMessageType.System);
+                ResetWaitingCycleBeforeReload();
+            }
+
+            ApplySignalRecords(records, fingerprint);
+        }
+
+        private bool CanReloadSignalWithoutOpenLegs()
+        {
+            return !_shared.PositionsOpened && !PositionLifecycle.HasOpenCarryLegs();
+        }
+
+        private bool CanProcessSignalInCurrentState()
+        {
+            if (_shared.State == SignalBotState.Idle || _shared.State == SignalBotState.Cooldown)
+            {
+                return true;
+            }
+
+            return (_shared.State == SignalBotState.WaitingFunding ||
+                    _shared.State == SignalBotState.SignalLoaded) &&
+                   CanReloadSignalWithoutOpenLegs();
+        }
+
+        private void ApplySignalRecords(IReadOnlyList<SignalCsvRecord> records, string fingerprint)
+        {
+            LoadPairsFromSignals(records);
+            if (_shared.TradePairs.Count == 0)
+            {
+                SendBotLog("⚠️ CSV получен, но валидные пары не созданы", LogMessageType.System);
+                return;
+            }
+
+            _shared.LastSignalFingerprint = fingerprint;
+            _shared.ActiveSignalCreatedAt = records.FirstOrDefault()?.CreatedAt?.ToUniversalTime().ToString("O") ?? DateTime.UtcNow.ToString("O");
+            _shared.ManuallyDisconnectedTabs.Clear();
+            _shared.PendingConnects.Clear();
+            _shared.StaleWaitingFundingSinceUtc = DateTime.MinValue;
+            _shared.State = SignalBotState.SignalLoaded;
+
+            Connections.ConnectCoinsForCurrentPairs();
+            Connections.UpdateReadyStatus();
+            Connections.SyncFundingEventSubscriptions();
+            _shared.State = SignalBotState.WaitingFunding;
+
+            SendBotLog($"📥 Загружено {_shared.TradePairs.Count} пар из CSV (created_at={_shared.ActiveSignalCreatedAt})", LogMessageType.System);
+            Ui.UpdatePairsTable();
+            Ui.UpdateConnectionsTable(force: true);
+        }
+
+        private void ResetWaitingCycleBeforeReload()
+        {
+            Connections.DisconnectCoinsForCurrentPairs();
+            PositionLifecycle.UnwireAll();
+            Connections.ClearFundingCaches();
+            Connections.TrimTabThrottleCaches();
+            lock (_sync)
+            {
+                _shared.TradePairs.Clear();
+                _shared.StaleWaitingFundingSinceUtc = DateTime.MinValue;
+                _shared.State = SignalBotState.Idle;
+            }
+        }
+
+        private void ResetStaleCycleToIdle(string reason)
+        {
+            SendBotLog($"♻️ Stale cycle recovery: {reason}", LogMessageType.System);
+            ResetWaitingCycleBeforeReload();
+            _shared.LastSignalFingerprint = string.Empty;
+        }
+
+        private void LoadPairsFromSignals(IReadOnlyList<SignalCsvRecord> records)
+        {
+            var exchangeIds = _exchangeIds.Select(p => p.ValueString).ToList();
+            var tabNames = _screeners.Select(s => s.TabName).ToList();
+            var loadedPairs = new List<CarryTradePair>();
+
+            foreach (var record in records)
+            {
+                int longIdx = ExchangeIndexResolver.Resolve(record.LegLongExchange, exchangeIds, tabNames);
+                int shortIdx = ExchangeIndexResolver.Resolve(record.LegShortExchange, exchangeIds, tabNames);
+
+                if (longIdx < 0 || shortIdx < 0)
+                {
+                    SendBotLog($"⚠️ Биржа не смаплена: {record.Symbol} long={record.LegLongExchange} short={record.LegShortExchange}", LogMessageType.System);
+                    continue;
+                }
+
+                if (longIdx == shortIdx)
+                {
+                    SendBotLog($"⚠️ Long и Short на одной бирже: {record.Symbol}", LogMessageType.System);
+                    continue;
+                }
+
+                string coin = CoinNameNormalizer.GetBaseCoinFromSignalSymbol(record.Symbol, _suffixesToStrip.ValueString);
+                DateTime nextLong = record.NextFundingLongTime?.ToUniversalTime() ?? DateTime.MinValue;
+                DateTime nextShort = record.NextFundingShortTime?.ToUniversalTime() ?? nextLong;
+
+                var pair = new CarryTradePair
+                {
+                    SecurityName = coin,
+                    LongExIdx = longIdx,
+                    ShortExIdx = shortIdx,
+                    LongExName = _screeners[longIdx].TabName,
+                    ShortExName = _screeners[shortIdx].TabName,
+                    FundingLong = record.FundingRateLong,
+                    FundingShort = record.FundingRateShort,
+                    NextFundingTimeLong = nextLong,
+                    NextFundingTimeShort = nextShort,
+                    EstimatedPnl = record.PnlPct,
+                    IsActive = true,
+                    HasOpenPosition = false,
+                    UniqueComment = CarryTradeUniqueComment.Build(coin)
+                };
+
+                loadedPairs.Add(pair);
+            }
+
+            // Fix B: одна монета — одна пара. CSV экспортирует все биржевые комбинации монеты
+            // (напр. AGLD bitget/bybit + binance/bitget + bitget/okx), которые делят общие ноги.
+            // Несколько пар на общей короткой ноге ломают закрытие и плодят сирот — оставляем лучшую.
+            var dedupedPairs = DeduplicatePairsPerCoin(loadedPairs);
+
+            foreach (var pair in dedupedPairs)
+            {
+                Connections.SeedFundingCacheFromPair(pair);
+            }
+
+            lock (_sync)
+            {
+                _shared.TradePairs.Clear();
+                _shared.TradePairs.AddRange(dedupedPairs);
+            }
+        }
+
+        /// <summary>
+        /// Оставляет по одной паре на монету: максимальный |funding spread| (лучший carry),
+        /// при равенстве — наименьшее расхождение времени фандинга ног (наиболее «выровненный» хедж).
+        /// </summary>
+        private List<CarryTradePair> DeduplicatePairsPerCoin(List<CarryTradePair> pairs)
+        {
+            var best = new Dictionary<string, CarryTradePair>(StringComparer.OrdinalIgnoreCase);
+            int dropped = 0;
+
+            foreach (var pair in pairs)
+            {
+                if (!best.TryGetValue(pair.SecurityName, out var current))
+                {
+                    best[pair.SecurityName] = pair;
+                    continue;
+                }
+
+                if (IsBetterPairForCoin(pair, current))
+                {
+                    best[pair.SecurityName] = pair;
+                }
+
+                dropped++;
+            }
+
+            if (dropped > 0)
+            {
+                SendBotLog(
+                    $"🔁 Дедупликация пар по монете: оставлено {best.Count}, отброшено дублей {dropped}",
+                    LogMessageType.System);
+            }
+
+            return best.Values.ToList();
+        }
+
+        private static bool IsBetterPairForCoin(CarryTradePair candidate, CarryTradePair current)
+        {
+            decimal candSpread = Math.Abs(candidate.FundingShort - candidate.FundingLong);
+            decimal curSpread = Math.Abs(current.FundingShort - current.FundingLong);
+
+            if (candSpread != curSpread)
+            {
+                return candSpread > curSpread;
+            }
+
+            double candDiff = SettlementDivergenceMinutes(candidate);
+            double curDiff = SettlementDivergenceMinutes(current);
+            return candDiff < curDiff;
+        }
+
+        private static double SettlementDivergenceMinutes(CarryTradePair pair)
+        {
+            if (pair.NextFundingTimeLong == DateTime.MinValue || pair.NextFundingTimeShort == DateTime.MinValue)
+            {
+                return double.MaxValue;
+            }
+
+            return Math.Abs((pair.NextFundingTimeLong - pair.NextFundingTimeShort).TotalMinutes);
+        }
+
+        #endregion
+
+        #region Funding Cycle
+
+        private void CheckFundingCycle()
+        {
+            if (_shared.IsDisposed || _shared.TradePairs.Count == 0)
+            {
+                return;
+            }
+
+            var now = DateTime.UtcNow;
+
+            if (_shared.State == SignalBotState.SignalLoaded ||
+                _shared.State == SignalBotState.WaitingFunding ||
+                _shared.State == SignalBotState.PositionsOpen ||
+                _shared.State == SignalBotState.Closing)
+            {
+                Connections.UpdateReadyStatus();
+
+                if (TryRecoverStaleWaitingCycle(now))
+                {
+                    return;
+                }
+
+                TryOpenPairsInFundingWindow(now);
+                TryClosePairsPastExitDeadline(now);
+                TryCompleteSignalCycle(now);
+            }
+        }
+
+        private void TryOpenPairsInFundingWindow(DateTime now)
+        {
+            var inWindowCoins = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var openedCoins = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var skippedReasons = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var pair in Connections.GetActiveTradePairsSnapshot())
+            {
+                if (OpenPositionConnectionPolicy.PairHasOpenLegs(pair))
+                {
+                    continue;
+                }
+
+                if (pair.FundingOpenWindowMissed)
+                {
+                    continue;
+                }
+
+                if (!Connections.TryGetFundingDiagnostics(pair, out string fundingReason))
+                {
+                    if (EnableDebugLogs.ValueBool && !string.IsNullOrEmpty(fundingReason) &&
+                        LogThrottlePassed(_lastEntryWaitLog, pair.SecurityName))
+                    {
+                        SendBotLog($"🔍 {pair.SecurityName}: вход ждёт funding — {fundingReason}", LogMessageType.System);
+                    }
+
+                    continue;
+                }
+
+                double mins = FundingTimingLogic.MinutesToNearestFunding(
+                    now,
+                    pair.NextFundingTimeLong,
+                    pair.NextFundingTimeShort);
+
+                if (FundingTimingLogic.ShouldMarkFundingOpenWindowMissed(
+                        mins,
+                        OpenPositionConnectionPolicy.PairHasOpenLegs(pair),
+                        pair.FundingOpenWindowMissed))
+                {
+                    pair.FundingOpenWindowMissed = true;
+                    SendBotLog(
+                        $"⏭️ {pair.SecurityName}: окно входа пропущено — funding settlement прошёл без открытия",
+                        LogMessageType.System);
+                    Ui.UpdatePairsTable();
+                    SavePairsTable();
+                    continue;
+                }
+
+                if (!FundingTimingLogic.ShouldOpenBeforeFunding(
+                        mins,
+                        _maxMinutesBeforeFunding.ValueInt,
+                        _openAtMinutesBeforeFunding.ValueInt,
+                        pairAlreadyOpened: false))
+                {
+                    continue;
+                }
+
+                inWindowCoins.Add(pair.SecurityName);
+
+                var targetFunding = FundingTimingLogic.GetNearestFutureFundingUtc(
+                    now,
+                    pair.NextFundingTimeLong,
+                    pair.NextFundingTimeShort);
+
+                SendBotLog(
+                    $"⏰ {now:HH:mm} UTC — до funding {pair.SecurityName} {mins:F0} мин " +
+                    $"(окно {_openAtMinutesBeforeFunding.ValueInt}–{_maxMinutesBeforeFunding.ValueInt}, " +
+                    $"settlement {targetFunding:HH:mm} UTC). Открытие только {pair.SecurityName}...",
+                    LogMessageType.System);
+
+                if (Trade.TryOpenSinglePair(pair, out string openSkipReason))
+                {
+                    openedCoins.Add(pair.SecurityName);
+                    _shared.PositionsOpened = PositionLifecycle.HasOpenCarryLegs();
+                    if (_shared.PositionOpenTime == DateTime.MinValue)
+                    {
+                        _shared.PositionOpenTime = now;
+                    }
+
+                    _shared.TargetFundingUtc = pair.TargetFundingUtc;
+                    _shared.State = SignalBotState.PositionsOpen;
+                    SendBotLog(
+                        $"✅ {pair.SecurityName} открыта в {now:HH:mm:ss} UTC, target funding {pair.TargetFundingUtc:HH:mm} UTC",
+                        LogMessageType.System);
+                }
+                else
+                {
+                    if (!string.IsNullOrEmpty(openSkipReason))
+                    {
+                        skippedReasons[pair.SecurityName] = openSkipReason;
+                    }
+
+                    SendBotLog(
+                        $"⚠️ {pair.SecurityName}: вход не выполнен — повтор на следующем poll (пока в окне)",
+                        LogMessageType.System);
+                }
+            }
+
+            LogFundingWindowDiagnostics(now, inWindowCoins, openedCoins, skippedReasons);
+        }
+
+        private void LogFundingWindowDiagnostics(
+            DateTime now,
+            HashSet<string> inWindowCoins,
+            HashSet<string> openedCoins,
+            Dictionary<string, string> skippedReasons)
+        {
+            if (inWindowCoins.Count == 0)
+            {
+                _lastWindowDiagSignature = string.Empty;
+                return;
+            }
+
+            // монеты в окне, которые сейчас не открылись (для отчёта по причинам)
+            var rejected = skippedReasons
+                .Where(kv => !openedCoins.Contains(kv.Key))
+                .Select(kv => $"{kv.Key}: {kv.Value}")
+                .OrderBy(s => s, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            string inWindowList = string.Join(", ", inWindowCoins.OrderBy(s => s, StringComparer.OrdinalIgnoreCase));
+            string openedList = openedCoins.Count > 0
+                ? string.Join(", ", openedCoins.OrderBy(s => s, StringComparer.OrdinalIgnoreCase))
+                : "—";
+            string rejectedList = rejected.Count > 0 ? string.Join("; ", rejected) : "—";
+
+            // троттлинг: пишем сводку только при изменении состава окна/результата
+            string signature = $"{inWindowList}|{openedList}|{rejectedList}";
+            if (signature == _lastWindowDiagSignature)
+            {
+                return;
+            }
+
+            _lastWindowDiagSignature = signature;
+
+            SendBotLog(
+                $"📊 Окно funding {now:HH:mm} UTC — уникальных монет в окне: {inWindowCoins.Count} ({inWindowList}); " +
+                $"открыто: {openedCoins.Count} ({openedList}); " +
+                $"отсеяно: {rejected.Count} ({rejectedList})",
+                LogMessageType.System);
+        }
+
+        private void TryClosePairsPastExitDeadline(DateTime now)
+        {
+            foreach (var pair in Connections.GetActiveTradePairsSnapshot())
+            {
+                if (!OpenPositionConnectionPolicy.PairHasOpenLegs(pair))
+                {
+                    continue;
+                }
+
+                if (pair.TargetFundingUtc.Year <= 1970)
+                {
+                    pair.TargetFundingUtc = FundingTimingLogic.GetNearestFutureFundingUtc(
+                        pair.EntryTime != DateTime.MinValue ? pair.EntryTime : now,
+                        pair.NextFundingTimeLong,
+                        pair.NextFundingTimeShort);
+                }
+
+                if (!FundingTimingLogic.ShouldCloseExit(
+                        now,
+                        pair.TargetFundingUtc,
+                        _exitAfterHourMinutes.ValueInt,
+                        pairHasOpenPosition: true,
+                        pairCloseCompleted: false))
+                {
+                    continue;
+                }
+
+                var exitAt = FundingTimingLogic.GetExitDeadlineUtc(pair.TargetFundingUtc, _exitAfterHourMinutes.ValueInt);
+                SendBotLog(
+                    $"🎯 {now:HH:mm} UTC — закрытие {pair.SecurityName} (дедлайн {exitAt:HH:mm} UTC)",
+                    LogMessageType.System);
+                _shared.State = SignalBotState.Closing;
+
+                if (!Trade.TryCloseSinglePair(pair))
+                {
+                    if (LogThrottlePassed(_lastCloseIncompleteLog, pair.SecurityName))
+                    {
+                        SendBotLog(
+                            $"⚠️ {pair.SecurityName}: закрытие не завершено — повтор на следующем poll",
+                            LogMessageType.System);
+                    }
+
+                    _shared.State = SignalBotState.PositionsOpen;
+                }
+            }
+        }
+
+        private void TryCompleteSignalCycle(DateTime now)
+        {
+            if (!FundingCycleLogic.IsSignalCycleComplete(Connections.GetActiveTradePairsSnapshot(), now))
+            {
+                return;
+            }
+
+            if (PositionLifecycle.HasOpenCarryLegs())
+            {
+                return;
+            }
+
+            _shared.PositionsClosed = true;
+            _shared.TotalTrades++;
+
+            _shared.PositionsOpened = false;
+            _shared.PositionsClosed = false;
+            _shared.PositionOpenTime = DateTime.MinValue;
+            _shared.TargetFundingUtc = DateTime.MinValue;
+            _shared.StaleWaitingFundingSinceUtc = DateTime.MinValue;
+            _shared.TradePairs.Clear();
+            _lastEntryWaitLog.Clear();
+            _lastCloseIncompleteLog.Clear();
+            Connections.ClearFundingCaches();
+
+            _shared.State = SignalBotState.Cooldown;
+            Connections.DisconnectCoinsForCurrentPairs();
+            PositionLifecycle.UnwireAll();
+            Connections.TrimTabThrottleCaches();
+            SaveStats();
+            _shared.State = SignalBotState.Idle;
+
+            SendBotLog("✅ Цикл завершён. Ожидание нового CSV-сигнала", LogMessageType.System);
+        }
+
+        private bool TryRecoverStaleWaitingCycle(DateTime nowUtc)
+        {
+            if (!CanReloadSignalWithoutOpenLegs() || _staleCycleRecoveryMinutes.ValueInt <= 0)
+            {
+                _shared.StaleWaitingFundingSinceUtc = DateTime.MinValue;
+                return false;
+            }
+
+            if (!SignalCycleRecoveryLogic.AllPairsBlockedForEntry(
+                    Connections.GetActiveTradePairsSnapshot(),
+                    pair => Connections.TryGetFundingDiagnostics(pair, out _)))
+            {
+                _shared.StaleWaitingFundingSinceUtc = DateTime.MinValue;
+                return false;
+            }
+
+            if (_shared.StaleWaitingFundingSinceUtc == DateTime.MinValue)
+            {
+                _shared.StaleWaitingFundingSinceUtc = nowUtc;
+                return false;
+            }
+
+            if (!SignalCycleRecoveryLogic.ShouldRecoverStaleWaitingCycle(
+                    nowUtc,
+                    _shared.StaleWaitingFundingSinceUtc,
+                    _staleCycleRecoveryMinutes.ValueInt))
+            {
+                return false;
+            }
+
+            ResetStaleCycleToIdle(
+                $"все пары без входа ≥{_staleCycleRecoveryMinutes.ValueInt} мин — ожидание нового CSV");
+            return true;
+        }
+
+        #endregion
+
+        #region Candle Events
+
+        private void SubscribeCandleEventsIfNeeded()
+        {
+            if (_candleEventsSubscribed)
+            {
+                return;
+            }
+
+            SubscribeCandleEvents(_screenerCount.ValueInt);
+            _candleEventsSubscribed = true;
+        }
+
+        private void UnsubscribeCandleEventsIfNeeded()
+        {
+            if (!_candleEventsSubscribed)
+            {
+                return;
+            }
+
+            UnsubscribeCandleEvents();
+            _candleEventsSubscribed = false;
+        }
+
+        private void SubscribeCandleEvents(int count)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                switch (i)
+                {
+                    case 0: _screeners[i].CandleFinishedEvent += HandleCandle0; break;
+                    case 1: _screeners[i].CandleFinishedEvent += HandleCandle1; break;
+                    case 2: _screeners[i].CandleFinishedEvent += HandleCandle2; break;
+                    case 3: _screeners[i].CandleFinishedEvent += HandleCandle3; break;
+                    case 4: _screeners[i].CandleFinishedEvent += HandleCandle4; break;
+                    case 5: _screeners[i].CandleFinishedEvent += HandleCandle5; break;
+                    case 6: _screeners[i].CandleFinishedEvent += HandleCandle6; break;
+                    case 7: _screeners[i].CandleFinishedEvent += HandleCandle7; break;
+                    case 8: _screeners[i].CandleFinishedEvent += HandleCandle8; break;
+                    case 9: _screeners[i].CandleFinishedEvent += HandleCandle9; break;
+                }
+            }
+        }
+
+        private void UnsubscribeCandleEvents()
+        {
+            for (int i = 0; i < _screeners.Count; i++)
+            {
+                switch (i)
+                {
+                    case 0: _screeners[i].CandleFinishedEvent -= HandleCandle0; break;
+                    case 1: _screeners[i].CandleFinishedEvent -= HandleCandle1; break;
+                    case 2: _screeners[i].CandleFinishedEvent -= HandleCandle2; break;
+                    case 3: _screeners[i].CandleFinishedEvent -= HandleCandle3; break;
+                    case 4: _screeners[i].CandleFinishedEvent -= HandleCandle4; break;
+                    case 5: _screeners[i].CandleFinishedEvent -= HandleCandle5; break;
+                    case 6: _screeners[i].CandleFinishedEvent -= HandleCandle6; break;
+                    case 7: _screeners[i].CandleFinishedEvent -= HandleCandle7; break;
+                    case 8: _screeners[i].CandleFinishedEvent -= HandleCandle8; break;
+                    case 9: _screeners[i].CandleFinishedEvent -= HandleCandle9; break;
+                }
+            }
+        }
+
+        private void HandleCandle0(List<Candle> c, BotTabSimple t) => HandleCandle(c, t, 0);
+        private void HandleCandle1(List<Candle> c, BotTabSimple t) => HandleCandle(c, t, 1);
+        private void HandleCandle2(List<Candle> c, BotTabSimple t) => HandleCandle(c, t, 2);
+        private void HandleCandle3(List<Candle> c, BotTabSimple t) => HandleCandle(c, t, 3);
+        private void HandleCandle4(List<Candle> c, BotTabSimple t) => HandleCandle(c, t, 4);
+        private void HandleCandle5(List<Candle> c, BotTabSimple t) => HandleCandle(c, t, 5);
+        private void HandleCandle6(List<Candle> c, BotTabSimple t) => HandleCandle(c, t, 6);
+        private void HandleCandle7(List<Candle> c, BotTabSimple t) => HandleCandle(c, t, 7);
+        private void HandleCandle8(List<Candle> c, BotTabSimple t) => HandleCandle(c, t, 8);
+        private void HandleCandle9(List<Candle> c, BotTabSimple t) => HandleCandle(c, t, 9);
+
+        private void HandleCandle(List<Candle> candles, BotTabSimple tab, int idx)
+        {
+            if (_shared.IsDisposed || _regime.ValueString == "Off" || candles == null || candles.Count == 0 || tab == null)
+            {
+                return;
+            }
+
+            var now = DateTime.UtcNow;
+            if (!TabEventThrottle.ShouldProcess(_shared.LastHandleCandleCallByTab, tab, HandleCandleThrottle, now))
+            {
+                return;
+            }
+
+            Connections.UpdateReadyStatus();
+
+            if (tab.Connector != null && tab.EventsIsOn)
+            {
+                Connections.WaitForApiRateLimit();
+                string securityName = CoinNameNormalizer.GetBaseCoinName(tab.Connector.SecurityName, _suffixesToStrip.ValueString);
+                Connections.UpdateFundingFromOsEngine(tab, securityName, idx);
+            }
+
+            if ((now - _shared.LastMemoryCleanup) >= MemoryCleanupInterval)
+            {
+                _shared.LastMemoryCleanup = now;
+            }
+
+            if (_shared.LastCacheUpdate == DateTime.MinValue || (now - _shared.LastCacheUpdate).TotalSeconds >= 5)
+            {
+                Ui.UpdatePairsTable();
+                _shared.LastCacheUpdate = now;
+            }
+        }
+
+        #endregion
+
+        #region Persistence
+
+        private void SaveStats()
+        {
+            try
+            {
+                File.WriteAllLines(_statsFilePath, new[]
+                {
+                    $"BotVersion={FundingSignalBotVersion.Version}",
+                    $"TotalTrades={_shared.TotalTrades}",
+                    $"SuccessfulTrades={_shared.SuccessfulTrades}",
+                    $"LastUpdate={DateTime.UtcNow:yyyy-MM-dd HH:mm:ss}"
+                });
+            }
+            catch (Exception ex)
+            {
+                SendBotLog($"Ошибка сохранения статистики: {ex.Message}", LogMessageType.Error);
+            }
+        }
+
+        private void LoadStats()
+        {
+            if (!File.Exists(_statsFilePath))
+            {
+                return;
+            }
+
+            try
+            {
+                foreach (var line in File.ReadAllLines(_statsFilePath))
+                {
+                    var parts = line.Split('=');
+                    if (parts.Length != 2)
+                    {
+                        continue;
+                    }
+
+                    switch (parts[0])
+                    {
+                        case "TotalTrades": _shared.TotalTrades = int.Parse(parts[1]); break;
+                        case "SuccessfulTrades": _shared.SuccessfulTrades = int.Parse(parts[1]); break;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                SendBotLog($"Ошибка загрузки статистики: {ex.Message}", LogMessageType.Error);
+            }
+        }
+
+        #endregion
+
+        #region Lifecycle
+
+        private void UnsubscribeFromEvents()
+        {
+            Connections.StopStartupConnectionEnforcement();
+            Connections.UnsubscribeScreenerTabEvents();
+            Connections.UnsubscribeAllFundingEvents();
+            UnsubscribeCandleEventsIfNeeded();
+
+            ParametrsChangeByUser -= OnParametersChangedByUser;
+            DeleteEvent -= DeleteBot;
+        }
+
+        #endregion
+
+        #region Volume
+
+        internal decimal GetVolume(BotTabSimple tab)
+        {
+            decimal volume = 0;
+
+            if (tab == null)
+            {
+                return 0;
+            }
+
+            if (_volumeType.ValueString == "Contracts")
+            {
+                volume = _volume.ValueDecimal;
+            }
+            else if (_volumeType.ValueString == "Contract currency")
+            {
+                decimal contractPrice = tab.PriceBestAsk;
+                volume = _volume.ValueDecimal / contractPrice;
+
+                if (StartProgram == StartProgram.IsOsTrader)
+                {
+                    IServerPermission serverPermission = ServerMaster.GetServerPermission(tab.Connector.ServerType);
+
+                    if (serverPermission != null &&
+                        serverPermission.IsUseLotToCalculateProfit &&
+                        tab.Security.Lot != 0 &&
+                        tab.Security.Lot > 1)
+                    {
+                        volume = _volume.ValueDecimal / (contractPrice * tab.Security.Lot);
+                    }
+
+                    volume = Math.Round(volume, tab.Security.DecimalsVolume);
+                }
+                else
+                {
+                    volume = Math.Round(volume, 6);
+                }
+            }
+            else if (_volumeType.ValueString == "Deposit percent")
+            {
+                Portfolio myPortfolio = tab.Portfolio;
+
+                if (myPortfolio == null)
+                {
+                    return 0;
+                }
+
+                decimal portfolioPrimeAsset = 0;
+
+                if (_tradeAssetInPortfolio.ValueString == "Prime")
+                {
+                    portfolioPrimeAsset = myPortfolio.ValueCurrent;
+                }
+                else
+                {
+                    List<PositionOnBoard> positionOnBoard = myPortfolio.GetPositionOnBoard();
+
+                    if (positionOnBoard == null)
+                    {
+                        return 0;
+                    }
+
+                    for (int i = 0; i < positionOnBoard.Count; i++)
+                    {
+                        if (positionOnBoard[i].SecurityNameCode == _tradeAssetInPortfolio.ValueString)
+                        {
+                            portfolioPrimeAsset = positionOnBoard[i].ValueCurrent;
+                            break;
+                        }
+                    }
+                }
+
+                if (portfolioPrimeAsset == 0)
+                {
+                    SendNewLogMessage("Can`t found portfolio " + _tradeAssetInPortfolio.ValueString, LogMessageType.Error);
+                    return 0;
+                }
+
+                decimal moneyOnPosition = portfolioPrimeAsset * (_volume.ValueDecimal / 100);
+
+                decimal qty = moneyOnPosition / tab.PriceBestAsk / tab.Security.Lot;
+
+                if (tab.StartProgram == StartProgram.IsOsTrader)
+                {
+                    if (tab.Security.UsePriceStepCostToCalculateVolume == true
+                        && tab.Security.PriceStep != tab.Security.PriceStepCost
+                        && tab.PriceBestAsk != 0
+                        && tab.Security.PriceStep != 0
+                        && tab.Security.PriceStepCost != 0)
+                    {
+                        qty = moneyOnPosition / (tab.PriceBestAsk / tab.Security.PriceStep * tab.Security.PriceStepCost);
+                    }
+
+                    qty = Math.Round(qty, tab.Security.DecimalsVolume);
+                }
+                else
+                {
+                    qty = Math.Round(qty, 7);
+                }
+
+                return qty;
+            }
+
+            return volume;
+        }
+
+        #endregion
+
+        private void DeleteBot()
+        {
+            if (_shared.IsDisposed)
+            {
+                return;
+            }
+
+            _shared.IsDisposed = true;
+            _signalMonitoringActive = false;
+            StopSignalMonitoring();
+            UnsubscribeFromEvents();
+            PositionLifecycle.UnwireAll();
+            Connections.DisconnectAllCoins();
+
+            lock (_sync)
+            {
+                _shared.TradePairs.Clear();
+                _shared.ConnectedTabs.Clear();
+                Connections.ClearFundingCaches();
+                _lastEntryWaitLog.Clear();
+                _lastCloseIncompleteLog.Clear();
+                _shared.LastHandleCandleCallByTab.Clear();
+                _shared.LastFundingEventByTab.Clear();
+                for (int i = 0; i < _shared.TabCaches.Count; i++)
+                {
+                    _shared.TabCaches[i].Clear();
+                }
+            }
+
+            Ui.ClearUiGridRows();
+            Ui.DisposeUi();
+
+            _shared.ManuallyDisconnectedTabs.Clear();
+            _shared.PendingConnects.Clear();
+            Connections.ClearSessionCoinExclusions();
+
+            SaveStats();
+            SendBotLog("🛑 FundingSignalCarryTradeBot остановлен", LogMessageType.System);
+            _secondaryTelegram.Dispose();
+        }
+
+        public override string GetNameStrategyType() => FundingSignalBotVersion.BotName;
+        public override void ShowIndividualSettingsDialog() { }
+    }
+}

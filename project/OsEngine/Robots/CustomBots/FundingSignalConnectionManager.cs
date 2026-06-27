@@ -1,0 +1,1391 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using OsEngine;
+using FundingEntity = OsEngine.Entity.Funding;
+using OsEngine.Logging;
+using OsEngine.Market.Connectors;
+using OsEngine.OsTrader.Panels;
+using OsEngine.OsTrader.Panels.Tab;
+
+namespace OsEngine.Robots.Arbitrage
+{
+    /// <summary>
+    /// Connect/Disconnect, кэши вкладок и funding, ready-status, session exclusions.
+    /// </summary>
+    internal sealed class FundingSignalConnectionManager
+    {
+        private const int MinConnections = 2;
+        private static readonly TimeSpan MemoryCleanupInterval = TimeSpan.FromMinutes(5);
+        private static readonly TimeSpan FundingEventThrottle = TimeSpan.FromSeconds(2);
+
+        private readonly FundingSignalCarryTradeBot _bot;
+        private readonly FundingSignalBotSharedState _shared;
+        private readonly List<BotTabScreener> _screeners;
+        private readonly Dictionary<BotTabSimple, FundingTabSubscription> _fundingSubscriptions =
+            new Dictionary<BotTabSimple, FundingTabSubscription>();
+        private System.Threading.Timer _startupEnforceTimer;
+        private int _startupEnforceTicks;
+
+        public FundingSignalConnectionManager(
+            FundingSignalCarryTradeBot bot,
+            FundingSignalBotSharedState shared,
+            List<BotTabScreener> screeners)
+        {
+            _bot = bot;
+            _shared = shared;
+            _screeners = screeners;
+        }
+
+        public int ReadyCount => _shared.IsReady.Count(b => b);
+        public bool CanTrade => ReadyCount >= MinConnections;
+
+        /// <summary>
+        /// Число бирж, у которых ready вкладка конкретной монеты из сигнала (не FirstOrDefault на Screener).
+        /// </summary>
+        public int CountReadySignalScreeners()
+        {
+            var ready = new HashSet<int>();
+            foreach (var pair in SnapshotActiveTradePairs())
+            {
+                if (IsLegReady(pair.LongExIdx, pair.SecurityName))
+                {
+                    ready.Add(pair.LongExIdx);
+                }
+
+                if (IsLegReady(pair.ShortExIdx, pair.SecurityName))
+                {
+                    ready.Add(pair.ShortExIdx);
+                }
+            }
+
+            return ready.Count;
+        }
+
+        public bool CanTradeSignalPairs => CountReadySignalScreeners() >= MinConnections;
+
+        public bool IsLegReady(int screenerIdx, string baseCoin)
+        {
+            return IsTabReady(GetTabOrFind(screenerIdx, baseCoin));
+        }
+
+        public static bool IsTabReady(BotTabSimple tab)
+        {
+            return tab != null && tab.EventsIsOn && tab.IsConnected && tab.IsReadyToTrade && tab.Connector != null;
+        }
+
+        public BotTabSimple GetTabOrFind(int screenerIdx, string baseCoin)
+        {
+            var tab = GetTab(screenerIdx, baseCoin);
+            return tab ?? FindTabForCoin(screenerIdx, baseCoin);
+        }
+
+        public void StartStartupConnectionEnforcement()
+        {
+            StopStartupConnectionEnforcement();
+            _startupEnforceTicks = 0;
+
+            MainWindow.GetDispatcher.BeginInvoke(() =>
+            {
+                if (_shared.IsDisposed)
+                {
+                    return;
+                }
+
+                DisconnectAllCoins();
+                EnforceSelectiveConnection();
+                _bot.Ui.UpdateConnectionsTable(force: true);
+            });
+
+            _startupEnforceTimer = new System.Threading.Timer(_ =>
+            {
+                if (_shared.IsDisposed)
+                {
+                    return;
+                }
+
+                _startupEnforceTicks++;
+                MainWindow.GetDispatcher.BeginInvoke(() =>
+                {
+                    if (_shared.IsDisposed)
+                    {
+                        return;
+                    }
+
+                    EnforceSelectiveConnection();
+                    _bot.Ui.UpdateConnectionsTable(force: true);
+                });
+
+                if (_startupEnforceTicks >= 20)
+                {
+                    StopStartupConnectionEnforcement();
+                }
+            }, null, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(3));
+        }
+
+        public void StopStartupConnectionEnforcement()
+        {
+            if (_startupEnforceTimer == null)
+            {
+                return;
+            }
+
+            _startupEnforceTimer.Change(Timeout.Infinite, Timeout.Infinite);
+            _startupEnforceTimer.Dispose();
+            _startupEnforceTimer = null;
+        }
+
+        public void SubscribeScreenerTabEvents(int count)
+        {
+            for (int i = 0; i < count && i < _screeners.Count; i++)
+            {
+                _screeners[i].NewTabCreateEvent += OnScreenerNewTabCreated;
+            }
+        }
+
+        public void UnsubscribeScreenerTabEvents()
+        {
+            foreach (var screener in _screeners)
+            {
+                screener.NewTabCreateEvent -= OnScreenerNewTabCreated;
+            }
+        }
+
+        public void SyncFundingEventSubscriptions()
+        {
+            if (_shared.IsDisposed || _bot.Regime.ValueString != "On")
+            {
+                UnsubscribeAllFundingEvents();
+                return;
+            }
+
+            var shouldSubscribe = new HashSet<BotTabSimple>();
+
+            foreach (var tab in GetAllowedSignalTabs())
+            {
+                if (tab != null && tab.EventsIsOn)
+                {
+                    shouldSubscribe.Add(tab);
+                }
+            }
+
+            foreach (var tab in _shared.ConnectedTabs)
+            {
+                if (tab != null && tab.EventsIsOn)
+                {
+                    shouldSubscribe.Add(tab);
+                }
+            }
+
+            foreach (var tab in _fundingSubscriptions.Keys.ToList())
+            {
+                if (!shouldSubscribe.Contains(tab))
+                {
+                    TryUnsubscribeFundingEvents(tab);
+                }
+            }
+
+            foreach (var tab in shouldSubscribe)
+            {
+                int screenerIdx = ResolveScreenerIdx(tab);
+                if (screenerIdx >= 0)
+                {
+                    TrySubscribeFundingEvents(tab, screenerIdx);
+                }
+            }
+        }
+
+        public void UnsubscribeAllFundingEvents()
+        {
+            foreach (var tab in _fundingSubscriptions.Keys.ToList())
+            {
+                TryUnsubscribeFundingEvents(tab);
+            }
+
+            _shared.LastFundingEventByTab.Clear();
+        }
+
+        private void TrySubscribeFundingEvents(BotTabSimple tab, int screenerIdx)
+        {
+            if (tab?.Connector == null)
+            {
+                return;
+            }
+
+            if (_fundingSubscriptions.TryGetValue(tab, out FundingTabSubscription existing) &&
+                ReferenceEquals(existing.Connector, tab.Connector))
+            {
+                return;
+            }
+
+            if (existing != null)
+            {
+                DetachFundingSubscription(existing);
+                _fundingSubscriptions.Remove(tab);
+                _shared.LastFundingEventByTab.Remove(tab);
+            }
+
+            var subscription = new FundingTabSubscription
+            {
+                Connector = tab.Connector,
+                Handler = _ => OnConnectorFundingChanged(tab, screenerIdx)
+            };
+            _fundingSubscriptions[tab] = subscription;
+            subscription.Connector.FundingChangedEvent += subscription.Handler;
+        }
+
+        private void TryUnsubscribeFundingEvents(BotTabSimple tab)
+        {
+            if (tab == null)
+            {
+                return;
+            }
+
+            if (_fundingSubscriptions.TryGetValue(tab, out FundingTabSubscription subscription))
+            {
+                DetachFundingSubscription(subscription);
+                _fundingSubscriptions.Remove(tab);
+            }
+
+            _shared.LastFundingEventByTab.Remove(tab);
+        }
+
+        private static void DetachFundingSubscription(FundingTabSubscription subscription)
+        {
+            if (subscription?.Connector == null || subscription.Handler == null)
+            {
+                return;
+            }
+
+            subscription.Connector.FundingChangedEvent -= subscription.Handler;
+        }
+
+        private void OnConnectorFundingChanged(BotTabSimple tab, int screenerIdx)
+        {
+            if (_shared.IsDisposed || _bot.Regime.ValueString != "On" || tab == null || !tab.EventsIsOn || tab.Connector == null)
+            {
+                return;
+            }
+
+            var now = DateTime.UtcNow;
+            if (!TabEventThrottle.ShouldProcess(_shared.LastFundingEventByTab, tab, FundingEventThrottle, now))
+            {
+                return;
+            }
+
+            string securityName = CoinNameNormalizer.GetBaseCoinName(
+                tab.Connector.SecurityName,
+                _bot.SuffixesToStrip.ValueString);
+
+            if (string.IsNullOrEmpty(securityName))
+            {
+                return;
+            }
+
+            UpdateFundingFromOsEngine(tab, securityName, screenerIdx, now);
+
+            foreach (var pair in SnapshotActiveTradePairs())
+            {
+                if (!pair.SecurityName.Equals(securityName, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (pair.LongExIdx == screenerIdx || pair.ShortExIdx == screenerIdx)
+                {
+                    RefreshPairFundingTimes(pair);
+                }
+            }
+        }
+
+        private int ResolveScreenerIdx(BotTabSimple tab)
+        {
+            for (int i = 0; i < _screeners.Count; i++)
+            {
+                if (SnapshotScreenerTabs(i).Contains(tab))
+                {
+                    return i;
+                }
+            }
+
+            return -1;
+        }
+
+        public void DisconnectAllCoins()
+        {
+            UnsubscribeAllFundingEvents();
+
+            lock (_bot.Sync)
+            {
+                _shared.ConnectedTabs.Clear();
+            }
+
+            foreach (var screener in _screeners)
+            {
+                foreach (var tab in SnapshotScreenerTabs(screener))
+                {
+                    if (tab != null && tab.EventsIsOn)
+                    {
+                        tab.EventsIsOn = false;
+                    }
+                }
+            }
+
+            for (int i = 0; i < _shared.TabCaches.Count; i++)
+            {
+                _shared.TabCaches[i].Clear();
+            }
+
+            _bot.SendBotLog("🔌 Все монеты переведены в Disconnect (EventsIsOn=false)", LogMessageType.System);
+            _bot.Ui.UpdateConnectionsTable(force: true);
+        }
+
+        public void EnsureOpenLegTabsConnected(CarryTradePair pair)
+        {
+            if (!OpenPositionConnectionPolicy.PairHasOpenLegs(pair))
+            {
+                return;
+            }
+
+            bool changed = false;
+            var tabs = new[]
+            {
+                GetTabOrFind(pair.LongExIdx, pair.SecurityName),
+                GetTabOrFind(pair.ShortExIdx, pair.SecurityName)
+            };
+
+            foreach (var tab in tabs)
+            {
+                if (tab == null || _shared.ManuallyDisconnectedTabs.Contains(tab))
+                {
+                    continue;
+                }
+
+                if (!tab.EventsIsOn)
+                {
+                    tab.EventsIsOn = true;
+                    changed = true;
+                }
+
+                lock (_bot.Sync)
+                {
+                    if (!_shared.ConnectedTabs.Contains(tab))
+                    {
+                        _shared.ConnectedTabs.Add(tab);
+                    }
+                }
+            }
+
+            if (changed)
+            {
+                RebuildTabCaches();
+            }
+        }
+
+        public void EnsureAllOpenLegTabsConnected()
+        {
+            foreach (var pair in SnapshotAllTradePairs())
+            {
+                EnsureOpenLegTabsConnected(pair);
+            }
+
+            SyncFundingEventSubscriptions();
+        }
+
+        public void EnforceSelectiveConnection()
+        {
+            var allowed = GetAllowedSignalTabs();
+
+            foreach (var screener in _screeners)
+            {
+                foreach (var tab in SnapshotScreenerTabs(screener))
+                {
+                    if (tab == null)
+                    {
+                        continue;
+                    }
+
+                    bool shouldConnect = allowed.Contains(tab) && !_shared.ManuallyDisconnectedTabs.Contains(tab);
+                    if (tab.EventsIsOn != shouldConnect)
+                    {
+                        tab.EventsIsOn = shouldConnect;
+                    }
+                }
+            }
+
+            lock (_bot.Sync)
+            {
+                _shared.ConnectedTabs.Clear();
+                foreach (var tab in allowed)
+                {
+                    if (tab != null && tab.EventsIsOn && !_shared.ConnectedTabs.Contains(tab))
+                    {
+                        _shared.ConnectedTabs.Add(tab);
+                    }
+                }
+            }
+
+            SyncFundingEventSubscriptions();
+        }
+
+        public HashSet<BotTabSimple> GetAllowedSignalTabs()
+        {
+            var allowed = new HashSet<BotTabSimple>();
+            SignalBotState state;
+            List<CarryTradePair> pairs = SnapshotActiveTradePairs(out state);
+
+            if (pairs.Count == 0)
+            {
+                return allowed;
+            }
+
+            if (state == SignalBotState.Idle || state == SignalBotState.Cooldown)
+            {
+                return allowed;
+            }
+
+            foreach (var pair in pairs)
+            {
+                bool pinLegs = OpenPositionConnectionPolicy.PairHasOpenLegs(pair);
+                BotTabSimple longTab = pinLegs
+                    ? GetTabOrFind(pair.LongExIdx, pair.SecurityName)
+                    : GetTab(pair.LongExIdx, pair.SecurityName);
+                BotTabSimple shortTab = pinLegs
+                    ? GetTabOrFind(pair.ShortExIdx, pair.SecurityName)
+                    : GetTab(pair.ShortExIdx, pair.SecurityName);
+
+                if (longTab != null)
+                {
+                    allowed.Add(longTab);
+                }
+
+                if (shortTab != null)
+                {
+                    allowed.Add(shortTab);
+                }
+            }
+
+            if (OpenPositionConnectionPolicy.RequiresLegPreservation(state, _shared.PositionsOpened))
+            {
+                CollectOpenPositionLegTabs(allowed);
+            }
+
+            foreach (var tab in SnapshotConnectedTabs())
+            {
+                if (tab != null && tab.EventsIsOn)
+                {
+                    allowed.Add(tab);
+                }
+            }
+
+            return allowed;
+        }
+
+        private List<BotTabSimple> SnapshotConnectedTabs()
+        {
+            lock (_bot.Sync)
+            {
+                return _shared.ConnectedTabs.ToList();
+            }
+        }
+
+        private List<CarryTradePair> SnapshotActiveTradePairs()
+        {
+            return SnapshotActiveTradePairs(out _);
+        }
+
+        private List<CarryTradePair> SnapshotActiveTradePairs(out SignalBotState state)
+        {
+            lock (_bot.Sync)
+            {
+                state = _shared.State;
+                return _shared.TradePairs.Where(p => p.IsActive).ToList();
+            }
+        }
+
+        private List<CarryTradePair> SnapshotAllTradePairs()
+        {
+            lock (_bot.Sync)
+            {
+                return _shared.TradePairs.ToList();
+            }
+        }
+
+        private void CollectOpenPositionLegTabs(HashSet<BotTabSimple> target)
+        {
+            foreach (var pair in SnapshotAllTradePairs())
+            {
+                if (!OpenPositionConnectionPolicy.PairHasOpenLegs(pair))
+                {
+                    continue;
+                }
+
+                var longTab = GetTabOrFind(pair.LongExIdx, pair.SecurityName);
+                var shortTab = GetTabOrFind(pair.ShortExIdx, pair.SecurityName);
+
+                if (longTab != null)
+                {
+                    target.Add(longTab);
+                }
+
+                if (shortTab != null)
+                {
+                    target.Add(shortTab);
+                }
+            }
+        }
+
+        internal IReadOnlyList<CarryTradePair> GetActiveTradePairsSnapshot() => SnapshotActiveTradePairs();
+
+        internal IReadOnlyList<CarryTradePair> GetAllTradePairsSnapshot() => SnapshotAllTradePairs();
+
+        private bool ShouldTabBeConnectedForSignal(BotTabSimple tab)
+        {
+            if (tab?.Connector == null || _shared.ManuallyDisconnectedTabs.Contains(tab))
+            {
+                return false;
+            }
+
+            int screenerIdx = ResolveScreenerIdx(tab);
+            if (screenerIdx < 0)
+            {
+                return false;
+            }
+
+            SignalBotState state;
+            List<CarryTradePair> pairs = SnapshotActiveTradePairs(out state);
+            if (pairs.Count == 0 ||
+                state == SignalBotState.Idle ||
+                state == SignalBotState.Cooldown)
+            {
+                return false;
+            }
+
+            string baseCoin = CoinNameNormalizer.GetBaseCoinName(
+                tab.Connector.SecurityName,
+                _bot.SuffixesToStrip.ValueString);
+
+            if (string.IsNullOrEmpty(baseCoin))
+            {
+                return false;
+            }
+
+            string exchangeId = GetExchangeId(screenerIdx);
+            string symbolExample = screenerIdx < _bot.SymbolExamples.Count
+                ? _bot.SymbolExamples[screenerIdx].ValueString
+                : string.Empty;
+
+            foreach (var pair in pairs)
+            {
+                if (!pair.SecurityName.Equals(baseCoin, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (pair.LongExIdx != screenerIdx && pair.ShortExIdx != screenerIdx)
+                {
+                    continue;
+                }
+
+                if (ExchangeSymbolTemplate.SecurityMatchesCoin(
+                        tab.Connector.SecurityName,
+                        baseCoin,
+                        exchangeId,
+                        symbolExample,
+                        _bot.SuffixesToStrip.ValueString))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        public void ConnectCoinsForCurrentPairs()
+        {
+            lock (_bot.Sync)
+            {
+                _shared.ConnectedTabs.Clear();
+            }
+
+            foreach (var pair in SnapshotAllTradePairs())
+            {
+                ConnectCoinOnScreener(pair.LongExIdx, pair.SecurityName);
+                ConnectCoinOnScreener(pair.ShortExIdx, pair.SecurityName);
+            }
+
+            RebuildTabCaches();
+            EnforceSelectiveConnection();
+            SyncFundingEventSubscriptions();
+            _bot.PositionLifecycle?.WireSignalTabs();
+            _bot.SendBotLog($"🔌 Connect выполнен для {_shared.ConnectedTabs.Count} табов", LogMessageType.System);
+            _bot.Ui.UpdateConnectionsTable(force: true);
+        }
+
+        public void DisconnectCoinsForCurrentPairs()
+        {
+            if (OpenPositionConnectionPolicy.RequiresLegPreservation(_shared.State, _shared.PositionsOpened) ||
+                (_bot.PositionLifecycle?.HasOpenCarryLegs() ?? false))
+            {
+                _bot.SendBotLog(
+                    "🔌 Disconnect пропущен — есть открытые ноги carry",
+                    LogMessageType.System);
+                return;
+            }
+
+            UnsubscribeAllFundingEvents();
+
+            foreach (var tab in SnapshotConnectedTabs())
+            {
+                if (tab != null)
+                {
+                    tab.EventsIsOn = false;
+                }
+            }
+
+            lock (_bot.Sync)
+            {
+                _shared.ConnectedTabs.Clear();
+            }
+
+            for (int i = 0; i < _shared.TabCaches.Count; i++)
+            {
+                _shared.TabCaches[i].Clear();
+            }
+
+            _bot.SendBotLog("🔌 Монеты сигнала отключены (Disconnect)", LogMessageType.System);
+            _bot.Ui.UpdateConnectionsTable(force: true);
+        }
+
+        public void RetryPendingConnects()
+        {
+            if (_shared.PendingConnects.Count == 0)
+            {
+                return;
+            }
+
+            for (int i = _shared.PendingConnects.Count - 1; i >= 0; i--)
+            {
+                PendingCoinConnect pending = _shared.PendingConnects[i];
+                if ((DateTime.UtcNow - pending.AddedUtc).TotalMinutes > 10)
+                {
+                    AddSessionCoinExclusion(pending.ScreenerIdx, pending.BaseCoin, "таймаут ожидания Screener");
+                    _shared.PendingConnects.RemoveAt(i);
+                    continue;
+                }
+
+                if (IsSessionCoinExcluded(pending.ScreenerIdx, pending.BaseCoin))
+                {
+                    _shared.PendingConnects.RemoveAt(i);
+                    continue;
+                }
+
+                if (TryConnectCoinOnScreener(pending.ScreenerIdx, pending.BaseCoin))
+                {
+                    _shared.PendingConnects.RemoveAt(i);
+                }
+            }
+        }
+
+        public void ClearSessionCoinExclusions()
+        {
+            _shared.SessionCoinExclusions.Clear();
+        }
+
+        public void ReleaseMonitoringResources()
+        {
+            DisconnectAllCoins();
+
+            lock (_bot.Sync)
+            {
+                if (!_shared.PositionsOpened)
+                {
+                    _shared.TradePairs.Clear();
+                    ClearFundingCaches();
+                    _shared.State = SignalBotState.Idle;
+                    _bot.PositionLifecycle?.UnwireAll();
+                }
+
+                _shared.PendingConnects.Clear();
+                _shared.ManuallyDisconnectedTabs.Clear();
+                TrimTabCaches();
+                TrimTabThrottleCaches();
+            }
+        }
+
+        public void SeedFundingCacheFromPair(CarryTradePair pair)
+        {
+            SeedFundingLegCache(pair.LongExIdx, pair.SecurityName, pair.FundingLong, pair.NextFundingTimeLong);
+            SeedFundingLegCache(pair.ShortExIdx, pair.SecurityName, pair.FundingShort, pair.NextFundingTimeShort);
+        }
+
+        private void SeedFundingLegCache(int screenerIdx, string coin, decimal rate, DateTime nextFundingUtc)
+        {
+            if (!_shared.FundingCaches[screenerIdx].TryGetValue(coin, out var cache))
+            {
+                cache = new FundingEntity
+                {
+                    SecurityNameCode = coin,
+                    TimeUpdate = DateTime.UtcNow
+                };
+                _shared.FundingCaches[screenerIdx][coin] = cache;
+            }
+
+            if (rate != 0)
+            {
+                cache.CurrentValue = rate;
+            }
+
+            CarryTradeFundingTimeLogic.TryApplyNextFundingTime(ref cache.NextFundingTime, nextFundingUtc, DateTime.UtcNow);
+            cache.TimeUpdate = DateTime.UtcNow;
+        }
+
+        public void RefreshPairFundingTimes(CarryTradePair pair)
+        {
+            if (_shared.FundingCaches[pair.LongExIdx].TryGetValue(pair.SecurityName, out var longFunding) &&
+                CarryTradeFundingTimeLogic.IsKnownFundingTime(longFunding.NextFundingTime))
+            {
+                pair.NextFundingTimeLong = longFunding.NextFundingTime.ToUniversalTime();
+                if (longFunding.CurrentValue != 0)
+                {
+                    pair.FundingLong = longFunding.CurrentValue;
+                }
+            }
+
+            if (_shared.FundingCaches[pair.ShortExIdx].TryGetValue(pair.SecurityName, out var shortFunding) &&
+                CarryTradeFundingTimeLogic.IsKnownFundingTime(shortFunding.NextFundingTime))
+            {
+                pair.NextFundingTimeShort = shortFunding.NextFundingTime.ToUniversalTime();
+                if (shortFunding.CurrentValue != 0)
+                {
+                    pair.FundingShort = shortFunding.CurrentValue;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Обновляет funding из tab.Funding для всех активных пар (poll fallback; основной путь — FundingChangedEvent).
+        /// </summary>
+        public void RefreshFundingFromSignalPairs()
+        {
+            var now = DateTime.UtcNow;
+
+            foreach (var pair in SnapshotActiveTradePairs())
+            {
+                var tLong = GetTabOrFind(pair.LongExIdx, pair.SecurityName);
+                var tShort = GetTabOrFind(pair.ShortExIdx, pair.SecurityName);
+
+                if (tLong != null)
+                {
+                    UpdateFundingFromOsEngine(tLong, pair.SecurityName, pair.LongExIdx, now);
+                }
+
+                if (tShort != null)
+                {
+                    UpdateFundingFromOsEngine(tShort, pair.SecurityName, pair.ShortExIdx, now);
+                }
+
+                RefreshPairFundingTimes(pair);
+            }
+        }
+
+        public bool TryGetFundingDiagnostics(CarryTradePair pair, out string message)
+        {
+            message = string.Empty;
+            var now = DateTime.UtcNow;
+            RefreshPairFundingTimes(pair);
+
+            bool longOk = CarryTradeFundingTimeLogic.IsFutureFundingTime(now, pair.NextFundingTimeLong);
+            bool shortOk = CarryTradeFundingTimeLogic.IsFutureFundingTime(now, pair.NextFundingTimeShort);
+
+            if (!longOk && !shortOk)
+            {
+                message =
+                    $"нет точного NextFundingTime (long {FormatFundingTime(pair.LongExName, pair.NextFundingTimeLong)}, " +
+                    $"short {FormatFundingTime(pair.ShortExName, pair.NextFundingTimeShort)})";
+                return false;
+            }
+
+            if (!FundingTimingLogic.HasFundingSettlementInNearestHour(
+                    now,
+                    pair.NextFundingTimeLong,
+                    pair.NextFundingTimeShort))
+            {
+                double mins = FundingTimingLogic.MinutesToNearestFunding(
+                    now,
+                    pair.NextFundingTimeLong,
+                    pair.NextFundingTimeShort);
+                message = $"settlement не в ближайший час (Δ{mins:F0} мин)";
+                return false;
+            }
+
+            return true;
+        }
+
+        private static string FormatFundingTime(string exchange, DateTime utc)
+        {
+            if (!CarryTradeFundingTimeLogic.IsKnownFundingTime(utc))
+            {
+                return $"{exchange}:нет";
+            }
+
+            return $"{exchange}:{utc.ToUniversalTime():HH:mm} UTC";
+        }
+
+        public void UpdateFundingFromOsEngine(BotTabSimple tab, string securityName, int screenerIdx)
+        {
+            UpdateFundingFromOsEngine(tab, securityName, screenerIdx, DateTime.UtcNow);
+        }
+
+        public void UpdateFundingFromOsEngine(BotTabSimple tab, string securityName, int screenerIdx, DateTime nowUtc)
+        {
+            try
+            {
+                if (!_shared.FundingCaches[screenerIdx].ContainsKey(securityName))
+                {
+                    _shared.FundingCaches[screenerIdx][securityName] = new FundingEntity
+                    {
+                        SecurityNameCode = securityName,
+                        TimeUpdate = DateTime.UtcNow
+                    };
+                }
+
+                var cache = _shared.FundingCaches[screenerIdx][securityName];
+                var funding = tab?.Funding;
+                if (funding == null)
+                {
+                    return;
+                }
+
+                bool timePinned = false;
+                if (CarryTradeFundingTimeLogic.IsKnownFundingTime(funding.NextFundingTime))
+                {
+                    timePinned = CarryTradeFundingTimeLogic.TryApplyNextFundingTime(
+                        ref cache.NextFundingTime,
+                        funding.NextFundingTime,
+                        nowUtc);
+                }
+
+                if (funding.CurrentValue != 0)
+                {
+                    cache.CurrentValue = CarryTradePnlLogic.FromOsEngineValue(funding.CurrentValue);
+                }
+
+                if (funding.FundingIntervalHours > 0)
+                {
+                    cache.FundingIntervalHours = funding.FundingIntervalHours;
+                }
+
+                if (timePinned || funding.CurrentValue != 0)
+                {
+                    cache.TimeUpdate = DateTime.UtcNow;
+
+                    if (_bot.EnableDebugLogs.ValueBool && timePinned)
+                    {
+                        _bot.SendBotLog(
+                            $"💰 {securityName}@{screenerIdx}: rate={funding.CurrentValue:F4}, " +
+                            $"next={cache.NextFundingTime:yyyy-MM-dd HH:mm:ss} UTC (pinned)",
+                            LogMessageType.System);
+                    }
+                }
+                else if (_bot.EnableDebugLogs.ValueBool &&
+                         CarryTradeFundingTimeLogic.IsKnownFundingTime(funding.NextFundingTime))
+                {
+                    _bot.SendBotLog(
+                        $"🔍 {securityName}@{screenerIdx}: funding time unchanged (pin) next={cache.NextFundingTime:HH:mm} UTC",
+                        LogMessageType.System);
+                }
+                else if (_bot.EnableDebugLogs.ValueBool && funding.CurrentValue != 0)
+                {
+                    _bot.SendBotLog(
+                        $"⚠️ {securityName}@{screenerIdx}: rate={funding.CurrentValue:F4}, NextFundingTime не готов (interval={funding.FundingIntervalHours})",
+                        LogMessageType.System);
+                }
+            }
+            catch (Exception ex)
+            {
+                _bot.SendBotLog($"⚠️ Funding update error {securityName}: {ex.Message}", LogMessageType.Error);
+            }
+        }
+
+        public void TrimFundingCaches()
+        {
+            if ((DateTime.UtcNow - _shared.LastMemoryCleanup) < MemoryCleanupInterval)
+            {
+                return;
+            }
+
+            _shared.LastMemoryCleanup = DateTime.UtcNow;
+
+            var activeCoins = new HashSet<string>(
+                SnapshotAllTradePairs().Select(p => p.SecurityName),
+                StringComparer.OrdinalIgnoreCase);
+            if (activeCoins.Count == 0)
+            {
+                ClearFundingCaches();
+                TrimTabCaches();
+                TrimTabThrottleCaches();
+                return;
+            }
+
+            for (int i = 0; i < _shared.FundingCaches.Count; i++)
+            {
+                foreach (string key in _shared.FundingCaches[i].Keys.ToList())
+                {
+                    if (!activeCoins.Contains(key))
+                    {
+                        _shared.FundingCaches[i].Remove(key);
+                    }
+                }
+            }
+
+            TrimTabCaches();
+            TrimTabThrottleCaches();
+        }
+
+        public void TrimTabThrottleCaches()
+        {
+            var retainTabs = BuildActiveTabReferences();
+            TabEventThrottle.PruneInactiveKeys(_shared.LastHandleCandleCallByTab, retainTabs);
+            TabEventThrottle.PruneInactiveKeys(_shared.LastFundingEventByTab, retainTabs);
+        }
+
+        private HashSet<BotTabSimple> BuildActiveTabReferences()
+        {
+            var retainTabs = new HashSet<BotTabSimple>();
+
+            foreach (var tab in _shared.ConnectedTabs)
+            {
+                if (tab != null)
+                {
+                    retainTabs.Add(tab);
+                }
+            }
+
+            foreach (var tab in GetAllowedSignalTabs())
+            {
+                if (tab != null)
+                {
+                    retainTabs.Add(tab);
+                }
+            }
+
+            return retainTabs;
+        }
+
+        public void ClearFundingCaches()
+        {
+            for (int i = 0; i < _shared.FundingCaches.Count; i++)
+            {
+                _shared.FundingCaches[i].Clear();
+            }
+        }
+
+        public void WaitForApiRateLimit()
+        {
+            if ((DateTime.UtcNow - _shared.ApiCallCountResetTime).TotalMinutes >= 1)
+            {
+                _shared.ApiCallCount = 0;
+                _shared.ApiCallCountResetTime = DateTime.UtcNow;
+            }
+
+            var elapsed = DateTime.UtcNow - _shared.LastApiCallTime;
+            if (elapsed.TotalMilliseconds < _bot.ApiRequestDelayMs.ValueInt)
+            {
+                Thread.Sleep((int)(_bot.ApiRequestDelayMs.ValueInt - elapsed.TotalMilliseconds));
+            }
+
+            _shared.LastApiCallTime = DateTime.UtcNow;
+            _shared.ApiCallCount++;
+        }
+
+        public void UpdateReadyStatus()
+        {
+            for (int i = 0; i < _screeners.Count; i++)
+            {
+                var tab = SnapshotScreenerTabs(i).FirstOrDefault(t => t != null && t.EventsIsOn);
+                _shared.IsReady[i] = tab != null && tab.IsConnected && tab.IsReadyToTrade && tab.Connector != null;
+            }
+        }
+
+        public BotTabSimple GetTab(int idx, string coin)
+        {
+            return _shared.TabCaches[idx].TryGetValue(coin, out var tab) ? tab : null;
+        }
+
+        /// <summary>
+        /// Все вкладки всех скринеров (без дублей) — для сканера сирот и усиленной проверки открытых ног.
+        /// </summary>
+        public IEnumerable<BotTabSimple> EnumerateAllScreenerTabs()
+        {
+            var seen = new HashSet<BotTabSimple>();
+            for (int i = 0; i < _screeners.Count; i++)
+            {
+                foreach (var tab in SnapshotScreenerTabs(i))
+                {
+                    if (tab != null && seen.Add(tab))
+                    {
+                        yield return tab;
+                    }
+                }
+            }
+        }
+
+        /// <summary>
+        /// Форсированное переподключение вкладки открытой ноги (для восстановления закрытия при IsConnected=false).
+        /// </summary>
+        public void ForceReconnectTab(BotTabSimple tab)
+        {
+            if (tab == null || _shared.ManuallyDisconnectedTabs.Contains(tab))
+            {
+                return;
+            }
+
+            if (!tab.EventsIsOn)
+            {
+                tab.EventsIsOn = true;
+            }
+
+            lock (_bot.Sync)
+            {
+                if (!_shared.ConnectedTabs.Contains(tab))
+                {
+                    _shared.ConnectedTabs.Add(tab);
+                }
+            }
+        }
+
+        public void RebuildTabCaches()
+        {
+            for (int i = 0; i < _shared.TabCaches.Count; i++)
+            {
+                _shared.TabCaches[i].Clear();
+            }
+
+            foreach (var tab in _shared.ConnectedTabs)
+            {
+                if (tab?.Connector == null || !tab.EventsIsOn)
+                {
+                    continue;
+                }
+
+                for (int i = 0; i < _screeners.Count; i++)
+                {
+                    if (!SnapshotScreenerTabs(i).Contains(tab))
+                    {
+                        continue;
+                    }
+
+                    string baseName = CoinNameNormalizer.GetBaseCoinName(tab.Connector.SecurityName, _bot.SuffixesToStrip.ValueString);
+                    _shared.TabCaches[i][baseName] = tab;
+                }
+            }
+        }
+
+        public List<BotTabSimple> SnapshotScreenerTabs(BotTabScreener screener)
+        {
+            if (screener?.Tabs == null)
+            {
+                return new List<BotTabSimple>();
+            }
+
+            try
+            {
+                return screener.Tabs.ToList();
+            }
+            catch (InvalidOperationException)
+            {
+                return new List<BotTabSimple>();
+            }
+        }
+
+        public List<BotTabSimple> SnapshotScreenerTabs(int screenerIdx)
+        {
+            if (screenerIdx < 0 || screenerIdx >= _screeners.Count)
+            {
+                return new List<BotTabSimple>();
+            }
+
+            return SnapshotScreenerTabs(_screeners[screenerIdx]);
+        }
+
+        public int CountScreenerTabs()
+        {
+            int count = 0;
+            foreach (var screener in _screeners)
+            {
+                count += SnapshotScreenerTabs(screener).Count;
+            }
+
+            return count;
+        }
+
+        public void OnManualConnectionChanged(BotTabSimple tab, bool connect)
+        {
+            if (connect)
+            {
+                _shared.ManuallyDisconnectedTabs.Remove(tab);
+                tab.EventsIsOn = true;
+                lock (_bot.Sync)
+                {
+                    if (!_shared.ConnectedTabs.Contains(tab))
+                    {
+                        _shared.ConnectedTabs.Add(tab);
+                    }
+                }
+            }
+            else
+            {
+                _shared.ManuallyDisconnectedTabs.Add(tab);
+                tab.EventsIsOn = false;
+                lock (_bot.Sync)
+                {
+                    _shared.ConnectedTabs.Remove(tab);
+                }
+                for (int i = 0; i < _shared.TabCaches.Count; i++)
+                {
+                    string coin = CoinNameNormalizer.GetBaseCoinName(
+                        tab.Connector?.SecurityName ?? string.Empty,
+                        _bot.SuffixesToStrip.ValueString);
+                    if (!string.IsNullOrEmpty(coin))
+                    {
+                        _shared.TabCaches[i].Remove(coin);
+                    }
+                }
+            }
+
+            RebuildTabCaches();
+            UpdateReadyStatus();
+        }
+
+        private void OnScreenerNewTabCreated(BotTabSimple tab)
+        {
+            if (_shared.IsDisposed || tab == null)
+            {
+                return;
+            }
+
+            tab.EventsIsOn = ShouldTabBeConnectedForSignal(tab);
+            _bot.PositionLifecycle?.WireTab(tab);
+            SyncFundingEventSubscriptions();
+            _bot.Ui.UpdateConnectionsTable(force: true);
+        }
+
+        private void ConnectCoinOnScreener(int screenerIdx, string baseCoin)
+        {
+            if (IsSessionCoinExcluded(screenerIdx, baseCoin))
+            {
+                return;
+            }
+
+            if (!TryConnectCoinOnScreener(screenerIdx, baseCoin) && !IsSessionCoinExcluded(screenerIdx, baseCoin))
+            {
+                QueuePendingConnect(screenerIdx, baseCoin);
+            }
+        }
+
+        private bool TryConnectCoinOnScreener(int screenerIdx, string baseCoin)
+        {
+            if (screenerIdx < 0 || screenerIdx >= _screeners.Count)
+            {
+                return false;
+            }
+
+            if (IsSessionCoinExcluded(screenerIdx, baseCoin))
+            {
+                return false;
+            }
+
+            EnsureScreenerTabsLoaded(screenerIdx);
+
+            string exchangeId = GetExchangeId(screenerIdx);
+            string symbolExample = screenerIdx < _bot.SymbolExamples.Count
+                ? _bot.SymbolExamples[screenerIdx].ValueString
+                : string.Empty;
+            var expectedSymbols = ExchangeSymbolTemplate.BuildSymbolCandidates(baseCoin, exchangeId, symbolExample);
+            var available = new List<string>();
+
+            foreach (var tab in SnapshotScreenerTabs(screenerIdx))
+            {
+                if (tab?.Connector == null)
+                {
+                    continue;
+                }
+
+                available.Add(tab.Connector.SecurityName);
+
+                if (!ExchangeSymbolTemplate.SecurityMatchesCoin(
+                        tab.Connector.SecurityName,
+                        baseCoin,
+                        exchangeId,
+                        symbolExample,
+                        _bot.SuffixesToStrip.ValueString))
+                {
+                    continue;
+                }
+
+                if (!tab.EventsIsOn)
+                {
+                    tab.EventsIsOn = true;
+                }
+
+                lock (_bot.Sync)
+                {
+                    if (!_shared.ConnectedTabs.Contains(tab))
+                    {
+                        _shared.ConnectedTabs.Add(tab);
+                    }
+                }
+
+                _bot.SendBotLog(
+                    $"✅ Connect: {baseCoin} на {_screeners[screenerIdx].TabName} ({tab.Connector.SecurityName}), " +
+                    $"биржа={exchangeId}, маска={ExchangeSymbolTemplate.GetEffectiveTemplate(exchangeId, symbolExample)}",
+                    LogMessageType.System);
+                return true;
+            }
+
+            string expectedList = expectedSymbols.Count > 0
+                ? string.Join(" | ", expectedSymbols.Take(4))
+                : ExchangeSymbolTemplate.BuildPrimarySymbol(baseCoin, exchangeId, symbolExample);
+            string availableList = available.Count > 0 ? string.Join(", ", available.Take(8)) : "нет вкладок (добавьте инструмент на Screener)";
+            _bot.SendBotLog(
+                $"❌ Монета {baseCoin} не найдена на Screener {_screeners[screenerIdx].TabName} ({exchangeId}). " +
+                $"Ожидалось: {expectedList}. Доступно: {availableList}",
+                LogMessageType.Error);
+
+            if (available.Count > 0)
+            {
+                AddSessionCoinExclusion(screenerIdx, baseCoin, "инструмент отсутствует на Screener");
+            }
+
+            return false;
+        }
+
+        private BotTabSimple FindTabForCoin(int screenerIdx, string baseCoin)
+        {
+            if (screenerIdx < 0 || screenerIdx >= _screeners.Count)
+            {
+                return null;
+            }
+
+            EnsureScreenerTabsLoaded(screenerIdx);
+
+            string exchangeId = GetExchangeId(screenerIdx);
+            string symbolExample = screenerIdx < _bot.SymbolExamples.Count
+                ? _bot.SymbolExamples[screenerIdx].ValueString
+                : string.Empty;
+
+            foreach (var tab in SnapshotScreenerTabs(screenerIdx))
+            {
+                if (tab?.Connector == null)
+                {
+                    continue;
+                }
+
+                if (ExchangeSymbolTemplate.SecurityMatchesCoin(
+                        tab.Connector.SecurityName,
+                        baseCoin,
+                        exchangeId,
+                        symbolExample,
+                        _bot.SuffixesToStrip.ValueString))
+                {
+                    return tab;
+                }
+            }
+
+            return null;
+        }
+
+        private void QueuePendingConnect(int screenerIdx, string baseCoin)
+        {
+            if (IsSessionCoinExcluded(screenerIdx, baseCoin))
+            {
+                return;
+            }
+
+            if (_shared.PendingConnects.Any(p => p.ScreenerIdx == screenerIdx &&
+                                                 string.Equals(p.BaseCoin, baseCoin, StringComparison.OrdinalIgnoreCase)))
+            {
+                return;
+            }
+
+            _shared.PendingConnects.Add(new PendingCoinConnect
+            {
+                ScreenerIdx = screenerIdx,
+                BaseCoin = baseCoin,
+                AddedUtc = DateTime.UtcNow
+            });
+        }
+
+        private void EnsureScreenerTabsLoaded(int screenerIdx)
+        {
+            if (screenerIdx < 0 || screenerIdx >= _screeners.Count)
+            {
+                return;
+            }
+
+            _screeners[screenerIdx].TryLoadTabs();
+        }
+
+        private string GetExchangeId(int screenerIdx)
+        {
+            return screenerIdx >= 0 && screenerIdx < _bot.ExchangeIds.Count
+                ? _bot.ExchangeIds[screenerIdx].ValueString.Trim().ToLowerInvariant()
+                : string.Empty;
+        }
+
+        private bool IsSessionCoinExcluded(int screenerIdx, string baseCoin)
+        {
+            string key = SessionCoinExclusionKey.Build(GetExchangeId(screenerIdx), baseCoin);
+            return !string.IsNullOrEmpty(key) && _shared.SessionCoinExclusions.Contains(key);
+        }
+
+        private void AddSessionCoinExclusion(int screenerIdx, string baseCoin, string reason)
+        {
+            string key = SessionCoinExclusionKey.Build(GetExchangeId(screenerIdx), baseCoin);
+            if (string.IsNullOrEmpty(key) || !_shared.SessionCoinExclusions.Add(key))
+            {
+                return;
+            }
+
+            string exchangeId = GetExchangeId(screenerIdx);
+            _bot.SendBotLog(
+                $"⏭️ {baseCoin} на {exchangeId}: добавлена в список исключений до перезапуска OsEngine ({reason})",
+                LogMessageType.System);
+        }
+
+        private void TrimTabCaches()
+        {
+            var activeCoins = new HashSet<string>(
+                SnapshotAllTradePairs().Select(p => p.SecurityName),
+                StringComparer.OrdinalIgnoreCase);
+            if (activeCoins.Count == 0)
+            {
+                for (int i = 0; i < _shared.TabCaches.Count; i++)
+                {
+                    _shared.TabCaches[i].Clear();
+                }
+
+                return;
+            }
+
+            for (int i = 0; i < _shared.TabCaches.Count; i++)
+            {
+                foreach (string key in _shared.TabCaches[i].Keys.ToList())
+                {
+                    if (!activeCoins.Contains(key))
+                    {
+                        _shared.TabCaches[i].Remove(key);
+                    }
+                }
+            }
+        }
+    }
+
+    internal sealed class FundingTabSubscription
+    {
+        public ConnectorCandles Connector { get; set; }
+        public Action<FundingEntity> Handler { get; set; }
+    }
+}

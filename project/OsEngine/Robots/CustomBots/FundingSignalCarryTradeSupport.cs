@@ -1,0 +1,2117 @@
+/**
+ * Вспомогательная логика для FundingSignalCarryTradeBot.
+ * Вынесена в отдельный файл для unit-тестирования без UI OsEngine.
+ */
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Net.Http;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using Newtonsoft.Json;
+using OsEngine.Logging;
+
+namespace OsEngine.Robots.Arbitrage
+{
+    public static class FundingSignalBotVersion
+    {
+        public const string Version = "1.6.2";
+        public const string BotName = "FundingSignalCarryTradeBot";
+    }
+
+    /// <summary>
+    /// Дополнительный (второй) канал Telegram, настраиваемый прямо из UI робота.
+    /// Работает независимо от основного бота OsEngine (Engine\telegramSet.txt):
+    /// свой bot-token и chat id, отдельный фоновый поток отправки, без MarkdownV2 —
+    /// сообщения уходят как plain text, чтобы спецсимволы снапшотов не ломали доставку.
+    /// </summary>
+    /// <summary>
+    /// Пункт меню команд Telegram: имя команды (/command1) и её описание для меню/кнопки.
+    /// </summary>
+    public sealed class TelegramMenuCommand
+    {
+        public TelegramMenuCommand(string command, string description)
+        {
+            Command = command;
+            Description = description;
+        }
+
+        public string Command { get; }
+        public string Description { get; }
+    }
+
+    public sealed class SecondaryTelegramNotifier
+    {
+        private const int TelegramMaxLength = 3900;
+
+        private readonly HttpClient _httpClient;
+        private readonly ConcurrentQueue<string> _queue = new ConcurrentQueue<string>();
+        private readonly object _workerSync = new object();
+        private readonly object _pollSync = new object();
+
+        private Thread _worker;
+        private Thread _pollWorker;
+        private volatile bool _disposed;
+
+        private volatile bool _enabled;
+        private volatile string _botToken = string.Empty;
+        private volatile string _chatId = string.Empty;
+
+        private TelegramMenuCommand[] _menuCommands = Array.Empty<TelegramMenuCommand>();
+        private volatile string _keyboardJson = string.Empty;
+        private volatile bool _commandsConfigured;
+        private volatile string _registeredForToken = string.Empty;
+        private long _lastUpdateId;
+
+        /// <summary>
+        /// Срабатывает при получении команды из второго Telegram-бота (имя команды без «/»).
+        /// </summary>
+        public event Action<string> CommandReceived;
+
+        public SecondaryTelegramNotifier()
+        {
+            _httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(35) };
+        }
+
+        public bool IsConfigured =>
+            _enabled && _botToken.Length > 0 && _chatId.Length > 0;
+
+        /// <summary>
+        /// Применить текущие настройки из UI (вызывается при старте и при изменении параметров).
+        /// </summary>
+        public void Configure(bool enabled, string botToken, string chatId)
+        {
+            _enabled = enabled;
+            _botToken = (botToken ?? string.Empty).Trim();
+            _chatId = (chatId ?? string.Empty).Trim();
+        }
+
+        /// <summary>
+        /// Задать меню команд (setMyCommands) и reply-клавиатуру второго бота, включить приём команд.
+        /// </summary>
+        public void ConfigureCommands(IReadOnlyList<TelegramMenuCommand> commands)
+        {
+            _menuCommands = commands == null
+                ? Array.Empty<TelegramMenuCommand>()
+                : commands.ToArray();
+            _keyboardJson = BuildKeyboardJson(_menuCommands);
+            _commandsConfigured = _menuCommands.Length > 0;
+
+            // Перерегистрировать меню в Telegram при следующей итерации опроса.
+            _registeredForToken = string.Empty;
+
+            if (_commandsConfigured)
+            {
+                EnsurePollWorker();
+            }
+        }
+
+        public void Send(string text)
+        {
+            if (_disposed || !IsConfigured || string.IsNullOrWhiteSpace(text))
+            {
+                return;
+            }
+
+            foreach (string chunk in SplitForTelegram(text))
+            {
+                _queue.Enqueue(chunk);
+            }
+
+            EnsureWorker();
+        }
+
+        private void EnsureWorker()
+        {
+            if (_worker != null || _disposed)
+            {
+                return;
+            }
+
+            lock (_workerSync)
+            {
+                if (_worker != null || _disposed)
+                {
+                    return;
+                }
+
+                _worker = new Thread(Pump)
+                {
+                    IsBackground = true,
+                    Name = "FundingSecondaryTelegram"
+                };
+                _worker.Start();
+            }
+        }
+
+        private void Pump()
+        {
+            while (!_disposed)
+            {
+                try
+                {
+                    if (_queue.TryDequeue(out string text))
+                    {
+                        SendNow(text);
+                    }
+                    else
+                    {
+                        Thread.Sleep(400);
+                    }
+                }
+                catch
+                {
+                    Thread.Sleep(1000);
+                }
+            }
+        }
+
+        private void SendNow(string text)
+        {
+            string token = _botToken;
+            string chat = _chatId;
+
+            if (token.Length == 0 || chat.Length == 0)
+            {
+                return;
+            }
+
+            try
+            {
+                string url = $"https://api.telegram.org/bot{token}/sendMessage" +
+                             $"?chat_id={Uri.EscapeDataString(chat)}" +
+                             $"&text={Uri.EscapeDataString(text)}" +
+                             $"&disable_web_page_preview=true";
+
+                string keyboard = _keyboardJson;
+                if (keyboard.Length > 0)
+                {
+                    url += $"&reply_markup={Uri.EscapeDataString(keyboard)}";
+                }
+
+                HttpResponseMessage response = _httpClient.GetAsync(url).Result;
+                _ = response.Content.ReadAsStringAsync().Result;
+            }
+            catch
+            {
+                // Сетевые ошибки второго канала не должны влиять на торговлю — просто пропускаем.
+            }
+        }
+
+        private void EnsurePollWorker()
+        {
+            if (_pollWorker != null || _disposed)
+            {
+                return;
+            }
+
+            lock (_pollSync)
+            {
+                if (_pollWorker != null || _disposed)
+                {
+                    return;
+                }
+
+                _pollWorker = new Thread(PollLoop)
+                {
+                    IsBackground = true,
+                    Name = "FundingSecondaryTelegramPoll"
+                };
+                _pollWorker.Start();
+            }
+        }
+
+        private void PollLoop()
+        {
+            while (!_disposed)
+            {
+                try
+                {
+                    if (!IsConfigured || !_commandsConfigured)
+                    {
+                        Thread.Sleep(1500);
+                        continue;
+                    }
+
+                    string token = _botToken;
+
+                    if (_registeredForToken != token)
+                    {
+                        RegisterCommands(token);
+                        _registeredForToken = token;
+                        // Однократно показать клавиатуру в чате после (пере)регистрации меню.
+                        Send("📋 Меню отчётов готово. Выберите команду.");
+                    }
+
+                    string url = $"https://api.telegram.org/bot{token}/getUpdates" +
+                                 $"?offset={_lastUpdateId + 1}" +
+                                 $"&timeout=20" +
+                                 $"&allowed_updates=[\"message\"]";
+
+                    HttpResponseMessage response = _httpClient.GetAsync(url).Result;
+                    string content = response.Content.ReadAsStringAsync().Result;
+
+                    Response updates = JsonConvert.DeserializeAnonymousType(content, new Response());
+                    if (updates?.result == null)
+                    {
+                        continue;
+                    }
+
+                    for (int i = 0; i < updates.result.Length; i++)
+                    {
+                        ResultTelegram update = updates.result[i];
+                        if (update.message?.text != null)
+                        {
+                            DispatchCommand(update.message.text);
+                        }
+
+                        _lastUpdateId = update.update_id;
+                    }
+                }
+                catch
+                {
+                    Thread.Sleep(2000);
+                }
+            }
+        }
+
+        private void DispatchCommand(string rawText)
+        {
+            if (string.IsNullOrWhiteSpace(rawText))
+            {
+                return;
+            }
+
+            string text = rawText.Trim();
+            string asCommand = text;
+
+            if (asCommand.StartsWith("/", StringComparison.Ordinal))
+            {
+                asCommand = asCommand.Substring(1);
+            }
+
+            int at = asCommand.IndexOf('@');
+            if (at > 0)
+            {
+                asCommand = asCommand.Substring(0, at);
+            }
+
+            TelegramMenuCommand[] commands = _menuCommands;
+            for (int i = 0; i < commands.Length; i++)
+            {
+                TelegramMenuCommand command = commands[i];
+                bool matchesCommand = string.Equals(asCommand, command.Command, StringComparison.OrdinalIgnoreCase);
+                bool matchesLabel = string.Equals(text, command.Description, StringComparison.OrdinalIgnoreCase);
+
+                if (matchesCommand || matchesLabel)
+                {
+                    try
+                    {
+                        CommandReceived?.Invoke(command.Command);
+                    }
+                    catch
+                    {
+                        // обработчик команды не должен ронять поток опроса
+                    }
+
+                    return;
+                }
+            }
+        }
+
+        private void RegisterCommands(string token)
+        {
+            try
+            {
+                TelegramMenuCommand[] commands = _menuCommands;
+                var payload = commands
+                    .Select(c => new { command = c.Command, description = c.Description })
+                    .ToArray();
+
+                string json = JsonConvert.SerializeObject(payload);
+                string url = $"https://api.telegram.org/bot{token}/setMyCommands" +
+                             $"?commands={Uri.EscapeDataString(json)}";
+
+                HttpResponseMessage response = _httpClient.GetAsync(url).Result;
+                _ = response.Content.ReadAsStringAsync().Result;
+            }
+            catch
+            {
+                // регистрация меню необязательна — кнопки клавиатуры работают и без неё
+            }
+        }
+
+        private static string BuildKeyboardJson(TelegramMenuCommand[] commands)
+        {
+            if (commands == null || commands.Length == 0)
+            {
+                return string.Empty;
+            }
+
+            var rows = new List<string[]>();
+            for (int i = 0; i < commands.Length; i += 2)
+            {
+                if (i + 1 < commands.Length)
+                {
+                    rows.Add(new[] { commands[i].Description, commands[i + 1].Description });
+                }
+                else
+                {
+                    rows.Add(new[] { commands[i].Description });
+                }
+            }
+
+            var keyboard = new { keyboard = rows, resize_keyboard = true };
+            return JsonConvert.SerializeObject(keyboard);
+        }
+
+        private static IEnumerable<string> SplitForTelegram(string text)
+        {
+            if (text.Length <= TelegramMaxLength)
+            {
+                yield return text;
+                yield break;
+            }
+
+            int index = 0;
+            while (index < text.Length)
+            {
+                int length = Math.Min(TelegramMaxLength, text.Length - index);
+                yield return text.Substring(index, length);
+                index += length;
+            }
+        }
+
+        public void Dispose()
+        {
+            _disposed = true;
+            try
+            {
+                _httpClient?.Dispose();
+            }
+            catch
+            {
+                // ignore
+            }
+        }
+    }
+
+    /// <summary>
+    /// Дополнительный получатель оповещений: chat id + выбранный уровень типов сообщений.
+    /// </summary>
+    public sealed class TelegramExtraRecipient
+    {
+        public TelegramExtraRecipient(string chatId, string level)
+        {
+            ChatId = (chatId ?? string.Empty).Trim();
+            Level = string.IsNullOrWhiteSpace(level) ? SecondaryTelegramLevels.Off : level.Trim();
+        }
+
+        public string ChatId { get; }
+        public string Level { get; }
+
+        public bool IsActive =>
+            ChatId.Length > 0 && !string.Equals(Level, SecondaryTelegramLevels.Off, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Рассыльщик копий оповещений на дополнительные chat id одного Telegram-бота
+    /// (переиспользует токен основного или дополнительного бота). Каждому получателю —
+    /// свой фильтр типов (User / User+Error / Все). Plain text, фоновая очередь, без влияния на торговлю.
+    /// </summary>
+    public sealed class TelegramFanoutNotifier : IDisposable
+    {
+        private const int TelegramMaxLength = 3900;
+
+        private readonly HttpClient _httpClient;
+        private readonly ConcurrentQueue<(string Text, string ChatId)> _queue
+            = new ConcurrentQueue<(string, string)>();
+        private readonly object _workerSync = new object();
+
+        private Thread _worker;
+        private volatile bool _disposed;
+
+        private volatile string _botToken = string.Empty;
+        private volatile TelegramExtraRecipient[] _recipients = Array.Empty<TelegramExtraRecipient>();
+
+        public TelegramFanoutNotifier()
+        {
+            _httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(35) };
+        }
+
+        public void Configure(string botToken, IReadOnlyList<TelegramExtraRecipient> recipients)
+        {
+            _botToken = (botToken ?? string.Empty).Trim();
+            _recipients = recipients == null
+                ? Array.Empty<TelegramExtraRecipient>()
+                : recipients.Where(r => r != null && r.IsActive).ToArray();
+        }
+
+        public bool HasActiveRecipients => _botToken.Length > 0 && _recipients.Length > 0;
+
+        public void Send(string text, LogMessageType type)
+        {
+            if (_disposed || !HasActiveRecipients || string.IsNullOrWhiteSpace(text))
+            {
+                return;
+            }
+
+            TelegramExtraRecipient[] recipients = _recipients;
+            bool queued = false;
+
+            foreach (TelegramExtraRecipient recipient in recipients)
+            {
+                if (!SecondaryTelegramLevels.ShouldMirror(recipient.Level, type))
+                {
+                    continue;
+                }
+
+                foreach (string chunk in SplitForTelegram(text))
+                {
+                    _queue.Enqueue((chunk, recipient.ChatId));
+                    queued = true;
+                }
+            }
+
+            if (queued)
+            {
+                EnsureWorker();
+            }
+        }
+
+        private void EnsureWorker()
+        {
+            if (_worker != null || _disposed)
+            {
+                return;
+            }
+
+            lock (_workerSync)
+            {
+                if (_worker != null || _disposed)
+                {
+                    return;
+                }
+
+                _worker = new Thread(Pump)
+                {
+                    IsBackground = true,
+                    Name = "FundingTelegramFanout"
+                };
+                _worker.Start();
+            }
+        }
+
+        private void Pump()
+        {
+            while (!_disposed)
+            {
+                try
+                {
+                    if (_queue.TryDequeue(out (string Text, string ChatId) item))
+                    {
+                        SendNow(item.Text, item.ChatId);
+                    }
+                    else
+                    {
+                        Thread.Sleep(400);
+                    }
+                }
+                catch
+                {
+                    Thread.Sleep(1000);
+                }
+            }
+        }
+
+        private void SendNow(string text, string chatId)
+        {
+            string token = _botToken;
+            if (token.Length == 0 || string.IsNullOrEmpty(chatId))
+            {
+                return;
+            }
+
+            try
+            {
+                string url = $"https://api.telegram.org/bot{token}/sendMessage" +
+                             $"?chat_id={Uri.EscapeDataString(chatId)}" +
+                             $"&text={Uri.EscapeDataString(text)}" +
+                             $"&disable_web_page_preview=true";
+
+                HttpResponseMessage response = _httpClient.GetAsync(url).Result;
+                _ = response.Content.ReadAsStringAsync().Result;
+            }
+            catch
+            {
+                // Сетевые ошибки дополнительных получателей не должны влиять на торговлю.
+            }
+        }
+
+        private static IEnumerable<string> SplitForTelegram(string text)
+        {
+            if (text.Length <= TelegramMaxLength)
+            {
+                yield return text;
+                yield break;
+            }
+
+            int index = 0;
+            while (index < text.Length)
+            {
+                int length = Math.Min(TelegramMaxLength, text.Length - index);
+                yield return text.Substring(index, length);
+                index += length;
+            }
+        }
+
+        public void Dispose()
+        {
+            _disposed = true;
+            try
+            {
+                _httpClient?.Dispose();
+            }
+            catch
+            {
+                // ignore
+            }
+        }
+    }
+
+    /// <summary>
+    /// Допустимые уровни зеркалирования сообщений во второй Telegram-канал.
+    /// </summary>
+    public static class SecondaryTelegramLevels
+    {
+        public const string Off = "Off";
+        public const string UserOnly = "User";
+        public const string UserError = "User+Error";
+        public const string All = "User+System+Error";
+
+        public static readonly string[] All3 = { UserOnly, UserError, All };
+
+        /// <summary>Список уровней с пунктом «Off» — для опциональных получателей.</summary>
+        public static readonly string[] WithOff = { Off, UserOnly, UserError, All };
+
+        public static bool ShouldMirror(string level, LogMessageType type)
+        {
+            switch (level)
+            {
+                case Off:
+                    return false;
+                case All:
+                    return type == LogMessageType.User
+                        || type == LogMessageType.System
+                        || type == LogMessageType.Error;
+                case UserError:
+                    return type == LogMessageType.User || type == LogMessageType.Error;
+                case UserOnly:
+                default:
+                    return type == LogMessageType.User;
+            }
+        }
+    }
+
+    public enum SignalBotState
+    {
+        Idle,
+        SignalLoaded,
+        WaitingFunding,
+        PositionsOpen,
+        Closing,
+        Cooldown
+    }
+
+    public static class SignalCycleRecoveryLogic
+    {
+        public static bool AllPairsBlockedForEntry<TPair>(
+            IEnumerable<TPair> pairs,
+            Func<TPair, bool> canEnterByFunding)
+            where TPair : class
+        {
+            if (pairs == null || canEnterByFunding == null)
+            {
+                return false;
+            }
+
+            bool hasActive = false;
+            foreach (var pair in pairs)
+            {
+                if (pair == null)
+                {
+                    continue;
+                }
+
+                hasActive = true;
+                if (canEnterByFunding(pair))
+                {
+                    return false;
+                }
+            }
+
+            return hasActive;
+        }
+
+        public static bool ShouldRecoverStaleWaitingCycle(
+            DateTime nowUtc,
+            DateTime blockedSinceUtc,
+            int staleMinutes)
+        {
+            if (staleMinutes <= 0 || blockedSinceUtc == DateTime.MinValue)
+            {
+                return false;
+            }
+
+            return (nowUtc - blockedSinceUtc.ToUniversalTime()).TotalMinutes >= staleMinutes;
+        }
+    }
+
+    public sealed class SignalCsvRecord
+    {
+        public string Symbol { get; set; } = string.Empty;
+        public string LegLongExchange { get; set; } = string.Empty;
+        public string LegShortExchange { get; set; } = string.Empty;
+        public decimal FundingRateLong { get; set; }
+        public decimal FundingRateShort { get; set; }
+        public decimal SpreadFund { get; set; }
+        public decimal NetProfit { get; set; }
+        public decimal PnlPct { get; set; }
+        public decimal Capital { get; set; }
+        public decimal TotalCommissions { get; set; }
+        public decimal LiquidityScore { get; set; }
+        public int FundingIntervalMinutes { get; set; }
+        public DateTime? NextFundingLongTime { get; set; }
+        public DateTime? NextFundingShortTime { get; set; }
+        public DateTime? CreatedAt { get; set; }
+    }
+
+    public static class CoinNameNormalizer
+    {
+        public static string GetBaseCoinName(string securityName, string suffixesToStrip)
+        {
+            if (string.IsNullOrEmpty(securityName))
+            {
+                return securityName;
+            }
+
+            string name = securityName;
+
+            if (!string.IsNullOrEmpty(suffixesToStrip))
+            {
+                string[] suffixes = suffixesToStrip.Split(',');
+                Array.Sort(suffixes, (a, b) => b.Length.CompareTo(a.Length));
+
+                foreach (string suffix in suffixes)
+                {
+                    string s = suffix.Trim();
+                    if (!string.IsNullOrEmpty(s))
+                    {
+                        name = name.Replace(s, "");
+                    }
+                }
+            }
+
+            name = name.TrimEnd('-', '_', '.', '/');
+
+            if (name.Contains('/'))
+            {
+                name = name.Split('/')[0];
+            }
+
+            return name;
+        }
+
+        public static string GetBaseCoinFromSignalSymbol(string symbol, string suffixesToStrip)
+        {
+            if (string.IsNullOrWhiteSpace(symbol))
+            {
+                return symbol;
+            }
+
+            return GetBaseCoinName(symbol.Trim().ToUpperInvariant(), suffixesToStrip);
+        }
+    }
+
+    /// <summary>
+    /// Маски имён инструментов по биржам (шаблон от примера BTC).
+    /// </summary>
+    public static class ExchangeSymbolMasks
+    {
+        private static readonly Dictionary<string, string> DefaultTemplates = new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["binance"] = "BTCUSDT",
+            ["bybit"] = "BTCUSDT",
+            ["okx"] = "BTC-USDT-SWAP",
+            ["bitget"] = "BTCUSDT",
+        };
+
+        private static readonly Dictionary<string, string> CoinAliases = new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["MATIC"] = "POLYGON",
+        };
+
+        public static string GetDefaultTemplate(string exchangeId)
+        {
+            if (string.IsNullOrWhiteSpace(exchangeId))
+            {
+                return "BTCUSDT";
+            }
+
+            return DefaultTemplates.TryGetValue(exchangeId.Trim(), out string template)
+                ? template
+                : "BTCUSDT";
+        }
+
+        public static string NormalizeCoinForExchange(string baseCoin, string exchangeId)
+        {
+            string coin = baseCoin?.Trim().ToUpperInvariant() ?? string.Empty;
+            if (string.IsNullOrEmpty(coin))
+            {
+                return coin;
+            }
+
+            if (CoinAliases.TryGetValue(coin, out string alias) &&
+                string.Equals(exchangeId?.Trim(), "bybit", StringComparison.OrdinalIgnoreCase))
+            {
+                return alias;
+            }
+
+            return coin;
+        }
+    }
+
+    /// <summary>
+    /// Шаблон имени инструмента на бирже. Пример: BTCUSDT → для ETH будет ETHUSDT.
+    /// Поддерживает явный placeholder {COIN}, например {COIN}-USDT-SWAP.
+    /// </summary>
+    public static class ExchangeSymbolTemplate
+    {
+        public static string GetEffectiveTemplate(string exchangeId, string symbolExample)
+        {
+            if (!string.IsNullOrWhiteSpace(symbolExample))
+            {
+                return symbolExample.Trim();
+            }
+
+            return ExchangeSymbolMasks.GetDefaultTemplate(exchangeId);
+        }
+
+        public static List<string> BuildSymbolCandidates(string baseCoin, string exchangeId, string symbolExample)
+        {
+            var candidates = new List<string>();
+            string coin = ExchangeSymbolMasks.NormalizeCoinForExchange(baseCoin, exchangeId);
+            if (string.IsNullOrEmpty(coin))
+            {
+                return candidates;
+            }
+
+            void AddCandidate(string value)
+            {
+                if (string.IsNullOrWhiteSpace(value))
+                {
+                    return;
+                }
+
+                if (!candidates.Contains(value, StringComparer.OrdinalIgnoreCase))
+                {
+                    candidates.Add(value);
+                }
+            }
+
+            AddCandidate(BuildSymbolFromExample(coin, GetEffectiveTemplate(exchangeId, symbolExample)));
+
+            if (!string.IsNullOrWhiteSpace(symbolExample))
+            {
+                AddCandidate(BuildSymbolFromExample(coin, symbolExample.Trim()));
+            }
+
+            string defaultTemplate = ExchangeSymbolMasks.GetDefaultTemplate(exchangeId);
+            AddCandidate(BuildSymbolFromExample(coin, defaultTemplate));
+
+            switch (exchangeId?.Trim().ToLowerInvariant())
+            {
+                case "okx":
+                    AddCandidate($"{coin}-USDT-SWAP");
+                    AddCandidate($"{coin}-USD-SWAP");
+                    break;
+                case "binance":
+                case "bybit":
+                case "bitget":
+                    AddCandidate($"{coin}USDT");
+                    AddCandidate($"{coin}USDC");
+                    break;
+            }
+
+            AddCandidate($"{coin}/USDT");
+            return candidates;
+        }
+
+        public static string BuildPrimarySymbol(string baseCoin, string exchangeId, string symbolExample)
+        {
+            var candidates = BuildSymbolCandidates(baseCoin, exchangeId, symbolExample);
+            return candidates.Count > 0 ? candidates[0] : string.Empty;
+        }
+        public static string BuildSymbolFromExample(string baseCoin, string example)
+        {
+            if (string.IsNullOrWhiteSpace(baseCoin))
+            {
+                return string.Empty;
+            }
+
+            if (string.IsNullOrWhiteSpace(example))
+            {
+                return baseCoin.Trim().ToUpperInvariant();
+            }
+
+            string template = example.Trim();
+            string coin = baseCoin.Trim().ToUpperInvariant();
+
+            if (template.Contains("{COIN}", StringComparison.OrdinalIgnoreCase))
+            {
+                return template.Replace("{COIN}", coin, StringComparison.OrdinalIgnoreCase);
+            }
+
+            string referenceCoin = ExtractReferenceCoinFromExample(template);
+            if (string.IsNullOrEmpty(referenceCoin))
+            {
+                return template;
+            }
+
+            int idx = template.IndexOf(referenceCoin, StringComparison.OrdinalIgnoreCase);
+            if (idx < 0)
+            {
+                return template;
+            }
+
+            return template.Remove(idx, referenceCoin.Length).Insert(idx, coin);
+        }
+
+        public static string ExtractReferenceCoinFromExample(string example)
+        {
+            if (string.IsNullOrWhiteSpace(example))
+            {
+                return "BTC";
+            }
+
+            string template = example.Trim();
+
+            if (template.Contains("{COIN}", StringComparison.OrdinalIgnoreCase))
+            {
+                return "BTC";
+            }
+
+            int sepIdx = template.IndexOfAny(new[] { '-', '/', '_', '.' });
+            if (sepIdx > 0)
+            {
+                return template.Substring(0, sepIdx).Trim().ToUpperInvariant();
+            }
+
+            var match = Regex.Match(template, @"^([A-Za-z0-9]+)", RegexOptions.CultureInvariant);
+            if (!match.Success)
+            {
+                return "BTC";
+            }
+
+            string leading = match.Groups[1].Value.ToUpperInvariant();
+            string[] quoteSuffixes = { "USDT", "USDC", "BUSD", "USD" };
+
+            foreach (string quote in quoteSuffixes)
+            {
+                if (leading.EndsWith(quote, StringComparison.OrdinalIgnoreCase) && leading.Length > quote.Length)
+                {
+                    return leading.Substring(0, leading.Length - quote.Length);
+                }
+            }
+
+            return leading;
+        }
+
+        public static bool SecurityMatchesCoin(string securityName, string baseCoin, string example, string suffixesToStrip)
+        {
+            return SecurityMatchesCoin(securityName, baseCoin, string.Empty, example, suffixesToStrip);
+        }
+
+        public static bool SecurityMatchesCoin(
+            string securityName,
+            string baseCoin,
+            string exchangeId,
+            string example,
+            string suffixesToStrip)
+        {
+            if (string.IsNullOrWhiteSpace(securityName) || string.IsNullOrWhiteSpace(baseCoin))
+            {
+                return false;
+            }
+
+            string trimmedSecurity = securityName.Trim();
+
+            foreach (string candidate in BuildSymbolCandidates(baseCoin, exchangeId, example))
+            {
+                if (string.Equals(trimmedSecurity, candidate, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            string normalizedCoin = ExchangeSymbolMasks.NormalizeCoinForExchange(baseCoin, exchangeId);
+            string tabCoin = CoinNameNormalizer.GetBaseCoinName(trimmedSecurity, suffixesToStrip);
+            return string.Equals(tabCoin, normalizedCoin, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    public static class SignalCsvParser
+    {
+        public static readonly string[] RequiredColumns =
+        {
+            "symbol", "leg_long_exchange", "leg_short_exchange",
+            "funding_rate_long", "funding_rate_short", "spread_fund",
+            "net_profit", "pnl_pct", "capital", "total_commissions",
+            "liquidity_score", "funding_interval_minutes",
+            "next_funding_long_time", "next_funding_short_time", "created_at"
+        };
+
+        public static List<SignalCsvRecord> ParseFile(string path)
+        {
+            if (!File.Exists(path))
+            {
+                return new List<SignalCsvRecord>();
+            }
+
+            return ParseLines(File.ReadAllLines(path, Encoding.UTF8));
+        }
+
+        public static List<SignalCsvRecord> ParseLines(IReadOnlyList<string> lines)
+        {
+            var result = new List<SignalCsvRecord>();
+
+            if (lines == null || lines.Count < 2)
+            {
+                return result;
+            }
+
+            var header = SplitCsvLine(lines[0]);
+            var columnIndex = BuildColumnIndex(header);
+
+            for (int i = 1; i < lines.Count; i++)
+            {
+                if (string.IsNullOrWhiteSpace(lines[i]))
+                {
+                    continue;
+                }
+
+                var fields = SplitCsvLine(lines[i]);
+                var record = ParseRecord(fields, columnIndex);
+
+                if (record != null)
+                {
+                    result.Add(record);
+                }
+            }
+
+            return result;
+        }
+
+        public static string BuildFingerprint(IReadOnlyList<SignalCsvRecord> records)
+        {
+            if (records == null || records.Count == 0)
+            {
+                return string.Empty;
+            }
+
+            var sb = new StringBuilder();
+            foreach (var r in records.OrderBy(x => x.Symbol).ThenBy(x => x.LegLongExchange))
+            {
+                sb.Append(r.Symbol).Append('|')
+                    .Append(r.LegLongExchange).Append('|')
+                    .Append(r.LegShortExchange).Append('|')
+                    .Append(r.CreatedAt?.ToUniversalTime().ToString("O") ?? string.Empty)
+                    .Append(';');
+            }
+
+            return sb.ToString();
+        }
+
+        private static Dictionary<string, int> BuildColumnIndex(IReadOnlyList<string> header)
+        {
+            var map = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < header.Count; i++)
+            {
+                map[header[i].Trim()] = i;
+            }
+
+            return map;
+        }
+
+        private static SignalCsvRecord ParseRecord(IReadOnlyList<string> fields, IReadOnlyDictionary<string, int> columnIndex)
+        {
+            string symbol = GetField(fields, columnIndex, "symbol");
+            string longEx = GetField(fields, columnIndex, "leg_long_exchange");
+            string shortEx = GetField(fields, columnIndex, "leg_short_exchange");
+
+            if (string.IsNullOrWhiteSpace(symbol) ||
+                string.IsNullOrWhiteSpace(longEx) ||
+                string.IsNullOrWhiteSpace(shortEx))
+            {
+                return null;
+            }
+
+            return new SignalCsvRecord
+            {
+                Symbol = symbol.Trim(),
+                LegLongExchange = longEx.Trim().ToLowerInvariant(),
+                LegShortExchange = shortEx.Trim().ToLowerInvariant(),
+                FundingRateLong = ParseDecimal(GetField(fields, columnIndex, "funding_rate_long")),
+                FundingRateShort = ParseDecimal(GetField(fields, columnIndex, "funding_rate_short")),
+                SpreadFund = ParseDecimal(GetField(fields, columnIndex, "spread_fund")),
+                NetProfit = ParseDecimal(GetField(fields, columnIndex, "net_profit")),
+                PnlPct = ParseDecimal(GetField(fields, columnIndex, "pnl_pct")),
+                Capital = ParseDecimal(GetField(fields, columnIndex, "capital")),
+                TotalCommissions = ParseDecimal(GetField(fields, columnIndex, "total_commissions")),
+                LiquidityScore = ParseDecimal(GetField(fields, columnIndex, "liquidity_score")),
+                FundingIntervalMinutes = ParseInt(GetField(fields, columnIndex, "funding_interval_minutes"), 480),
+                NextFundingLongTime = ParseDateTime(GetField(fields, columnIndex, "next_funding_long_time")),
+                NextFundingShortTime = ParseDateTime(GetField(fields, columnIndex, "next_funding_short_time")),
+                CreatedAt = ParseDateTime(GetField(fields, columnIndex, "created_at"))
+            };
+        }
+
+        private static string GetField(IReadOnlyList<string> fields, IReadOnlyDictionary<string, int> columnIndex, string name)
+        {
+            if (!columnIndex.TryGetValue(name, out int idx) || idx >= fields.Count)
+            {
+                return string.Empty;
+            }
+
+            return fields[idx]?.Trim() ?? string.Empty;
+        }
+
+        private static decimal ParseDecimal(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                return 0m;
+            }
+
+            return decimal.TryParse(value, NumberStyles.Any, CultureInfo.InvariantCulture, out decimal result)
+                ? result
+                : 0m;
+        }
+
+        private static int ParseInt(string value, int defaultValue)
+        {
+            return int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int result)
+                ? result
+                : defaultValue;
+        }
+
+        private static DateTime? ParseDateTime(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                return null;
+            }
+
+            if (DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out DateTimeOffset dto))
+            {
+                return dto.UtcDateTime;
+            }
+
+            if (DateTime.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out DateTime dt))
+            {
+                return DateTime.SpecifyKind(dt, DateTimeKind.Utc);
+            }
+
+            return null;
+        }
+
+        private static string[] SplitCsvLine(string line)
+        {
+            return line.Split(',');
+        }
+    }
+
+    public static class ExchangeIndexResolver
+    {
+        public static int Resolve(string exchangeId, IReadOnlyList<string> configuredExchangeIds, IReadOnlyList<string> screenerTabNames)
+        {
+            if (string.IsNullOrWhiteSpace(exchangeId))
+            {
+                return -1;
+            }
+
+            string normalized = exchangeId.Trim().ToLowerInvariant();
+
+            for (int i = 0; i < configuredExchangeIds.Count; i++)
+            {
+                if (string.Equals(configuredExchangeIds[i]?.Trim(), normalized, StringComparison.OrdinalIgnoreCase))
+                {
+                    return i;
+                }
+            }
+
+            if (screenerTabNames != null)
+            {
+                for (int i = 0; i < screenerTabNames.Count; i++)
+                {
+                    string tabName = screenerTabNames[i] ?? string.Empty;
+                    if (tabName.IndexOf(normalized, StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        return i;
+                    }
+                }
+            }
+
+            return -1;
+        }
+    }
+
+    public static class CarryTradeFundingTimeLogic
+    {
+        private static readonly DateTime Epoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+        public static bool IsKnownFundingTime(DateTime fundingUtc)
+        {
+            return fundingUtc.ToUniversalTime().Year > 1970;
+        }
+
+        public static bool IsFutureFundingTime(DateTime nowUtc, DateTime fundingUtc)
+        {
+            if (!IsKnownFundingTime(fundingUtc))
+            {
+                return false;
+            }
+
+            return fundingUtc.ToUniversalTime() > nowUtc.ToUniversalTime();
+        }
+
+        /// <summary>
+        /// Закрепляет NextFundingTime на текущий settlement-час: после установки не перезаписывает
+        /// мелкими отличиями API, пока settlement не прошёл.
+        /// </summary>
+        public static bool TryApplyNextFundingTime(ref DateTime cachedNextFundingUtc, DateTime candidateUtc, DateTime nowUtc)
+        {
+            DateTime candidate = candidateUtc.ToUniversalTime();
+            DateTime now = nowUtc.ToUniversalTime();
+
+            if (!IsKnownFundingTime(candidate) || candidate <= now)
+            {
+                return false;
+            }
+
+            if (!IsKnownFundingTime(cachedNextFundingUtc))
+            {
+                cachedNextFundingUtc = candidate;
+                return true;
+            }
+
+            DateTime pinned = cachedNextFundingUtc.ToUniversalTime();
+            if (pinned <= now)
+            {
+                cachedNextFundingUtc = candidate;
+                return true;
+            }
+
+            if (IsSameSettlementHour(pinned, candidate))
+            {
+                return false;
+            }
+
+            if (candidate < pinned)
+            {
+                cachedNextFundingUtc = candidate;
+                return true;
+            }
+
+            return false;
+        }
+
+        public static bool IsSameSettlementHour(DateTime aUtc, DateTime bUtc)
+        {
+            aUtc = aUtc.ToUniversalTime();
+            bUtc = bUtc.ToUniversalTime();
+            return aUtc.Year == bUtc.Year &&
+                   aUtc.Month == bUtc.Month &&
+                   aUtc.Day == bUtc.Day &&
+                   aUtc.Hour == bUtc.Hour;
+        }
+
+        public static DateTime NormalizeOsEngineFundingTime(DateTime fundingTime)
+        {
+            if (!IsKnownFundingTime(fundingTime))
+            {
+                return Epoch;
+            }
+
+            return fundingTime.ToUniversalTime();
+        }
+    }
+
+    public static class FundingTimingLogic
+    {
+        /// <summary>
+        /// Сканер: один запуск в UTC-час, когда текущая минута >= scheduledMinute и в этом часе ещё не было скана.
+        /// </summary>
+        public static bool IsScheduledHourMinuteReached(DateTime nowUtc, int scheduledMinute, DateTime lastCompletedUtc)
+        {
+            if (nowUtc.Minute < scheduledMinute)
+            {
+                return false;
+            }
+
+            if (lastCompletedUtc == DateTime.MinValue)
+            {
+                return true;
+            }
+
+            return lastCompletedUtc.Year != nowUtc.Year
+                || lastCompletedUtc.Month != nowUtc.Month
+                || lastCompletedUtc.Day != nowUtc.Day
+                || lastCompletedUtc.Hour != nowUtc.Hour;
+        }
+
+        public static double MinutesToNearestFunding(DateTime nowUtc, DateTime longFundingUtc, DateTime shortFundingUtc)
+        {
+            double minMinutes = double.MaxValue;
+
+            foreach (DateTime fundingUtc in new[] { longFundingUtc, shortFundingUtc })
+            {
+                if (fundingUtc.Year <= 1970)
+                {
+                    continue;
+                }
+
+                double minutes = (fundingUtc.ToUniversalTime() - nowUtc).TotalMinutes;
+                if (minutes > 0)
+                {
+                    minMinutes = Math.Min(minMinutes, minutes);
+                }
+            }
+
+            return minMinutes == double.MaxValue ? -1 : minMinutes;
+        }
+
+        public static DateTime GetNearestFutureFundingUtc(DateTime nowUtc, DateTime longFundingUtc, DateTime shortFundingUtc)
+        {
+            DateTime nearest = DateTime.MaxValue;
+
+            foreach (DateTime fundingUtc in new[] { longFundingUtc, shortFundingUtc })
+            {
+                if (fundingUtc.Year <= 1970)
+                {
+                    continue;
+                }
+
+                DateTime utc = fundingUtc.ToUniversalTime();
+                if (utc > nowUtc && utc < nearest)
+                {
+                    nearest = utc;
+                }
+            }
+
+            return nearest == DateTime.MaxValue ? DateTime.MinValue : nearest;
+        }
+
+        /// <summary>
+        /// Executor: вход, когда ближайший funding в (0, maxMinutesBeforeFunding]
+        /// и не раньше чем за openAtMinutesBeforeFunding минут (например 5 → :55 при funding :00).
+        /// </summary>
+        /// <param name="pairAlreadyOpened">Пара уже в позиции — повторный вход запрещён.</param>
+        public static bool ShouldOpenBeforeFunding(
+            double minutesToNearestFunding,
+            int maxMinutesBeforeFunding,
+            int openAtMinutesBeforeFunding,
+            bool pairAlreadyOpened)
+        {
+            if (pairAlreadyOpened || maxMinutesBeforeFunding <= 0 || openAtMinutesBeforeFunding <= 0)
+            {
+                return false;
+            }
+
+            if (minutesToNearestFunding <= 0 || minutesToNearestFunding > maxMinutesBeforeFunding)
+            {
+                return false;
+            }
+
+            return minutesToNearestFunding <= openAtMinutesBeforeFunding;
+        }
+
+        /// <summary>
+        /// Settlement funding прошёл, а пара так и не открылась в своём окне.
+        /// </summary>
+        public static bool ShouldMarkFundingOpenWindowMissed(
+            double minutesToNearestFunding,
+            bool pairAlreadyOpened,
+            bool windowAlreadyMissed)
+        {
+            if (pairAlreadyOpened || windowAlreadyMissed)
+            {
+                return false;
+            }
+
+            return minutesToNearestFunding <= 0;
+        }
+
+        /// <summary>
+        /// Хотя бы одна нога: точное время settlement в ближайшие windowMinutes (default 60).
+        /// </summary>
+        public static bool HasFundingSettlementInNearestHour(
+            DateTime nowUtc,
+            DateTime longFundingUtc,
+            DateTime shortFundingUtc,
+            double windowMinutes = 60)
+        {
+            double mins = MinutesToNearestFunding(nowUtc, longFundingUtc, shortFundingUtc);
+            return mins > 0 && mins <= windowMinutes;
+        }
+
+        /// <summary>
+        /// Для входа нужно валидное будущее время хотя бы на одной ноге.
+        /// </summary>
+        public static bool HasExactFutureFundingTime(
+            DateTime nowUtc,
+            DateTime longFundingUtc,
+            DateTime shortFundingUtc)
+        {
+            return CarryTradeFundingTimeLogic.IsFutureFundingTime(nowUtc, longFundingUtc) ||
+                   CarryTradeFundingTimeLogic.IsFutureFundingTime(nowUtc, shortFundingUtc);
+        }
+
+        [Obsolete("Use overload with openAtMinutesBeforeFunding.")]
+        public static bool ShouldOpenBeforeFunding(
+            double minutesToNearestFunding,
+            int maxMinutesBeforeFunding,
+            bool positionsOpened)
+        {
+            return ShouldOpenBeforeFunding(
+                minutesToNearestFunding,
+                maxMinutesBeforeFunding,
+                openAtMinutesBeforeFunding: 5,
+                pairAlreadyOpened: positionsOpened);
+        }
+
+        [Obsolete("Use ShouldOpenBeforeFunding — вход по окну до funding, не по минуте часа.")]
+        public static bool ShouldOpenEntry(DateTime nowUtc, int entryAtHourMinute, bool positionsOpened)
+        {
+            if (positionsOpened || nowUtc.Minute < entryAtHourMinute)
+            {
+                return false;
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Ближайший funding (:00 UTC) после момента входа. Legacy fallback.
+        /// </summary>
+        public static DateTime GetFundingHourStartUtc(DateTime positionOpenTimeUtc)
+        {
+            var hourStart = new DateTime(
+                positionOpenTimeUtc.Year,
+                positionOpenTimeUtc.Month,
+                positionOpenTimeUtc.Day,
+                positionOpenTimeUtc.Hour,
+                0,
+                0,
+                DateTimeKind.Utc);
+
+            return hourStart.AddHours(1);
+        }
+
+        /// <summary>
+        /// Дедлайн выхода: N минут после фактического settlement funding.
+        /// </summary>
+        public static DateTime GetExitDeadlineUtc(DateTime targetFundingUtc, int exitAfterMinutes)
+        {
+            return targetFundingUtc.ToUniversalTime().AddMinutes(exitAfterMinutes);
+        }
+
+        /// <summary>
+        /// Legacy: дедлайн от :00 следующего часа после входа.
+        /// </summary>
+        public static DateTime GetExitDeadlineFromOpenUtc(DateTime positionOpenTimeUtc, int exitAfterHourMinutes)
+        {
+            return GetExitDeadlineUtc(GetFundingHourStartUtc(positionOpenTimeUtc), exitAfterHourMinutes);
+        }
+
+        public static bool ShouldCloseExit(
+            DateTime nowUtc,
+            DateTime targetFundingUtc,
+            int exitAfterMinutes,
+            bool pairHasOpenPosition,
+            bool pairCloseCompleted)
+        {
+            if (!pairHasOpenPosition || pairCloseCompleted || targetFundingUtc.Year <= 1970)
+            {
+                return false;
+            }
+
+            return nowUtc >= GetExitDeadlineUtc(targetFundingUtc, exitAfterMinutes);
+        }
+    }
+
+    public static class FundingCycleLogic
+    {
+        public static bool IsPairAwaitingFundingOpen(CarryTradePair pair, DateTime nowUtc)
+        {
+            if (pair == null || !pair.IsActive || pair.FundingOpenWindowMissed)
+            {
+                return false;
+            }
+
+            if (OpenPositionConnectionPolicy.PairHasOpenLegs(pair))
+            {
+                return false;
+            }
+
+            if (!FundingTimingLogic.HasExactFutureFundingTime(
+                    nowUtc,
+                    pair.NextFundingTimeLong,
+                    pair.NextFundingTimeShort))
+            {
+                return false;
+            }
+
+            double mins = FundingTimingLogic.MinutesToNearestFunding(
+                nowUtc,
+                pair.NextFundingTimeLong,
+                pair.NextFundingTimeShort);
+
+            return mins > 0;
+        }
+
+        public static bool IsSignalCycleComplete(IEnumerable<CarryTradePair> pairs, DateTime nowUtc)
+        {
+            if (pairs == null)
+            {
+                return true;
+            }
+
+            foreach (var pair in pairs)
+            {
+                if (!pair.IsActive)
+                {
+                    continue;
+                }
+
+                if (OpenPositionConnectionPolicy.PairHasOpenLegs(pair))
+                {
+                    return false;
+                }
+
+                if (IsPairAwaitingFundingOpen(pair, nowUtc))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+    }
+
+    public static class CarryTradePnlLogic
+    {
+        /// <summary>
+        /// OsEngine-коннекторы пишут в Funding.CurrentValue долю rate×100 (0.05 = 0.05%).
+        /// Scanner/CSV хранят сырую долю (0.0005). В кэше executor — сырая доля.
+        /// </summary>
+        public static decimal FromOsEngineValue(decimal osEngineValue) => osEngineValue / 100m;
+
+        /// <summary>
+        /// Short-нога учитывается в PnL только если settlement в пределах tolerance от long.
+        /// Иначе модель: одна нога — funding, вторая — хедж без funding-выплаты.
+        /// </summary>
+        public static bool ShouldSubtractShortLegFunding(
+            DateTime longFundingUtc,
+            DateTime shortFundingUtc,
+            int toleranceMinutes)
+        {
+            if (longFundingUtc.Year <= 1970 || shortFundingUtc.Year <= 1970)
+            {
+                return true;
+            }
+
+            double diffMinutes = Math.Abs((longFundingUtc.ToUniversalTime() - shortFundingUtc.ToUniversalTime()).TotalMinutes);
+            return diffMinutes < toleranceMinutes;
+        }
+
+        /// <summary>
+        /// Funding PnL в валюте котировки: long платит rate×notional, short получает rate×notional.
+        /// <paramref name="fundingRateLong"/> и <paramref name="fundingRateShort"/> — доли (0.001 = 0.1%).
+        /// </summary>
+        public static decimal CalculateFundingProfit(
+            decimal fundingRateLong,
+            decimal fundingRateShort,
+            decimal volume,
+            decimal askLong,
+            decimal bidShort,
+            bool includeShortLegFunding)
+        {
+            decimal fundingProfit = -fundingRateLong * volume * askLong;
+            if (includeShortLegFunding)
+            {
+                fundingProfit += fundingRateShort * volume * bidShort;
+            }
+
+            return fundingProfit;
+        }
+
+        /// <summary>
+        /// PnL% после funding и round-trip комиссий; знак и масштаб как у FundingPnlCalculator.
+        /// </summary>
+        public static decimal CalculatePairPnlPercent(
+            decimal fundingRateLong,
+            decimal fundingRateShort,
+            decimal volume,
+            decimal askLong,
+            decimal bidShort,
+            decimal bidLong,
+            decimal askShort,
+            decimal commissionLongFraction,
+            decimal commissionShortFraction,
+            bool includeShortLegFunding)
+        {
+            decimal fundingProfit = CalculateFundingProfit(
+                fundingRateLong,
+                fundingRateShort,
+                volume,
+                askLong,
+                bidShort,
+                includeShortLegFunding);
+
+            decimal totalCommissions =
+                askLong * volume * commissionLongFraction +
+                bidShort * volume * commissionShortFraction +
+                bidLong * volume * commissionLongFraction +
+                askShort * volume * commissionShortFraction;
+
+            decimal totalTrade = (askLong + bidLong) * volume;
+            if (totalTrade <= 0)
+            {
+                return 0m;
+            }
+
+            return (fundingProfit - totalCommissions) / totalTrade * 100m;
+        }
+    }
+
+    /// <summary>
+    /// Защита от скрещённого/устаревшего стакана (bid выше ask на одной бирже —
+    /// невозможно на живом рынке) при расчёте price-PnL снапшота.
+    /// </summary>
+    public static class CarryTradeBookSanity
+    {
+        public static bool IsBookCrossed(decimal ask, decimal bid)
+        {
+            return ask > 0m && bid > 0m && bid > ask;
+        }
+
+        /// <summary>
+        /// Price-PnL ноги = (bid − ask) · vol. На нормальном стакане это всегда стоимость
+        /// (bid &lt; ask → минус). При скрещённом стакане сырая формула даёт фантомную прибыль —
+        /// клэмпим её к стоимости спреда (никогда не плюс).
+        /// </summary>
+        public static decimal SafeLegPricePnl(decimal ask, decimal bid, decimal volume)
+        {
+            decimal raw = (bid - ask) * volume;
+            return IsBookCrossed(ask, bid) ? -Math.Abs(raw) : raw;
+        }
+    }
+
+    public sealed class CarryTradeOpenSnapshotLeg
+    {
+        public decimal FundingRateFraction { get; set; }
+        public decimal FundingUsdt { get; set; }
+        public decimal Ask { get; set; }
+        public decimal Bid { get; set; }
+        public decimal PricePnlUsdt { get; set; }
+        public decimal CommissionOpenUsdt { get; set; }
+        public decimal CommissionCloseUsdt { get; set; }
+        public decimal TradePnlUsdt { get; set; }
+        public bool BookCrossed { get; set; }
+    }
+
+    public sealed class CarryTradeOpenSnapshot
+    {
+        public string SymbolDisplay { get; set; } = string.Empty;
+        public string PriorityText { get; set; } = string.Empty;
+        public decimal Volume { get; set; }
+        public string LongExchange { get; set; } = string.Empty;
+        public string ShortExchange { get; set; } = string.Empty;
+        public CarryTradeOpenSnapshotLeg LongLeg { get; set; } = new CarryTradeOpenSnapshotLeg();
+        public CarryTradeOpenSnapshotLeg ShortLeg { get; set; } = new CarryTradeOpenSnapshotLeg();
+        public decimal TotalPnlUsdt { get; set; }
+        public decimal RoiPercent { get; set; }
+        public decimal ExecutorPnlPercent { get; set; }
+        public bool IncludeShortLegFunding { get; set; }
+        public bool HasCrossedBook { get; set; }
+        public bool PriceDataReliable => !HasCrossedBook;
+        public DateTime OpenTimeUtc { get; set; }
+        public DateTime? NextFundingUtc { get; set; }
+    }
+
+    public sealed class CarryTradeOpenSnapshotInput
+    {
+        public string Coin { get; set; } = string.Empty;
+        public string LongExchange { get; set; } = string.Empty;
+        public string ShortExchange { get; set; } = string.Empty;
+        public decimal Volume { get; set; }
+        public decimal FundingRateLong { get; set; }
+        public decimal FundingRateShort { get; set; }
+        public decimal AskLong { get; set; }
+        public decimal BidLong { get; set; }
+        public decimal AskShort { get; set; }
+        public decimal BidShort { get; set; }
+        public decimal CommissionLongFraction { get; set; }
+        public decimal CommissionShortFraction { get; set; }
+        public bool IncludeShortLegFunding { get; set; }
+        public string PriorityText { get; set; } = string.Empty;
+        public DateTime OpenTimeUtc { get; set; } = DateTime.UtcNow;
+        public DateTime? NextFundingUtc { get; set; }
+    }
+
+    public static class TabEventThrottle
+    {
+        public static bool ShouldProcess<TKey>(
+            Dictionary<TKey, DateTime> lastCallByKey,
+            TKey key,
+            TimeSpan interval,
+            DateTime nowUtc)
+            where TKey : class
+        {
+            if (key == null)
+            {
+                return false;
+            }
+
+            if (lastCallByKey.TryGetValue(key, out DateTime last) && (nowUtc - last) < interval)
+            {
+                return false;
+            }
+
+            lastCallByKey[key] = nowUtc;
+            return true;
+        }
+
+        public static void PruneInactiveKeys<TKey>(
+            Dictionary<TKey, DateTime> lastCallByKey,
+            IReadOnlyCollection<TKey> retainKeys)
+            where TKey : class
+        {
+            if (lastCallByKey == null || lastCallByKey.Count == 0)
+            {
+                return;
+            }
+
+            var retain = retainKeys == null
+                ? new HashSet<TKey>()
+                : new HashSet<TKey>(retainKeys.Where(key => key != null));
+
+            foreach (var key in lastCallByKey.Keys.ToList())
+            {
+                if (key == null || !retain.Contains(key))
+                {
+                    lastCallByKey.Remove(key);
+                }
+            }
+        }
+    }
+
+    public static class CarryTradeSnapshotTime
+    {
+        private static readonly TimeSpan MoscowOffset = TimeSpan.FromHours(3);
+
+        public static DateTime NormalizeUtc(DateTime value)
+        {
+            if (value == DateTime.MinValue)
+            {
+                return value;
+            }
+
+            return value.Kind switch
+            {
+                DateTimeKind.Utc => value,
+                DateTimeKind.Local => value.ToUniversalTime(),
+                _ => DateTime.SpecifyKind(value, DateTimeKind.Utc)
+            };
+        }
+
+        public static DateTime? NormalizeUtc(DateTime? value)
+        {
+            if (!value.HasValue)
+            {
+                return null;
+            }
+
+            return NormalizeUtc(value.Value);
+        }
+
+        public static DateTime ToMoscow(DateTime utc)
+        {
+            DateTime normalized = NormalizeUtc(utc);
+            return DateTime.SpecifyKind(normalized.Add(MoscowOffset), DateTimeKind.Unspecified);
+        }
+
+        public static string FormatUtcAndMsk(DateTime utc)
+        {
+            DateTime normalized = NormalizeUtc(utc);
+            DateTime msk = normalized.Add(MoscowOffset);
+            return $"{normalized:dd.MM.yyyy HH:mm:ss} UTC / {msk:dd.MM.yyyy HH:mm:ss} MSK";
+        }
+
+        public static string FormatUserTimeLine(DateTime utc, string label = "🕐")
+        {
+            return $"{label} {FormatUtcAndMsk(utc)}";
+        }
+    }
+
+    public static class CarryTradeSnapshotFormatting
+    {
+        public static string FormatExchangeId(string exchangeId, string fallbackTabName = "")
+        {
+            if (!string.IsNullOrWhiteSpace(exchangeId))
+            {
+                return exchangeId.Trim().ToUpperInvariant();
+            }
+
+            return string.IsNullOrWhiteSpace(fallbackTabName)
+                ? "?"
+                : fallbackTabName.Trim();
+        }
+
+        public static string PnlEmoji(decimal value) => value >= 0m ? "🟢" : "🔴";
+    }
+
+    public static class CarryTradeOpenSnapshotBuilder
+    {
+        public static CarryTradeOpenSnapshot Build(CarryTradeOpenSnapshotInput input)
+        {
+            if (input == null)
+            {
+                throw new ArgumentNullException(nameof(input));
+            }
+
+            decimal volume = input.Volume;
+            decimal longFundingUsdt = -input.FundingRateLong * volume * input.AskLong;
+            decimal shortFundingUsdt = input.IncludeShortLegFunding
+                ? input.FundingRateShort * volume * input.BidShort
+                : 0m;
+
+            decimal longCommOpen = input.AskLong * volume * input.CommissionLongFraction;
+            decimal longCommClose = input.BidLong * volume * input.CommissionLongFraction;
+            decimal shortCommOpen = input.BidShort * volume * input.CommissionShortFraction;
+            decimal shortCommClose = input.AskShort * volume * input.CommissionShortFraction;
+
+            bool longBookCrossed = CarryTradeBookSanity.IsBookCrossed(input.AskLong, input.BidLong);
+            bool shortBookCrossed = CarryTradeBookSanity.IsBookCrossed(input.AskShort, input.BidShort);
+
+            decimal longPricePnl = CarryTradeBookSanity.SafeLegPricePnl(input.AskLong, input.BidLong, volume);
+            decimal shortPricePnl = CarryTradeBookSanity.SafeLegPricePnl(input.AskShort, input.BidShort, volume);
+
+            decimal longTradePnl = longPricePnl - longCommOpen - longCommClose;
+            decimal shortTradePnl = shortPricePnl - shortCommOpen - shortCommClose;
+
+            decimal totalPnlUsdt = longFundingUsdt + shortFundingUsdt + longTradePnl + shortTradePnl;
+            decimal capital = input.AskLong * volume + input.BidShort * volume;
+            decimal roiPercent = capital > 0m ? totalPnlUsdt / capital * 100m : 0m;
+
+            decimal executorPnlPercent = CarryTradePnlLogic.CalculatePairPnlPercent(
+                input.FundingRateLong,
+                input.FundingRateShort,
+                volume,
+                input.AskLong,
+                input.BidShort,
+                input.BidLong,
+                input.AskShort,
+                input.CommissionLongFraction,
+                input.CommissionShortFraction,
+                input.IncludeShortLegFunding);
+
+            return new CarryTradeOpenSnapshot
+            {
+                SymbolDisplay = $"{input.Coin}/USDT",
+                PriorityText = input.PriorityText ?? string.Empty,
+                Volume = volume,
+                LongExchange = input.LongExchange ?? string.Empty,
+                ShortExchange = input.ShortExchange ?? string.Empty,
+                IncludeShortLegFunding = input.IncludeShortLegFunding,
+                LongLeg = new CarryTradeOpenSnapshotLeg
+                {
+                    FundingRateFraction = input.FundingRateLong,
+                    FundingUsdt = longFundingUsdt,
+                    Ask = input.AskLong,
+                    Bid = input.BidLong,
+                    PricePnlUsdt = longPricePnl,
+                    CommissionOpenUsdt = longCommOpen,
+                    CommissionCloseUsdt = longCommClose,
+                    TradePnlUsdt = longTradePnl,
+                    BookCrossed = longBookCrossed
+                },
+                ShortLeg = new CarryTradeOpenSnapshotLeg
+                {
+                    FundingRateFraction = input.FundingRateShort,
+                    FundingUsdt = shortFundingUsdt,
+                    Ask = input.AskShort,
+                    Bid = input.BidShort,
+                    PricePnlUsdt = shortPricePnl,
+                    CommissionOpenUsdt = shortCommOpen,
+                    CommissionCloseUsdt = shortCommClose,
+                    TradePnlUsdt = shortTradePnl,
+                    BookCrossed = shortBookCrossed
+                },
+                TotalPnlUsdt = totalPnlUsdt,
+                RoiPercent = roiPercent,
+                ExecutorPnlPercent = executorPnlPercent,
+                HasCrossedBook = longBookCrossed || shortBookCrossed,
+                OpenTimeUtc = CarryTradeSnapshotTime.NormalizeUtc(input.OpenTimeUtc),
+                NextFundingUtc = CarryTradeSnapshotTime.NormalizeUtc(input.NextFundingUtc)
+            };
+        }
+
+        public static string FormatTelegramMessage(CarryTradeOpenSnapshot snapshot)
+        {
+            if (snapshot == null)
+            {
+                return string.Empty;
+            }
+
+            var sb = new StringBuilder();
+            sb.AppendLine($"💰 {snapshot.SymbolDisplay} Funding Arbitrage");
+            sb.AppendLine($"⭐ приоритет: {snapshot.PriorityText}");
+            sb.AppendLine($"📦 объём: {FormatQty(snapshot.Volume)}");
+            sb.AppendLine($"🕐 время открытия: {CarryTradeSnapshotTime.FormatUtcAndMsk(snapshot.OpenTimeUtc)}");
+
+            if (snapshot.NextFundingUtc.HasValue &&
+                CarryTradeFundingTimeLogic.IsKnownFundingTime(snapshot.NextFundingUtc.Value))
+            {
+                sb.AppendLine(
+                    $"⏰ ближайший funding: {CarryTradeSnapshotTime.FormatUtcAndMsk(snapshot.NextFundingUtc.Value)}");
+            }
+            else
+            {
+                sb.AppendLine("⏰ ближайший funding: нет точного времени (ждём OsEngine)");
+            }
+
+            sb.AppendLine();
+            AppendLeg(sb, snapshot.LongExchange, snapshot.LongLeg, isLongLeg: true);
+            sb.AppendLine();
+            AppendLeg(sb, snapshot.ShortExchange, snapshot.ShortLeg, isLongLeg: false);
+
+            if (!snapshot.IncludeShortLegFunding)
+            {
+                sb.AppendLine("ℹ️ short funding: hedge-only (не в расчёте)");
+            }
+
+            if (snapshot.HasCrossedBook)
+            {
+                sb.AppendLine();
+                sb.AppendLine("⚠️ инвертированный стакан (bid > ask) — цены ненадёжны");
+                sb.AppendLine("⚠️ price-PnL занижен до стоимости спреда; ориентир — модель бота ниже");
+            }
+
+            sb.AppendLine();
+            sb.AppendLine(
+                $"{CarryTradeSnapshotFormatting.PnlEmoji(snapshot.TotalPnlUsdt)} Итоговый PNL: {FormatSignedUsd(snapshot.TotalPnlUsdt)} USDT" +
+                (snapshot.HasCrossedBook ? " ⚠️ ненадёжно" : string.Empty));
+            sb.AppendLine(
+                $"{CarryTradeSnapshotFormatting.PnlEmoji(snapshot.RoiPercent)} ROI: {FormatPct(snapshot.RoiPercent)}%" +
+                (snapshot.HasCrossedBook ? " ⚠️ ненадёжно" : string.Empty));
+            sb.AppendLine($"📊 PNL% (funding+fees, модель бота): {FormatPct(snapshot.ExecutorPnlPercent)}%");
+            return sb.ToString().TrimEnd();
+        }
+
+        private static void AppendLeg(
+            StringBuilder sb,
+            string exchange,
+            CarryTradeOpenSnapshotLeg leg,
+            bool isLongLeg)
+        {
+            string legEmoji = isLongLeg ? "📈" : "📉";
+            string legTitle = isLongLeg ? "Long" : "Short";
+            string fundingLabel = isLongLeg ? "funding получено" : "funding выплачено";
+
+            sb.AppendLine($"{legEmoji} {legTitle}: {exchange}");
+            sb.AppendLine($"📊 funding rate: {FormatFundingRatePct(leg.FundingRateFraction)}%");
+            sb.AppendLine($"💵 {fundingLabel}: {FormatSignedUsd(leg.FundingUsdt)} USDT");
+            sb.AppendLine($"🔼 цена ask: {FormatPrice(leg.Ask)}");
+            sb.AppendLine(
+                $"🔽 цена bid: {FormatPrice(leg.Bid)}" +
+                (leg.BookCrossed ? " ⚠️ bid > ask (стакан скрещён)" : string.Empty));
+            sb.AppendLine(
+                $"{CarryTradeSnapshotFormatting.PnlEmoji(leg.TradePnlUsdt)} PNL открытие/закрытие: {FormatSignedUsd(leg.TradePnlUsdt)} USDT");
+            sb.AppendLine(
+                $"💸 комиссии открытие/закрытие: {FormatUsd(leg.CommissionOpenUsdt)} / {FormatUsd(leg.CommissionCloseUsdt)} USDT");
+        }
+
+        private static string FormatFundingRatePct(decimal rateFraction) =>
+            (rateFraction * 100m).ToString("F4", CultureInfo.InvariantCulture);
+
+        private static string FormatPrice(decimal price) =>
+            price.ToString("F6", CultureInfo.InvariantCulture).TrimEnd('0').TrimEnd('.');
+
+        private static string FormatQty(decimal qty) =>
+            qty.ToString("F4", CultureInfo.InvariantCulture).TrimEnd('0').TrimEnd('.');
+
+        private static string FormatUsd(decimal value) =>
+            value.ToString("F2", CultureInfo.InvariantCulture);
+
+        private static string FormatSignedUsd(decimal value) =>
+            value.ToString("+0.00;-0.00;0.00", CultureInfo.InvariantCulture);
+
+        private static string FormatPct(decimal value) =>
+            value.ToString("F3", CultureInfo.InvariantCulture);
+    }
+
+    public static class CarryTradeSignalComment
+    {
+        public static bool IsCarryTradeOpenSignal(string signalTypeOpen)
+        {
+            if (string.IsNullOrWhiteSpace(signalTypeOpen))
+            {
+                return false;
+            }
+
+            int first = signalTypeOpen.IndexOf('_');
+            int second = first >= 0 ? signalTypeOpen.IndexOf('_', first + 1) : -1;
+            return first > 0 && second > first + 1;
+        }
+    }
+
+    /// <summary>
+    /// Генератор гарантированно уникального комментария carry-пары для контроля открытых позиций.
+    /// Формат: COIN_yyyyMMdd_HHmmssfff_SEQ — момент открытия (до мс) + монотонный счётчик процесса.
+    /// Счётчик исключает коллизию даже при одинаковом created_at в CSV или входе в одну мс.
+    /// </summary>
+    public static class CarryTradeUniqueComment
+    {
+        private static long _sequence;
+
+        public static string Build(string coin)
+        {
+            return Build(coin, DateTime.UtcNow);
+        }
+
+        public static string Build(string coin, DateTime momentUtc)
+        {
+            string safeCoin = string.IsNullOrWhiteSpace(coin) ? "PAIR" : coin.Trim();
+            long seq = System.Threading.Interlocked.Increment(ref _sequence);
+            return $"{safeCoin}_{momentUtc:yyyyMMdd_HHmmssfff}_{seq}";
+        }
+    }
+
+    /// <summary>
+    /// Ключ временного списка исключений: монета не найдена на бирже в текущей сессии OsEngine.
+    /// </summary>
+    public static class SessionCoinExclusionKey
+    {
+        public static string Build(string exchangeId, string baseCoin)
+        {
+            string exchange = exchangeId?.Trim().ToLowerInvariant() ?? string.Empty;
+            string coin = baseCoin?.Trim().ToUpperInvariant() ?? string.Empty;
+            return $"{exchange}|{coin}";
+        }
+    }
+
+    public class CarryTradePair
+    {
+        public string SecurityName { get; set; } = string.Empty;
+        public int LongExIdx { get; set; }
+        public int ShortExIdx { get; set; }
+        public string LongExName { get; set; } = string.Empty;
+        public string ShortExName { get; set; } = string.Empty;
+        public decimal FundingLong { get; set; }
+        public decimal FundingShort { get; set; }
+        public decimal EstimatedPnl { get; set; }
+        public bool IsActive { get; set; }
+        public bool HasOpenPosition { get; set; }
+        public decimal EntryPriceLong { get; set; }
+        public decimal EntryPriceShort { get; set; }
+        public DateTime EntryTime { get; set; }
+        public int PosLong { get; set; }
+        public int PosShort { get; set; }
+        public DateTime NextFundingTimeLong { get; set; }
+        public DateTime NextFundingTimeShort { get; set; }
+        public DateTime TargetFundingUtc { get; set; }
+        public bool FundingOpenWindowMissed { get; set; }
+
+        // Runtime-only (не сериализуется в SaveStr): отслеживание зависшего закрытия и алерта о сироте.
+        public DateTime ClosingSinceUtc { get; set; }
+        public bool OrphanAlerted { get; set; }
+
+        public string UniqueComment { get; set; } = string.Empty;
+        public int OpenPriorityScore { get; set; }
+        public string OpenPriorityTier { get; set; } = string.Empty;
+        public decimal PriceLegSpreadPct { get; set; }
+        public bool HasBookLiquidity { get; set; }
+        public int PnlPriorityScore { get; set; }
+        public int SpreadPriorityScore { get; set; }
+        public int LiquidityPriorityScore { get; set; }
+
+        public string SaveStr() => string.Join("%",
+            SecurityName, LongExIdx, ShortExIdx, LongExName, ShortExName,
+            FundingLong, FundingShort, EstimatedPnl,
+            IsActive, HasOpenPosition, EntryPriceLong, EntryPriceShort,
+            EntryTime.Ticks, PosLong, PosShort, NextFundingTimeLong.Ticks, NextFundingTimeShort.Ticks, UniqueComment);
+    }
+
+  public static class OpenPositionConnectionPolicy
+    {
+        public static bool PairHasOpenLegs(CarryTradePair pair)
+        {
+            return pair != null && (pair.HasOpenPosition || pair.PosLong > 0 || pair.PosShort > 0);
+        }
+
+        public static bool RequiresLegPreservation(SignalBotState state, bool positionsOpened)
+        {
+            return positionsOpened ||
+                   state == SignalBotState.PositionsOpen ||
+                   state == SignalBotState.Closing;
+        }
+    }
+
+    public static class CarryTradeLegResolver
+    {
+        /// <summary>
+        /// Переставляет long/short по live funding: long на низком rate, short на высоком.
+        /// Scanner экспортирует пары без funding-ориентации — executor делает это перед входом.
+        /// </summary>
+        public static void EnsureFundingOrientation(
+            CarryTradePair pair,
+            decimal fundingOnLongLeg,
+            decimal fundingOnShortLeg,
+            IReadOnlyList<string> screenerTabNames)
+        {
+            if (pair == null || screenerTabNames == null)
+            {
+                return;
+            }
+
+            if (fundingOnLongLeg <= fundingOnShortLeg)
+            {
+                pair.FundingLong = fundingOnLongLeg;
+                pair.FundingShort = fundingOnShortLeg;
+                return;
+            }
+
+            (pair.LongExIdx, pair.ShortExIdx) = (pair.ShortExIdx, pair.LongExIdx);
+            (pair.LongExName, pair.ShortExName) = (pair.ShortExName, pair.LongExName);
+            pair.FundingLong = fundingOnShortLeg;
+            pair.FundingShort = fundingOnLongLeg;
+            (pair.NextFundingTimeLong, pair.NextFundingTimeShort) = (pair.NextFundingTimeShort, pair.NextFundingTimeLong);
+
+            if (pair.LongExIdx >= 0 && pair.LongExIdx < screenerTabNames.Count)
+            {
+                pair.LongExName = screenerTabNames[pair.LongExIdx];
+            }
+
+            if (pair.ShortExIdx >= 0 && pair.ShortExIdx < screenerTabNames.Count)
+            {
+                pair.ShortExName = screenerTabNames[pair.ShortExIdx];
+            }
+        }
+    }
+}

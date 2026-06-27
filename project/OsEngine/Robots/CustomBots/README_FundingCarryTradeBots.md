@@ -1,0 +1,797 @@
+# Funding Carry Trade — гибридная схема OsEngine
+
+Межбиржевой керри-трейдинг (арбитраж ставок финансирования) реализован как **разделение ответственности**:
+
+| Роль | Бот | Задача |
+|------|-----|--------|
+| **Scanner (writer)** | `FundingShortListSignalCarryTradeBot` | Сканирует рынки → пишет `current.csv` |
+| **Executor (reader)** | `FundingSignalCarryTradeBot` | Читает CSV → открывает/закрывает carry-сделки |
+
+Один бот **не торгует**, другой **не сканирует**. Связь — только через CSV-файл.
+
+> **Production — только два бота:** `FundingShortListSignalCarryTradeBot` + `FundingSignalCarryTradeBot`.
+
+> **Платформа:** OsEngine `2.0.1.6` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.6.1`, Executor `v1.6.2`.
+
+### Разработка и правки кода
+
+| Файл | Статус |
+|------|--------|
+| `FundingSignalCarryTradeBot.cs` | **Production executor — оркестрация** (параметры, CSV poll, lifecycle) |
+| `FundingSignalConnectionManager.cs` | Connect/Disconnect, кэши, funding, ready |
+| `FundingSignalCarryTradeUi.cs` | WinForms: Coin Connect + Signal Carry Pairs |
+| `FundingSignalTradeExecutor.cs` | **Торговая логика** open/close/PnL (редактируемый production-код) |
+| `FundingSignalPositionLifecycle.cs` | OpeningFail-откат, закрытие по `UniqueComment`, блок нового цикла при сиротах |
+| `FundingSignalCarryTradeSupport.cs` | CSV, тайминг, `CarryTradePair` — unit-тестируемая логика |
+| `FundingShortListSignalCarryTradeBot.cs` | Production scanner — правится по необходимости |
+| `DynamicCarryTradeBot.cs` | **НЕ эталон кода.** Legacy-монолит (скан + торговля в одном боте); только для ручной отладки и сравнения поведения, не для копирования логики в executor |
+
+---
+
+## Архитектура (production)
+
+```mermaid
+flowchart LR
+    subgraph Scanner["FundingShortListSignalCarryTradeBot v1.6.1"]
+        CG[CoinGlass FrArbitrage\nPlaywright .NET]
+        SL[Shortlist монет]
+        REST[REST funding API\nbinance bybit okx bitget]
+        ENG[FundingSignalEngine\nвсе пары без PnL-фильтров]
+        CSVW[SignalCsvWriter]
+        CG --> SL --> REST --> ENG --> CSVW
+    end
+
+    CSV[(current.csv)]
+
+    subgraph Executor["FundingSignalCarryTradeBot v1.6.2"]
+        CSVR[SignalCsvParser\nFileSystemWatcher]
+        CON[ConnectionManager\nConnect монет]
+        LIFE[PositionLifecycle\nOpeningFail / orphans]
+        OPEN[TradeExecutor\nOpen LONG + SHORT]
+        CLOSE[TradeExecutor\nClose + Disconnect]
+        CSVR --> CON --> OPEN --> CLOSE
+        OPEN --> LIFE
+        CLOSE --> LIFE
+    end
+
+    CSVW --> CSV --> CSVR
+
+    subgraph Exchanges["OsEngine Screeners"]
+        B[binance]
+        Y[bybit]
+        O[okx]
+        G[bitget]
+    end
+
+    CON --- Exchanges
+    OPEN --- Exchanges
+```
+
+### Поток данных
+
+```
+CoinGlass (топ-N монет)
+    → публичные REST API бирж (funding + mark price, только shortlist)
+    → все кросс-биржевые пары (без PnL/liquidity/spread-фильтров)
+    → Top N в current.csv
+    → executor: ориентация long/short по live funding → Min PNL % → вход за N мин до funding
+```
+
+> **Scanner v1.6.1** — атомарная запись `current.csv` (File.Replace на NTFS вместо Delete+Move): исполнитель всегда читает старый или новый файл целиком, без окна «файла нет» и без риска получастичного чтения; v1.6.0 — расширен список получателей Telegram: до 3 доп. chat id для основного бота OsEngine (переиспользуется его токен) и до 3 для доп. бота, у каждого свой фильтр типов (Off / User / User+Error / Все); вкладки «Telegram (осн.)» / «Telegram (доп.)»; v1.5.6 — Balance Report: оформление отчётов и кнопок (emoji-шапка 💰/📋/🕐, блоки 🏦/💼, тренд 🟢/🔴/⚪, «было → стало» без зависимости от моноширинного выравнивания; названия отчётов согласованы с кнопками; reply-кнопки с иконками 📄/📊/🗓/📈); v1.5.5 — Balance Report: визуализация «было/стало» бар-графиком из emoji (🟦 было=100%, 🟩 стало↑, 🟥 стало↓); v1.5.4 — кнопки Telegram всегда отвечают (ack + live-фоллбэк текущих балансов + доставка ошибок); v1.5.3 — меню команд во втором Telegram-боте (/command1../command4 + reply-клавиатура → Balance Report); v1.5.2 — дополнительный Telegram-канал из UI (свой bot-token/chat id, независимый от OsEngine); v1.5.1 — Balance Report UI в фирменном стиле; v1.4.1 — Regime Off останавливает poll timer и async-скан.  
+> **Executor v1.6.2** — в уведомлениях о позиции добавлена биржа второй строкой (между «Источник» и «Номер») БЕЗ правки ядра: бот подписывается на события позиций своих вкладок и сам публикует обогащённое уведомление (тип User); чтобы не было дубля, отключите тип «Trade» в Telegram-настройках бота. v1.6.1 — устранён медленный рост памяти за длинную сессию (очистка троттл-словарей по номеру позиции/монете); аудит без утечек по событиям/таймерам/потокам/UI. v1.6.0 — фикс осиротевших ног: надёжное закрытие с форс-переподключением и форс-закрытием по рынку ≥3 мин + ORPHAN-алерт; дедупликация пар по монете при загрузке CSV; усиленная защита от сирот (скан всех вкладок); сканер сирот self-heal (60 сек); корректность paper-режима; троттлинг логов. v1.5.9 — дополнительный Telegram-канал из UI (свой bot-token/chat id, независимый от OsEngine); v1.5.8 — UI-вкладки в фирменном стиле OsEngine (тёмная палитра, оранжевый акцент, шапки, плоские кнопки); v1.5.7 — watchdog-heartbeat (раз в 5 мин: жив / пар / ближайший funding); v1.5.7 — watchdog-heartbeat (раз в 5 мин: жив / пар / ближайший funding); v1.5.6 — гарантированно уникальный комментарий пары (контроль/закрытие без коллизий); v1.5.5 — фикс закрытия (по фактическим позициям, очистка «зомби»-пар, троттлинг алертов); v1.5.4 — диагностика окна funding (монет в окне / открыто / отсеяно); v1.5.3 — защита снапшота от скрещённого стакана (bid > ask); v1.5.2 — вход/выход **по funding каждой пары**; v1.5.1 — не отключать ноги при открытых позициях.
+
+---
+
+## Основные боты
+
+### 1. Scanner — `FundingShortListSignalCarryTradeBot` v1.6.1
+
+**Роль:** единственный источник сигналов в production-паре (широкий экспорт пар). Дополнительно — модуль **Balance Report** (слепки балансов бирж + отчёты в Telegram, см. ниже).
+
+| # | Этап | Что происходит |
+|---|------|----------------|
+| 1 | CoinGlass | Headless Chromium открывает [FrArbitrage](https://www.coinglass.com/ru/FrArbitrage), парсит `tr[data-row-key]` |
+| 2 | Shortlist | Топ-N монет → нормализация `H` → `H/USDT` |
+| 3 | REST funding | `FundingRestFetcher` — публичные API binance/bybit/okx/bitget |
+| 4 | Экспорт | `GenerateExportSignals` — все пары бирж на монету, сортировка по \|spread\|, лимит **Top Signals To Export** |
+| 5 | CSV | Перезаписывает `current.csv` (PnL в CSV = 0 — расчёт в executor) |
+
+**Не делает:** PnL/liquidity/spread-фильтры, BestSignalPerSymbol, открытие/закрытие позиций.
+
+**Screener на scanner:** только маппинг `Exchange Id` и комиссий — **монеты на вкладках не нужны** для сканирования.
+
+**Зависимости:** только OsEngine + `Microsoft.Playwright` (.NET). **Python не нужен.**  
+Chromium устанавливается **автоматически** при первом запросе CoinGlass.
+
+**Состояния цикла:** `Idle` → `FetchingCoinGlass` → `FetchingFundingRest` → `GeneratingSignals` → `Cooldown`
+
+**Нагрузка API (пример):** 15 монет × 4 биржи ≈ 60 REST-запросов за цикл (вместо тысяч инструментов через Screener).
+
+#### Модуль Balance Report (v1.5.0)
+
+Отдельный, независимый от funding-сканера модуль внутри того же бота. Снимает балансы со **всех подключённых бирж OsEngine** (`ServerMaster.GetServers()` → `IServer.Portfolios`), пишет ежечасные слепки в CSV и шлёт отчёты в Telegram через `SendNewLogMessage(..., LogMessageType.User)`.
+
+**Расписание (UTC):**
+
+| Время | Действие |
+|-------|----------|
+| `HH:00` | Слепок балансов всех бирж → CSV (append) |
+| `HH:01` | Авто «Текущий кратко» (час-к-часу) → Telegram |
+| `00:02` | Авто «Обзор кратко» (день-ко-дню) → Telegram |
+
+**4 отчёта** (строятся из CSV-слепков, не из «живых» данных — для корректного сравнения):
+
+| Отчёт | Содержимое | Сравнение |
+|-------|------------|-----------|
+| Текущий кратко | только итог | час-к-часу, Δ$ и Δ% |
+| Текущий подробно | каждая биржа + итог | час-к-часу, Δ$ и Δ% |
+| Обзор кратко | только итог | день-ко-дню, Δ$ и Δ% |
+| Обзор подробно | каждая биржа + итог | день-ко-дню, Δ$ и Δ% |
+
+**Визуализация изменений «было/стало» (v1.5.5):** в отчёты со сравнением добавлен бар-график из emoji (рендерится в Telegram):
+
+- 🟦 **было** — опорная длина = 100% (10 ячеек);
+- 🟩 **стало ↑** — баланс вырос (бар длиннее);
+- 🟥 **стало ↓** — баланс снизился (бар короче).
+
+Длина цветного бара пропорциональна `стало/было` (кап 30 ячеек при кратном росте; ненулевой остаток виден минимум одной ячейкой). В «кратко» бар строится для ИТОГО, в «подробно» — легенда + бар на каждую биржу и ИТОГО. Live-отчёт «текущие балансы» (без истории) баров не содержит.
+
+```
+ИТОГО
+было  🟦🟦🟦🟦🟦🟦🟦🟦🟦🟦 $1,000.00 (100%)
+стало 🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩 $1,050.00 (+5.00%)
+```
+
+**Ручной запуск:** 4 кнопки на кастомной WinForms-вкладке **Balance Report** (ядро OsEngine/`ServerTelegram` не модифицируется — отправляется только готовый текст отчёта). Длинные отчёты бьются на части по лимиту Telegram (~4000 симв). Вкладка оформлена в фирменном стиле OsEngine (тёмная панель, плоские кнопки с оранжевым hover/press).
+
+**Параметры (вкладка Balance Report):**
+
+| Параметр | Значение по умолчанию |
+|----------|----------------------|
+| Balance Report Regime | `Off` |
+| Balance Snapshots Path | `C:\FundingArbitrageSignalsBot\data\balances\snapshots.csv` |
+| Snapshot At Hour Minute (UTC) | `0` |
+| Auto Send Current Brief | `true`, минута `1` |
+| Auto Send Overview Brief | `true`, `00:02` |
+| Overview Compare Hours | `24` |
+| Excluded Exchanges | *(пусто)* |
+
+> Telegram-доставка работает при включённых в настройках рассылки OsEngine **Telegram Send On** + **Telegram User Send On**. Слепки и автоотправка активны только при **Balance Report Regime = On**; кнопки доступны всегда. Суммы трактуются в валюте счёта ($); при разных валютах серверов значения суммируются как есть.
+
+**Формат CSV слепков** (`;`-разделитель, UTF-8, накопительный):
+
+```csv
+timestamp_utc;exchange;balance_usd
+2026-06-25T22:00:00Z;Binance;15234.50
+2026-06-25T22:00:00Z;Bybit;8120.10
+2026-06-25T22:00:00Z;TOTAL;23354.60
+```
+
+**Реализация:** `BalanceReportSupport.cs` — `BalanceSnapshotCollector`, `BalanceSnapshotStore`, `BalanceReportBuilder`, `BalanceReportTiming`, `BalanceReportMessenger`.
+
+---
+
+### 2. Executor — `FundingSignalCarryTradeBot` v1.6.2
+
+**Роль:** тонкий исполнитель carry-сделок по CSV. Оркестрация в `FundingSignalCarryTradeBot.cs`; Connect — `FundingSignalConnectionManager`; торговля — `FundingSignalTradeExecutor`.
+
+| # | Этап | Что происходит |
+|---|------|----------------|
+| 1 | Мониторинг | `FileSystemWatcher` + poll — **только при Regime=On** |
+| 2 | Загрузка | Парсит CSV → создаёт `CarryTradePair` |
+| 3 | Connect | Включает `EventsIsOn` **только** для монет из CSV (остальные Disconnect) |
+| 4 | Вход | Точное **NextFundingTime** (OsEngine) + settlement в ближайший час + окно **Open At … – Max Minutes Before Funding** + Min PNL % + **Open Filters** |
+| 5 | Выход | Через **Exit After Hour** мин после фактического settlement funding |
+| 6 | Ожидание | `Idle` → ждёт новый fingerprint CSV |
+
+**Не делает:** сканирование CoinGlass, формирование shortlist, запись CSV.
+
+Торговая логика (open/close/PnL/комиссии) — в **`FundingSignalTradeExecutor.cs`**; оркестрация — в `FundingSignalCarryTradeBot.cs`. Код executor **редактируемый**, не привязан к `DynamicCarryTradeBot.cs`. Модель `CarryTradePair` — в `FundingSignalCarryTradeSupport.cs`.
+
+**UI:** вкладка **Coin Connect** — чекбокс Connect/Disconnect только для монет из CSV и уже подключённых вкладок (не все 800+ инструментов Screener). Полная пересборка таблицы каждые 15–60 с.
+
+**Память:** `_fundingCaches` и `_tabCaches` очищаются после цикла и при `Regime=Off`; UI-таблицы освобождаются при `DeleteBot`; `TrimFundingCaches` / `TrimTabCaches` удаляют неактивные монеты.
+
+**Отладка входа (v1.3.1+):** при пропуске открытия — `⚠️ … открытие пропущено — {причина}`. **v1.3.2:** per-leg ready, атомарное открытие long→short с откатом, блок при ask/bid=0.
+
+**Защита от сирот (v1.4.0):** `FundingSignalPositionLifecycle` — подписка на `PositionOpeningFailEvent`, откат противоположной ноги; закрытие всех позиций с тем же `UniqueComment`; не более **1 пары на монету** за цикл открытия; новый CSV и завершение цикла блокируются, пока на вкладках есть carry-ноги; при ошибке close состояние цикла сохраняется для повтора.
+
+**Слепок PNL (v1.4.1+):** перед открытием — сообщение **User** в лог (OsEngine → Telegram). **v1.4.2:** биржи по **Exchange Id**, UTC/MSK, эмодзи.
+
+**Потокобезопасность (v1.4.7):** snapshot `TradePairs` под lock; `OnScreenerNewTabCreated` без рекурсивного `GetAllowedSignalTabs` / `TryLoadTabs`.
+
+**Recovery (v1.4.6):** новый CSV в `WaitingFunding` без ног; `Stale Cycle Recovery (min)` (default 30) → `Idle` + reload.
+
+**Память (v1.4.5+):** `TrimTabThrottleCaches`, `UnwireAll`, `FundingTabSubscription`; `DisposeUi` сбрасывает pending UI-rebuild; `UpdateConnectionsTable` не выполняется после `IsDisposed`.
+
+**Enable Debug Logs** — детали до расчёта PnL (ready, funding, volume) и **priority breakdown** (score/tier, порог, coin-limit, очередь открытия).
+
+**Open Filters (v1.3.7, вкладка параметров):**
+
+| Параметр | Значения | Назначение |
+|----------|----------|------------|
+| Priority Mode | Off / Score / Tier / **Best PNL** | Off — без приоритета; Score — сумма 0–15; Tier — классы A/B/C; **Best PNL** — сортировка по максимальному PNL% (порог score не применяется) |
+| Max Open Priority Score | < 6 … < 0 | Порог (только при Score/Tier); плохой стакан → +15 → не проходит < 6 |
+| Per Exchange Coin Mode | One coin only / Any coins | На бирже — одна монета (жадно после сортировки) |
+| Global Coin Mode | One coin only / Any coins | Глобально — лучшая монета по priority |
+
+**Score (0–15):** PNL после комиссий (0–5, выше PNL → ниже score) + spread цены ног (0–5) + ликвидность стакана (0 или 15). Ликвидность — объём в `MarketDepth` до цены с **Slippage %** vs `GetVolume()`.
+
+**Tier:** A (liq ok, PNL ≥ 2× min) → score 0; B (liq ok, PNL ≥ min) → 5; C → 10.
+
+**UI grid:** колонки **Priority**, **Spread%**.
+
+**Платформа (v1.2.6):** исправлен `NullReferenceException` в `RiskManager.SetNewJournal` — синхронизация доступа к `_journals` при старте бота.
+
+**Потокобезопасность Screener:** обход `Tabs` только через `SnapshotScreenerTabs()` (копия списка) — защита от `Collection was modified` при загрузке вкладок.
+
+**Маппинг имён:** CSV даёт базовую монету (`H`, `FIDA`); executor строит имя инструмента по **Symbol Example Ex N** и маске биржи (`Exchange Id`):
+
+| Exchange Id | Symbol Example | Монета `H` → инструмент |
+|-------------|----------------|---------------------------|
+| binance | `BTCUSDT` | `HUSDT` |
+| bybit | `BTCUSDT` | `HUSDT` |
+| okx | `BTC-USDT-SWAP` | `H-USDT-SWAP` |
+| bitget | `BTCUSDT` | `HUSDT` |
+
+Инструменты должны быть **заранее добавлены** на вкладки Screener executor (бот не создаёт вкладки сам).
+
+**Сессионные исключения:** если монета не найдена на бирже (инструмент не добавлен на Screener), она попадает во временный список до перезапуска OsEngine — повторные ошибки в лог не пишутся.
+
+**Состояния:** `Idle` → `SignalLoaded` → `WaitingFunding` → `PositionsOpen` → `Closing` → `Cooldown`
+
+**Recovery (v1.4.6):** при `WaitingFunding` без открытых ног — перезагрузка CSV при новом `created_at`; если все пары N мин без входа (`Stale Cycle Recovery`, default 30) → `Idle` и повторное чтение CSV.
+
+---
+
+## Вспомогательные боты
+
+Не участвуют в цепочке CSV → trade. Используются для отладки.
+
+| Бот | Роль | Когда запускать |
+|-----|------|-----------------|
+| `DynamicCarryTradeBot` | Legacy-монолит — сканирует и торгует в одном боте (**не эталон кода**) | Ручное сравнение PnL/тайминга; не копировать логику в executor |
+| `FundingDataTester` | Вывод funding-полей с 4 бирж | Проверка, что коннектор отдаёт `NextFundingTime`, rate |
+| `FundingRateRawTester` | Сырые funding rate со всех вкладок | Сравнение форматов между биржами |
+| `NormalizationTester` | Сопоставление имён монет | `BTCUSDT` vs `BTC-USDT-SWAP` не матчится |
+| `CarryTradeDebugTester` | Почему не открываются сделки | Диагностика условий входа |
+
+---
+
+## Общие модули (не боты)
+
+| Модуль | Назначение |
+|--------|------------|
+| `FundingSignalsService.cs` | Export engine (`GenerateExportSignals`), legacy filters, shortlist, `SignalCsvWriter` |
+| `FundingRestFetcher.cs` | Публичные REST API funding/mark price (binance, bybit, okx, bitget) |
+| `CoinGlassPlaywrightScraper.cs` | Playwright .NET → `data-row-key` |
+| `CoinGlassShortlistClient.cs` | Кэш, fallback-монеты, отмена через CTS |
+| `PlaywrightBootstrap.cs` | Автоустановка Chromium |
+| `FundingSignalCarryTradeSupport.cs` | `SignalCsvParser`, тайминг funding, `CarryTradePair`, нормализация символов |
+
+---
+
+## Формат CSV
+
+Путь по умолчанию: `C:\FundingArbitrageSignalsBot\data\signals\current.csv`
+
+```csv
+symbol,leg_long_exchange,leg_short_exchange,funding_rate_long,funding_rate_short,spread_fund,net_profit,pnl_pct,capital,total_commissions,liquidity_score,funding_interval_minutes,long_funding_in,short_funding_in,next_funding_long_time,next_funding_short_time,created_at
+BTC/USDT,binance,bybit,0.0,0.001,0.001,10.0,0.05,20000.0,0.0,2.0,480,1h 9m,1h 9m,2026-06-22T08:00:00+00:00,2026-06-22T08:00:00+00:00,2026-06-22T06:50:33+00:00
+```
+
+Совместим с внешним `FundingArbitrageSignalsBot` (тот же формат колонок).
+
+---
+
+# Настройка пары основных ботов
+
+## Что нужно заранее
+
+1. **OsEngine** собран и запускается.
+2. Коннекторы **Binance, Bybit, OKX, Bitget** (futures/swap) подключены.
+3. **Executor:** монеты из CSV должны быть на Screener (scanner REST не требует монет на вкладках).
+4. **Python не требуется** — только OsEngine.
+5. **Интернет** для CoinGlass + REST API бирж.
+
+Chromium для CoinGlass ставится автоматически при первом сканировании.  
+Ручная установка (опционально):
+
+```powershell
+dotnet build C:\OsEngine-master\project\OsEngine\OsEngine.csproj -c Debug
+powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coinglass_playwright.ps1
+```
+
+---
+
+## Шаг 1. Создать два бота в OsEngine
+
+| # | Тип бота | Имя (пример) |
+|---|----------|--------------|
+| 1 | `FundingShortListSignalCarryTradeBot` | `ShortList Scanner` |
+| 2 | `FundingSignalCarryTradeBot` | `Carry Executor` |
+
+---
+
+## Шаг 2. Screener
+
+### Scanner — только Exchange Mapping
+
+| Параметр | Значение |
+|----------|----------|
+| Screener Count | `4` |
+| Exchange Id 1 | `binance` |
+| Exchange Id 2 | `bybit` |
+| Exchange Id 3 | `okx` |
+| Exchange Id 4 | `bitget` |
+| Commission Ex1–4% | `0.1` *(по умолчанию)* |
+
+Монеты на вкладках scanner **не обязательны** — funding берётся через REST.
+
+### Executor — монеты + Symbol Example
+
+Добавьте на каждый Screener инструменты, которые могут появиться в CSV (например `HUSDT` на binance, `H-USDT-SWAP` на okx).  
+**EventsIsOn = Off** — executor сам включит Connect только для монет из сигнала.
+
+| Параметр | Пример | Назначение |
+|----------|--------|------------|
+| Exchange Id 1–4 | `binance`, `bybit`, `okx`, `bitget` | Маска биржи, если Symbol Example пуст |
+| Symbol Example Ex 1 | `BTCUSDT` | Шаблон для binance: `H` → `HUSDT` |
+| Symbol Example Ex 2 | `BTCUSDT` | Шаблон для bybit |
+| Symbol Example Ex 3 | `BTC-USDT-SWAP` | Шаблон для okx: `H` → `H-USDT-SWAP` |
+| Symbol Example Ex 4 | `BTCUSDT` | Шаблон для bitget |
+
+---
+
+## Шаг 3. Scanner — `FundingShortListSignalCarryTradeBot`
+
+| Параметр | Значение | Вкладка |
+|----------|----------|---------|
+| **Regime** | `On` | Settings |
+| **Signals Output Path** | `C:\FundingArbitrageSignalsBot\data\signals\current.csv` | Settings |
+| Scan At Hour Minute | `35` | Scan |
+| Shortlist Size | `15` | Scan |
+| API Request Delay (ms) | `500` | Advanced |
+| Top Signals To Export | `20` | Export |
+| CoinGlass URL | `https://www.coinglass.com/ru/FrArbitrage` | CoinGlass |
+| CoinGlass Timeout (sec) | `120` | CoinGlass |
+| Fallback Coin List | `BTC,ETH,SOL` | CoinGlass |
+
+**Ожидаемый лог:**
+
+```
+✅ FundingShortListSignalCarryTradeBot v1.4.1 инициализирован
+⏱️ Скан по расписанию: :35 UTC каждый час
+ℹ️ Screener не используется для сканирования — только Exchange Id / комиссии
+📡 Запрос shortlist из CoinGlass FrArbitrage...
+✅ CoinGlass [coinglass_dotnet]: 15 монет → REST funding
+✅ REST funding: 52 строк, 60 запросов, 8 ошибок, 32.1s
+📤 CSV экспорт: 8 сигналов → ...\current.csv
+```
+
+---
+
+## Шаг 4. Executor — `FundingSignalCarryTradeBot`
+
+| Параметр | Значение | Вкладка |
+|----------|----------|---------|
+| **Regime** | `On` | Settings |
+| **Signals Path** | `C:\FundingArbitrageSignalsBot\data\signals\current.csv` | Settings |
+| Max Minutes Before Funding | `60` | Settings |
+| Open At Minutes Before Funding | `5` | Settings |
+| Funding Leg Tolerance (min) | `60` | Settings |
+| Signal Poll Interval (sec) | `10` | Settings |
+| Exit After Hour (min) | `10` *(диапазон 10–15)* | Settings |
+| Paper Trading | `true` *(сначала тест)* | Settings |
+| Min PNL % (after fees) | `0.02` | Settings |
+| Volume Type | `Contract currency` | Settings |
+| Volume | `100` | Settings |
+| Asset in portfolio | `Prime` | Settings (для Deposit percent) |
+| Slippage % | `0.05` | Settings |
+
+> **Критично:** `Signals Output Path` (scanner) = `Signals Path` (executor) — **один файл**.
+
+**Ожидаемый лог:**
+
+```
+✅ FundingSignalCarryTradeBot v1.4.7 инициализирован
+⏱️ Вход за 5–60 мин до funding (точное NextFundingTime обязательно), выход через 10 мин после settlement
+🔌 Старт: все монеты Disconnect — Connect только по сигналу из CSV
+📥 Загружено 8 пар из CSV
+✅ Connect: H на binance (HUSDT), биржа=binance, маска=BTCUSDT
+⏰ 18:55 UTC — до funding H 5 мин (окно 5–60, settlement 19:00 UTC). Открытие...
+✅ Позиции открыты в 15:30:12 UTC, target funding 16:00 UTC
+🎯 закрытие позиций
+✅ Цикл завершён. Ожидание нового CSV-сигнала
+```
+
+---
+
+## Шаг 5. Проверка связки (чеклист)
+
+- [ ] Scanner `Regime = On`, executor `Regime = On`
+- [ ] Один и тот же путь к `current.csv`
+- [ ] На **executor** Screener есть монеты из CSV-сигнала
+- [ ] Scanner пишет CSV (таблица ShortList Scan / лог)
+- [ ] Executor видит новый CSV (`📥 Загружено N пар`)
+- [ ] Paper Trading = true для первого прогона
+- [ ] После funding-цикла executor в `Idle`, ждёт новый CSV
+
+---
+
+## Временная шкала одного цикла (UTC)
+
+```
+:35       Scanner: CoinGlass → REST funding → CSV
+          Executor: Idle, мониторит файл
+
+:35–:59   Executor: новый CSV → Connect; вход когда до funding ≤ Max Minutes Before Funding
+
+~:00–:08  Settlement funding на биржах (время может отличаться по ногам)
+
+:10–:15   Executor: Close (после target funding + Exit After Hour) → Disconnect → Idle
+
+:35       Scanner: следующий цикл
+```
+
+---
+
+## Частые проблемы
+
+| Симптом | Причина | Решение |
+|---------|---------|---------|
+| CSV не появляется | Scanner Off / CoinGlass error | `Regime=On`, лог CoinGlass, fallback `BTC,ETH,SOL` |
+| REST funding 0 строк | Символ не на бирже / rate limit | Лог `REST funding`, увеличить `API Request Delay` |
+| Chromium не установился | Нет интернета / нет прав | `install_coinglass_playwright.ps1` |
+| Executor не видит сигнал | Разные пути к CSV | Сверить `Signals Path` = `Signals Output Path` |
+| Монета не найдена | Нет инструмента на Screener / неверная маска | Добавить `HUSDT` / `H-USDT-SWAP`; проверить Symbol Example |
+| Повтор `❌ RE на bybit` | Монета уже в сессионном исключении | Норма для v1.2.3+; перезапуск OsEngine сбросит список |
+| «нет вкладок» в логе | Screener пуст или вкладки ещё грузятся | Добавить инструменты; бот повторит Connect до 10 мин |
+| `NullReferenceException` в RiskManager | Гонка `ClearJournals` / `SetNewJournal` при старте | Обновите до v1.2.6+ (пересборка OsEngine) |
+| Ошибка `Collection was modified` | Перечисление `Tabs` во время загрузки Screener | Обновите до v1.2.5+ |
+| Ошибка таблицы Connect | Race при одновременных `UpdateConnectionsTable` / перечислении `TradePairs` | Обновите до **v1.4.8+** |
+| PNL < min, сделка не открыта | Фильтр executor | Проверить live spread (scanner log `spread=`); Min PNL %; комиссии Ex N% |
+| PNL −10…−50% в логе (до v1.3.9) | Баг масштаба funding ×100 | Обновить до **v1.3.9+**; перезапустить бота |
+| Сироты / незакрытые ноги (до v1.4.0) | OpeningFail без отката, дубли монеты в CSV | Обновить до **v1.4.0+**; закрыть вручную остатки |
+| `Подключение к торговой площадке отсутствует` при close | Биржа disconnect | Цикл не сбрасывается — повтор close на poll |
+| Два scanner | Конфликт записи | Один scanner на один CSV |
+
+---
+
+## Память и отмена (v1.3.0)
+
+| Механизм | Назначение |
+|----------|------------|
+| `CancellationTokenSource` | Отмена CoinGlass/REST при DeleteBot, новом цикле или **Regime Off** (scanner) |
+| `ApplyRegimeMonitoring` | Scanner: Regime Off → `StopPolling` + cancel CTS; Executor: Regime Off → отписка `CandleFinishedEvent` |
+| `_fetchGeneration` | Отменённый async-цикл не сбрасывает флаг in-progress нового цикла |
+| `JsonDocument` / `HttpResponseMessage` | `using` в `FundingRestFetcher` — без утечки на каждый запрос |
+| Playwright | `DisposeAsync` на DOM handles, `browser`/`playwright` в `finally` |
+| DeleteBot | Очистка коллекций, остановка timer, cancel CTS |
+
+---
+
+## Версии
+
+| Компонент | Версия |
+|-----------|--------|
+| FundingShortListSignalCarryTradeBot | **1.5.5** |
+| FundingSignalCarryTradeBot | **1.6.1** |
+| FundingSignalsService | 1.2.0 |
+| Microsoft.Playwright | 1.50.0 |
+
+### Scanner v1.5.5 (2026-06-27)
+
+- **Визуализация изменений «было/стало» в отчёте по балансу.** В отчёты со сравнением (Текущий/Обзор) добавлен бар-график из emoji, корректно отображающийся в Telegram:
+  - 🟦 **было** — опорная длина = 100% (10 ячеек);
+  - 🟩 **стало ↑** — рост баланса (бар длиннее), 🟥 **стало ↓** — снижение (бар короче);
+  - длина цветного бара пропорциональна `стало/было` (кап 30 ячеек при кратном росте; ненулевой остаток виден минимум одной ячейкой).
+- В «кратко» бар строится для ИТОГО; в «подробно» — легенда + бар на каждую биржу и ИТОГО. Live-отчёт без истории баров не содержит.
+- Реализация: `BalanceReportBuilder.AppendChangeBars/BuildBar/ComputeNowCells` (`BalanceReportSupport.cs`); funding-сканер и исполнение не затронуты.
+
+### Scanner v1.5.4 (2026-06-26)
+
+- **Кнопки Telegram теперь всегда отвечают.** Раньше нажатие кнопки при пустой истории CSV не давало ответа (ошибка уходила только в `System`-лог и не зеркалилась во второй бот).
+  - **Мгновенный ack** в тот же бот: «⏳ <Отчёт>: готовлю отчёт…».
+  - **Live-фоллбэк:** если в CSV ещё нет двух слепков для дельт, отправляется отчёт по **текущим балансам «сейчас»** (`BalanceSnapshotCollector.CollectLive` → `ServerMaster.GetServers()`), с пометкой что сравнение с историей недоступно.
+  - Ошибки доставляются во второй бот (а не только в лог).
+  - Работает **без накопленной истории и без Balance Report Regime** — достаточно подключённых бирж в OsEngine.
+- Реализация: `BalanceReportBuilder.BuildLiveCurrent(...)`, обновлён `SendBalanceReportAsync` (ветка ошибки → live), `OnSecondaryTelegramCommand` (ack).
+
+### Scanner v1.5.3 (2026-06-26)
+
+- **Меню команд во втором Telegram-боте.** Дополнительный бот (токен из вкладки «Telegram (доп.)») при старте автоматически регистрирует меню команд (`setMyCommands`) и показывает reply-клавиатуру:
+  - `/command1` — Отчёт кратко → `CurrentBrief`
+  - `/command2` — Отчёт подробно → `CurrentDetailed`
+  - `/command3` — Сводка кратко → `OverviewBrief`
+  - `/command4` — Сводка подробно → `OverviewDetailed`
+- Приём команд — отдельный фоновый поток `getUpdates` (long-poll). Принимаются и слэш-команды, и нажатия кнопок (по тексту). Команда запускает `SendBalanceReportAsync(kind)`.
+- Команды работают **только на дополнительном боте** (ядро `ServerTelegram` OsEngine не модифицируется). Нельзя использовать тот же токен, что и у основного бота OsEngine — будет конфликт `getUpdates` (409).
+- Реализация в `SecondaryTelegramNotifier` (`FundingSignalCarryTradeSupport.cs`): `ConfigureCommands`, `CommandReceived`, `setMyCommands`, reply-клавиатура.
+
+### Scanner v1.5.2 (2026-06-26)
+
+- **Дополнительный (второй) Telegram-канал из UI.** Новая вкладка параметров **«Telegram (доп.)»**: `Доп. Telegram вкл.`, `Доп. Telegram Bot Token`, `Доп. Telegram Chat Id`, `Доп. Telegram уровень` (`User` / `User+Error` / `User+System+Error`).
+- Работает **независимо** от основного бота OsEngine (`Engine\telegramSet.txt`): свой bot-token и chat id, отдельный фоновый поток отправки. Основной токен по-прежнему настраивается в OsEngine, дополнительный — прямо в роботе.
+- Balance Report и логи (по выбранному уровню) дублируются во второй бот. Сообщения уходят plain text (без MarkdownV2), чтобы спецсимволы не ломали доставку; длинные режутся на части ≤3900.
+- Реализация в общем классе `SecondaryTelegramNotifier` (`FundingSignalCarryTradeSupport.cs`); ядро OsEngine не модифицируется.
+
+### Scanner v1.5.1 (2026-06-26)
+
+- **Balance Report UI в стиле OsEngine:** вкладка оформлена в фирменной тёмной теме — фон `#111217`, кнопки `#151a1e` со светлым текстом, оранжевый акцент `#FF5500` на hover (рамка + текст) и press (заливка); заголовок «ОТЧЁТЫ ПО БАЛАНСУ» + подпись-описание.
+- Палитра взята из `DataGridFactory` OsEngine; ядро/`ServerTelegram` не модифицируются.
+- Корректная отписка от событий кнопок (`MouseEnter/Leave`, `EnabledChanged`, `Click`) в `DisposeBalanceReportUi`.
+
+### Scanner v1.5.0 (2026-06-25)
+
+- **Balance Report:** новый модуль отчётов по балансам подключённых бирж OsEngine (см. раздел «Модуль Balance Report»).
+- Ежечасный слепок балансов (`HH:00 UTC`) в CSV через `ServerMaster.GetServers()` / `IServer.Portfolios`.
+- 4 отчёта (текущий/обзор × кратко/подробно) с Δ$ и Δ% (час-к-часу / день-ко-дню), строятся из CSV-слепков.
+- Ручной запуск — 4 кнопки на WinForms-вкладке **Balance Report** (без правки ядра OsEngine/`ServerTelegram`).
+- Авто-отправка «Текущий кратко» (`HH:01 UTC`) и «Обзор кратко» (`00:02 UTC`) в Telegram через `LogMessageType.User`.
+- Poll-таймер бота теперь запускается, если активен сканер **или** модуль балансов; funding-логика не изменена.
+- Реализация вынесена в `BalanceReportSupport.cs`.
+
+### Scanner v1.4.2 (2026-06-25)
+
+- **Top Signals To Export = 20** (было 10) — больше уникальных монет в CSV, чтобы в funding-окно попадало несколько монет.
+
+### Executor v1.6.1 (2026-06-27)
+
+**Аудит утечек памяти + устранение медленного роста за длинную сессию (24/7).**
+
+- **Троттл-словари с ключами по номеру позиции/бирже** (`_lastOrphanSweepClose`, `_lastForceCloseAttempt`, `_lastCloseWarn`) ранее накапливали записи по постоянно растущим номерам позиций и не очищались. Добавлен `PruneThrottleMaps` (удаление записей старше 10 мин), вызывается раз в 60 c в `SweepOrphans`.
+- **Лог-троттлеры по монете** (`_lastEntryWaitLog`, `_lastCloseIncompleteLog`) теперь очищаются при завершении цикла (`TryCompleteSignalCycle`) и в `DeleteBot`.
+- Аудит подтвердил отсутствие утечек: все `+=` имеют парные `-=`, таймеры/`FileSystemWatcher`/`CancellationTokenSource` корректно `Dispose`, фоновые потоки второго Telegram — `IsBackground` + флаг `_disposed` + один переиспользуемый `HttpClient`, WinForms UI освобождается в `DisposeUi`/`DisposeBalanceReportUi`, кэши funding/вкладок подрезаются `TrimFundingCaches`.
+
+### Executor v1.6.0 (2026-06-27)
+
+**Фикс осиротевших ног и незакрытых позиций** (по анализу логов v134 за 26.06 — короткая нога `LABUSDT.P` на bybit зависала в бесконечном «закрытие не завершено» из-за `IsConnected=false`, накапливая сирот по одной в час).
+
+- **A. Надёжное и ограниченное по времени закрытие.** При `IsConnected=false` (нет серии свечей у ноги) вкладка форс-переподключается; если закрытие застряло **≥3 мин** — форс-закрытие по рынку (`CloseAtMarket`) несмотря на статус, с троттлингом попыток **30 сек** и одноразовым **ORPHAN-алертом** в Telegram. Закрытие ищет позиции по **всем** вкладкам скринеров (даже отключённым), строго по комментарию/номеру.
+- **B. Дедупликация пар по монете при загрузке CSV.** Одна монета → одна пара (максимальный `|funding spread|`, при равенстве — наименьшее расхождение времени фандинга ног). Устраняет несколько коротких ног на общей вкладке (в CSV были `AGLD×3`, `LSK×2`, `WAXP×2`, `US×2`).
+- **C. Усиленная защита от сирот.** `HasOpenCarryLegs` сканирует все вкладки скринеров — сирота на отключённой вкладке больше не «невидима» и не разблокирует reload нового CSV.
+- **D. Сканер сирот (self-heal, раз в 60 сек).** Закрывает carry-позиции, не принадлежащие ни одной активной паре (остаются после reload/очистки состояния), с переподключением и алертом.
+- **E. Корректность paper-режима.** «Виртуальное» закрытие — только когда реальных позиций на вкладках нет; иначе закрытие по-настоящему (эмулятор/боевой коннектор).
+- **F. Троттлинг логов** «вход ждёт funding» и «закрытие не завершено» (раз в минуту на монету) — журнал больше не засоряется десятками тысяч повторов.
+- **G. Sanity по расхождению settlement ног** — дедупликация предпочитает пары с выровненным временем фандинга.
+
+### Executor v1.5.9 (2026-06-26)
+
+- **Дополнительный (второй) Telegram-канал из UI.** Новая вкладка параметров **«Telegram (доп.)»**: `Доп. Telegram вкл.`, `Доп. Telegram Bot Token`, `Доп. Telegram Chat Id`, `Доп. Telegram уровень` (`User` / `User+Error` / `User+System+Error`).
+- Работает **независимо** от основного бота OsEngine (`Engine\telegramSet.txt`): свой bot-token и chat id, отдельный фоновый поток отправки. Основной токен — в OsEngine, дополнительный — прямо в роботе.
+- Снапшоты сделок (`SendUserLog`) и логи (по выбранному уровню) дублируются во второй бот. Plain text без MarkdownV2; длинные сообщения режутся на части ≤3900.
+- Общий класс `SecondaryTelegramNotifier` (`FundingSignalCarryTradeSupport.cs`), используется и сканером, и executor'ом; ядро OsEngine не модифицируется.
+
+### Executor v1.5.8 (2026-06-26)
+
+- **UI-вкладки в фирменном стиле OsEngine.** Вкладки `Coin Connect` и `Signal Carry Pairs` оформлены в палитре движка (взято из `DataGridFactory` / сканера v140):
+  - фон панели `#111217`, кнопки `#151a1e`, рамки `#353943`, текст `#EEEFFF` / серый `#9A9C9E`, акцент оранжевый `#FF5500`;
+  - **шапка вкладки** — оранжевый жирный заголовок + серое описание;
+  - **кнопка «Обновить»** на каждой вкладке: `FlatStyle.Flat`, тёмный фон, светлый текст с левым выравниванием, курсор-рука; hover — оранжевая рамка и текст; press — оранжевая заливка; при `Disabled` — приглушённые цвета;
+  - тёмные цвета строк таблицы пар (открытая позиция — тёмно-зелёная, статус-строка — оранжевый акцент) вместо прежних светлых.
+
+### Executor v1.5.7 (2026-06-26)
+
+- **Watchdog-heartbeat.** В конце каждого poll-tick, но не чаще **1 раза в 5 мин**, пишется строка `💓 watchdog HH:mm:ss UTC — жив, state=..., пар активно N (с позициями M); ближайший funding COIN в HH:mm UTC (через K мин)`.
+- Назначение: **тихое зависание** poll-цикла видно сразу — если heartbeat перестал поступать, значит executor встал (а не «просто нет окон»). Помогает отделить «завис» от «нет подходящих монат».
+
+### Executor v1.5.6 (2026-06-25)
+
+- **Гарантированно уникальный `UniqueComment`.** Раньше комментарий строился из `created_at` CSV (`COIN_yyyyMMdd_HHmmss`) при загрузке — при повторном открытии монеты с тем же `created_at` два цикла могли получить одинаковый `SignalTypeOpen`, что грозило путаницей при контроле/закрытии позиций.
+- Теперь `CarryTradeUniqueComment.Build()` формирует `COIN_yyyyMMdd_HHmmssfff_SEQ` (момент входа до мс + монотонный счётчик процесса) и присваивается **в момент входа** (`FundingSignalTradeExecutor`), а не при загрузке CSV.
+- Контроль и закрытие по-прежнему идут по `SignalTypeOpen == UniqueComment`, но теперь без риска коллизии. Формат проходит `CarryTradeSignalComment.IsCarryTradeOpenSignal`.
+
+### Executor v1.5.5 (2026-06-25)
+
+- **Фикс закрытия позиций.** Причина бага: при выходе нога искалась строго по `LongExIdx`/`ShortExIdx` из CSV; если эта вкладка была не `IsConnected` (или индекс указывал на дубликат/переставленную ногу), закрытие падало и в Telegram уходил спам `закрытие пропущено — … не подключена` каждые ~10 сек.
+- Теперь `TryClosePair` закрывает по **фактическим** carry-позициям на вкладках (поиск по `UniqueComment` + номерам ног), а не по индексам CSV.
+- **Очистка «зомби»-пар:** если живых carry-позиций пары нет ни на одной вкладке, состояние сбрасывается (`HasOpenPosition=false`) — устаревший дедлайн больше не крутится бесконечно (было видно `дедлайн 19:10` в 21:30).
+- **Троттлинг алерта:** предупреждение о переподключении ноги пишется **1 раз в 2 минуты** на пару/биржу как `System` (не `Error`), без спама в Telegram.
+
+### Executor v1.5.4 (2026-06-25)
+
+- **Диагностика окна funding:** в конце каждого poll-тика с активным окном — сводка `📊 Окно funding HH:mm — уникальных монет в окне: N (...); открыто: M (...); отсеяно: K (монета: причина)`.
+- Причины отсева берутся из `TryOpenSinglePair` (ready-биржи, coin-limit, PNL ниже минимума, priority, ордера не исполнены и т.д.).
+- Сводка троттлится: пишется только при изменении состава окна/результата (без спама каждые 2 сек).
+
+### Executor v1.5.3 (2026-06-25)
+
+- **Защита снапшота от скрещённого стакана:** `CarryTradeBookSanity` определяет `bid > ask` (устаревший/битый тик); фантомный price-PnL клэмпится до стоимости спреда (никогда не плюс).
+- Снапшот помечается `HasCrossedBook`; в Telegram добавляется предупреждение «инвертированный стакан», «Итоговый PNL»/ROI помечаются ⚠️ ненадёжно, ориентир — `PNL% модель бота` (funding + fees).
+- Решение об открытии и так использует модель бота (`CalculatePairPnlPercent`), price-PnL — только справочно в снапшоте.
+
+### Executor v1.5.2 (2026-06-25)
+
+- **Per-pair funding:** каждая пара CSV открывается **только в своём** funding-окне (`NextFundingTimeLong/Short`); закрывается по **своему** `TargetFundingUtc` + Exit After Hour Minutes.
+- Цикл CSV завершается, когда нет открытых ног и ни одна пара не ждёт своё funding-окно (пропущенные помечаются `FundingOpenWindowMissed`).
+- `TryOpenSinglePair` / `TryCloseSinglePair`; coin-limit учитывает уже открытые пары при поочерёдном входе.
+
+### Executor v1.5.1 (2026-06-25)
+
+- **Открытые ноги:** `EnforceSelectiveConnection` не отключает вкладки с открытыми carry-позициями; `GetTabOrFind` для pinned legs; `EnsureOpenLegTabsConnected` перед закрытием; guard на `DisconnectCoinsForCurrentPairs`.
+
+### Executor v1.5.0 (2026-06-25)
+
+- **Priority Mode Best PNL:** сортировка пар по максимальному PNL%; порог `Max Open Priority Score` не применяется.
+- **Coin Connect UI:** защита от реентрантного rebuild (coalesce); snapshot строк до обновления грида; `ConnectedTabs` под `lock`.
+- **Память:** `UpdateConnectionsTable` игнорирует вызовы после `IsDisposed`; сброс pending-флагов в `DisposeUi`.
+
+### Executor v1.4.9 (2026-06-25)
+
+- **Priority Mode Best PNL** (вошло в v1.5.0 релиз).
+
+### Executor v1.4.8 (2026-06-25)
+
+- **Coin Connect UI** (вошло в v1.5.0 релиз).
+
+### Executor v1.4.7 (2026-06-25)
+
+- **Thread-safety:** snapshot `TradePairs` под `lock`; исправлен `InvalidOperationException: Collection was modified` при `OnScreenerNewTabCreated` / poll reload.
+- **`ShouldTabBeConnectedForSignal`:** подключение новой вкладки без рекурсивного `FindTabForCoin` → `TryLoadTabs`.
+- **`GetAllowedSignalTabs`:** только `TabCaches` + `ConnectedTabs`, без загрузки Screener во время перечисления.
+
+### Executor v1.4.6 (2026-06-25)
+
+- **CSV reload в WaitingFunding:** новый `created_at` → перезагрузка пар без открытых ног.
+- **Stale cycle recovery:** все пары без входа ≥ `Stale Cycle Recovery (min)` (default 30) → `Idle`, сброс fingerprint, повторное чтение CSV.
+- **Poll:** `CheckFundingCycle` перед `ProcessSignalFile` (recovery → reload в одном tick).
+- **Тесты:** `SignalCycleRecoveryLogic_*`.
+
+### Executor v1.4.5 (2026-06-24)
+
+- **FundingChangedEvent:** подписка на `Connector.FundingChangedEvent` для подключённых вкладок; poll `RefreshFundingFromSignalPairs` — fallback.
+- **Throttle:** per-tab на `HandleCandle` (5 с) и funding-события (2 с), `TabEventThrottle`.
+- **User/Telegram время:** `CarryTradeSnapshotTime` — UTC/MSK в User-сообщениях (слепок PNL, EXECUTE).
+- **Память:** `TrimTabThrottleCaches`, `UnwireAll` после цикла, `FundingTabSubscription` (connector-safe unsubscribe).
+- **Тесты:** `TabEventThrottle_*`, `CarryTradeSnapshotTime_*`.
+
+### Executor v1.4.4 (2026-06-24)
+
+- **FundingChangedEvent:** подписка на `Connector.FundingChangedEvent` для подключённых вкладок; poll `RefreshFundingFromSignalPairs` — fallback.
+- **Throttle:** per-tab на `HandleCandle` и funding-события (`TabEventThrottle`), не глобальный.
+- **User/Telegram время:** `CarryTradeSnapshotTime.NormalizeUtc` + `FormatUserTimeLine` — всегда UTC/MSK в User-сообщениях (слепок PNL, EXECUTE).
+- **Тесты:** `TabEventThrottle_*`, `CarryTradeSnapshotTime_*`.
+
+### Executor v1.4.3 (2026-06-24)
+
+- **NextFundingTime:** из `tab.Funding` OsEngine без требования `FundingIntervalHours`; poll `RefreshFundingFromSignalPairs`.
+- **Pin:** `CarryTradeFundingTimeLogic` — время settlement не меняется в течение часа.
+- **Вход:** settlement в ближайшие 60 мин (≥1 нога) + **Open At Minutes Before Funding** (default 5).
+- **CSV:** без fallback `+8h` — без точного времени сделка не открывается.
+- **Тесты:** pin funding time, `HasFundingSettlementInNearestHour`.
+
+### Executor v1.4.2 (2026-06-24)
+
+- **Telegram:** эмодзи в слепке PNL и `EXECUTE` (📈/📉, 🟢/🔴, 💰 и др.).
+- **Биржи:** в сообщении — **Exchange Id** из настроек (BYBIT, OKX…), не имя вкладки Screener.
+- **Время:** `время открытия` и `ближайший funding` в формате **UTC / MSK (+3)**.
+
+### Executor v1.4.1 (2026-06-24)
+
+- **Слепок PNL:** `CarryTradeOpenSnapshotBuilder` — расчёт long/short (funding, bid/ask, PNL round-trip, 4 комиссии) по объёму из UI.
+- **Telegram:** `SendUserLog` / `LogMessageType.User` перед открытием каждой выбранной пары.
+- **Тесты:** `CarryTradeOpenSnapshot_*`.
+
+### Scanner v1.4.1 (2026-06-24)
+
+- **Regime Off:** `StopPolling()` + `CancelActiveScan()` — отмена CoinGlass/REST через CTS, сброс state.
+- **Regime On:** `StartPolling()`; при старте бота polling не запускается, пока Regime Off.
+
+### Executor v1.4.0 (2026-06-24)
+
+- **OpeningFail:** `FundingSignalPositionLifecycle` — подписка на `PositionOpeningFailEvent`, откат противоположной ноги по `UniqueComment` / номеру позиции.
+- **Close:** все открытые позиции с тем же `SignalTypeOpen`, не только `PosLong`/`PosShort`; `CloseCarryTradePositions()` возвращает `bool`.
+- **Цикл:** при failed close или остаточных carry-ногах не переход в `Idle`; повтор на следующем poll.
+- **Лимит:** `ApplyOnePairPerSymbol` — не более одной пары на монету за цикл открытия (независимо от coin limits UI).
+- **Блок CSV:** новый сигнал не загружается, пока `HasOpenCarryLegs()` на вкладках.
+- **Тесты:** `ApplyOnePairPerSymbol`, `CarryTradeSignalComment`.
+
+### v1.3.9 (2026-06-24)
+
+- **Fix PnL:** `CarryTradePnlLogic` — funding из OsEngine нормализуется `/100` (коннекторы хранят rate×100); формула `-rate_long×ask + rate_short×bid`, как `FundingPnlCalculator`.
+- **Hedge-only:** при Δ settlement ≥ tolerance в PnL только выплата long (`-rate_long×ask`), не ложный плюс от `+rate_long`.
+- **Кэш:** `UpdateFundingFromOsEngine` пишет долю rate; CSV seed без изменений.
+- **Тесты:** HYUNDAI/SKHYNIX регрессия (−6% / −10% → порядка ±0.1%), сверка с scanner.
+
+### v1.3.8 (2026-06-24)
+
+- **Regime Off:** временная отписка от `CandleFinishedEvent` — меньше CPU при простое.
+- **Regime On:** повторная подписка на свечи вместе с мониторингом CSV.
+
+### v1.3.7 (2026-06-24)
+
+- **Open Filters:** Priority Mode Off / Score / Tier; Max Open Priority Score; Per Exchange / Global Coin Mode (жадный отбор после сортировки).
+- **Score 0–15:** PNL (0–5) + spread ног (0–5) + ликвидность стакана (0 или 15); плохой стакан не проходит порог < 6.
+- **Tier:** A/B/C как альтернатива Score без смены архитектуры.
+- **Логи:** priority breakdown, отсев по порогу/coin-limit, итоговая очередь (Enable Debug Logs).
+- **Тесты:** `CarryTradeOpenPriorityTests` — score, tier, liquidity, greedy coin limits.
+
+### v1.3.6 (2026-06-24)
+
+- **GetVolume:** эталонная реализация OsEngine (Lot, DecimalsVolume, Deposit percent + Asset in portfolio, Moex PriceStepCost).
+- **Fix:** восстановлен `if (volume <= 0)` перед расчётом PNL — устраняет ложный `volume=0` при Volume=1000.
+
+### v1.3.5 (2026-06-23)
+
+- **Coin Connect UI:** таблица показывает только монеты из CSV и вкладки с `EventsIsOn=true`; инкрементальное обновление отключено — устраняет `rowIndex` / `Index out of range` при 800+ инструментах на Screener.
+
+### v1.3.4 (2026-06-23)
+
+- **Вход:** `Max Minutes Before Funding` (default 60) — открытие при `0 < minutesToFunding ≤ N`, не по фиксированной минуте часа.
+- **PnL:** `Funding Leg Tolerance (min)` (default 60) — short leg не вычитается при расхождении settlement; лог `short leg funding ignored in PnL`.
+- **Выход:** дедлайн от **фактического** `TargetFundingUtc`, не от :00 UTC.
+- **FundingDataTester:** Signals Path + приоритет монет из CSV; summary valid/invalid.
+- **Тест:** `FundingNextFundingTimeVerificationTests` — REST 4 бирж, NextFundingTime ≠ 1970.
+
+### v1.4.0 / v1.3.3 (2026-06-23)
+
+- **Scanner:** удалены PnL/liquidity/spread-фильтры, BestSignalPerSymbol, Require Positive PNL, Min Net Profit; экспорт всех пар через `GenerateExportSignals`, лимит только **Top Signals To Export**.
+- **Executor:** `CarryTradeLegResolver` — long на низком funding / short на высоком по live `tab.Funding` перед расчётом PnL и входом.
+
+### v1.3.2 (2026-06-23)
+
+- **Fix:** per-leg ready — `IsLegReady` по конкретной монете на бирже (не `FirstOrDefault` на Screener).
+- **Fix:** атомарное открытие live — сначала long, short только после успеха long; откат long при fail short.
+- **Fix:** вход запрещён при `ask/bid=0` — нет ложного PnL из CSV и частичных ног (как LAYER 07:59:38).
+- **Fix:** закрытие orphan-ног (`PosLong`/`PosShort` без `HasOpenPosition`).
+
+### v1.3.1 (2026-06-23)
+
+- **Отладка входа:** явные логи при пропуске открытия после PNL-фильтра (вкладка не найдена, volume=0, balance/exposure, fail ордера).
+- **Итог попытки:** `N пар прошли PNL, но ни одна не открылась` / `Открыто X/N пар`.
+- **Enable Debug Logs:** детали до PnL (ready, funding, volume, PnL из CSV при bid/ask=0).
+
+### v1.3.0 (2026-06-23)
+
+- **Архитектура:** разделение executor на `FundingSignalConnectionManager`, `FundingSignalCarryTradeUi`, `FundingSignalTradeExecutor`; общее состояние — `FundingSignalBotSharedState`.
+- **Модель:** `CarryTradePair` перенесён в `FundingSignalCarryTradeSupport.cs` (executor не зависит от `DynamicCarryTradeBot`).
+- **Поведение:** без изменений контракта CSV, тайминга, selective connect, двойного фильтра PnL (scanner vs executor).
+
+### v1.2.9 (2026-06-23)
+
+- **Память:** `ReleaseMonitoringResources()` при `Regime=Off` — Disconnect, очистка пар/funding/pending.
+- **Память:** `TrimTabCaches()` вместе с `TrimFundingCaches()` — снятие ссылок на неактивные вкладки.
+- **Память:** `ClearUiGridRows()` при `DeleteBot` — освобождение `DataGridViewRow.Tag` → `BotTabSimple`.
+
+### v1.2.8 (2026-06-23)
+
+- **Fix:** `UpdateReadyStatus()` в poll перед входом; проверка ready по ногам long/short.
+- **Fix:** `_positionsOpened = true` только если хотя бы одна позиция открыта; иначе retry на poll.
+- **Fix:** выход после funding (`:00` следующего часа + `Exit After Hour`), без open+close в одном tick.
+
+### v1.3.1 / v1.2.7 (2026-06-23)
+
+- **Scanner:** `Scan At Hour Minute` — скан в **:35 UTC** каждый час (вместо интервала в минутах).
+- **Executor:** `Entry At Hour Minute` — вход в **:45 UTC** (вместо «за N мин до funding»).
+- **Executor:** `Exit After Hour (min)` — диапазон **10–15**, default **10**.
+- **Документация:** `DynamicCarryTradeBot.cs` — не эталон кода; executor редактируемый.
+
+---
+
+## Файлы проекта
+
+```
+CustomBots/
+├── FundingShortListSignalCarryTradeBot.cs   # Scanner (CoinGlass + REST) + Balance Report
+├── BalanceReportSupport.cs                  # Слепки балансов бирж, CSV, отчёты
+├── FundingSignalCarryTradeBot.cs            # Executor — оркестрация
+├── FundingSignalConnectionManager.cs        # Connect, caches, funding
+├── FundingSignalCarryTradeUi.cs             # WinForms UI
+├── FundingSignalTradeExecutor.cs            # Open/close/PnL
+├── FundingSignalPositionLifecycle.cs        # OpeningFail, close by comment, orphan guard
+├── FundingSignalBotSharedState.cs           # Общее состояние executor
+├── FundingSignalCarryTradeSupport.cs        # CSV parser, timing, CarryTradePair
+├── DynamicCarryTradeBot.cs                  # Legacy-монолит (не эталон; только отладка)
+├── FundingSignals/
+│   ├── FundingSignalsService.cs
+│   ├── FundingRestFetcher.cs
+│   ├── CoinGlassPlaywrightScraper.cs
+│   ├── CoinGlassShortlistClient.cs
+│   └── PlaywrightBootstrap.cs
+├── README_FundingCarryTradeBots.md          # этот файл
+└── VERSION_*.txt
+
+scripts/
+└── install_coinglass_playwright.ps1
+```

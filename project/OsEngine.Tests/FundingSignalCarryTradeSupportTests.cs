@@ -1,0 +1,692 @@
+using OsEngine.Robots.Arbitrage;
+using OsEngine.Robots.Arbitrage.FundingSignals;
+using Xunit;
+
+namespace OsEngine.Tests;
+
+public class FundingSignalCarryTradeSupportTests
+{
+    private const string SampleCsvHeader =
+        "symbol,leg_long_exchange,leg_short_exchange,funding_rate_long,funding_rate_short,spread_fund,net_profit,pnl_pct,capital,total_commissions,liquidity_score,funding_interval_minutes,long_funding_in,short_funding_in,next_funding_long_time,next_funding_short_time,created_at";
+
+    private const string SampleCsvRow =
+        "BTC/USDT,binance,bybit,0.0,0.001,0.001,10.0,0.05,20000.0,0.0,2.0,480,7h 18m,7h 18m,2026-06-21T16:00:00+00:00,2026-06-21T16:00:00+00:00,2026-06-21T08:41:22.844014+00:00";
+
+    [Fact]
+    public void Version_IsSet()
+    {
+        Assert.Equal("1.5.9", FundingSignalBotVersion.Version);
+        Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
+    }
+
+    [Fact]
+    public void ParseLines_ValidCsv_ReturnsOneRecord()
+    {
+        var records = SignalCsvParser.ParseLines(new[] { SampleCsvHeader, SampleCsvRow });
+
+        Assert.Single(records);
+        Assert.Equal("BTC/USDT", records[0].Symbol);
+        Assert.Equal("binance", records[0].LegLongExchange);
+        Assert.Equal("bybit", records[0].LegShortExchange);
+        Assert.Equal(0.05m, records[0].PnlPct);
+        Assert.NotNull(records[0].NextFundingLongTime);
+        Assert.NotNull(records[0].CreatedAt);
+    }
+
+    [Fact]
+    public void ParseLines_EmptyFile_ReturnsEmpty()
+    {
+        var records = SignalCsvParser.ParseLines(Array.Empty<string>());
+        Assert.Empty(records);
+    }
+
+    [Fact]
+    public void BuildFingerprint_ChangesWhenCreatedAtChanges()
+    {
+        var records = SignalCsvParser.ParseLines(new[] { SampleCsvHeader, SampleCsvRow });
+        string fp1 = SignalCsvParser.BuildFingerprint(records);
+
+        string row2 = SampleCsvRow.Replace("08:41:22", "09:00:00");
+        var records2 = SignalCsvParser.ParseLines(new[] { SampleCsvHeader, row2 });
+        string fp2 = SignalCsvParser.BuildFingerprint(records2);
+
+        Assert.NotEqual(fp1, fp2);
+    }
+
+    [Fact]
+    public void CoinNameNormalizer_StripsSuffixes()
+    {
+        string result = CoinNameNormalizer.GetBaseCoinName("BTC-USDT-SWAP", ".P, -USDT-SWAP, USDT, /USDT");
+        Assert.Equal("BTC", result);
+    }
+
+    [Fact]
+    public void CoinNameNormalizer_SignalSymbol()
+    {
+        string result = CoinNameNormalizer.GetBaseCoinFromSignalSymbol("ETH/USDT", "/USDT");
+        Assert.Equal("ETH", result);
+    }
+
+    [Fact]
+    public void ExchangeIndexResolver_MatchesConfiguredId()
+    {
+        var ids = new[] { "binance", "bybit", "okx", "bitget" };
+        var tabs = new[] { "Binance Futures", "Bybit", "OKX", "BitGet" };
+
+        Assert.Equal(0, ExchangeIndexResolver.Resolve("binance", ids, tabs));
+        Assert.Equal(1, ExchangeIndexResolver.Resolve("BYBIT", ids, tabs));
+        Assert.Equal(-1, ExchangeIndexResolver.Resolve("unknown", ids, tabs));
+    }
+
+    [Fact]
+    public void ExchangeIndexResolver_FallbackToTabName()
+    {
+        var ids = new[] { "", "", "", "" };
+        var tabs = new[] { "Binance Futures", "Bybit Perp", "OKX Swap", "BitGet" };
+
+        Assert.Equal(2, ExchangeIndexResolver.Resolve("okx", ids, tabs));
+    }
+
+    [Fact]
+    public void IsScheduledHourMinuteReached_TriggersAtConfiguredMinute()
+    {
+        var now = new DateTime(2026, 6, 21, 15, 35, 0, DateTimeKind.Utc);
+        Assert.True(FundingTimingLogic.IsScheduledHourMinuteReached(now, 35, DateTime.MinValue));
+    }
+
+    [Fact]
+    public void IsScheduledHourMinuteReached_DoesNotTriggerBeforeConfiguredMinute()
+    {
+        var now = new DateTime(2026, 6, 21, 15, 34, 59, DateTimeKind.Utc);
+        Assert.False(FundingTimingLogic.IsScheduledHourMinuteReached(now, 35, DateTime.MinValue));
+    }
+
+    [Fact]
+    public void IsScheduledHourMinuteReached_OncePerHour()
+    {
+        var now = new DateTime(2026, 6, 21, 15, 40, 0, DateTimeKind.Utc);
+        var lastScan = new DateTime(2026, 6, 21, 15, 36, 0, DateTimeKind.Utc);
+        Assert.False(FundingTimingLogic.IsScheduledHourMinuteReached(now, 35, lastScan));
+    }
+
+    [Fact]
+    public void ShouldOpenBeforeFunding_WithinWindow()
+    {
+        Assert.True(FundingTimingLogic.ShouldOpenBeforeFunding(5, 60, 5, false));
+        Assert.True(FundingTimingLogic.ShouldOpenBeforeFunding(3, 60, 5, false));
+        Assert.False(FundingTimingLogic.ShouldOpenBeforeFunding(30, 60, 5, false));
+    }
+
+    [Fact]
+    public void ShouldOpenBeforeFunding_OutsideWindow()
+    {
+        Assert.False(FundingTimingLogic.ShouldOpenBeforeFunding(0, 60, 5, false));
+        Assert.False(FundingTimingLogic.ShouldOpenBeforeFunding(-5, 60, 5, false));
+        Assert.False(FundingTimingLogic.ShouldOpenBeforeFunding(61, 60, 5, false));
+        Assert.False(FundingTimingLogic.ShouldOpenBeforeFunding(6, 60, 5, false));
+        Assert.False(FundingTimingLogic.ShouldOpenBeforeFunding(3, 60, 5, true));
+    }
+
+    [Fact]
+    public void CarryTradeFundingTimeLogic_PinsTimeWithinSettlementHour()
+    {
+        DateTime cached = DateTime.MinValue;
+        var now = new DateTime(2026, 6, 24, 18, 0, 0, DateTimeKind.Utc);
+        var settlement = new DateTime(2026, 6, 24, 19, 0, 0, DateTimeKind.Utc);
+
+        Assert.True(CarryTradeFundingTimeLogic.TryApplyNextFundingTime(ref cached, settlement, now));
+        Assert.False(CarryTradeFundingTimeLogic.TryApplyNextFundingTime(
+            ref cached,
+            settlement.AddSeconds(30),
+            now));
+        Assert.Equal(settlement, cached.ToUniversalTime());
+    }
+
+    [Fact]
+    public void HasFundingSettlementInNearestHour_RequiresSettlementWithinSixtyMinutes()
+    {
+        var now = new DateTime(2026, 6, 24, 18, 30, 0, DateTimeKind.Utc);
+        var inHour = now.AddMinutes(25);
+        var tooFar = now.AddMinutes(90);
+
+        Assert.True(FundingTimingLogic.HasFundingSettlementInNearestHour(now, inHour, DateTime.MinValue));
+        Assert.False(FundingTimingLogic.HasFundingSettlementInNearestHour(now, tooFar, DateTime.MinValue));
+    }
+
+    [Fact]
+    public void MinutesToNearestFunding_OnlyFutureEvents()
+    {
+        var now = new DateTime(2026, 6, 23, 14, 0, 0, DateTimeKind.Utc);
+        var past = now.AddMinutes(-30);
+        var future = now.AddMinutes(25);
+
+        double mins = FundingTimingLogic.MinutesToNearestFunding(now, past, future);
+        Assert.Equal(25, mins, 0);
+    }
+
+    [Fact]
+    public void ShouldCloseExit_AfterTargetFundingPlusExitMinutes()
+    {
+        var targetFunding = new DateTime(2026, 6, 21, 16, 0, 0, DateTimeKind.Utc);
+        var exitDeadline = new DateTime(2026, 6, 21, 16, 10, 0, DateTimeKind.Utc);
+        var afterExit = new DateTime(2026, 6, 21, 16, 12, 0, DateTimeKind.Utc);
+        var beforeExit = new DateTime(2026, 6, 21, 16, 5, 0, DateTimeKind.Utc);
+
+        Assert.Equal(exitDeadline, FundingTimingLogic.GetExitDeadlineUtc(targetFunding, 10));
+        Assert.True(FundingTimingLogic.ShouldCloseExit(afterExit, targetFunding, 10, true, false));
+        Assert.False(FundingTimingLogic.ShouldCloseExit(beforeExit, targetFunding, 10, true, false));
+        Assert.False(FundingTimingLogic.ShouldCloseExit(afterExit, targetFunding, 10, false, false));
+    }
+
+    [Fact]
+    public void CarryTradePnlLogic_IgnoresShortLegWhenSettlementFarApart()
+    {
+        var longTime = new DateTime(2026, 6, 23, 16, 0, 0, DateTimeKind.Utc);
+        var shortTime = longTime.AddHours(3);
+
+        Assert.False(CarryTradePnlLogic.ShouldSubtractShortLegFunding(longTime, shortTime, 60));
+        Assert.True(CarryTradePnlLogic.ShouldSubtractShortLegFunding(longTime, longTime.AddMinutes(30), 60));
+    }
+
+    [Fact]
+    public void ParseFile_MissingFile_ReturnsEmpty()
+    {
+        var records = SignalCsvParser.ParseFile(@"C:\nonexistent\path\current.csv");
+        Assert.Empty(records);
+    }
+
+    [Fact]
+    public void BuildSymbolFromExample_BtcUsdtTemplate()
+    {
+        Assert.Equal("ETHUSDT", ExchangeSymbolTemplate.BuildSymbolFromExample("ETH", "BTCUSDT"));
+        Assert.Equal("BTC-USDT-SWAP", ExchangeSymbolTemplate.BuildSymbolFromExample("BTC", "BTC-USDT-SWAP"));
+        Assert.Equal("SOL-USDT-SWAP", ExchangeSymbolTemplate.BuildSymbolFromExample("SOL", "{COIN}-USDT-SWAP"));
+    }
+
+    [Fact]
+    public void SecurityMatchesCoin_UsesExampleFirst()
+    {
+        Assert.True(ExchangeSymbolTemplate.SecurityMatchesCoin("BTCUSDT", "BTC", "BTCUSDT", "/USDT"));
+        Assert.True(ExchangeSymbolTemplate.SecurityMatchesCoin("ETH-USDT-SWAP", "ETH", "BTC-USDT-SWAP", "/USDT"));
+        Assert.False(ExchangeSymbolTemplate.SecurityMatchesCoin("XRPUSDT", "BTC", "BTCUSDT", "/USDT"));
+    }
+
+    [Fact]
+    public void BuildSymbolCandidates_UsesExchangeMask()
+    {
+        var binance = ExchangeSymbolTemplate.BuildSymbolCandidates("H", "binance", "BTCUSDT");
+        Assert.Contains("HUSDT", binance, StringComparer.OrdinalIgnoreCase);
+
+        var okx = ExchangeSymbolTemplate.BuildSymbolCandidates("FIDA", "okx", "BTC-USDT-SWAP");
+        Assert.Contains("FIDA-USDT-SWAP", okx, StringComparer.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void SecurityMatchesCoin_UsesExchangeMaskForOkx()
+    {
+        Assert.True(ExchangeSymbolTemplate.SecurityMatchesCoin(
+            "H-USDT-SWAP", "H", "okx", "BTC-USDT-SWAP", "-USDT-SWAP, USDT"));
+        Assert.True(ExchangeSymbolTemplate.SecurityMatchesCoin(
+            "FIDAUSDT", "FIDA", "bybit", "BTCUSDT", "USDT"));
+    }
+
+    [Fact]
+    public void BuildPrimarySymbol_FallsBackToExchangeDefault()
+    {
+        Assert.Equal("SOLUSDT", ExchangeSymbolTemplate.BuildPrimarySymbol("SOL", "binance", string.Empty));
+        Assert.Equal("SOL-USDT-SWAP", ExchangeSymbolTemplate.BuildPrimarySymbol("SOL", "okx", string.Empty));
+    }
+
+    [Fact]
+    public void CarryTradeLegResolver_SwapsWhenLongFundingHigher()
+    {
+        var pair = new CarryTradePair
+        {
+            SecurityName = "BTC",
+            LongExIdx = 0,
+            ShortExIdx = 1,
+            LongExName = "binance",
+            ShortExName = "bybit",
+            FundingLong = 0.002m,
+            FundingShort = 0.0005m,
+            NextFundingTimeLong = new DateTime(2026, 6, 23, 8, 0, 0, DateTimeKind.Utc),
+            NextFundingTimeShort = new DateTime(2026, 6, 23, 8, 0, 0, DateTimeKind.Utc)
+        };
+
+        CarryTradeLegResolver.EnsureFundingOrientation(pair, 0.002m, 0.0005m, new[] { "binance", "bybit" });
+
+        Assert.Equal(1, pair.LongExIdx);
+        Assert.Equal(0, pair.ShortExIdx);
+        Assert.Equal("bybit", pair.LongExName);
+        Assert.Equal("binance", pair.ShortExName);
+        Assert.Equal(0.0005m, pair.FundingLong);
+        Assert.Equal(0.002m, pair.FundingShort);
+    }
+
+    [Fact]
+    public void SessionCoinExclusionKey_NormalizesExchangeAndCoin()
+    {
+        Assert.Equal("bybit|RE", SessionCoinExclusionKey.Build("BYBIT", "re"));
+        Assert.Equal("binance|FIDA", SessionCoinExclusionKey.Build("binance", "FIDA"));
+    }
+
+    [Fact]
+    public void CarryTradePnlLogic_FromOsEngineValue_DividesBy100()
+    {
+        Assert.Equal(0.001279m, CarryTradePnlLogic.FromOsEngineValue(0.1279m));
+        Assert.Equal(0.003m, CarryTradePnlLogic.FromOsEngineValue(0.30m));
+    }
+
+    [Fact]
+    public void CarryTradePnlLogic_HyundaiHedgeOnly_NotInflatedToSixPercent()
+    {
+        decimal rateLong = CarryTradePnlLogic.FromOsEngineValue(0.1279m);
+        decimal pnl = CarryTradePnlLogic.CalculatePairPnlPercent(
+            rateLong,
+            0.05m,
+            volume: 1m,
+            askLong: 100m,
+            bidShort: 100m,
+            bidLong: 100m,
+            askShort: 100m,
+            commissionLongFraction: 0m,
+            commissionShortFraction: 0m,
+            includeShortLegFunding: false);
+
+        Assert.InRange(pnl, -0.08m, -0.05m);
+        Assert.True(Math.Abs(pnl) < 1m, "старая формула давала ~+6.4%");
+    }
+
+    [Fact]
+    public void CarryTradePnlLogic_BothLegs_SpreadNotMinusTenPercent()
+    {
+        decimal rateLong = CarryTradePnlLogic.FromOsEngineValue(0.30m);
+        decimal rateShort = CarryTradePnlLogic.FromOsEngineValue(0.50m);
+        decimal pnl = CarryTradePnlLogic.CalculatePairPnlPercent(
+            rateLong,
+            rateShort,
+            volume: 1m,
+            askLong: 100m,
+            bidShort: 100m,
+            bidLong: 100m,
+            askShort: 100m,
+            commissionLongFraction: 0m,
+            commissionShortFraction: 0m,
+            includeShortLegFunding: true);
+
+        Assert.InRange(pnl, 0.08m, 0.12m);
+        Assert.True(pnl > -1m, "старая формула давала ~-10%");
+    }
+
+    [Fact]
+    public void CarryTradePnlLogic_MatchesScannerFundingPnl()
+    {
+        var legA = new PnlLegInput
+        {
+            ExchangeId = "binance",
+            FundingRate = 0.0001m,
+            MarkPrice = 50000m,
+            Commission = 0m
+        };
+        var legB = new PnlLegInput
+        {
+            ExchangeId = "bybit",
+            FundingRate = 0.001m,
+            MarkPrice = 50000m,
+            Commission = 0m
+        };
+
+        Assert.True(FundingPnlCalculator.TryCalculatePnl(10000m, legA, legB, out var signal, "BTC/USDT"));
+
+        decimal volume = 10000m / 50000m;
+        decimal executorPnl = CarryTradePnlLogic.CalculatePairPnlPercent(
+            signal.FundingRateLong,
+            signal.FundingRateShort,
+            volume,
+            askLong: 50000m,
+            bidShort: 50000m,
+            bidLong: 50000m,
+            askShort: 50000m,
+            commissionLongFraction: 0m,
+            commissionShortFraction: 0m,
+            includeShortLegFunding: true);
+
+        Assert.Equal(signal.PnlPct, executorPnl);
+    }
+
+    [Fact]
+    public void CarryTradeOpenSnapshot_FlatPrices_MatchesExecutorFundingFeesModel()
+    {
+        var snapshot = CarryTradeOpenSnapshotBuilder.Build(new CarryTradeOpenSnapshotInput
+        {
+            Coin = "ETH",
+            LongExchange = "bybit",
+            ShortExchange = "okx",
+            Volume = 1m,
+            FundingRateLong = 0.0001m,
+            FundingRateShort = 0.0005m,
+            AskLong = 100m,
+            BidLong = 100m,
+            AskShort = 100m,
+            BidShort = 100m,
+            CommissionLongFraction = 0.001m,
+            CommissionShortFraction = 0.001m,
+            IncludeShortLegFunding = true,
+            PriorityText = "score 2"
+        });
+
+        Assert.Equal(-0.36m, snapshot.TotalPnlUsdt, 2);
+        Assert.Equal(snapshot.ExecutorPnlPercent, snapshot.RoiPercent, 3);
+    }
+
+    [Fact]
+    public void CarryTradeOpenSnapshot_Format_ContainsLegDetails()
+    {
+        var openUtc = new DateTime(2026, 6, 24, 18, 9, 2, DateTimeKind.Utc);
+        var snapshot = CarryTradeOpenSnapshotBuilder.Build(new CarryTradeOpenSnapshotInput
+        {
+            Coin = "ETH",
+            LongExchange = "BYBIT",
+            ShortExchange = "OKX",
+            Volume = 10m,
+            FundingRateLong = -0.0002m,
+            FundingRateShort = 0.0008m,
+            AskLong = 2500.5m,
+            BidLong = 2500.1m,
+            AskShort = 2500.3m,
+            BidShort = 2500.0m,
+            CommissionLongFraction = 0.001m,
+            CommissionShortFraction = 0.001m,
+            IncludeShortLegFunding = true,
+            PriorityText = "score 1",
+            OpenTimeUtc = openUtc,
+            NextFundingUtc = openUtc.AddHours(2)
+        });
+
+        string message = CarryTradeOpenSnapshotBuilder.FormatTelegramMessage(snapshot);
+
+        Assert.Contains("💰 ETH/USDT Funding Arbitrage", message);
+        Assert.Contains("📈 Long: BYBIT", message);
+        Assert.Contains("📉 Short: OKX", message);
+        Assert.Contains("🕐 время открытия: 24.06.2026 18:09:02 UTC / 24.06.2026 21:09:02 MSK", message);
+        Assert.Contains("⏰ ближайший funding:", message);
+        Assert.Contains("Итоговый PNL:", message);
+        Assert.Contains("ROI:", message);
+    }
+
+    [Fact]
+    public void CarryTradeBookSanity_DetectsCrossedBook()
+    {
+        Assert.True(CarryTradeBookSanity.IsBookCrossed(17.777m, 18.394m));
+        Assert.False(CarryTradeBookSanity.IsBookCrossed(18.183m, 18.182m));
+        Assert.False(CarryTradeBookSanity.IsBookCrossed(0m, 18.394m));
+        Assert.False(CarryTradeBookSanity.IsBookCrossed(18.394m, 0m));
+    }
+
+    [Fact]
+    public void CarryTradeBookSanity_ClampsPhantomGainToSpreadCost()
+    {
+        // нормальный стакан: цена-PnL отрицательна (платим спред)
+        Assert.Equal(-0.55m, CarryTradeBookSanity.SafeLegPricePnl(18.183m, 18.182m, 550m), 4);
+
+        // скрещённый стакан: сырая (+339.35) клэмпится до стоимости спреда (-339.35)
+        Assert.Equal(-339.35m, CarryTradeBookSanity.SafeLegPricePnl(17.777m, 18.394m, 550m), 2);
+    }
+
+    [Fact]
+    public void CarryTradeOpenSnapshot_CrossedBook_NoPhantomProfit()
+    {
+        // воспроизводит реальный снапшот LAB/USDT: BYBIT bid 18.394 > ask 17.777
+        var snapshot = CarryTradeOpenSnapshotBuilder.Build(new CarryTradeOpenSnapshotInput
+        {
+            Coin = "LAB",
+            LongExchange = "OKX",
+            ShortExchange = "BYBIT",
+            Volume = 550m,
+            FundingRateLong = -0.002319m,
+            FundingRateShort = -0.000255m,
+            AskLong = 18.183m,
+            BidLong = 18.182m,
+            AskShort = 17.777m,
+            BidShort = 18.394m,
+            CommissionLongFraction = 0.0005m,
+            CommissionShortFraction = 0.00055m,
+            IncludeShortLegFunding = false,
+            PriorityText = "best pnl 0.011%"
+        });
+
+        Assert.True(snapshot.HasCrossedBook);
+        Assert.True(snapshot.ShortLeg.BookCrossed);
+        Assert.False(snapshot.LongLeg.BookCrossed);
+        Assert.False(snapshot.PriceDataReliable);
+
+        // фантомный +328 устранён: short price-PnL не положителен
+        Assert.True(snapshot.ShortLeg.PricePnlUsdt <= 0m);
+        // итог не раздут фантомной прибылью (раньше было ~+341)
+        Assert.True(snapshot.TotalPnlUsdt < 0m);
+
+        string message = CarryTradeOpenSnapshotBuilder.FormatTelegramMessage(snapshot);
+        Assert.Contains("инвертированный стакан", message);
+        Assert.Contains("ненадёжно", message);
+        Assert.Contains("bid > ask", message);
+    }
+
+    [Fact]
+    public void CarryTradeOpenSnapshot_NormalBook_NoCrossedWarning()
+    {
+        var snapshot = CarryTradeOpenSnapshotBuilder.Build(new CarryTradeOpenSnapshotInput
+        {
+            Coin = "ETH",
+            LongExchange = "BYBIT",
+            ShortExchange = "OKX",
+            Volume = 10m,
+            FundingRateLong = -0.0002m,
+            FundingRateShort = 0.0008m,
+            AskLong = 2500.5m,
+            BidLong = 2500.1m,
+            AskShort = 2500.3m,
+            BidShort = 2500.0m,
+            CommissionLongFraction = 0.001m,
+            CommissionShortFraction = 0.001m,
+            IncludeShortLegFunding = true,
+            PriorityText = "score 1"
+        });
+
+        Assert.False(snapshot.HasCrossedBook);
+        Assert.True(snapshot.PriceDataReliable);
+        Assert.DoesNotContain("инвертированный стакан", CarryTradeOpenSnapshotBuilder.FormatTelegramMessage(snapshot));
+    }
+
+    [Fact]
+    public void CarryTradeSnapshotFormatting_UsesExchangeIdUppercase()
+    {
+        Assert.Equal("BYBIT", CarryTradeSnapshotFormatting.FormatExchangeId("bybit", "v134tab3"));
+        Assert.Equal("v134tab1", CarryTradeSnapshotFormatting.FormatExchangeId("", "v134tab1"));
+    }
+
+    [Fact]
+    public void SignalCycleRecoveryLogic_AllPairsBlocked_WhenNoneReady()
+    {
+        var pairs = new[]
+        {
+            new CarryTradePair { IsActive = true, SecurityName = "LAB" },
+            new CarryTradePair { IsActive = true, SecurityName = "ME" }
+        };
+
+        Assert.True(SignalCycleRecoveryLogic.AllPairsBlockedForEntry(pairs, _ => false));
+        Assert.False(SignalCycleRecoveryLogic.AllPairsBlockedForEntry(pairs, p => p.SecurityName == "ME"));
+        Assert.False(SignalCycleRecoveryLogic.AllPairsBlockedForEntry(Array.Empty<CarryTradePair>(), _ => false));
+    }
+
+    [Fact]
+    public void SignalCycleRecoveryLogic_ShouldRecover_AfterConfiguredMinutes()
+    {
+        var since = new DateTime(2026, 6, 25, 0, 0, 0, DateTimeKind.Utc);
+        var now = since.AddMinutes(30);
+
+        Assert.True(SignalCycleRecoveryLogic.ShouldRecoverStaleWaitingCycle(now, since, 30));
+        Assert.False(SignalCycleRecoveryLogic.ShouldRecoverStaleWaitingCycle(now, since, 31));
+        Assert.False(SignalCycleRecoveryLogic.ShouldRecoverStaleWaitingCycle(now, DateTime.MinValue, 30));
+    }
+
+    [Fact]
+    public void OpenPositionConnectionPolicy_PairHasOpenLegs_WhenAnyLegState()
+    {
+        var pair = new CarryTradePair { SecurityName = "LAB" };
+
+        Assert.False(OpenPositionConnectionPolicy.PairHasOpenLegs(pair));
+        Assert.False(OpenPositionConnectionPolicy.PairHasOpenLegs(null));
+
+        pair.HasOpenPosition = true;
+        Assert.True(OpenPositionConnectionPolicy.PairHasOpenLegs(pair));
+
+        pair.HasOpenPosition = false;
+        pair.PosLong = 50;
+        Assert.True(OpenPositionConnectionPolicy.PairHasOpenLegs(pair));
+
+        pair.PosLong = 0;
+        pair.PosShort = 51;
+        Assert.True(OpenPositionConnectionPolicy.PairHasOpenLegs(pair));
+    }
+
+    [Fact]
+    public void OpenPositionConnectionPolicy_RequiresLegPreservation_DuringOpenAndClose()
+    {
+        Assert.False(OpenPositionConnectionPolicy.RequiresLegPreservation(SignalBotState.Idle, false));
+        Assert.False(OpenPositionConnectionPolicy.RequiresLegPreservation(SignalBotState.WaitingFunding, false));
+        Assert.True(OpenPositionConnectionPolicy.RequiresLegPreservation(SignalBotState.WaitingFunding, true));
+        Assert.True(OpenPositionConnectionPolicy.RequiresLegPreservation(SignalBotState.PositionsOpen, false));
+        Assert.True(OpenPositionConnectionPolicy.RequiresLegPreservation(SignalBotState.Closing, false));
+    }
+
+    [Fact]
+    public void ShouldMarkFundingOpenWindowMissed_WhenSettlementPassedWithoutOpen()
+    {
+        Assert.True(FundingTimingLogic.ShouldMarkFundingOpenWindowMissed(0, false, false));
+        Assert.True(FundingTimingLogic.ShouldMarkFundingOpenWindowMissed(-3, false, false));
+        Assert.False(FundingTimingLogic.ShouldMarkFundingOpenWindowMissed(0, true, false));
+        Assert.False(FundingTimingLogic.ShouldMarkFundingOpenWindowMissed(0, false, true));
+        Assert.False(FundingTimingLogic.ShouldMarkFundingOpenWindowMissed(5, false, false));
+    }
+
+    [Fact]
+    public void FundingCycleLogic_IsPairAwaitingFundingOpen_UntilSettlementOrMissed()
+    {
+        var now = new DateTime(2026, 6, 25, 11, 50, 0, DateTimeKind.Utc);
+        var funding = new DateTime(2026, 6, 25, 12, 0, 0, DateTimeKind.Utc);
+        var pair = new CarryTradePair
+        {
+            SecurityName = "ME",
+            IsActive = true,
+            NextFundingTimeLong = funding,
+            NextFundingTimeShort = funding
+        };
+
+        Assert.True(FundingCycleLogic.IsPairAwaitingFundingOpen(pair, now));
+
+        pair.FundingOpenWindowMissed = true;
+        Assert.False(FundingCycleLogic.IsPairAwaitingFundingOpen(pair, now));
+
+        pair.FundingOpenWindowMissed = false;
+        pair.HasOpenPosition = true;
+        Assert.False(FundingCycleLogic.IsPairAwaitingFundingOpen(pair, now));
+    }
+
+    [Fact]
+    public void FundingCycleLogic_IsSignalCycleComplete_WhenNoOpenAndNoAwaiting()
+    {
+        var now = new DateTime(2026, 6, 25, 12, 30, 0, DateTimeKind.Utc);
+        var funding = new DateTime(2026, 6, 25, 13, 0, 0, DateTimeKind.Utc);
+        var pairs = new[]
+        {
+            new CarryTradePair
+            {
+                SecurityName = "ME",
+                IsActive = true,
+                FundingOpenWindowMissed = true
+            },
+            new CarryTradePair
+            {
+                SecurityName = "LAB",
+                IsActive = true,
+                NextFundingTimeLong = funding,
+                NextFundingTimeShort = funding
+            }
+        };
+
+        Assert.False(FundingCycleLogic.IsSignalCycleComplete(pairs, now));
+
+        pairs[1].FundingOpenWindowMissed = true;
+        Assert.True(FundingCycleLogic.IsSignalCycleComplete(pairs, now));
+    }
+
+    [Fact]
+    public void CanOpenPairWithCoinLimits_GlobalOneCoin_BlocksSecondCoin()
+    {
+        var open = new CarryTradePair { SecurityName = "ME", LongExIdx = 0, ShortExIdx = 1 };
+        var candidate = new CarryTradePair { SecurityName = "LAB", LongExIdx = 0, ShortExIdx = 2 };
+
+        Assert.False(CarryTradeOpenSelection.CanOpenPairWithCoinLimits(
+            candidate,
+            new[] { open },
+            oneCoinPerExchange: false,
+            oneCoinGlobal: true));
+
+        Assert.True(CarryTradeOpenSelection.CanOpenPairWithCoinLimits(
+            candidate,
+            new[] { open },
+            oneCoinPerExchange: false,
+            oneCoinGlobal: false));
+    }
+
+    [Fact]
+    public void TabEventThrottle_PruneInactiveKeys_RemovesStaleTabs()
+    {
+        var retain = new HashSet<string> { "tab-a" };
+        var lastByKey = new Dictionary<string, DateTime>
+        {
+            ["tab-a"] = DateTime.UtcNow,
+            ["tab-b"] = DateTime.UtcNow
+        };
+
+        TabEventThrottle.PruneInactiveKeys(lastByKey, retain);
+
+        Assert.Single(lastByKey);
+        Assert.True(lastByKey.ContainsKey("tab-a"));
+    }
+
+    [Fact]
+    public void TabEventThrottle_PerKey_IndependentIntervals()
+    {
+        var lastByKey = new Dictionary<string, DateTime>();
+        var now = new DateTime(2026, 6, 24, 18, 0, 0, DateTimeKind.Utc);
+        var interval = TimeSpan.FromSeconds(5);
+
+        Assert.True(TabEventThrottle.ShouldProcess(lastByKey, "tab-a", interval, now));
+        Assert.False(TabEventThrottle.ShouldProcess(lastByKey, "tab-a", interval, now.AddSeconds(2)));
+        Assert.True(TabEventThrottle.ShouldProcess(lastByKey, "tab-b", interval, now.AddSeconds(2)));
+        Assert.True(TabEventThrottle.ShouldProcess(lastByKey, "tab-a", interval, now.AddSeconds(5)));
+    }
+
+    [Fact]
+    public void CarryTradeSnapshotTime_LocalKindMatchesUtcFormatting()
+    {
+        var utc = new DateTime(2026, 6, 24, 18, 9, 2, DateTimeKind.Utc);
+        var local = DateTime.SpecifyKind(utc.ToLocalTime(), DateTimeKind.Local);
+
+        Assert.Equal(
+            CarryTradeSnapshotTime.FormatUtcAndMsk(utc),
+            CarryTradeSnapshotTime.FormatUtcAndMsk(local));
+    }
+
+    [Fact]
+    public void CarryTradeSnapshotTime_FormatUserTimeLine_IncludesLabel()
+    {
+        var utc = new DateTime(2026, 6, 24, 18, 9, 2, DateTimeKind.Utc);
+        string line = CarryTradeSnapshotTime.FormatUserTimeLine(utc, "🕐 время открытия:");
+
+        Assert.StartsWith("🕐 время открытия:", line);
+        Assert.Contains("18:09:02 UTC", line);
+        Assert.Contains("21:09:02 MSK", line);
+    }
+}

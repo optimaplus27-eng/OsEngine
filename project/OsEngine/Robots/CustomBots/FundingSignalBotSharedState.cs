@@ -1,0 +1,48 @@
+using System;
+using System.Collections.Generic;
+using OsEngine.Entity;
+using OsEngine.OsTrader.Panels.Tab;
+
+namespace OsEngine.Robots.Arbitrage
+{
+    /// <summary>
+    /// Общее изменяемое состояние executor — передаётся ConnectionManager, TradeExecutor и UI.
+    /// </summary>
+    internal sealed class FundingSignalBotSharedState
+    {
+        public readonly List<CarryTradePair> TradePairs = new List<CarryTradePair>();
+        public readonly List<BotTabSimple> ConnectedTabs = new List<BotTabSimple>();
+        public readonly HashSet<BotTabSimple> ManuallyDisconnectedTabs = new HashSet<BotTabSimple>();
+        public readonly List<PendingCoinConnect> PendingConnects = new List<PendingCoinConnect>();
+        public readonly HashSet<string> SessionCoinExclusions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        public readonly List<Dictionary<string, OsEngine.Entity.Funding>> FundingCaches = new List<Dictionary<string, OsEngine.Entity.Funding>>();
+        public readonly List<Dictionary<string, BotTabSimple>> TabCaches = new List<Dictionary<string, BotTabSimple>>();
+        public readonly List<bool> IsReady = new List<bool>();
+
+        public SignalBotState State = SignalBotState.Idle;
+        public bool PositionsOpened;
+        public bool PositionsClosed;
+        public bool IsDisposed;
+        public string LastSignalFingerprint = string.Empty;
+        public string ActiveSignalCreatedAt = string.Empty;
+        public DateTime PositionOpenTime = DateTime.MinValue;
+        public DateTime TargetFundingUtc = DateTime.MinValue;
+        public int TotalTrades;
+        public int SuccessfulTrades;
+        public DateTime LastMemoryCleanup = DateTime.MinValue;
+        public readonly Dictionary<BotTabSimple, DateTime> LastHandleCandleCallByTab = new Dictionary<BotTabSimple, DateTime>();
+        public readonly Dictionary<BotTabSimple, DateTime> LastFundingEventByTab = new Dictionary<BotTabSimple, DateTime>();
+        public DateTime LastCacheUpdate = DateTime.MinValue;
+        public DateTime LastApiCallTime = DateTime.MinValue;
+        public int ApiCallCount;
+        public DateTime ApiCallCountResetTime = DateTime.MinValue;
+        public DateTime StaleWaitingFundingSinceUtc = DateTime.MinValue;
+    }
+
+    internal sealed class PendingCoinConnect
+    {
+        public int ScreenerIdx { get; set; }
+        public string BaseCoin { get; set; } = string.Empty;
+        public DateTime AddedUtc { get; set; }
+    }
+}

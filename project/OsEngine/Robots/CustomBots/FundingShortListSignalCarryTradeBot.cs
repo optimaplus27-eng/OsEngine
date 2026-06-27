@@ -1,0 +1,1295 @@
+/**
+ * FundingShortListSignalCarryTradeBot v1.4.1 — SCANNER (writer only).
+ *
+ * Гибридная схема:
+ *   FundingShortListSignalCarryTradeBot  →  current.csv  →  FundingSignalCarryTradeBot
+ *
+ * 1. Парсит CoinGlass FrArbitrage (Microsoft.Playwright .NET, headless Chromium).
+ * 2. Запрашивает funding/mark price по shortlist через публичные REST API бирж.
+ * 3. Формирует арбитражные пары и пишет CSV (формат FundingArbitrageSignalsBot).
+ * 4. Не открывает и не закрывает carry-сделки — только CSV.
+ * Screener используется только для маппинга Exchange Id / комиссий (без batch-connect).
+ */
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Drawing;
+using System.Windows.Forms;
+using System.Windows.Forms.Integration;
+using OsEngine;
+using OsEngine.Entity;
+using OsEngine.Logging;
+using OsEngine.OsTrader.Panels;
+using OsEngine.OsTrader.Panels.Attributes;
+using OsEngine.OsTrader.Panels.Tab;
+using OsEngine.Robots.Arbitrage.FundingSignals;
+
+namespace OsEngine.Robots.Arbitrage
+{
+    [Bot("FundingShortListSignalCarryTradeBot")]
+    public class FundingShortListSignalCarryTradeBot : BotPanel
+    {
+        private const int MaxScreeners = 10;
+        private const bool AutoInstallPlaywrightEnabled = true;
+        private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(5);
+
+        private readonly List<BotTabScreener> _screeners = new List<BotTabScreener>();
+        private readonly List<StrategyParameterString> _exchangeIds = new List<StrategyParameterString>();
+        private readonly List<StrategyParameterDecimal> _commissionPercents = new List<StrategyParameterDecimal>();
+        private readonly List<FundingMetricsRow> _scanMetrics = new List<FundingMetricsRow>();
+        private readonly List<ShortlistEntry> _shortlist = new List<ShortlistEntry>();
+        private readonly List<ArbitrageSignalRecord> _lastSignals = new List<ArbitrageSignalRecord>();
+        private readonly Dictionary<string, List<string>> _perExchangeShortlist = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        private readonly object _sync = new object();
+
+        private StrategyParameterInt _screenerCount;
+        private StrategyParameterString _regime;
+        private StrategyParameterString _signalsOutputPath;
+        private StrategyParameterInt _scanAtHourMinute;
+        private StrategyParameterInt _shortlistSize;
+        private StrategyParameterInt _scanFundingWindowHours;
+        private StrategyParameterInt _topSignalsToExport;
+        private StrategyParameterString _fallbackCoinList;
+        private StrategyParameterString _coinGlassUrl;
+        private StrategyParameterInt _coinGlassCacheTtlMin;
+        private StrategyParameterInt _coinGlassTimeoutSec;
+        private StrategyParameterString _suffixesToStrip;
+        private StrategyParameterInt _apiRequestDelayMs;
+        private StrategyParameterBool _enableDebugLogs;
+
+        private StrategyParameterString _balanceReportRegime;
+        private StrategyParameterString _balanceSnapshotsPath;
+        private StrategyParameterInt _balanceSnapshotAtMinute;
+        private StrategyParameterBool _autoSendCurrentBrief;
+        private StrategyParameterInt _autoSendCurrentBriefMinute;
+        private StrategyParameterBool _autoSendOverviewBrief;
+        private StrategyParameterInt _autoSendOverviewHourUtc;
+        private StrategyParameterInt _autoSendOverviewMinuteUtc;
+        private StrategyParameterInt _overviewCompareHours;
+        private StrategyParameterString _balanceExcludedExchanges;
+
+        private StrategyParameterBool _secondTgEnabled;
+        private StrategyParameterString _secondTgBotToken;
+        private StrategyParameterString _secondTgChatId;
+        private StrategyParameterString _secondTgLevel;
+        private readonly SecondaryTelegramNotifier _secondaryTelegram = new SecondaryTelegramNotifier();
+
+        // Дополнительные получатели оповещений (рассылка копий на другие chat id).
+        private const int ExtraRecipientSlots = 3;
+        private readonly List<StrategyParameterString> _mainTgExtraChatIds = new List<StrategyParameterString>();
+        private readonly List<StrategyParameterString> _mainTgExtraLevels = new List<StrategyParameterString>();
+        private readonly List<StrategyParameterString> _secondTgExtraChatIds = new List<StrategyParameterString>();
+        private readonly List<StrategyParameterString> _secondTgExtraLevels = new List<StrategyParameterString>();
+        private readonly TelegramFanoutNotifier _mainTgFanout = new TelegramFanoutNotifier();
+        private readonly TelegramFanoutNotifier _secondTgFanout = new TelegramFanoutNotifier();
+
+        private System.Threading.Timer _pollTimer;
+        private readonly object _pollSync = new object();
+        private ShortListScannerState _state = ShortListScannerState.Idle;
+        private DateTime _lastScanUtc = DateTime.MinValue;
+        private string _lastExportFingerprint = string.Empty;
+        private string _lastCoinGlassSource = string.Empty;
+        private string _lastCoinGlassError = string.Empty;
+        private bool _isDisposed;
+        private List<string> _pendingScanCoins = new List<string>();
+        private volatile bool _coinGlassFetchInProgress;
+        private int _fetchGeneration;
+        private CancellationTokenSource _scanCts;
+
+        private bool _regimeMonitoringActive;
+        private bool _balanceReportMonitoringActive;
+        private bool _pollingActive;
+
+        private DateTime _lastBalanceSnapshotUtc = DateTime.MinValue;
+        private DateTime _lastAutoCurrentBriefUtc = DateTime.MinValue;
+        private DateTime _lastAutoOverviewBriefUtc = DateTime.MinValue;
+        private volatile bool _balanceReportInProgress;
+
+        private DataGridView _grid;
+        private WindowsFormsHost _host;
+        private WindowsFormsHost _balanceReportHost;
+        private FlowLayoutPanel _balanceReportPanel;
+        private readonly List<Button> _balanceReportButtons = new List<Button>();
+
+        public FundingShortListSignalCarryTradeBot(string name, StartProgram startProgram) : base(name, startProgram)
+        {
+            if (startProgram is StartProgram.IsOsOptimizer or StartProgram.IsTester)
+            {
+                return;
+            }
+
+            InitializeParameters();
+
+            int count = _screenerCount.ValueInt;
+            for (int i = 0; i < count; i++)
+            {
+                TabCreate(BotTabType.Screener);
+                _screeners.Add(TabsScreener[i]);
+                _exchangeIds.Add(CreateParameter($"Exchange Id {i + 1}", DefaultExchangeId(i), "Exchange Mapping"));
+                _commissionPercents.Add(CreateParameter($"Commission Ex{i + 1}%", 0.1m, 0m, 1m, 0.01m, "Commissions"));
+            }
+
+            CreateServiceTable();
+            CreateBalanceReportUi();
+            ParametrsChangeByUser += OnParametersChangedByUser;
+            ApplyRegimeMonitoring();
+            _secondaryTelegram.CommandReceived += OnSecondaryTelegramCommand;
+            ConfigureSecondaryTelegram();
+            DeleteEvent += DeleteBot;
+
+            SendLog($"✅ FundingShortListSignalCarryTradeBot v{ShortListScannerVersion.Version} инициализирован", LogMessageType.System);
+            SendLog($"📁 CSV Output: {_signalsOutputPath.ValueString}", LogMessageType.System);
+            SendLog("🔗 Executor: FundingSignalCarryTradeBot (Signals Path = тот же файл)", LogMessageType.System);
+            SendLog("📡 Shortlist: CoinGlass FrArbitrage → REST funding → CSV", LogMessageType.System);
+            SendLog("ℹ️ Screener не используется для сканирования — только Exchange Id / комиссии", LogMessageType.System);
+            SendLog("ℹ️ Экспорт: все пары без PnL-фильтров — Top Signals To Export ограничивает CSV", LogMessageType.System);
+            SendLog("🎭 Playwright .NET: Chromium auto-install при первом запросе CoinGlass (всегда включено)", LogMessageType.System);
+            SendLog($"⏱️ Скан по расписанию: :{_scanAtHourMinute.ValueInt:D2} UTC каждый час", LogMessageType.System);
+            SendLog($"💰 Balance Report: слепок :{_balanceSnapshotAtMinute.ValueInt:D2} UTC, CSV: {_balanceSnapshotsPath.ValueString}", LogMessageType.System);
+        }
+
+        private void InitializeParameters()
+        {
+            ParamGuiSettings.Title = "Funding ShortList Signal Scanner";
+            ParamGuiSettings.Height = 950;
+            ParamGuiSettings.Width = 800;
+            const string tab = "Settings";
+            const string scan = "Scan";
+            const string exportTab = "Export";
+            const string coinglass = "CoinGlass";
+
+            _screenerCount = CreateParameter("Screener Count", 4, 2, MaxScreeners, 1, tab);
+            _regime = CreateParameter("Regime", "Off", new[] { "Off", "On" }, tab);
+            _signalsOutputPath = CreateParameter(
+                "Signals Output Path",
+                @"C:\FundingArbitrageSignalsBot\data\signals\current.csv",
+                tab);
+            _scanAtHourMinute = CreateParameter("Scan At Hour Minute", 35, 0, 59, 1, scan);
+            _shortlistSize = CreateParameter("Shortlist Size", 15, 3, 50, 1, scan);
+            _scanFundingWindowHours = CreateParameter("Scan Funding Window (hours)", 8, 1, 24, 1, scan);
+            _topSignalsToExport = CreateParameter("Top Signals To Export", 20, 1, 50, 1, exportTab);
+            _fallbackCoinList = CreateParameter("Fallback Coin List", "BTC,ETH,SOL", coinglass);
+            _coinGlassUrl = CreateParameter(
+                "CoinGlass URL",
+                CoinGlassScrapeOptions.DefaultUrl,
+                coinglass);
+            _coinGlassCacheTtlMin = CreateParameter("CoinGlass Cache TTL (min)", 30, 5, 240, 5, coinglass);
+            _coinGlassTimeoutSec = CreateParameter("CoinGlass Timeout (sec)", 120, 30, 300, 10, coinglass);
+            _suffixesToStrip = CreateParameter("Suffixes to Strip", ".P, -USDT-SWAP, USDT, /USDT", tab);
+            _apiRequestDelayMs = CreateParameter("API Request Delay (ms)", 500, 100, 5000, 100, "Advanced");
+            _enableDebugLogs = CreateParameter("Enable Debug Logs", false, "Advanced");
+
+            const string balanceTab = "Balance Report";
+            _balanceReportRegime = CreateParameter("Balance Report Regime", "Off", new[] { "Off", "On" }, balanceTab);
+            _balanceSnapshotsPath = CreateParameter(
+                "Balance Snapshots Path",
+                @"C:\FundingArbitrageSignalsBot\data\balances\snapshots.csv",
+                balanceTab);
+            _balanceSnapshotAtMinute = CreateParameter("Snapshot At Hour Minute (UTC)", 0, 0, 59, 1, balanceTab);
+            _autoSendCurrentBrief = CreateParameter("Auto Send Current Brief", true, balanceTab);
+            _autoSendCurrentBriefMinute = CreateParameter("Current Brief At Hour Minute (UTC)", 1, 0, 59, 1, balanceTab);
+            _autoSendOverviewBrief = CreateParameter("Auto Send Overview Brief", true, balanceTab);
+            _autoSendOverviewHourUtc = CreateParameter("Overview Brief At Hour (UTC)", 0, 0, 23, 1, balanceTab);
+            _autoSendOverviewMinuteUtc = CreateParameter("Overview Brief At Minute (UTC)", 2, 0, 59, 1, balanceTab);
+            _overviewCompareHours = CreateParameter("Overview Compare Hours", 24, 1, 168, 1, balanceTab);
+            _balanceExcludedExchanges = CreateParameter("Excluded Exchanges", string.Empty, balanceTab);
+
+            const string telegramTab = "Telegram (доп.)";
+            _secondTgEnabled = CreateParameter("Доп. Telegram вкл.", false, telegramTab);
+            _secondTgBotToken = CreateParameter("Доп. Telegram Bot Token", string.Empty, telegramTab);
+            _secondTgChatId = CreateParameter("Доп. Telegram Chat Id", string.Empty, telegramTab);
+            _secondTgLevel = CreateParameter(
+                "Доп. Telegram уровень",
+                SecondaryTelegramLevels.UserError,
+                SecondaryTelegramLevels.All3,
+                telegramTab);
+
+            // Доп. получатели на токене ДОПОЛНИТЕЛЬНОГО бота (другие chat id + свой фильтр типов).
+            for (int i = 1; i <= ExtraRecipientSlots; i++)
+            {
+                _secondTgExtraChatIds.Add(CreateParameter(
+                    $"Доп. получатель {i} Chat Id", string.Empty, telegramTab));
+                _secondTgExtraLevels.Add(CreateParameter(
+                    $"Доп. получатель {i} уровень",
+                    SecondaryTelegramLevels.Off,
+                    SecondaryTelegramLevels.WithOff,
+                    telegramTab));
+            }
+
+            // Доп. получатели на токене ОСНОВНОГО бота OsEngine (другие chat id + свой фильтр типов).
+            const string mainTelegramTab = "Telegram (осн.)";
+            for (int i = 1; i <= ExtraRecipientSlots; i++)
+            {
+                _mainTgExtraChatIds.Add(CreateParameter(
+                    $"Осн. получатель {i} Chat Id", string.Empty, mainTelegramTab));
+                _mainTgExtraLevels.Add(CreateParameter(
+                    $"Осн. получатель {i} уровень",
+                    SecondaryTelegramLevels.Off,
+                    SecondaryTelegramLevels.WithOff,
+                    mainTelegramTab));
+            }
+        }
+
+        private static readonly TelegramMenuCommand[] SecondaryTelegramMenu =
+        {
+            new TelegramMenuCommand("command1", "📄 Отчёт кратко"),
+            new TelegramMenuCommand("command2", "📊 Отчёт подробно"),
+            new TelegramMenuCommand("command3", "🗓 Сводка кратко"),
+            new TelegramMenuCommand("command4", "📈 Сводка подробно")
+        };
+
+        private void ConfigureSecondaryTelegram()
+        {
+            if (_secondTgEnabled == null)
+            {
+                return;
+            }
+
+            _secondaryTelegram.Configure(
+                _secondTgEnabled.ValueBool,
+                _secondTgBotToken.ValueString,
+                _secondTgChatId.ValueString);
+
+            _secondaryTelegram.ConfigureCommands(SecondaryTelegramMenu);
+            ConfigureExtraTelegramRecipients();
+        }
+
+        /// <summary>
+        /// Настроить рассылку копий оповещений на дополнительные chat id:
+        /// — основной бот OsEngine (переиспользуется его токен из Engine\telegramSet.txt);
+        /// — дополнительный бот (токен из вкладки «Telegram (доп.)»).
+        /// У каждого получателя свой фильтр типов (User / User+Error / Все / Off).
+        /// </summary>
+        private void ConfigureExtraTelegramRecipients()
+        {
+            if (_mainTgExtraChatIds.Count == 0)
+            {
+                return;
+            }
+
+            string mainToken = string.Empty;
+            try
+            {
+                mainToken = OsEngine.Logging.ServerTelegram.GetServer()?.BotToken ?? string.Empty;
+            }
+            catch
+            {
+                mainToken = string.Empty;
+            }
+
+            _mainTgFanout.Configure(mainToken, BuildExtraRecipients(_mainTgExtraChatIds, _mainTgExtraLevels));
+
+            string secondToken = _secondTgEnabled != null && _secondTgEnabled.ValueBool
+                ? _secondTgBotToken.ValueString
+                : string.Empty;
+            _secondTgFanout.Configure(secondToken, BuildExtraRecipients(_secondTgExtraChatIds, _secondTgExtraLevels));
+        }
+
+        private static List<TelegramExtraRecipient> BuildExtraRecipients(
+            List<StrategyParameterString> chatIds,
+            List<StrategyParameterString> levels)
+        {
+            var list = new List<TelegramExtraRecipient>();
+            for (int i = 0; i < chatIds.Count; i++)
+            {
+                string chatId = chatIds[i]?.ValueString;
+                string level = i < levels.Count ? levels[i]?.ValueString : null;
+                var recipient = new TelegramExtraRecipient(chatId, level);
+                if (recipient.IsActive)
+                {
+                    list.Add(recipient);
+                }
+            }
+
+            return list;
+        }
+
+        private void DeliverToExtraRecipients(string msg, LogMessageType type)
+        {
+            _mainTgFanout.Send(msg, type);
+            _secondTgFanout.Send(msg, type);
+        }
+
+        private void OnSecondaryTelegramCommand(string command)
+        {
+            if (_isDisposed)
+            {
+                return;
+            }
+
+            BalanceReportKind? kind = command switch
+            {
+                "command1" => BalanceReportKind.CurrentBrief,
+                "command2" => BalanceReportKind.CurrentDetailed,
+                "command3" => BalanceReportKind.OverviewBrief,
+                "command4" => BalanceReportKind.OverviewDetailed,
+                _ => null
+            };
+
+            if (kind == null)
+            {
+                return;
+            }
+
+            // Мгновенный отклик в тот же бот, чтобы нажатие кнопки всегда давало обратную связь.
+            _secondaryTelegram.Send($"⏳ {ReportTitle(kind.Value)}: готовлю отчёт…");
+            SendLog($"📲 Telegram-команда /{command} → {kind}", LogMessageType.System);
+            SendBalanceReportAsync(kind.Value, autoTriggered: false);
+        }
+
+        private static string ReportTitle(BalanceReportKind kind) => kind switch
+        {
+            BalanceReportKind.CurrentBrief => "Отчёт кратко",
+            BalanceReportKind.CurrentDetailed => "Отчёт подробно",
+            BalanceReportKind.OverviewBrief => "Сводка кратко",
+            BalanceReportKind.OverviewDetailed => "Сводка подробно",
+            _ => "Отчёт"
+        };
+
+        private void MirrorToSecondaryTelegram(string msg, LogMessageType type)
+        {
+            if (_secondTgLevel == null || !_secondaryTelegram.IsConfigured)
+            {
+                return;
+            }
+
+            if (SecondaryTelegramLevels.ShouldMirror(_secondTgLevel.ValueString, type))
+            {
+                _secondaryTelegram.Send(msg);
+            }
+        }
+
+        private static string DefaultExchangeId(int index)
+        {
+            return index switch
+            {
+                0 => "binance",
+                1 => "bybit",
+                2 => "okx",
+                3 => "bitget",
+                _ => string.Empty
+            };
+        }
+
+        private void OnParametersChangedByUser()
+        {
+            ApplyRegimeMonitoring();
+            ConfigureSecondaryTelegram();
+        }
+
+        private void ApplyRegimeMonitoring()
+        {
+            if (_isDisposed)
+            {
+                return;
+            }
+
+            bool scannerOn = _regime.ValueString == "On";
+            bool balanceOn = _balanceReportRegime.ValueString == "On";
+            bool shouldPoll = scannerOn || balanceOn;
+
+            if (scannerOn != _regimeMonitoringActive)
+            {
+                if (scannerOn)
+                {
+                    SendLog("▶️ Regime On — сканер запущен", LogMessageType.System);
+                }
+                else
+                {
+                    CancelActiveScan();
+                    SendLog("⏸️ Regime Off — сканер остановлен", LogMessageType.System);
+                }
+
+                _regimeMonitoringActive = scannerOn;
+            }
+
+            if (shouldPoll != _pollingActive)
+            {
+                if (shouldPoll)
+                {
+                    StartPolling();
+                }
+                else
+                {
+                    StopPolling();
+                }
+
+                _pollingActive = shouldPoll;
+            }
+
+            if (balanceOn != _balanceReportMonitoringActive)
+            {
+                SendLog(
+                    balanceOn
+                        ? "💰 Balance Report On — слепки и автоотчёты активны"
+                        : "💰 Balance Report Off — слепки и автоотчёты остановлены",
+                    LogMessageType.System);
+                _balanceReportMonitoringActive = balanceOn;
+            }
+
+            UpdateBalanceReportButtons();
+        }
+
+        private void CancelActiveScan()
+        {
+            Interlocked.Increment(ref _fetchGeneration);
+            _scanCts?.Cancel();
+            _scanCts?.Dispose();
+            _scanCts = null;
+            _coinGlassFetchInProgress = false;
+
+            lock (_pollSync)
+            {
+                ResetToIdle();
+                _pendingScanCoins.Clear();
+            }
+        }
+
+        private void StartPolling()
+        {
+            StopPolling();
+            _pollTimer = new System.Threading.Timer(_ => OnPollTick(), null, PollInterval, PollInterval);
+        }
+
+        private void StopPolling()
+        {
+            if (_pollTimer == null)
+            {
+                return;
+            }
+
+            _pollTimer.Change(Timeout.Infinite, Timeout.Infinite);
+            _pollTimer.Dispose();
+            _pollTimer = null;
+        }
+
+        private void OnPollTick()
+        {
+            if (_isDisposed)
+            {
+                return;
+            }
+
+            bool scannerOn = _regime.ValueString == "On";
+            bool balanceOn = _balanceReportRegime.ValueString == "On";
+            if (!scannerOn && !balanceOn)
+            {
+                return;
+            }
+
+            lock (_pollSync)
+            {
+                if (_isDisposed)
+                {
+                    return;
+                }
+
+                try
+                {
+                    if (balanceOn)
+                    {
+                        OnBalanceReportPollTick();
+                    }
+
+                    if (scannerOn)
+                    {
+                        switch (_state)
+                        {
+                            case ShortListScannerState.Idle:
+                                TryStartScanCycle();
+                                break;
+                            case ShortListScannerState.FetchingCoinGlass:
+                            case ShortListScannerState.FetchingFundingRest:
+                                // async fetch in progress
+                                break;
+                            case ShortListScannerState.GeneratingSignals:
+                                GenerateAndExportSignals();
+                                break;
+                            case ShortListScannerState.Cooldown:
+                                if (IsScanDue())
+                                {
+                                    _state = ShortListScannerState.Idle;
+                                }
+
+                                break;
+                        }
+
+                        UpdateScanTable();
+                    }
+                }
+                catch (Exception ex)
+                {
+                    SendLog($"⚠️ Poll error: {ex.Message}", LogMessageType.Error);
+                    if (scannerOn)
+                    {
+                        ResetToIdle();
+                    }
+                }
+            }
+        }
+
+        private bool IsScanDue()
+        {
+            return FundingTimingLogic.IsScheduledHourMinuteReached(
+                DateTime.UtcNow,
+                _scanAtHourMinute.ValueInt,
+                _lastScanUtc);
+        }
+
+        private void TryStartScanCycle()
+        {
+            if (!IsScanDue())
+            {
+                return;
+            }
+
+            if (_coinGlassFetchInProgress)
+            {
+                return;
+            }
+
+            _scanMetrics.Clear();
+            _shortlist.Clear();
+            _lastSignals.Clear();
+            _perExchangeShortlist.Clear();
+            _pendingScanCoins.Clear();
+
+            _state = ShortListScannerState.FetchingCoinGlass;
+            _coinGlassFetchInProgress = true;
+            int fetchGeneration = Interlocked.Increment(ref _fetchGeneration);
+            _scanCts?.Cancel();
+            _scanCts?.Dispose();
+            _scanCts = new CancellationTokenSource();
+            var scanToken = _scanCts.Token;
+            SendLog("📡 Запрос shortlist из CoinGlass FrArbitrage...", LogMessageType.System);
+
+            Task.Run(() => FetchCoinGlassAndFundingAsync(scanToken, fetchGeneration), scanToken);
+        }
+
+        private async Task FetchCoinGlassAndFundingAsync(CancellationToken cancellationToken, int fetchGeneration)
+        {
+            try
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                var options = new CoinGlassShortlistOptions
+                {
+                    CoinGlassUrl = _coinGlassUrl.ValueString,
+                    TopN = _shortlistSize.ValueInt,
+                    CacheTtlMinutes = _coinGlassCacheTtlMin.ValueInt,
+                    TimeoutSeconds = _coinGlassTimeoutSec.ValueInt,
+                    FallbackCoins = ParseFallbackCoins(),
+                    UseFallbackOnError = true,
+                    AutoInstallPlaywright = AutoInstallPlaywrightEnabled
+                };
+
+                var result = CoinGlassShortlistClient.FetchShortlist(options, cancellationToken);
+
+                cancellationToken.ThrowIfCancellationRequested();
+
+                lock (_pollSync)
+                {
+                    if (_isDisposed)
+                    {
+                        return;
+                    }
+
+                    _lastCoinGlassSource = result.Source;
+                    _lastCoinGlassError = result.Error;
+
+                    if (result.BaseCoins.Count == 0)
+                    {
+                        SendLog($"⚠️ CoinGlass shortlist пуст ({result.Source}): {result.Error}", LogMessageType.System);
+                        FinishCycle();
+                        return;
+                    }
+
+                    var exchangeIds = GetActiveExchangeIds();
+                    _pendingScanCoins = result.BaseCoins.ToList();
+                    var sharedCoins = _pendingScanCoins;
+                    _perExchangeShortlist.Clear();
+                    foreach (string exchangeId in exchangeIds)
+                    {
+                        _perExchangeShortlist[exchangeId] = sharedCoins;
+                    }
+
+                    SendLog(
+                        $"✅ CoinGlass [{result.Source}{(result.FromCache ? ", cache" : "")}]: " +
+                        $"{result.BaseCoins.Count} монет → REST funding",
+                        LogMessageType.System);
+
+                    foreach (var pair in _perExchangeShortlist)
+                    {
+                        SendLog(
+                            $"  {pair.Key}: {pair.Value.Count} монет [{string.Join(", ", pair.Value.Take(8))}]",
+                            LogMessageType.System);
+                    }
+
+                    _state = ShortListScannerState.FetchingFundingRest;
+                }
+
+                var standardSymbols = result.BaseCoins
+                    .Select(c => FundingSymbolNormalizer.ToStandardSymbol(c + "/USDT"))
+                    .ToList();
+                var commissions = BuildCommissionMap();
+                var restOptions = new FundingRestFetchOptions
+                {
+                    RequestDelayMs = _apiRequestDelayMs.ValueInt,
+                    TimeoutSeconds = 15
+                };
+
+                var restResult = await FundingRestFetcher.FetchAllExchangesAsync(
+                    GetActiveExchangeIds(),
+                    commissions,
+                    standardSymbols,
+                    restOptions,
+                    cancellationToken).ConfigureAwait(false);
+
+                cancellationToken.ThrowIfCancellationRequested();
+
+                lock (_pollSync)
+                {
+                    if (_isDisposed)
+                    {
+                        return;
+                    }
+
+                    _scanMetrics.Clear();
+                    _scanMetrics.AddRange(restResult.Metrics);
+
+                    SendLog(
+                        $"✅ REST funding: {restResult.Metrics.Count} строк, " +
+                        $"{restResult.RequestCount} запросов, {restResult.FailedCount} ошибок, " +
+                        $"{restResult.Elapsed.TotalSeconds:F1}s",
+                        LogMessageType.System);
+
+                    if (_scanMetrics.Count == 0)
+                    {
+                        SendLog("⚠️ REST funding не вернул метрик — сигналы не сформированы", LogMessageType.System);
+                        FinishCycle();
+                        return;
+                    }
+
+                    _state = ShortListScannerState.GeneratingSignals;
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // бот остановлен или начат новый цикл сканирования
+            }
+            catch (Exception ex)
+            {
+                lock (_pollSync)
+                {
+                    if (_isDisposed || fetchGeneration != _fetchGeneration)
+                    {
+                        return;
+                    }
+
+                    SendLog($"⚠️ Scan error: {ex.Message}", LogMessageType.Error);
+                    ResetToIdle();
+                }
+            }
+            finally
+            {
+                if (fetchGeneration == _fetchGeneration)
+                {
+                    _coinGlassFetchInProgress = false;
+                }
+            }
+        }
+
+        private List<string> GetActiveExchangeIds()
+        {
+            return _exchangeIds
+                .Select(p => p.ValueString.Trim().ToLowerInvariant())
+                .Where(x => !string.IsNullOrWhiteSpace(x))
+                .ToList();
+        }
+
+        private Dictionary<string, decimal> BuildCommissionMap()
+        {
+            var commissions = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
+
+            for (int i = 0; i < _exchangeIds.Count; i++)
+            {
+                string exchangeId = _exchangeIds[i].ValueString.Trim().ToLowerInvariant();
+                if (string.IsNullOrWhiteSpace(exchangeId))
+                {
+                    continue;
+                }
+
+                decimal commission = i < _commissionPercents.Count
+                    ? _commissionPercents[i].ValueDecimal / 100m
+                    : 0.001m;
+                commissions[exchangeId] = commission;
+            }
+
+            return commissions;
+        }
+
+        private void GenerateAndExportSignals()
+        {
+            var shortlistOptions = new ShortlistOptions
+            {
+                ShortlistSize = _shortlistSize.ValueInt,
+                ScanFundingWindowHours = _scanFundingWindowHours.ValueInt,
+                ManualCoins = _pendingScanCoins,
+                UseManualCoinsOnly = true
+            };
+
+            _shortlist.Clear();
+            _shortlist.AddRange(FundingShortlistBuilder.BuildShortlist(_scanMetrics, shortlistOptions));
+
+            if (_shortlist.Count == 0)
+            {
+                SendLog("⚠️ Shortlist пуст после фильтра funding window — сигналы не сформированы", LogMessageType.System);
+                FinishCycle();
+                return;
+            }
+
+            var filteredMetrics = FundingShortlistBuilder.FilterMetricsToShortlist(_scanMetrics, _shortlist);
+            var exchangeIds = _exchangeIds.Select(p => p.ValueString).Where(x => !string.IsNullOrWhiteSpace(x)).ToList();
+            var signals = FundingSignalEngine.GenerateExportSignals(filteredMetrics, exchangeIds)
+                .Take(_topSignalsToExport.ValueInt)
+                .ToList();
+            _lastSignals.Clear();
+            _lastSignals.AddRange(signals);
+
+            if (signals.Count == 0)
+            {
+                SendLog("⚠️ Нет пар для экспорта в CSV", LogMessageType.System);
+                FinishCycle();
+                return;
+            }
+
+            string path = _signalsOutputPath.ValueString;
+            SignalCsvWriter.WriteFile(path, signals);
+            var csvRecords = signals.Select(s => s.ToCsvRecord()).ToList();
+            string fingerprint = SignalCsvParser.BuildFingerprint(csvRecords);
+
+            if (fingerprint != _lastExportFingerprint)
+            {
+                _lastExportFingerprint = fingerprint;
+                SendLog($"📤 CSV экспорт: {signals.Count} сигналов → {path}", LogMessageType.System);
+                foreach (var sig in signals.Take(3))
+                {
+                    SendLog(
+                        $"  {sig.Symbol} {sig.LegLongExchange}/{sig.LegShortExchange} spread={sig.SpreadFund * 100m:F4}%",
+                        LogMessageType.System);
+                }
+            }
+
+            FinishCycle();
+        }
+
+        private void FinishCycle()
+        {
+            _lastScanUtc = DateTime.UtcNow;
+            _state = ShortListScannerState.Cooldown;
+            SendLog($"✅ Цикл shortlist-сканера завершён. Следующий скан в :{_scanAtHourMinute.ValueInt:D2} UTC", LogMessageType.System);
+        }
+
+        private void ResetToIdle()
+        {
+            _state = ShortListScannerState.Idle;
+        }
+
+        private List<string> ParseFallbackCoins()
+        {
+            return _fallbackCoinList.ValueString
+                .Split(new[] { ',', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries)
+                .Select(c => c.Trim().ToUpperInvariant())
+                .Where(c => !string.IsNullOrEmpty(c))
+                .ToList();
+        }
+
+        #region Balance Report
+
+        private void OnBalanceReportPollTick()
+        {
+            DateTime nowUtc = DateTime.UtcNow;
+
+            if (IsBalanceSnapshotDue(nowUtc) && !_balanceReportInProgress)
+            {
+                SaveBalanceSnapshot(nowUtc);
+            }
+
+            if (_autoSendCurrentBrief.ValueBool
+                && FundingTimingLogic.IsScheduledHourMinuteReached(
+                    nowUtc,
+                    _autoSendCurrentBriefMinute.ValueInt,
+                    _lastAutoCurrentBriefUtc))
+            {
+                _lastAutoCurrentBriefUtc = nowUtc;
+                SendBalanceReportAsync(BalanceReportKind.CurrentBrief, autoTriggered: true);
+            }
+
+            if (_autoSendOverviewBrief.ValueBool
+                && BalanceReportTiming.IsScheduledDayTimeReached(
+                    nowUtc,
+                    _autoSendOverviewHourUtc.ValueInt,
+                    _autoSendOverviewMinuteUtc.ValueInt,
+                    _lastAutoOverviewBriefUtc))
+            {
+                _lastAutoOverviewBriefUtc = nowUtc;
+                SendBalanceReportAsync(BalanceReportKind.OverviewBrief, autoTriggered: true);
+            }
+        }
+
+        private bool IsBalanceSnapshotDue(DateTime nowUtc)
+        {
+            return FundingTimingLogic.IsScheduledHourMinuteReached(
+                nowUtc,
+                _balanceSnapshotAtMinute.ValueInt,
+                _lastBalanceSnapshotUtc);
+        }
+
+        private void SaveBalanceSnapshot(DateTime nowUtc)
+        {
+            _balanceReportInProgress = true;
+            try
+            {
+                BalanceSnapshot snapshot = BalanceSnapshotCollector.CollectLive(ParseExcludedExchanges());
+                snapshot.TimestampUtc = new DateTime(
+                    nowUtc.Year,
+                    nowUtc.Month,
+                    nowUtc.Day,
+                    nowUtc.Hour,
+                    _balanceSnapshotAtMinute.ValueInt,
+                    0,
+                    DateTimeKind.Utc);
+
+                BalanceSnapshotStore.AppendSnapshot(_balanceSnapshotsPath.ValueString, snapshot);
+                _lastBalanceSnapshotUtc = nowUtc;
+
+                SendLog(
+                    $"💾 Balance snapshot: ${snapshot.Total:N2} ({snapshot.ExchangeBalances.Count - 1} бирж) → {_balanceSnapshotsPath.ValueString}",
+                    LogMessageType.System);
+            }
+            catch (Exception ex)
+            {
+                SendLog($"⚠️ Balance snapshot error: {ex.Message}", LogMessageType.Error);
+            }
+            finally
+            {
+                _balanceReportInProgress = false;
+            }
+        }
+
+        private IEnumerable<string> ParseExcludedExchanges()
+        {
+            return _balanceExcludedExchanges.ValueString
+                .Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries)
+                .Select(x => x.Trim())
+                .Where(x => !string.IsNullOrEmpty(x));
+        }
+
+        private void SendBalanceReportAsync(BalanceReportKind kind, bool autoTriggered)
+        {
+            Task.Run(() =>
+            {
+                try
+                {
+                    string report = BalanceReportBuilder.Build(
+                        kind,
+                        _balanceSnapshotsPath.ValueString,
+                        _overviewCompareHours.ValueInt,
+                        out string error);
+
+                    if (!string.IsNullOrEmpty(error))
+                    {
+                        // Истории в CSV пока нет — отдаём live-балансы «сейчас», чтобы кнопка всегда работала.
+                        string live = BalanceReportBuilder.BuildLiveCurrent(
+                            kind,
+                            ParseExcludedExchanges(),
+                            $"⚠️ Сравнение с историей недоступно: {error}");
+
+                        SendReportToTelegram(live);
+                        SendLog($"📨 Balance report ({kind}) → live (нет истории CSV): {error}", LogMessageType.System);
+                        return;
+                    }
+
+                    SendReportToTelegram(report);
+
+                    string trigger = autoTriggered ? "auto" : "manual";
+                    SendLog($"📨 Balance report ({kind}, {trigger}) отправлен в Telegram", LogMessageType.System);
+                }
+                catch (Exception ex)
+                {
+                    SendLog($"⚠️ Balance report error: {ex.Message}", LogMessageType.Error);
+                }
+            });
+        }
+
+        private void SendReportToTelegram(string reportText)
+        {
+            foreach (string chunk in BalanceReportMessenger.SplitForTelegram(reportText))
+            {
+                SendNewLogMessage(chunk, LogMessageType.User);
+                MirrorToSecondaryTelegram(chunk, LogMessageType.User);
+                DeliverToExtraRecipients(chunk, LogMessageType.User);
+            }
+        }
+
+        private void OnBalanceReportButtonClick(object sender, EventArgs e)
+        {
+            if (sender is not Button button || button.Tag is not BalanceReportKind kind)
+            {
+                return;
+            }
+
+            SendBalanceReportAsync(kind, autoTriggered: false);
+        }
+
+        private static readonly System.Drawing.Color OsBackDark = System.Drawing.Color.FromArgb(17, 18, 23);
+        private static readonly System.Drawing.Color OsBackLight = System.Drawing.Color.FromArgb(21, 26, 30);
+        private static readonly System.Drawing.Color OsBorder = System.Drawing.Color.FromArgb(53, 57, 67);
+        private static readonly System.Drawing.Color OsTextGray = System.Drawing.Color.FromArgb(154, 156, 158);
+        private static readonly System.Drawing.Color OsTextWhite = System.Drawing.Color.FromArgb(238, 239, 255);
+        private static readonly System.Drawing.Color OsAccent = System.Drawing.Color.FromArgb(255, 85, 0);
+
+        private void CreateBalanceReportUi()
+        {
+            if (!MainWindow.GetDispatcher.CheckAccess())
+            {
+                MainWindow.GetDispatcher.Invoke(CreateBalanceReportUi);
+                return;
+            }
+
+            try
+            {
+                _balanceReportHost = new WindowsFormsHost();
+                _balanceReportPanel = new FlowLayoutPanel
+                {
+                    Dock = DockStyle.Fill,
+                    FlowDirection = FlowDirection.TopDown,
+                    WrapContents = false,
+                    AutoScroll = true,
+                    BackColor = OsBackDark,
+                    Padding = new Padding(14)
+                };
+
+                _balanceReportPanel.Controls.Add(CreateBalanceReportLabel(
+                    "ОТЧЁТЫ ПО БАЛАНСУ",
+                    new Font("Segoe UI", 11F, FontStyle.Bold),
+                    OsAccent,
+                    new Padding(2, 0, 0, 2)));
+                _balanceReportPanel.Controls.Add(CreateBalanceReportLabel(
+                    "Отправка отчёта в Telegram из ежечасных слепков балансов бирж",
+                    new Font("Segoe UI", 8.25F, FontStyle.Regular),
+                    OsTextGray,
+                    new Padding(2, 0, 0, 12)));
+
+                AddBalanceReportButton("Текущий кратко", BalanceReportKind.CurrentBrief);
+                AddBalanceReportButton("Текущий подробно", BalanceReportKind.CurrentDetailed);
+                AddBalanceReportButton("Обзор кратко", BalanceReportKind.OverviewBrief);
+                AddBalanceReportButton("Обзор подробно", BalanceReportKind.OverviewDetailed);
+
+                _balanceReportHost.Child = _balanceReportPanel;
+                ParamGuiSettings.CreateCustomTab("Balance Report").AddChildren(_balanceReportHost);
+                UpdateBalanceReportButtons();
+            }
+            catch (Exception ex)
+            {
+                SendLog($"Ошибка создания вкладки Balance Report: {ex.Message}", LogMessageType.Error);
+            }
+        }
+
+        private static Label CreateBalanceReportLabel(string text, Font font, System.Drawing.Color color, Padding margin)
+        {
+            return new Label
+            {
+                Text = text,
+                AutoSize = true,
+                Font = font,
+                ForeColor = color,
+                BackColor = System.Drawing.Color.Transparent,
+                Margin = margin
+            };
+        }
+
+        private void AddBalanceReportButton(string caption, BalanceReportKind kind)
+        {
+            var button = new Button
+            {
+                Text = caption,
+                Tag = kind,
+                Width = 280,
+                Height = 38,
+                Margin = new Padding(0, 0, 0, 8),
+                Font = new Font("Segoe UI", 9.75F, FontStyle.Regular),
+                TextAlign = ContentAlignment.MiddleLeft,
+                Padding = new Padding(12, 0, 0, 0),
+                Cursor = Cursors.Hand,
+                FlatStyle = FlatStyle.Flat,
+                BackColor = OsBackLight,
+                ForeColor = OsTextWhite,
+                UseVisualStyleBackColor = false
+            };
+            button.FlatAppearance.BorderSize = 1;
+            button.FlatAppearance.BorderColor = OsBorder;
+            button.FlatAppearance.MouseOverBackColor = System.Drawing.Color.FromArgb(30, 36, 42);
+            button.FlatAppearance.MouseDownBackColor = OsAccent;
+
+            button.MouseEnter += OnBalanceReportButtonMouseEnter;
+            button.MouseLeave += OnBalanceReportButtonMouseLeave;
+            button.EnabledChanged += OnBalanceReportButtonEnabledChanged;
+            button.Click += OnBalanceReportButtonClick;
+            _balanceReportButtons.Add(button);
+            _balanceReportPanel.Controls.Add(button);
+        }
+
+        private void OnBalanceReportButtonMouseEnter(object sender, EventArgs e)
+        {
+            if (sender is Button button && button.Enabled)
+            {
+                button.FlatAppearance.BorderColor = OsAccent;
+                button.ForeColor = OsAccent;
+            }
+        }
+
+        private void OnBalanceReportButtonMouseLeave(object sender, EventArgs e)
+        {
+            if (sender is Button button)
+            {
+                button.FlatAppearance.BorderColor = button.Enabled ? OsBorder : System.Drawing.Color.FromArgb(40, 42, 48);
+                button.ForeColor = button.Enabled ? OsTextWhite : OsTextGray;
+            }
+        }
+
+        private void OnBalanceReportButtonEnabledChanged(object sender, EventArgs e)
+        {
+            if (sender is not Button button)
+            {
+                return;
+            }
+
+            button.BackColor = button.Enabled ? OsBackLight : OsBackDark;
+            button.ForeColor = button.Enabled ? OsTextWhite : OsTextGray;
+            button.FlatAppearance.BorderColor = button.Enabled ? OsBorder : System.Drawing.Color.FromArgb(40, 42, 48);
+        }
+
+        private void UpdateBalanceReportButtons()
+        {
+            if (_balanceReportButtons.Count == 0)
+            {
+                return;
+            }
+
+            void Update()
+            {
+                bool enabled = !_isDisposed;
+                foreach (Button button in _balanceReportButtons)
+                {
+                    button.Enabled = enabled;
+                }
+            }
+
+            if (_balanceReportPanel.InvokeRequired)
+            {
+                _balanceReportPanel.Invoke(new Action(Update));
+                return;
+            }
+
+            Update();
+        }
+
+        private void DisposeBalanceReportUi()
+        {
+            foreach (Button button in _balanceReportButtons)
+            {
+                button.Click -= OnBalanceReportButtonClick;
+                button.MouseEnter -= OnBalanceReportButtonMouseEnter;
+                button.MouseLeave -= OnBalanceReportButtonMouseLeave;
+                button.EnabledChanged -= OnBalanceReportButtonEnabledChanged;
+            }
+
+            _balanceReportButtons.Clear();
+
+            if (_balanceReportHost?.Child != null)
+            {
+                _balanceReportHost.Child = null;
+            }
+
+            _balanceReportPanel = null;
+            _balanceReportHost = null;
+        }
+
+        #endregion
+
+        #region UI
+
+        private void CreateServiceTable()
+        {
+            if (!MainWindow.GetDispatcher.CheckAccess())
+            {
+                MainWindow.GetDispatcher.Invoke(CreateServiceTable);
+                return;
+            }
+
+            try
+            {
+                _host = new WindowsFormsHost();
+                _grid = DataGridFactory.GetDataGridView(
+                    DataGridViewSelectionMode.FullRowSelect,
+                    DataGridViewAutoSizeRowsMode.AllCellsExceptHeaders);
+                _host.Child = _grid;
+                BuildTableColumns();
+                ParamGuiSettings.CreateCustomTab("ShortList Scan").AddChildren(_host);
+            }
+            catch (Exception ex)
+            {
+                SendLog($"Ошибка создания таблицы: {ex.Message}", LogMessageType.Error);
+            }
+        }
+
+        private void BuildTableColumns()
+        {
+            if (_grid == null)
+            {
+                return;
+            }
+
+            _grid.Columns.Clear();
+            foreach (string col in new[]
+                     {
+                         "Coin", "Spread", "Exchanges", "NextFunding", "CoinGlass", "Status"
+                     })
+            {
+                _grid.Columns.Add(new DataGridViewColumn
+                {
+                    CellTemplate = new DataGridViewTextBoxCell(),
+                    HeaderText = col,
+                    AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill
+                });
+            }
+        }
+
+        private void UpdateScanTable()
+        {
+            if (_grid == null)
+            {
+                return;
+            }
+
+            if (_grid.InvokeRequired)
+            {
+                _grid.Invoke(UpdateScanTable);
+                return;
+            }
+
+            try
+            {
+                _grid.Rows.Clear();
+
+                foreach (var entry in _shortlist)
+                {
+                    var row = new DataGridViewRow();
+                    row.CreateCells(_grid,
+                        entry.BaseCoin,
+                        entry.SpreadFund.ToString("F6"),
+                        entry.ExchangeCount,
+                        entry.NearestFundingUtc.ToString("HH:mm:ss"),
+                        _lastCoinGlassSource,
+                        _state.ToString());
+                    row.DefaultCellStyle.BackColor = System.Drawing.Color.LightGreen;
+                    _grid.Rows.Add(row);
+                }
+
+                foreach (var coin in _pendingScanCoins
+                             .Where(c => !_shortlist.Any(s => string.Equals(s.BaseCoin, c, StringComparison.OrdinalIgnoreCase)))
+                             .Take(15))
+                {
+                    var row = new DataGridViewRow();
+                    row.CreateCells(_grid, coin, "", "", "", _lastCoinGlassSource, "Pending");
+                    _grid.Rows.Add(row);
+                }
+
+                var statusRow = new DataGridViewRow();
+                statusRow.CreateCells(_grid,
+                    "STATUS",
+                    $"Signals: {_lastSignals.Count}",
+                    $"Metrics: {_scanMetrics.Count}",
+                    _lastScanUtc == DateTime.MinValue ? "—" : _lastScanUtc.ToString("HH:mm:ss"),
+                    _lastCoinGlassSource,
+                    _state.ToString());
+                statusRow.DefaultCellStyle.BackColor = System.Drawing.Color.LightBlue;
+                _grid.Rows.Add(statusRow);
+            }
+            catch (Exception ex)
+            {
+                SendLog($"Ошибка таблицы: {ex.Message}", LogMessageType.Error);
+            }
+        }
+
+        #endregion
+
+        private void DeleteBot()
+        {
+            if (_isDisposed)
+            {
+                return;
+            }
+
+            _isDisposed = true;
+            _regimeMonitoringActive = false;
+            _balanceReportMonitoringActive = false;
+            _pollingActive = false;
+            CancelActiveScan();
+            StopPolling();
+            DeleteEvent -= DeleteBot;
+            ParametrsChangeByUser -= OnParametersChangedByUser;
+            DisposeBalanceReportUi();
+
+            lock (_sync)
+            {
+                _scanMetrics.Clear();
+                _shortlist.Clear();
+                _lastSignals.Clear();
+                _perExchangeShortlist.Clear();
+                _pendingScanCoins.Clear();
+            }
+
+            if (_host?.Child != null)
+            {
+                _host.Child = null;
+            }
+
+            _grid = null;
+            _host = null;
+            SendLog("🛑 FundingShortListSignalCarryTradeBot остановлен", LogMessageType.System);
+            _secondaryTelegram.CommandReceived -= OnSecondaryTelegramCommand;
+            _secondaryTelegram.Dispose();
+            _mainTgFanout.Dispose();
+            _secondTgFanout.Dispose();
+        }
+
+        public override string GetNameStrategyType() => ShortListScannerVersion.BotName;
+        public override void ShowIndividualSettingsDialog() { }
+
+        private void SendLog(string msg, LogMessageType t)
+        {
+            SendNewLogMessage(msg, t);
+            MirrorToSecondaryTelegram(msg, t);
+            DeliverToExtraRecipients(msg, t);
+        }
+    }
+
+    public static class ShortListScannerVersion
+    {
+        public const string Version = "1.6.1";
+        public const string BotName = "FundingShortListSignalCarryTradeBot";
+    }
+
+    public enum ShortListScannerState
+    {
+        Idle,
+        FetchingCoinGlass,
+        FetchingFundingRest,
+        GeneratingSignals,
+        Cooldown
+    }
+}
