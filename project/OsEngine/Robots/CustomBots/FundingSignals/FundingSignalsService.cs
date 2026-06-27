@@ -788,10 +788,15 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
             File.WriteAllLines(tempPath, BuildLines(signals, now), Encoding.UTF8);
             if (File.Exists(path))
             {
-                File.Delete(path);
+                // Атомарная замена на NTFS: читатель всегда видит старый или новый файл целиком,
+                // без окна «файла нет» между Delete и Move.
+                File.Replace(tempPath, path, null);
+            }
+            else
+            {
+                File.Move(tempPath, path);
             }
 
-            File.Move(tempPath, path);
             return path;
         }
 
