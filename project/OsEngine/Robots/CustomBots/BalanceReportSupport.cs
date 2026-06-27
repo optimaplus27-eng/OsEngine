@@ -31,6 +31,13 @@ namespace OsEngine.Robots.Arbitrage
             ExchangeBalances.TryGetValue(BalanceSnapshotStore.TotalExchangeKey, out decimal total)
                 ? total
                 : ExchangeBalances.Values.Sum();
+
+        // Слепок «осмысленный», если содержит хотя бы одну биржу (а не только TOTAL=0).
+        // Пустой слепок означает, что в момент снимка не было подключённых бирж —
+        // использовать его в сравнении «было/стало» нельзя (даёт ложный «стало $0.00 (-100%)»).
+        public bool HasExchangeData =>
+            ExchangeBalances.Keys.Any(k =>
+                !string.Equals(k, BalanceSnapshotStore.TotalExchangeKey, StringComparison.OrdinalIgnoreCase));
     }
 
     public static class BalanceSnapshotCollector
@@ -261,6 +268,11 @@ namespace OsEngine.Robots.Arbitrage
         {
             error = null;
             List<BalanceSnapshot> snapshots = BalanceSnapshotStore.LoadSnapshots(csvPath);
+
+            // Игнорируем «пустые» слепки (записаны при отсутствии подключённых бирж — только TOTAL=0).
+            // Иначе такой слепок становится «текущим» и портит сравнение: «стало $0.00 (-100%)».
+            snapshots = snapshots.Where(s => s.HasExchangeData).ToList();
+
             if (snapshots.Count == 0)
             {
                 error = "Нет слепков баланса в CSV. Дождитесь первого ежечасного снимка (HH:00 UTC).";
