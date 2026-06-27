@@ -401,20 +401,209 @@ namespace OsEngine.Robots.Arbitrage
     }
 
     /// <summary>
+    /// Дополнительный получатель оповещений: chat id + выбранный уровень типов сообщений.
+    /// </summary>
+    public sealed class TelegramExtraRecipient
+    {
+        public TelegramExtraRecipient(string chatId, string level)
+        {
+            ChatId = (chatId ?? string.Empty).Trim();
+            Level = string.IsNullOrWhiteSpace(level) ? SecondaryTelegramLevels.Off : level.Trim();
+        }
+
+        public string ChatId { get; }
+        public string Level { get; }
+
+        public bool IsActive =>
+            ChatId.Length > 0 && !string.Equals(Level, SecondaryTelegramLevels.Off, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Рассыльщик копий оповещений на дополнительные chat id одного Telegram-бота
+    /// (переиспользует токен основного или дополнительного бота). Каждому получателю —
+    /// свой фильтр типов (User / User+Error / Все). Plain text, фоновая очередь, без влияния на торговлю.
+    /// </summary>
+    public sealed class TelegramFanoutNotifier : IDisposable
+    {
+        private const int TelegramMaxLength = 3900;
+
+        private readonly HttpClient _httpClient;
+        private readonly ConcurrentQueue<(string Text, string ChatId)> _queue
+            = new ConcurrentQueue<(string, string)>();
+        private readonly object _workerSync = new object();
+
+        private Thread _worker;
+        private volatile bool _disposed;
+
+        private volatile string _botToken = string.Empty;
+        private volatile TelegramExtraRecipient[] _recipients = Array.Empty<TelegramExtraRecipient>();
+
+        public TelegramFanoutNotifier()
+        {
+            _httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(35) };
+        }
+
+        public void Configure(string botToken, IReadOnlyList<TelegramExtraRecipient> recipients)
+        {
+            _botToken = (botToken ?? string.Empty).Trim();
+            _recipients = recipients == null
+                ? Array.Empty<TelegramExtraRecipient>()
+                : recipients.Where(r => r != null && r.IsActive).ToArray();
+        }
+
+        public bool HasActiveRecipients => _botToken.Length > 0 && _recipients.Length > 0;
+
+        public void Send(string text, LogMessageType type)
+        {
+            if (_disposed || !HasActiveRecipients || string.IsNullOrWhiteSpace(text))
+            {
+                return;
+            }
+
+            TelegramExtraRecipient[] recipients = _recipients;
+            bool queued = false;
+
+            foreach (TelegramExtraRecipient recipient in recipients)
+            {
+                if (!SecondaryTelegramLevels.ShouldMirror(recipient.Level, type))
+                {
+                    continue;
+                }
+
+                foreach (string chunk in SplitForTelegram(text))
+                {
+                    _queue.Enqueue((chunk, recipient.ChatId));
+                    queued = true;
+                }
+            }
+
+            if (queued)
+            {
+                EnsureWorker();
+            }
+        }
+
+        private void EnsureWorker()
+        {
+            if (_worker != null || _disposed)
+            {
+                return;
+            }
+
+            lock (_workerSync)
+            {
+                if (_worker != null || _disposed)
+                {
+                    return;
+                }
+
+                _worker = new Thread(Pump)
+                {
+                    IsBackground = true,
+                    Name = "FundingTelegramFanout"
+                };
+                _worker.Start();
+            }
+        }
+
+        private void Pump()
+        {
+            while (!_disposed)
+            {
+                try
+                {
+                    if (_queue.TryDequeue(out (string Text, string ChatId) item))
+                    {
+                        SendNow(item.Text, item.ChatId);
+                    }
+                    else
+                    {
+                        Thread.Sleep(400);
+                    }
+                }
+                catch
+                {
+                    Thread.Sleep(1000);
+                }
+            }
+        }
+
+        private void SendNow(string text, string chatId)
+        {
+            string token = _botToken;
+            if (token.Length == 0 || string.IsNullOrEmpty(chatId))
+            {
+                return;
+            }
+
+            try
+            {
+                string url = $"https://api.telegram.org/bot{token}/sendMessage" +
+                             $"?chat_id={Uri.EscapeDataString(chatId)}" +
+                             $"&text={Uri.EscapeDataString(text)}" +
+                             $"&disable_web_page_preview=true";
+
+                HttpResponseMessage response = _httpClient.GetAsync(url).Result;
+                _ = response.Content.ReadAsStringAsync().Result;
+            }
+            catch
+            {
+                // Сетевые ошибки дополнительных получателей не должны влиять на торговлю.
+            }
+        }
+
+        private static IEnumerable<string> SplitForTelegram(string text)
+        {
+            if (text.Length <= TelegramMaxLength)
+            {
+                yield return text;
+                yield break;
+            }
+
+            int index = 0;
+            while (index < text.Length)
+            {
+                int length = Math.Min(TelegramMaxLength, text.Length - index);
+                yield return text.Substring(index, length);
+                index += length;
+            }
+        }
+
+        public void Dispose()
+        {
+            _disposed = true;
+            try
+            {
+                _httpClient?.Dispose();
+            }
+            catch
+            {
+                // ignore
+            }
+        }
+    }
+
+    /// <summary>
     /// Допустимые уровни зеркалирования сообщений во второй Telegram-канал.
     /// </summary>
     public static class SecondaryTelegramLevels
     {
+        public const string Off = "Off";
         public const string UserOnly = "User";
         public const string UserError = "User+Error";
         public const string All = "User+System+Error";
 
         public static readonly string[] All3 = { UserOnly, UserError, All };
 
+        /// <summary>Список уровней с пунктом «Off» — для опциональных получателей.</summary>
+        public static readonly string[] WithOff = { Off, UserOnly, UserError, All };
+
         public static bool ShouldMirror(string level, LogMessageType type)
         {
             switch (level)
             {
+                case Off:
+                    return false;
                 case All:
                     return type == LogMessageType.User
                         || type == LogMessageType.System
