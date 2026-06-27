@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 using OsEngine.Entity;
+using OsEngine.Language;
 using OsEngine.Logging;
 using OsEngine.OsTrader.Panels.Tab;
 
@@ -53,6 +55,8 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             tab.PositionOpeningFailEvent += OnPositionOpeningFail;
+            tab.PositionOpeningSuccesEvent += OnPositionOpened;
+            tab.PositionClosingSuccesEvent += OnPositionClosed;
             _wiredTabs.Add(tab);
         }
 
@@ -82,6 +86,58 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             tab.PositionOpeningFailEvent -= OnPositionOpeningFail;
+            tab.PositionOpeningSuccesEvent -= OnPositionOpened;
+            tab.PositionClosingSuccesEvent -= OnPositionClosed;
+        }
+
+        // Обогащённое уведомление о позиции: добавляет «Биржа: …» второй строкой (между «Источник» и «Номер»).
+        // Решение без правки ядра: бот сам публикует уведомление по событиям вкладки.
+        // Чтобы не дублировать встроенное «Trade»-уведомление OsEngine, отключите в настройках
+        // Telegram этого бота тип сообщений «Trade» (наш текст уходит как «User»).
+        private void OnPositionOpened(Position position)
+        {
+            SendPositionNotice(position, OsLocalization.Trader.Label407);
+        }
+
+        private void OnPositionClosed(Position position)
+        {
+            SendPositionNotice(position, OsLocalization.Trader.Label408);
+        }
+
+        private void SendPositionNotice(Position position, string headerLabel)
+        {
+            if (_shared.IsDisposed || position == null)
+            {
+                return;
+            }
+
+            try
+            {
+                var sb = new StringBuilder();
+                sb.Append(headerLabel)
+                  .Append(", ")
+                  .Append(OsLocalization.Trader.Label409)
+                  .Append(": ")
+                  .Append(_bot.NameStrategyUniq)
+                  .Append('\n');
+
+                string exchange = position.ServerName;
+                if (string.IsNullOrEmpty(exchange) == false)
+                {
+                    sb.Append(OsLocalization.Market.Exchange)
+                      .Append(": ")
+                      .Append(exchange)
+                      .Append('\n');
+                }
+
+                sb.Append(position.PositionSpecification);
+
+                _bot.SendUserLog(sb.ToString());
+            }
+            catch
+            {
+                // уведомление не должно влиять на торговлю
+            }
         }
 
         public void RegisterLiveOpen(CarryTradePair pair, BotTabSimple tLong, BotTabSimple tShort, int posLong, int posShort)
