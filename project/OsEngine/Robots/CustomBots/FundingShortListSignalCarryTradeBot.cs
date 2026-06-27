@@ -200,10 +200,10 @@ namespace OsEngine.Robots.Arbitrage
 
         private static readonly TelegramMenuCommand[] SecondaryTelegramMenu =
         {
-            new TelegramMenuCommand("command1", "Отчёт кратко"),
-            new TelegramMenuCommand("command2", "Отчёт подробно"),
-            new TelegramMenuCommand("command3", "Сводка кратко"),
-            new TelegramMenuCommand("command4", "Сводка подробно")
+            new TelegramMenuCommand("command1", "📄 Отчёт кратко"),
+            new TelegramMenuCommand("command2", "📊 Отчёт подробно"),
+            new TelegramMenuCommand("command3", "🗓 Сводка кратко"),
+            new TelegramMenuCommand("command4", "📈 Сводка подробно")
         };
 
         private void ConfigureSecondaryTelegram()
@@ -1185,7 +1185,7 @@ namespace OsEngine.Robots.Arbitrage
 
     public static class ShortListScannerVersion
     {
-        public const string Version = "1.5.5";
+        public const string Version = "1.5.6";
         public const string BotName = "FundingShortListSignalCarryTradeBot";
     }
 

@@ -280,21 +280,10 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             bool detailed = kind is BalanceReportKind.CurrentDetailed or BalanceReportKind.OverviewDetailed;
-            string title = kind switch
-            {
-                BalanceReportKind.CurrentBrief => "Текущий кратко",
-                BalanceReportKind.CurrentDetailed => "Текущий подробно",
-                BalanceReportKind.OverviewBrief => "Обзор кратко",
-                BalanceReportKind.OverviewDetailed => "Обзор подробно",
-                _ => "Отчёт"
-            };
-
             string periodLabel = isHourly ? "час-к-часу" : "день-ко-дню";
+
             var sb = new StringBuilder();
-            sb.AppendLine($"Balance Report — {title} ({periodLabel}, UTC)");
-            sb.AppendLine($"Сейчас: {FormatTimestamp(current.TimestampUtc)}");
-            sb.AppendLine($"Было:   {FormatTimestamp(previous.TimestampUtc)}");
-            sb.AppendLine();
+            AppendHeader(sb, TitleFor(kind), periodLabel, current.TimestampUtc, previous.TimestampUtc);
 
             if (detailed)
             {
@@ -307,6 +296,32 @@ namespace OsEngine.Robots.Arbitrage
 
             return sb.ToString().TrimEnd();
         }
+
+        // Названия согласованы с кнопками второго Telegram-бота (Отчёт/Сводка × кратко/подробно).
+        private static string TitleFor(BalanceReportKind kind) => kind switch
+        {
+            BalanceReportKind.CurrentBrief => "Отчёт кратко",
+            BalanceReportKind.CurrentDetailed => "Отчёт подробно",
+            BalanceReportKind.OverviewBrief => "Сводка кратко",
+            BalanceReportKind.OverviewDetailed => "Сводка подробно",
+            _ => "Отчёт"
+        };
+
+        private static void AppendHeader(
+            StringBuilder sb,
+            string title,
+            string periodLabel,
+            DateTime nowUtc,
+            DateTime beforeUtc)
+        {
+            sb.AppendLine("💰 BALANCE REPORT");
+            sb.AppendLine($"📋 {title} · {periodLabel}");
+            sb.AppendLine($"🕐 сейчас: {FormatTimestampShort(nowUtc)} UTC");
+            sb.AppendLine($"🕖 было:   {FormatTimestampShort(beforeUtc)} UTC");
+            sb.AppendLine(Separator);
+        }
+
+        private const string Separator = "━━━━━━━━━━━━━━━━━━━━━";
 
         /// <summary>
         /// Отчёт по текущим балансам «здесь и сейчас» (live, без сравнения с историей).
@@ -321,13 +336,14 @@ namespace OsEngine.Robots.Arbitrage
             bool detailed = kind is BalanceReportKind.CurrentDetailed or BalanceReportKind.OverviewDetailed;
 
             var sb = new StringBuilder();
-            sb.AppendLine("Balance Report — текущие балансы (live, UTC)");
-            sb.AppendLine($"Сейчас: {FormatTimestamp(live.TimestampUtc)}");
+            sb.AppendLine("💰 BALANCE REPORT");
+            sb.AppendLine($"📋 {TitleFor(kind)} · live");
+            sb.AppendLine($"🕐 сейчас: {FormatTimestampShort(live.TimestampUtc)} UTC");
             if (!string.IsNullOrEmpty(note))
             {
                 sb.AppendLine(note);
             }
-            sb.AppendLine();
+            sb.AppendLine(Separator);
 
             decimal total = GetExchangeBalance(live, BalanceSnapshotStore.TotalExchangeKey);
 
@@ -338,30 +354,16 @@ namespace OsEngine.Robots.Arbitrage
                     .Distinct(StringComparer.OrdinalIgnoreCase)
                     .OrderBy(k => k, StringComparer.OrdinalIgnoreCase);
 
-                sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "{0,-24} {1,14}", "Биржа", "Баланс"));
-                sb.AppendLine(new string('─', 40));
-
                 foreach (string exchange in exchanges)
                 {
-                    string label = exchange.Length > 24 ? exchange.Substring(0, 24) : exchange;
-                    sb.AppendLine(string.Format(
-                        CultureInfo.InvariantCulture,
-                        "{0,-24} {1,14}",
-                        label,
-                        "$" + FormatMoney(GetExchangeBalance(live, exchange))));
+                    sb.AppendLine($"🏦 {exchange}");
+                    sb.AppendLine($"   ${FormatMoney(GetExchangeBalance(live, exchange))}");
                 }
 
-                sb.AppendLine(new string('─', 40));
-                sb.AppendLine(string.Format(
-                    CultureInfo.InvariantCulture,
-                    "{0,-24} {1,14}",
-                    "ИТОГО",
-                    "$" + FormatMoney(total)));
+                sb.AppendLine(Separator);
             }
-            else
-            {
-                sb.AppendLine($"ИТОГО: ${FormatMoney(total)}");
-            }
+
+            sb.AppendLine($"💼 ИТОГО: ${FormatMoney(total)}");
 
             return sb.ToString().TrimEnd();
         }
@@ -394,8 +396,9 @@ namespace OsEngine.Robots.Arbitrage
                 GetExchangeBalance(current, BalanceSnapshotStore.TotalExchangeKey),
                 GetExchangeBalance(previous, BalanceSnapshotStore.TotalExchangeKey));
 
-            sb.AppendLine(FormatChangeLine("ИТОГО", total));
+            AppendEntityBlock(sb, "💼", "ИТОГО", total);
             sb.AppendLine();
+            AppendBarLegend(sb);
             AppendChangeBars(sb, "ИТОГО", total);
         }
 
@@ -408,27 +411,24 @@ namespace OsEngine.Robots.Arbitrage
                 .OrderBy(k => k, StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
-            sb.AppendLine("Биржа                 Сейчас        Было          Δ$         Δ%");
-            sb.AppendLine(new string('─', 62));
-
             foreach (string exchange in exchanges)
             {
                 BalanceChange change = BuildChange(
                     exchange,
                     GetExchangeBalance(current, exchange),
                     GetExchangeBalance(previous, exchange));
-                sb.AppendLine(FormatDetailedLine(change));
+                AppendEntityBlock(sb, "🏦", change.Name, change);
             }
 
-            sb.AppendLine(new string('─', 62));
+            sb.AppendLine(Separator);
             BalanceChange total = BuildChange(
                 BalanceSnapshotStore.TotalExchangeKey,
                 GetExchangeBalance(current, BalanceSnapshotStore.TotalExchangeKey),
                 GetExchangeBalance(previous, BalanceSnapshotStore.TotalExchangeKey));
-            sb.AppendLine(FormatDetailedLine(total));
+            AppendEntityBlock(sb, "💼", "ИТОГО", total);
 
             sb.AppendLine();
-            sb.AppendLine("Визуализация изменений:");
+            sb.AppendLine("📊 Визуализация изменений");
             AppendBarLegend(sb);
             foreach (string exchange in exchanges)
             {
@@ -444,6 +444,37 @@ namespace OsEngine.Robots.Arbitrage
             AppendChangeBars(sb, "ИТОГО", total);
         }
 
+        /// <summary>
+        /// Блок одной сущности (биржа/итог): «было → стало» + дельта с трендовым emoji.
+        /// Формат не зависит от моноширинного выравнивания — читается одинаково в любом Telegram-клиенте.
+        /// </summary>
+        private static void AppendEntityBlock(StringBuilder sb, string icon, string name, BalanceChange change)
+        {
+            string display = string.Equals(name, BalanceSnapshotStore.TotalExchangeKey, StringComparison.OrdinalIgnoreCase)
+                ? "ИТОГО"
+                : name;
+
+            sb.AppendLine($"{icon} {display}");
+            sb.AppendLine(
+                $"   ${FormatMoney(change.BeforeUsd)} → ${FormatMoney(change.NowUsd)}   " +
+                $"{TrendDot(change.DeltaUsd)} {SignedMoney(change.DeltaUsd)} ({SignedPercent(change.DeltaPercent)})");
+        }
+
+        private static string TrendDot(decimal delta) =>
+            delta > 0m ? "🟢" : delta < 0m ? "🔴" : "⚪";
+
+        private static string SignedMoney(decimal value)
+        {
+            string sign = value > 0m ? "+" : value < 0m ? "-" : string.Empty;
+            return $"{sign}${FormatMoney(value)}";
+        }
+
+        private static string SignedPercent(decimal percent)
+        {
+            string sign = percent > 0m ? "+" : percent < 0m ? "-" : string.Empty;
+            return $"{sign}{Math.Abs(percent).ToString("F2", CultureInfo.InvariantCulture)}%";
+        }
+
         // Визуализация «было/стало»: голубой бар — «было» = 100% (опорная длина),
         // зелёный/красный бар — «стало», длина пропорциональна new/old, цвет по знаку Δ.
         private const int BarBaseCells = 10;   // 100% = 10 ячеек
@@ -454,7 +485,7 @@ namespace OsEngine.Robots.Arbitrage
 
         private static void AppendBarLegend(StringBuilder sb)
         {
-            sb.AppendLine($"{BlueCell} было (100%)  {GreenCell} стало ↑  {RedCell} стало ↓");
+            sb.AppendLine($"{BlueCell} было · {GreenCell} рост · {RedCell} падение");
         }
 
         private static void AppendChangeBars(StringBuilder sb, string name, BalanceChange change)
@@ -468,9 +499,8 @@ namespace OsEngine.Robots.Arbitrage
 
             int cells = ComputeNowCells(change.BeforeUsd, change.NowUsd);
             string cell = change.DeltaUsd >= 0m ? GreenCell : RedCell;
-            string pctSign = change.DeltaPercent >= 0m ? "+" : string.Empty;
             sb.AppendLine(
-                $"стало {BuildBar(cell, cells)} ${FormatMoney(change.NowUsd)} ({pctSign}{change.DeltaPercent:F2}%)");
+                $"стало {BuildBar(cell, cells)} ${FormatMoney(change.NowUsd)} ({SignedPercent(change.DeltaPercent)})");
         }
 
         private static int ComputeNowCells(decimal before, decimal now)
@@ -540,41 +570,11 @@ namespace OsEngine.Robots.Arbitrage
             return new BalanceChange(name, now, before, delta, percent);
         }
 
-        private static string FormatChangeLine(string label, BalanceChange change)
-        {
-            string sign = change.DeltaUsd >= 0m ? "+" : string.Empty;
-            string pctSign = change.DeltaPercent >= 0m ? "+" : string.Empty;
-            return $"{label}: ${FormatMoney(change.NowUsd)} → ${FormatMoney(change.BeforeUsd)}  " +
-                   $"{sign}${FormatMoney(change.DeltaUsd)} ({pctSign}{change.DeltaPercent:F2}%)";
-        }
-
-        private static string FormatDetailedLine(BalanceChange change)
-        {
-            string label = string.Equals(change.Name, BalanceSnapshotStore.TotalExchangeKey, StringComparison.OrdinalIgnoreCase)
-                ? "ИТОГО"
-                : change.Name;
-            if (label.Length > 20)
-            {
-                label = label.Substring(0, 20);
-            }
-
-            string sign = change.DeltaUsd >= 0m ? "+" : string.Empty;
-            string pctSign = change.DeltaPercent >= 0m ? "+" : string.Empty;
-            return string.Format(
-                CultureInfo.InvariantCulture,
-                "{0,-20} {1,12} {2,12} {3,10} {4,9}",
-                label,
-                "$" + FormatMoney(change.NowUsd),
-                "$" + FormatMoney(change.BeforeUsd),
-                sign + "$" + FormatMoney(change.DeltaUsd),
-                pctSign + change.DeltaPercent.ToString("F2", CultureInfo.InvariantCulture) + "%");
-        }
-
         private static string FormatMoney(decimal value) =>
             Math.Abs(value).ToString("N2", CultureInfo.InvariantCulture);
 
-        private static string FormatTimestamp(DateTime utc) =>
-            utc.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) + " UTC";
+        private static string FormatTimestampShort(DateTime utc) =>
+            utc.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
 
         private readonly struct BalanceChange
         {
