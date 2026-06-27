@@ -469,11 +469,23 @@ namespace OsEngine.Robots.Arbitrage
             sb.AppendLine($"{icon} {display}");
             sb.AppendLine(
                 $"   ${FormatMoney(change.BeforeUsd)} → ${FormatMoney(change.NowUsd)}   " +
-                $"{TrendDot(change.DeltaUsd)} {SignedMoney(change.DeltaUsd)} ({SignedPercent(change.DeltaPercent)})");
+                $"{TrendDot(change.DeltaUsd)} {SignedMoney(change.DeltaUsd)} {FormatDelta(change)}");
         }
 
         private static string TrendDot(decimal delta) =>
             delta > 0m ? "🟢" : delta < 0m ? "🔴" : "⚪";
+
+        // База ниже этого порога считается «стартовой заглушкой» (слепок без полного коннекта),
+        // а процент при кратном росте — неинформативным. В обоих случаях показываем «н/д».
+        private const decimal MinBaselineForPercentUsd = 1m;
+        private const decimal MaxMeaningfulPercent = 1000m;
+
+        private static bool IsPercentMeaningful(BalanceChange change) =>
+            change.BeforeUsd > MinBaselineForPercentUsd &&
+            Math.Abs(change.DeltaPercent) <= MaxMeaningfulPercent;
+
+        private static string FormatDelta(BalanceChange change) =>
+            IsPercentMeaningful(change) ? $"({SignedPercent(change.DeltaPercent)})" : "(н/д)";
 
         private static string SignedMoney(decimal value)
         {
@@ -489,11 +501,16 @@ namespace OsEngine.Robots.Arbitrage
 
         // Визуализация «было/стало»: голубой бар — «было» = 100% (опорная длина),
         // зелёный/красный бар — «стало», длина пропорциональна new/old, цвет по знаку Δ.
-        private const int BarBaseCells = 10;   // 100% = 10 ячеек
-        private const int BarMaxCells = 30;    // защита от гигантских баров при кратном росте
+        private const int BarBaseCells = 8;    // 100% = 8 ячеек (компактнее прежних 10)
+        private const int BarMaxCells = 16;    // защита от гигантских баров: рост показываем не более 2× базы
         private const string BlueCell = "🟦";
         private const string GreenCell = "🟩";
         private const string RedCell = "🟥";
+
+        // Компоновка «бар-первым»: эмодзи-ячейки одинаковой ширины, поэтому колонка баров
+        // выравнивается даже в пропорциональном шрифте Telegram (в отличие от выравнивания пробелами).
+        private const string BarBlockIndent = "  ";
+        private const int LabelColumnWidth = 6;  // «было»/«стало» → одинаковая длина метки до бара
 
         private static void AppendBarLegend(StringBuilder sb)
         {
@@ -507,16 +524,27 @@ namespace OsEngine.Robots.Arbitrage
                 : name;
 
             sb.AppendLine(label);
-            sb.AppendLine($"было  {BuildBar(BlueCell, BarBaseCells)} ${FormatMoney(change.BeforeUsd)} (100%)");
 
-            int cells = ComputeNowCells(change.BeforeUsd, change.NowUsd);
+            // Значение — на строке с меткой, бар — отдельной строкой под ней.
+            sb.AppendLine($"{BarBlockIndent}{"было".PadRight(LabelColumnWidth)}${FormatMoney(change.BeforeUsd)}");
+            sb.AppendLine($"{BarBlockIndent}{BuildBar(BlueCell, BarBaseCells)}");
+
+            bool meaningful = IsPercentMeaningful(change);
+            int cells = ComputeNowCells(change.BeforeUsd, change.NowUsd, meaningful);
             string cell = change.DeltaUsd >= 0m ? GreenCell : RedCell;
-            sb.AppendLine(
-                $"стало {BuildBar(cell, cells)} ${FormatMoney(change.NowUsd)} ({SignedPercent(change.DeltaPercent)})");
+            sb.AppendLine($"{BarBlockIndent}{"стало".PadRight(LabelColumnWidth)}${FormatMoney(change.NowUsd)} {FormatDelta(change)}");
+            sb.AppendLine($"{BarBlockIndent}{BuildBar(cell, cells)}");
         }
 
-        private static int ComputeNowCells(decimal before, decimal now)
+        private static int ComputeNowCells(decimal before, decimal now, bool meaningful)
         {
+            // Стартовая заглушка/кратный рост: процент не показываем — и бар не раздуваем,
+            // отражаем его опорной длиной (по знаку Δ), чтобы не было «полосы во весь экран».
+            if (!meaningful)
+            {
+                return now > 0m ? BarBaseCells : 0;
+            }
+
             decimal ratio;
             if (before <= 0m)
             {
