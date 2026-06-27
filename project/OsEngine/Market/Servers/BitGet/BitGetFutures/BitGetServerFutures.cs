@@ -403,6 +403,9 @@ namespace OsEngine.Market.Servers.BitGet.BitGetFutures
 
         private RateGate _rateGatePortfolio = new RateGate(1, TimeSpan.FromMilliseconds(100));
 
+        // Троттлинг предупреждения о пустом портфеле, чтобы не спамить лог каждые 5 секунд.
+        private DateTime _lastEmptyPortfolioWarnTime = DateTime.MinValue;
+
         private void ThreadGetPortfolios()
         {
             while (true)
@@ -716,6 +719,27 @@ namespace OsEngine.Market.Servers.BitGet.BitGetFutures
             for (int i = 0; i < resultPositionPnL.Count; i++)
             {
                 portfolioPnL += resultPositionPnL[i].ToDecimal();
+            }
+
+            // Guard: если портфель не создан (CreatePortfolio получил ошибку, напр. 40085 —
+            // аккаунт в режиме Unified), список пуст. Раньше _portfolios[0] бросал
+            // ArgumentOutOfRangeException и ронял коннектор в бесконечный реконнект.
+            if (_portfolios.Count == 0)
+            {
+                resultPositionInUSDT.Clear();
+                resultPositionPnL.Clear();
+
+                if (DateTime.Now - _lastEmptyPortfolioWarnTime > TimeSpan.FromMinutes(1))
+                {
+                    _lastEmptyPortfolioWarnTime = DateTime.Now;
+                    SendLogMessage(
+                        "BitGetFutures: портфель не получен. Вероятная причина — аккаунт в режиме Unified Account (Единый торговый аккаунт): "
+                        + "Classic Account API не поддерживается (ошибка 40085). Переключите аккаунт Bitget на Classic. "
+                        + "Также проверьте права API-ключа.",
+                        LogMessageType.Error);
+                }
+
+                return;
             }
 
             Portfolio portfolio = _portfolios[0];
