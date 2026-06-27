@@ -11,7 +11,7 @@
 
 > **Production — только два бота:** `FundingShortListSignalCarryTradeBot` + `FundingSignalCarryTradeBot`.
 
-> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.6.3`, Executor `v1.6.2`.
+> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.6.4`, Executor `v1.6.2`.
 
 ### Разработка и правки кода
 
@@ -90,8 +90,8 @@ CoinGlass (полный список монет со страницы; огра�
 
 | # | Этап | Что происходит |
 |---|------|----------------|
-| 1 | CoinGlass | Headless Chromium открывает [FrArbitrage](https://www.coinglass.com/ru/FrArbitrage), парсит `tr[data-row-key]` |
-| 2 | Shortlist | **Полный список** монет со страницы (ограничение снято; `Shortlist Size=0`) → нормализация `H` → `H/USDT` |
+| 1 | CoinGlass | Headless Chromium открывает [FrArbitrage](https://www.coinglass.com/ru/FrArbitrage), проходит страницы пагинации **в порядке CoinGlass (по PNL)** и парсит `tr[data-row-key]` |
+| 2 | Shortlist | **Топ-N монет по PNL** (`Shortlist Size=30` по умолчанию; `0` = весь список) → нормализация `H` → `H/USDT` |
 | 3 | REST funding | `FundingRestFetcher` — публичные API binance/bybit/okx/bitget |
 | 4 | Экспорт | `GenerateExportSignals` — все пары бирж на монету, сортировка по \|spread\|, лимит **Top Signals To Export** (`0` = без лимита) |
 | 5 | CSV | Перезаписывает `current.csv` (PnL в CSV = 0 — расчёт в executor) |
@@ -350,7 +350,7 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | **Regime** | `On` | Settings |
 | **Signals Output Path** | `C:\FundingArbitrageSignalsBot\data\signals\current.csv` | Settings |
 | Scan At Hour Minute | `35` | Scan |
-| Shortlist Size (0 = all) | `0` *(весь список со страницы)* | Scan |
+| Shortlist Size (top by PNL, 0 = all) | `30` *(топ-30 по PNL; `0` = весь список)* | Scan |
 | API Request Delay (ms) | `500` | Advanced |
 | Top Signals To Export (0 = all) | `0` *(все пары)* | Export |
 | CoinGlass URL | `https://www.coinglass.com/ru/FrArbitrage` | CoinGlass |
@@ -475,10 +475,17 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 
 | Компонент | Версия |
 |-----------|--------|
-| FundingShortListSignalCarryTradeBot | **1.6.3** |
+| FundingShortListSignalCarryTradeBot | **1.6.4** |
 | FundingSignalCarryTradeBot | **1.6.2** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
+
+### Scanner v1.6.4 (2026-06-27)
+
+- **Пагинация таблицы CoinGlass.** Таблица FrArbitrage отдаёт по 20 монет на страницу; парсер проходит страницы Ant Design pagination и сохраняет порядок CoinGlass (иерархия PNL). Исправлено: `SLX`, `AMAT`, `POWR` и другие топовые монеты не попадали в shortlist/CSV.
+- **Топ-N по PNL.** По умолчанию берётся **топ-30** монет (`Shortlist Size (top by PNL, 0 = all)` = 30); при `TopN>0` пагинация останавливается, как только набрано нужное число — не обходит все ~24 страницы. `0` = весь список. Экспорт всех пар из shortlist в CSV (`Top Signals To Export = 0`).
+- **Аудит памяти.** Парсер использует `EvaluateAsync<string[]>` вместо `QuerySelectorAllAsync` — без накопления `IElementHandle` в driver-процессе; `browser` освобождается через `await using`. В `PlaywrightBootstrap.IsChromiumAvailableAsync` `playwright` освобождается в `finally` (устранена утечка driver-процесса при сбое запуска браузера).
+- Реализация: `CoinGlassPlaywrightScraper.CollectAllRowKeysAsync` (пагинация + ранняя остановка по TopN), `ParseRowKeys` сохраняет порядок первого появления.
 
 ### Scanner v1.6.3 (2026-06-27)
 

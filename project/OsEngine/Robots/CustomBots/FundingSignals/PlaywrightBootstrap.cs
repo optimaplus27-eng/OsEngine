@@ -106,21 +106,26 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
 
         private static async Task<bool> IsChromiumAvailableAsync(CancellationToken cancellationToken)
         {
+            IPlaywright playwright = null;
             try
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var playwright = await Playwright.CreateAsync().ConfigureAwait(false);
+                playwright = await Playwright.CreateAsync().ConfigureAwait(false);
                 await using var browser = await playwright.Chromium.LaunchAsync(new BrowserTypeLaunchOptions
                 {
                     Headless = true
                 }).ConfigureAwait(false);
                 await browser.CloseAsync().ConfigureAwait(false);
-                playwright.Dispose();
                 return true;
             }
             catch
             {
                 return false;
+            }
+            finally
+            {
+                // Освобождаем driver-процесс даже при сбое LaunchAsync (иначе утечка при ретраях).
+                playwright?.Dispose();
             }
         }
     }

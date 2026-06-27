@@ -167,7 +167,7 @@ namespace OsEngine.Robots.Arbitrage
                 @"C:\FundingArbitrageSignalsBot\data\signals\current.csv",
                 tab);
             _scanAtHourMinute = CreateParameter("Scan At Hour Minute", 35, 0, 59, 1, scan);
-            _shortlistSize = CreateParameter("Shortlist Size (0 = all)", 0, 0, 500, 1, scan);
+            _shortlistSize = CreateParameter("Shortlist Size (top by PNL, 0 = all)", 30, 0, 500, 1, scan);
             _scanFundingWindowHours = CreateParameter("Scan Funding Window (hours)", 8, 1, 24, 1, scan);
             _topSignalsToExport = CreateParameter("Top Signals To Export (0 = all)", 0, 0, 500, 1, exportTab);
             _fallbackCoinList = CreateParameter("Fallback Coin List", "BTC,ETH,SOL", coinglass);
@@ -1296,7 +1296,7 @@ namespace OsEngine.Robots.Arbitrage
 
     public static class ShortListScannerVersion
     {
-        public const string Version = "1.6.3";
+        public const string Version = "1.6.4";
         public const string BotName = "FundingShortListSignalCarryTradeBot";
     }
 

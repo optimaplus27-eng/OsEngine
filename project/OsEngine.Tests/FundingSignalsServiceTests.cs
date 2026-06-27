@@ -225,6 +225,48 @@ public class FundingSignalsServiceTests
     }
 
     [Fact]
+    public void CoinGlassSymbolParser_ParseRowKeys_PreservesCoinGlassOrder()
+    {
+        var keys = new[] { "LAB", "AGLD", "SLX", "LAB", "AMAT", "POWR" };
+        var result = CoinGlassSymbolParser.ParseRowKeys(keys, 0);
+        Assert.Equal(5, result.Count);
+        Assert.Equal("LAB/USDT", result[0]);
+        Assert.Equal("AGLD/USDT", result[1]);
+        Assert.Equal("SLX/USDT", result[2]);
+        Assert.Equal("AMAT/USDT", result[3]);
+        Assert.Equal("POWR/USDT", result[4]);
+    }
+
+    [Fact]
+    public async Task CoinGlassPlaywright_CollectsFullVirtualizedTable()
+    {
+        var bootstrap = await PlaywrightBootstrap.EnsureReadyAsync(new PlaywrightBootstrapOptions
+        {
+            AutoInstall = true,
+            TimeoutSeconds = 120
+        });
+
+        if (!bootstrap.IsReady)
+        {
+            return;
+        }
+
+        var symbols = await CoinGlassPlaywrightScraper.FetchTopSymbolsAsync(
+            new CoinGlassScrapeOptions
+            {
+                TopN = 0,
+                RenderWaitMs = 3_000,
+                PaginationWaitMs = 1_500,
+                TimeoutMs = 120_000
+            });
+
+        Assert.True(symbols.Count > 25, $"Ожидали >25 монет после прокрутки, получили {symbols.Count}");
+        Assert.Contains(symbols, s => s.StartsWith("SLX/", StringComparison.OrdinalIgnoreCase)
+            || s.StartsWith("POWR/", StringComparison.OrdinalIgnoreCase)
+            || s.StartsWith("AMAT/", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
     public async Task PlaywrightBootstrap_ReturnsErrorWhenAutoInstallDisabledAndMissing()
     {
         var result = await PlaywrightBootstrap.EnsureReadyAsync(new PlaywrightBootstrapOptions
