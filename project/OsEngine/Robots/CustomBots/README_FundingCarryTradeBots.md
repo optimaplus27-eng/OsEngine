@@ -11,7 +11,7 @@
 
 > **Production — только два бота:** `FundingShortListSignalCarryTradeBot` + `FundingSignalCarryTradeBot`.
 
-> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.6.5`, Executor `v1.6.2`.
+> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.6.6`, Executor `v1.6.2`.
 
 ### Разработка и правки кода
 
@@ -475,10 +475,18 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 
 | Компонент | Версия |
 |-----------|--------|
-| FundingShortListSignalCarryTradeBot | **1.6.5** |
+| FundingShortListSignalCarryTradeBot | **1.6.6** |
 | FundingSignalCarryTradeBot | **1.6.2** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
+
+### Scanner v1.6.6 (2026-06-27)
+
+- **Исправлено расхождение отчёта час-к-часу с реальным балансом.** Live-сводка показывала $300 (4 биржи), а отчёт час-к-часу — $100 (только OKX).
+  - **Причина:** ЧАСТИЧНЫЙ слепок. Снимок брался один раз в `HH:00`; если к этому моменту успела подняться лишь часть бирж (после старта/реконнекта), в CSV фиксировался заниженный итог, и до следующего часа он не обновлялся.
+  - **Решение — «лучший слепок за час»:** снимок пишется, как только наступила минута снятия, и **дополняется** в течение часа по мере подключения остальных бирж. Обновление срабатывает, когда число подключённых бирж в слепке выросло.
+  - **Без дублей в CSV:** `BalanceSnapshotStore.UpsertSnapshot` перезаписывает строки того же слота (timestamp), а не добавляет новые. На рестарте текущий час самовосстанавливается (первый снимок часа перезаписывает прежний частичный).
+  - Реализация: `BalanceSnapshotStore.UpsertSnapshot`, `TryUpdateBalanceSnapshot`, `CountConnectedExchanges`.
 
 ### Scanner v1.6.5 (2026-06-27)
 

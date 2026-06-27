@@ -103,6 +103,8 @@ namespace OsEngine.Robots.Arbitrage
         private bool _pollingActive;
 
         private DateTime _lastBalanceSnapshotUtc = DateTime.MinValue;
+        private DateTime _currentSnapshotSlotUtc = DateTime.MinValue;
+        private int _currentSnapshotExchangeCount;
         private DateTime _lastAutoCurrentBriefUtc = DateTime.MinValue;
         private DateTime _lastAutoOverviewBriefUtc = DateTime.MinValue;
         private volatile bool _balanceReportInProgress;
@@ -815,9 +817,9 @@ namespace OsEngine.Robots.Arbitrage
         {
             DateTime nowUtc = DateTime.UtcNow;
 
-            if (IsBalanceSnapshotDue(nowUtc) && !_balanceReportInProgress)
+            if (!_balanceReportInProgress)
             {
-                SaveBalanceSnapshot(nowUtc);
+                TryUpdateBalanceSnapshot(nowUtc);
             }
 
             if (_autoSendCurrentBrief.ValueBool
@@ -842,35 +844,30 @@ namespace OsEngine.Robots.Arbitrage
             }
         }
 
-        private bool IsBalanceSnapshotDue(DateTime nowUtc)
+        // Слепок «лучший за час»: записываем, как только наступила минута снятия, и ДОПОЛНЯЕМ
+        // его в течение часа по мере подключения остальных бирж. Иначе снимок, сделанный в момент,
+        // когда успела подняться лишь часть бирж (например, только OKX вместо четырёх), занижает
+        // баланс и отчёт «час-к-часу» расходится с реальным live-балансом.
+        private void TryUpdateBalanceSnapshot(DateTime nowUtc)
         {
-            return FundingTimingLogic.IsScheduledHourMinuteReached(
-                nowUtc,
-                _balanceSnapshotAtMinute.ValueInt,
-                _lastBalanceSnapshotUtc);
-        }
+            if (nowUtc.Minute < _balanceSnapshotAtMinute.ValueInt)
+            {
+                return; // минута снятия в этом часе ещё не наступила
+            }
 
-        private void SaveBalanceSnapshot(DateTime nowUtc)
-        {
             _balanceReportInProgress = true;
             try
             {
                 BalanceSnapshot snapshot = BalanceSnapshotCollector.CollectLive(ParseExcludedExchanges());
 
-                // Не записываем «нулевой» слепок (ни одной биржи с положительным балансом):
-                // биржи отключены либо портфели не успели прогрузиться после старта/реконнекта.
-                // Иначе нулевой снимок попадёт в CSV и испортит отчёт «час-к-часу» ложным
-                // «стало $0.00 (-100%)». _lastBalanceSnapshotUtc не обновляем — повторим снимок
-                // на следующем тике, когда балансы появятся (self-heal в пределах часа).
+                // Нулевой слепок (нет ни одной биржи с положительным балансом) не пишем —
+                // повторим на следующем тике, когда балансы появятся (self-heal в пределах часа).
                 if (!snapshot.HasFunds)
                 {
-                    SendLog(
-                        "⚠️ Balance snapshot пропущен: нет бирж с положительным балансом — нулевой слепок не записан, повтор на следующем тике.",
-                        LogMessageType.System);
                     return;
                 }
 
-                snapshot.TimestampUtc = new DateTime(
+                DateTime slot = new DateTime(
                     nowUtc.Year,
                     nowUtc.Month,
                     nowUtc.Day,
@@ -878,12 +875,27 @@ namespace OsEngine.Robots.Arbitrage
                     _balanceSnapshotAtMinute.ValueInt,
                     0,
                     DateTimeKind.Utc);
+                snapshot.TimestampUtc = slot;
 
-                BalanceSnapshotStore.AppendSnapshot(_balanceSnapshotsPath.ValueString, snapshot);
+                int exchangeCount = CountConnectedExchanges(snapshot);
+                bool newHour = slot != _currentSnapshotSlotUtc;
+
+                // В уже записанном часе обновляем слепок, только если подключилось БОЛЬШЕ бирж,
+                // чем было зафиксировано — чтобы дополнить частичный снимок, а не затирать полный.
+                if (!newHour && exchangeCount <= _currentSnapshotExchangeCount)
+                {
+                    return;
+                }
+
+                BalanceSnapshotStore.UpsertSnapshot(_balanceSnapshotsPath.ValueString, snapshot);
+                _currentSnapshotSlotUtc = slot;
+                _currentSnapshotExchangeCount = exchangeCount;
                 _lastBalanceSnapshotUtc = nowUtc;
 
                 SendLog(
-                    $"💾 Balance snapshot: ${snapshot.Total:N2} ({snapshot.ExchangeBalances.Count - 1} бирж) → {_balanceSnapshotsPath.ValueString}",
+                    newHour
+                        ? $"💾 Balance snapshot: ${snapshot.Total:N2} ({exchangeCount} бирж) → {_balanceSnapshotsPath.ValueString}"
+                        : $"💾 Balance snapshot дополнен: ${snapshot.Total:N2} ({exchangeCount} бирж подключено) → {_balanceSnapshotsPath.ValueString}",
                     LogMessageType.System);
             }
             catch (Exception ex)
@@ -894,6 +906,14 @@ namespace OsEngine.Robots.Arbitrage
             {
                 _balanceReportInProgress = false;
             }
+        }
+
+        // Число подключённых бирж в слепке (ключи без служебного TOTAL). Метрика «полноты»
+        // снимка: чем больше бирж попало в слепок, тем он ближе к реальному совокупному балансу.
+        private static int CountConnectedExchanges(BalanceSnapshot snapshot)
+        {
+            return snapshot.ExchangeBalances.Keys.Count(k =>
+                !string.Equals(k, BalanceSnapshotStore.TotalExchangeKey, StringComparison.OrdinalIgnoreCase));
         }
 
         private IEnumerable<string> ParseExcludedExchanges()
@@ -1297,7 +1317,7 @@ namespace OsEngine.Robots.Arbitrage
 
     public static class ShortListScannerVersion
     {
-        public const string Version = "1.6.5";
+        public const string Version = "1.6.6";
         public const string BotName = "FundingShortListSignalCarryTradeBot";
     }
 

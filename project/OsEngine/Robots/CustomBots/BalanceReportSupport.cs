@@ -172,11 +172,7 @@ namespace OsEngine.Robots.Arbitrage
                 return;
             }
 
-            string directory = Path.GetDirectoryName(path);
-            if (!string.IsNullOrEmpty(directory))
-            {
-                Directory.CreateDirectory(directory);
-            }
+            EnsureDirectory(path);
 
             bool writeHeader = !File.Exists(path) || new FileInfo(path).Length == 0;
             var lines = new List<string>();
@@ -185,7 +181,68 @@ namespace OsEngine.Robots.Arbitrage
                 lines.Add(CsvHeader);
             }
 
-            string timestamp = snapshot.TimestampUtc.ToString("yyyy-MM-ddTHH:mm:ss'Z'", CultureInfo.InvariantCulture);
+            lines.AddRange(BuildSnapshotLines(snapshot));
+            File.AppendAllLines(path, lines, Encoding.UTF8);
+        }
+
+        /// <summary>
+        /// Записывает слепок, ЗАМЕНЯЯ ранее записанные строки этого же момента (timestamp).
+        /// Нужно для «лучшего слепка за час»: первый снимок может застать лишь часть бирж
+        /// (остальные ещё подключаются), и его нужно дополнить, не плодя дубли в CSV.
+        /// </summary>
+        public static void UpsertSnapshot(string path, BalanceSnapshot snapshot)
+        {
+            if (snapshot == null)
+            {
+                return;
+            }
+
+            EnsureDirectory(path);
+
+            string timestamp = FormatTimestamp(snapshot.TimestampUtc);
+            var output = new List<string> { CsvHeader };
+
+            if (File.Exists(path))
+            {
+                foreach (string rawLine in File.ReadLines(path, Encoding.UTF8))
+                {
+                    string line = rawLine?.Trim();
+                    if (string.IsNullOrEmpty(line)
+                        || line.StartsWith("timestamp_utc", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    string[] parts = line.Split(';');
+                    if (parts.Length >= 1 && string.Equals(parts[0].Trim(), timestamp, StringComparison.Ordinal))
+                    {
+                        continue; // прежние строки этого слота заменяем актуальными
+                    }
+
+                    output.Add(line);
+                }
+            }
+
+            output.AddRange(BuildSnapshotLines(snapshot));
+            File.WriteAllLines(path, output, Encoding.UTF8);
+        }
+
+        private static void EnsureDirectory(string path)
+        {
+            string directory = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(directory))
+            {
+                Directory.CreateDirectory(directory);
+            }
+        }
+
+        private static string FormatTimestamp(DateTime utc) =>
+            utc.ToString("yyyy-MM-ddTHH:mm:ss'Z'", CultureInfo.InvariantCulture);
+
+        private static List<string> BuildSnapshotLines(BalanceSnapshot snapshot)
+        {
+            string timestamp = FormatTimestamp(snapshot.TimestampUtc);
+            var lines = new List<string>();
 
             foreach (KeyValuePair<string, decimal> pair in snapshot.ExchangeBalances
                          .Where(p => !string.Equals(p.Key, TotalExchangeKey, StringComparison.OrdinalIgnoreCase))
@@ -195,7 +252,7 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             lines.Add($"{timestamp};{TotalExchangeKey};{snapshot.Total.ToString(CultureInfo.InvariantCulture)}");
-            File.AppendAllLines(path, lines, Encoding.UTF8);
+            return lines;
         }
 
         public static List<BalanceSnapshot> LoadSnapshots(string path)
