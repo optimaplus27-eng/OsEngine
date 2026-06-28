@@ -198,8 +198,16 @@ namespace OsEngine.Robots.Arbitrage
 
             try
             {
+                // Снимок под общим локом: TradePairs мутируется потоком бота (Clear/AddRange),
+                // а перечисление в UI-потоке без синхронизации падало с "Index was out of range".
+                List<CarryTradePair> activePairs;
+                lock (_bot.Sync)
+                {
+                    activePairs = _shared.TradePairs.Where(x => x.IsActive).ToList();
+                }
+
                 _grid.Rows.Clear();
-                foreach (var p in _shared.TradePairs.Where(x => x.IsActive))
+                foreach (var p in activePairs)
                 {
                     var row = new DataGridViewRow();
                     row.CreateCells(_grid,

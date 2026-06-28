@@ -11,7 +11,7 @@
 
 > **Production — только два бота:** `FundingShortListSignalCarryTradeBot` + `FundingSignalCarryTradeBot`.
 
-> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.6.8`, Executor `v1.6.5`.
+> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.6.8`, Executor `v1.6.6`.
 
 ### Разработка и правки кода
 
@@ -476,9 +476,16 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.6.8** |
-| FundingSignalCarryTradeBot | **1.6.5** |
+| FundingSignalCarryTradeBot | **1.6.6** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
+
+### Executor v1.6.6 (2026-06-28)
+
+- **Исправлена ошибка таблицы `Index was out of range. Must be non-negative and less than the size of the collection (Parameter 'index')`** в Telegram-логе при обновлении вкладки Signal Carry Pairs.
+  - **Симптом (лог 28.06):** периодические `__v134 FundingSignalCarryTradeBot Ошибка таблицы: Index was out of range...` — косметика (на торговлю не влияла), но засоряла лог/уведомления.
+  - **Причина:** `UpdatePairsTable` (UI-поток) перечислял `_shared.TradePairs` без синхронизации, пока поток бота параллельно мутировал список (`Clear()`/`AddRange()` при загрузке нового CSV). Конкурентная модификация `List<T>` во время перечисления роняла индексатор.
+  - **Фикс:** снимок активных пар берётся под общим локом `_bot.Sync` (тем же, что используют все писатели), строки таблицы строятся из снимка. Таблица Connect уже была защищена снапшот-хелперами. Логика/расчёты не изменены.
 
 ### Executor v1.6.5 (2026-06-28)
 
