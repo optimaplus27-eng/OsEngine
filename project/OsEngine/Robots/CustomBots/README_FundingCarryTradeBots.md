@@ -11,7 +11,7 @@
 
 > **Production — только два бота:** `FundingShortListSignalCarryTradeBot` + `FundingSignalCarryTradeBot`.
 
-> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.6.8`, Executor `v1.6.7`.
+> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.6.9`, Executor `v1.6.7`.
 
 ### Разработка и правки кода
 
@@ -475,10 +475,22 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 
 | Компонент | Версия |
 |-----------|--------|
-| FundingShortListSignalCarryTradeBot | **1.6.8** |
+| FundingShortListSignalCarryTradeBot | **1.6.9** |
 | FundingSignalCarryTradeBot | **1.6.7** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
+
+### Scanner v1.6.9 (2026-06-28)
+
+- **Отсев делистнутых / не торгуемых инструментов до экспорта в CSV.** Раньше сканер мог сформировать пару с биржевой ногой, которой по факту нет (напр. `LRC binance/bybit`: Binance делистил LRCUSDT-перп 2026-03-24, но `premiumIndex` ещё отдавал stale mark price → пара уходила в CSV → executor каждую сессию писал `❌ Монета LRC не найдена на Screener (binance)` и слал Error в Telegram).
+  - **Фикс:** перед запросом funding сканер один раз за цикл подтягивает список **реально торгуемых** USDT-перпов биржи и сравнивает с ним каждый символ:
+    - Binance — `GET /fapi/v1/exchangeInfo`, `status=TRADING` + `contractType=PERPETUAL` + `quoteAsset=USDT`;
+    - Bybit — `GET /v5/market/instruments-info?category=linear` (с пагинацией по cursor), `status=Trading` + `quoteCoin=USDT`;
+    - OKX — `GET /api/v5/public/instruments?instType=SWAP`, `state=live` + `settleCcy=USDT`;
+    - Bitget — `GET /api/v2/mix/market/contracts?productType=USDT-FUTURES`, `symbolStatus=normal`.
+  - Символы, которых нет в списке торгуемых, **не запрашиваются** (экономия REST-запросов) и не попадают в метрики/CSV. В лог добавлено `… N отсеяно (не торгуется)`.
+  - **Fail-open:** если список инструментов биржи получить не удалось (сбой endpoint) — фильтр для этой биржи не применяется, чтобы временный сбой не обнулил все сигналы.
+  - Переключатель: параметр `Validate Tradable Instruments` (вкладка Advanced, по умолчанию `true`).
 
 ### Executor v1.6.7 (2026-06-28)
 

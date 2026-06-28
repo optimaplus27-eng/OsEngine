@@ -17,6 +17,15 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
     {
         public int RequestDelayMs { get; set; } = 200;
         public int TimeoutSeconds { get; set; } = 15;
+
+        /// <summary>
+        /// Проверять, что инструмент реально торгуется на бирже (status=TRADING/live/normal),
+        /// прежде чем запрашивать funding. Отсеивает делистнутые контракты, по которым биржа
+        /// всё ещё может отдавать stale mark price / funding (напр. Binance premiumIndex по LRC
+        /// после делистинга). Если список инструментов биржи получить не удалось — фильтр не
+        /// применяется (fail-open), чтобы временный сбой endpoint не обнулил все сигналы.
+        /// </summary>
+        public bool ValidateTradableInstruments { get; set; } = true;
     }
 
     public sealed class FundingRestFetchResult
@@ -24,6 +33,9 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
         public List<FundingMetricsRow> Metrics { get; set; } = new List<FundingMetricsRow>();
         public int RequestCount { get; set; }
         public int FailedCount { get; set; }
+
+        /// <summary>Сколько символов отсеяно как не торгуемые (делистнутые/недоступные) на бирже.</summary>
+        public int FilteredCount { get; set; }
         public TimeSpan Elapsed { get; set; }
     }
 
@@ -85,6 +97,7 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
                 result.Metrics.AddRange(batch.Metrics);
                 result.RequestCount += batch.RequestCount;
                 result.FailedCount += batch.FailedCount;
+                result.FilteredCount += batch.FilteredCount;
             }
 
             result.Elapsed = DateTime.UtcNow - started;
@@ -205,9 +218,27 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
         {
             var result = new FundingRestFetchResult();
 
+            // Набор реально торгуемых инструментов биржи (рыночные символы, как у ToMarketSymbol).
+            // null = не удалось получить список → fail-open, символы не отсеиваем.
+            HashSet<string> tradable = options.ValidateTradableInstruments
+                ? await FetchTradableSymbolsAsync(exchangeId, options, cancellationToken).ConfigureAwait(false)
+                : null;
+
             foreach (string symbol in symbols)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+
+                if (tradable != null)
+                {
+                    string market = ToMarketSymbol(exchangeId, symbol);
+                    if (string.IsNullOrEmpty(market) || !tradable.Contains(market))
+                    {
+                        // Делистнут / не листится на этой бирже — не тратим запрос на funding.
+                        result.FilteredCount++;
+                        continue;
+                    }
+                }
+
                 result.RequestCount++;
 
                 try
@@ -246,6 +277,192 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
             }
 
             return result;
+        }
+
+        /// <summary>
+        /// Список реально торгуемых USDT-перпетуалов биржи (рыночные символы в формате ToMarketSymbol).
+        /// Возвращает null при любой ошибке — вызывающий код тогда не отсеивает символы (fail-open).
+        /// </summary>
+        private static async Task<HashSet<string>> FetchTradableSymbolsAsync(
+            string exchangeId,
+            FundingRestFetchOptions options,
+            CancellationToken cancellationToken)
+        {
+            try
+            {
+                return exchangeId switch
+                {
+                    "binance" => await FetchBinanceTradableAsync(options, cancellationToken).ConfigureAwait(false),
+                    "bybit" => await FetchBybitTradableAsync(options, cancellationToken).ConfigureAwait(false),
+                    "okx" => await FetchOkxTradableAsync(options, cancellationToken).ConfigureAwait(false),
+                    "bitget" => await FetchBitgetTradableAsync(options, cancellationToken).ConfigureAwait(false),
+                    _ => null
+                };
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static async Task<HashSet<string>> FetchBinanceTradableAsync(
+            FundingRestFetchOptions options,
+            CancellationToken cancellationToken)
+        {
+            const string url = "https://fapi.binance.com/fapi/v1/exchangeInfo";
+            using JsonDocument doc = await GetJsonAsync(url, options.TimeoutSeconds, cancellationToken).ConfigureAwait(false);
+
+            if (!doc.RootElement.TryGetProperty("symbols", out JsonElement symbols) ||
+                symbols.ValueKind != JsonValueKind.Array)
+            {
+                return null;
+            }
+
+            var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (JsonElement item in symbols.EnumerateArray())
+            {
+                string status = item.TryGetProperty("status", out JsonElement st) ? st.GetString() : null;
+                string contractType = item.TryGetProperty("contractType", out JsonElement ct) ? ct.GetString() : null;
+                string quote = item.TryGetProperty("quoteAsset", out JsonElement qa) ? qa.GetString() : null;
+                string symbol = item.TryGetProperty("symbol", out JsonElement sy) ? sy.GetString() : null;
+
+                if (string.Equals(status, "TRADING", StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(contractType, "PERPETUAL", StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(quote, "USDT", StringComparison.OrdinalIgnoreCase) &&
+                    !string.IsNullOrEmpty(symbol))
+                {
+                    set.Add(symbol);
+                }
+            }
+
+            return set.Count > 0 ? set : null;
+        }
+
+        private static async Task<HashSet<string>> FetchBybitTradableAsync(
+            FundingRestFetchOptions options,
+            CancellationToken cancellationToken)
+        {
+            var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            string cursor = string.Empty;
+
+            for (int page = 0; page < 10; page++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                string url = "https://api.bybit.com/v5/market/instruments-info?category=linear&limit=1000";
+                if (!string.IsNullOrEmpty(cursor))
+                {
+                    url += $"&cursor={Uri.EscapeDataString(cursor)}";
+                }
+
+                using JsonDocument doc = await GetJsonAsync(url, options.TimeoutSeconds, cancellationToken).ConfigureAwait(false);
+                JsonElement root = doc.RootElement;
+
+                if (root.TryGetProperty("retCode", out JsonElement retCode) && retCode.GetInt32() != 0)
+                {
+                    break;
+                }
+
+                if (!root.TryGetProperty("result", out JsonElement result) ||
+                    !result.TryGetProperty("list", out JsonElement list) ||
+                    list.ValueKind != JsonValueKind.Array)
+                {
+                    break;
+                }
+
+                foreach (JsonElement item in list.EnumerateArray())
+                {
+                    string status = item.TryGetProperty("status", out JsonElement st) ? st.GetString() : null;
+                    string quote = item.TryGetProperty("quoteCoin", out JsonElement qc) ? qc.GetString() : null;
+                    string symbol = item.TryGetProperty("symbol", out JsonElement sy) ? sy.GetString() : null;
+
+                    if (string.Equals(status, "Trading", StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals(quote, "USDT", StringComparison.OrdinalIgnoreCase) &&
+                        !string.IsNullOrEmpty(symbol))
+                    {
+                        set.Add(symbol);
+                    }
+                }
+
+                cursor = result.TryGetProperty("nextPageCursor", out JsonElement nc) ? nc.GetString() : null;
+                if (string.IsNullOrEmpty(cursor))
+                {
+                    break;
+                }
+            }
+
+            return set.Count > 0 ? set : null;
+        }
+
+        private static async Task<HashSet<string>> FetchOkxTradableAsync(
+            FundingRestFetchOptions options,
+            CancellationToken cancellationToken)
+        {
+            const string url = "https://www.okx.com/api/v5/public/instruments?instType=SWAP";
+            using JsonDocument doc = await GetJsonAsync(url, options.TimeoutSeconds, cancellationToken).ConfigureAwait(false);
+            JsonElement root = doc.RootElement;
+
+            if (!root.TryGetProperty("code", out JsonElement code) || code.GetString() != "0")
+            {
+                return null;
+            }
+
+            if (!root.TryGetProperty("data", out JsonElement data) || data.ValueKind != JsonValueKind.Array)
+            {
+                return null;
+            }
+
+            var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (JsonElement item in data.EnumerateArray())
+            {
+                string state = item.TryGetProperty("state", out JsonElement stt) ? stt.GetString() : null;
+                string settle = item.TryGetProperty("settleCcy", out JsonElement sc) ? sc.GetString() : null;
+                string instId = item.TryGetProperty("instId", out JsonElement ii) ? ii.GetString() : null;
+
+                if (string.Equals(state, "live", StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(settle, "USDT", StringComparison.OrdinalIgnoreCase) &&
+                    !string.IsNullOrEmpty(instId))
+                {
+                    set.Add(instId);
+                }
+            }
+
+            return set.Count > 0 ? set : null;
+        }
+
+        private static async Task<HashSet<string>> FetchBitgetTradableAsync(
+            FundingRestFetchOptions options,
+            CancellationToken cancellationToken)
+        {
+            const string url = "https://api.bitget.com/api/v2/mix/market/contracts?productType=USDT-FUTURES";
+            using JsonDocument doc = await GetJsonAsync(url, options.TimeoutSeconds, cancellationToken).ConfigureAwait(false);
+            JsonElement root = doc.RootElement;
+
+            string apiCode = root.TryGetProperty("code", out JsonElement codeEl) ? codeEl.GetString() ?? string.Empty : string.Empty;
+            if (apiCode != "00000" && apiCode != "0")
+            {
+                return null;
+            }
+
+            if (!root.TryGetProperty("data", out JsonElement data) || data.ValueKind != JsonValueKind.Array)
+            {
+                return null;
+            }
+
+            var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (JsonElement item in data.EnumerateArray())
+            {
+                string status = item.TryGetProperty("symbolStatus", out JsonElement ss) ? ss.GetString() : null;
+                string symbol = item.TryGetProperty("symbol", out JsonElement sy) ? sy.GetString() : null;
+
+                // Bitget v2 mix symbol уже в формате BASEUSDT (как ToMarketSymbol). symbolStatus=normal — торгуется.
+                if (string.Equals(status, "normal", StringComparison.OrdinalIgnoreCase) &&
+                    !string.IsNullOrEmpty(symbol))
+                {
+                    set.Add(symbol);
+                }
+            }
+
+            return set.Count > 0 ? set : null;
         }
 
         private static async Task<FundingMetricsRow> FetchBinanceAsync(

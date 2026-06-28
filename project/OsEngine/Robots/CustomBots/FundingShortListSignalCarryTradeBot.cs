@@ -57,6 +57,7 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterInt _coinGlassTimeoutSec;
         private StrategyParameterString _suffixesToStrip;
         private StrategyParameterInt _apiRequestDelayMs;
+        private StrategyParameterBool _validateTradableInstruments;
         private StrategyParameterBool _enableDebugLogs;
 
         private StrategyParameterString _balanceReportRegime;
@@ -181,6 +182,7 @@ namespace OsEngine.Robots.Arbitrage
             _coinGlassTimeoutSec = CreateParameter("CoinGlass Timeout (sec)", 120, 30, 300, 10, coinglass);
             _suffixesToStrip = CreateParameter("Suffixes to Strip", ".P, -USDT-SWAP, USDT, /USDT", tab);
             _apiRequestDelayMs = CreateParameter("API Request Delay (ms)", 500, 100, 5000, 100, "Advanced");
+            _validateTradableInstruments = CreateParameter("Validate Tradable Instruments", true, "Advanced");
             _enableDebugLogs = CreateParameter("Enable Debug Logs", false, "Advanced");
 
             const string balanceTab = "Balance Report";
@@ -639,7 +641,8 @@ namespace OsEngine.Robots.Arbitrage
                 var restOptions = new FundingRestFetchOptions
                 {
                     RequestDelayMs = _apiRequestDelayMs.ValueInt,
-                    TimeoutSeconds = 15
+                    TimeoutSeconds = 15,
+                    ValidateTradableInstruments = _validateTradableInstruments.ValueBool
                 };
 
                 var restResult = await FundingRestFetcher.FetchAllExchangesAsync(
@@ -664,6 +667,7 @@ namespace OsEngine.Robots.Arbitrage
                     SendLog(
                         $"✅ REST funding: {restResult.Metrics.Count} строк, " +
                         $"{restResult.RequestCount} запросов, {restResult.FailedCount} ошибок, " +
+                        $"{restResult.FilteredCount} отсеяно (не торгуется), " +
                         $"{restResult.Elapsed.TotalSeconds:F1}s",
                         LogMessageType.System);
 
@@ -1320,7 +1324,7 @@ namespace OsEngine.Robots.Arbitrage
 
     public static class ShortListScannerVersion
     {
-        public const string Version = "1.6.8";
+        public const string Version = "1.6.9";
         public const string BotName = "FundingShortListSignalCarryTradeBot";
     }
 
