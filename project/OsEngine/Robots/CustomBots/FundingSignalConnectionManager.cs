@@ -29,6 +29,13 @@ namespace OsEngine.Robots.Arbitrage
         private int _startupEnforceTicks;
         private DateTime _lastWarmCapLog = DateTime.MinValue;
 
+        // Порог «список инструментов биржи загружен». Major-биржи (binance/bybit/okx/bitget) листят
+        // сотни перпов, поэтому при полной загрузке вкладок на скринере заведомо много. Если их мало —
+        // скринер ещё догружает инструменты (после старта/реконнекта список приходит по алфавиту), и
+        // отсутствие монеты в нём НЕ означает, что её там нет. В этом случае нельзя исключать пару
+        // навсегда (это убивало short-ногу до перезапуска OsEngine) — отдаём в pending-retry.
+        private const int LoadedScreenerMinTabs = 50;
+
         public FundingSignalConnectionManager(
             FundingSignalCarryTradeBot bot,
             FundingSignalBotSharedState shared,
@@ -1382,19 +1389,30 @@ namespace OsEngine.Robots.Arbitrage
                 return true;
             }
 
+            // Скринер ещё догружает список инструментов (после старта/реконнекта он приходит частями,
+            // по алфавиту). Монета может «не находиться» лишь потому, что её часть списка не пришла.
+            // Не исключаем и не шумим Error — отдаём в pending-retry: подключится, когда список дойдёт.
+            if (available.Count < LoadedScreenerMinTabs)
+            {
+                _bot.SendBotLog(
+                    $"⏳ {baseCoin} на {exchangeId}: скринер ещё грузит инструменты " +
+                    $"(загружено {available.Count}) — повтор подключения позже",
+                    LogMessageType.System);
+                return false;
+            }
+
             string expectedList = expectedSymbols.Count > 0
                 ? string.Join(" | ", expectedSymbols.Take(4))
                 : ExchangeSymbolTemplate.BuildPrimarySymbol(baseCoin, exchangeId, symbolExample);
-            string availableList = available.Count > 0 ? string.Join(", ", available.Take(8)) : "нет вкладок (добавьте инструмент на Screener)";
+            string availableList = string.Join(", ", available.Take(8));
             _bot.SendBotLog(
                 $"❌ Монета {baseCoin} не найдена на Screener {_screeners[screenerIdx].TabName} ({exchangeId}). " +
-                $"Ожидалось: {expectedList}. Доступно: {availableList}",
+                $"Ожидалось: {expectedList}. Доступно ({available.Count}): {availableList}",
                 LogMessageType.Error);
 
-            if (available.Count > 0)
-            {
-                AddSessionCoinExclusion(screenerIdx, baseCoin, "инструмент отсутствует на Screener");
-            }
+            // Список инструментов загружен (вкладок много), монеты в нём нет — её действительно нет
+            // на этой бирже. Исключаем до перезапуска, чтобы не долбить REST впустую.
+            AddSessionCoinExclusion(screenerIdx, baseCoin, "инструмент отсутствует на Screener");
 
             return false;
         }

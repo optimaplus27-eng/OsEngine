@@ -11,7 +11,7 @@
 
 > **Production — только два бота:** `FundingShortListSignalCarryTradeBot` + `FundingSignalCarryTradeBot`.
 
-> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.6.8`, Executor `v1.6.4`.
+> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.6.8`, Executor `v1.6.5`.
 
 ### Разработка и правки кода
 
@@ -476,9 +476,17 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.6.8** |
-| FundingSignalCarryTradeBot | **1.6.4** |
+| FundingSignalCarryTradeBot | **1.6.5** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
+
+### Executor v1.6.5 (2026-06-28)
+
+- **Исправлено ложное перманентное исключение монеты, когда биржа ещё не догрузила список инструментов.** Из-за этого `short`-нога «умирала» на весь сеанс и каждое окно входа падало по «нога не ready» — за день 0 сделок.
+  - **Симптом (лог 28.06):** после перезапуска OsEngine в 6:16 OKX отдал лишь начало алфавита (`0G…ACH`), `available.Count > 0`, LAB там ещё не было → `⏭️ LAB на okx: добавлена в список исключений до перезапуска`. Далее каждое окно 07:00 → `⚠️ LAB: нога не ready (long bybit=True, short okx=False)`.
+  - **Причина:** `TryConnectCoinOnScreener` исключал монету навсегда при `available.Count > 0`, не отличая «биржа догружает список» от «монеты реально нет». Список инструментов после старта/реконнекта приходит частями (по алфавиту).
+  - **Фикс:** монету исключаем только если список инструментов скринера реально загружен (`available.Count >= 50` — major-биржи листят сотни перпов). Если вкладок мало — скринер ещё грузится: не исключаем и не шумим Error, отдаём в pending-retry (у него есть бэкстоп-таймаут 10 мин). Подключение происходит, как только список доходит до нужной монеты.
+  - Реализация: `TryConnectCoinOnScreener`, константа `LoadedScreenerMinTabs`. Логика входа/выхода и расчёты не изменены.
 
 ### Scanner v1.6.8 (2026-06-28)
 
