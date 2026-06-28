@@ -513,8 +513,6 @@ namespace OsEngine.Robots.Arbitrage
                 GetExchangeBalance(previous, BalanceSnapshotStore.TotalExchangeKey));
 
             AppendEntityBlock(sb, "💼", "ИТОГО", total);
-            AppendBarLegend(sb);
-            AppendChangeBars(sb, "ИТОГО", total);
         }
 
         private static void AppendDetailedComparison(StringBuilder sb, BalanceSnapshot current, BalanceSnapshot previous)
@@ -541,20 +539,6 @@ namespace OsEngine.Robots.Arbitrage
                 GetExchangeBalance(current, BalanceSnapshotStore.TotalExchangeKey),
                 GetExchangeBalance(previous, BalanceSnapshotStore.TotalExchangeKey));
             AppendEntityBlock(sb, "💼", "ИТОГО", total);
-
-            sb.AppendLine();
-            sb.AppendLine("📊 Визуализация изменений");
-            AppendBarLegend(sb);
-            foreach (string exchange in exchanges)
-            {
-                BalanceChange change = BuildChange(
-                    exchange,
-                    GetExchangeBalance(current, exchange),
-                    GetExchangeBalance(previous, exchange));
-                AppendChangeBars(sb, change.Name, change);
-            }
-
-            AppendChangeBars(sb, "ИТОГО", total);
         }
 
         /// <summary>
@@ -573,8 +557,9 @@ namespace OsEngine.Robots.Arbitrage
                 $"{TrendDot(change.DeltaUsd)} {SignedMoney(change.DeltaUsd)} {FormatDelta(change)}");
         }
 
+        // Индикатор изменения баланса: 🟢 рост, 🔴 падение, 🔵 без изменений.
         private static string TrendDot(decimal delta) =>
-            delta > 0m ? "🟢" : delta < 0m ? "🔴" : "⚪";
+            delta > 0m ? "🟢" : delta < 0m ? "🔴" : "🔵";
 
         // База ниже этого порога считается «стартовой заглушкой» (слепок без полного коннекта),
         // а процент при кратном росте — неинформативным. В обоих случаях показываем «н/д».
@@ -601,100 +586,6 @@ namespace OsEngine.Robots.Arbitrage
         {
             string sign = percent > 0m ? "+" : percent < 0m ? "-" : string.Empty;
             return $"{sign}{Math.Abs(percent).ToString("F2", CultureInfo.InvariantCulture)}%";
-        }
-
-        // Визуализация «было/стало»: голубой бар — «было» = 100% (опорная длина),
-        // зелёный/красный бар — «стало», длина пропорциональна new/old, цвет по знаку Δ.
-        private const int BarBaseCells = 8;    // 100% = 8 ячеек (компактнее прежних 10)
-        private const int BarMaxCells = 16;    // защита от гигантских баров: рост показываем не более 2× базы
-        private const string BlueCell = "🟦";
-        private const string GreenCell = "🟩";
-        private const string RedCell = "🟥";
-
-        // Компоновка «бар-первым»: эмодзи-ячейки одинаковой ширины, поэтому колонка баров
-        // выравнивается даже в пропорциональном шрифте Telegram (в отличие от выравнивания пробелами).
-        private const string BarBlockIndent = "  ";
-        private const int LabelColumnWidth = 6;  // «было»/«стало» → одинаковая длина метки до бара
-
-        private static void AppendBarLegend(StringBuilder sb)
-        {
-            sb.AppendLine($"{BlueCell} было · {GreenCell} рост · {RedCell} падение");
-        }
-
-        private static void AppendChangeBars(StringBuilder sb, string name, BalanceChange change)
-        {
-            string label = string.Equals(name, BalanceSnapshotStore.TotalExchangeKey, StringComparison.OrdinalIgnoreCase)
-                ? "ИТОГО"
-                : name;
-
-            sb.AppendLine(label);
-
-            // Значение — на строке с меткой, бар — отдельной строкой под ней.
-            sb.AppendLine($"{BarBlockIndent}{"было".PadRight(LabelColumnWidth)}${FormatMoney(change.BeforeUsd)}");
-            sb.AppendLine($"{BarBlockIndent}{BuildBar(BlueCell, BarBaseCells)}");
-
-            bool meaningful = IsPercentMeaningful(change);
-            int cells = ComputeNowCells(change.BeforeUsd, change.NowUsd, meaningful);
-            string cell = change.DeltaUsd >= 0m ? GreenCell : RedCell;
-            sb.AppendLine($"{BarBlockIndent}{"стало".PadRight(LabelColumnWidth)}${FormatMoney(change.NowUsd)} {FormatDelta(change)}");
-            sb.AppendLine($"{BarBlockIndent}{BuildBar(cell, cells)}");
-        }
-
-        private static int ComputeNowCells(decimal before, decimal now, bool meaningful)
-        {
-            // Стартовая заглушка/кратный рост: процент не показываем — и бар не раздуваем,
-            // отражаем его опорной длиной (по знаку Δ), чтобы не было «полосы во весь экран».
-            if (!meaningful)
-            {
-                return now > 0m ? BarBaseCells : 0;
-            }
-
-            decimal ratio;
-            if (before <= 0m)
-            {
-                // База неизвестна/нулевая: показываем полный бар при положительном балансе, иначе пусто.
-                ratio = now > 0m ? 1m : 0m;
-            }
-            else
-            {
-                ratio = now / before;
-            }
-
-            if (ratio < 0m)
-            {
-                ratio = 0m;
-            }
-
-            int cells = (int)Math.Round(ratio * BarBaseCells, MidpointRounding.AwayFromZero);
-
-            // Ненулевой остаток должен быть виден хотя бы одной ячейкой.
-            if (cells == 0 && now > 0m)
-            {
-                cells = 1;
-            }
-
-            if (cells > BarMaxCells)
-            {
-                cells = BarMaxCells;
-            }
-
-            return cells;
-        }
-
-        private static string BuildBar(string cell, int count)
-        {
-            if (count <= 0)
-            {
-                return string.Empty;
-            }
-
-            var sb = new StringBuilder(count * cell.Length);
-            for (int i = 0; i < count; i++)
-            {
-                sb.Append(cell);
-            }
-
-            return sb.ToString();
         }
 
         private static decimal GetExchangeBalance(BalanceSnapshot snapshot, string exchange)

@@ -11,7 +11,7 @@
 
 > **Production — только два бота:** `FundingShortListSignalCarryTradeBot` + `FundingSignalCarryTradeBot`.
 
-> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.6.7`, Executor `v1.6.4`.
+> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.6.8`, Executor `v1.6.4`.
 
 ### Разработка и правки кода
 
@@ -475,10 +475,16 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 
 | Компонент | Версия |
 |-----------|--------|
-| FundingShortListSignalCarryTradeBot | **1.6.7** |
+| FundingShortListSignalCarryTradeBot | **1.6.8** |
 | FundingSignalCarryTradeBot | **1.6.4** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
+
+### Scanner v1.6.8 (2026-06-28)
+
+- **Убрана графическая визуализация баланса (бар-графики) из отчётов и сводок.** Блок «📊 Визуализация изменений» с барами 🟦/🟩/🟥 («было/стало») удалён из подробного отчёта, бар под ИТОГО — из краткого.
+- Вместо баров — только индикатор изменения рядом с дельтой: 🟢 баланс вырос, 🔴 баланс упал, 🔵 без изменений (раньше «без изменений» был ⚪).
+- Удалён неиспользуемый код визуализации: `AppendBarLegend`, `AppendChangeBars`, `ComputeNowCells`, `BuildBar` и константы баров. Расчёт сумм/процентов и «было → стало» не изменены.
 
 ### Scanner v1.6.7 (2026-06-28)
 
