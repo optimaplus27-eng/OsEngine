@@ -69,7 +69,8 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
             IReadOnlyDictionary<string, decimal> commissions,
             IReadOnlyList<string> standardSymbols,
             FundingRestFetchOptions options = null,
-            CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default,
+            IReadOnlyDictionary<string, HashSet<string>> tradableByExchange = null)
         {
             options ??= new FundingRestFetchOptions();
             var result = new FundingRestFetchResult();
@@ -91,8 +92,12 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
                     continue;
                 }
 
+                // Готовый (кэшированный) набор торгуемых инструментов для биржи, если передан.
+                HashSet<string> cachedTradable = null;
+                tradableByExchange?.TryGetValue(ex, out cachedTradable);
+
                 decimal commission = commissions != null && commissions.TryGetValue(ex, out decimal c) ? c : 0.001m;
-                var batch = await FetchExchangeAsync(ex, symbols, commission, options, cancellationToken)
+                var batch = await FetchExchangeAsync(ex, symbols, commission, options, cancellationToken, cachedTradable)
                     .ConfigureAwait(false);
                 result.Metrics.AddRange(batch.Metrics);
                 result.RequestCount += batch.RequestCount;
@@ -214,15 +219,21 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
             IReadOnlyList<string> symbols,
             decimal commission,
             FundingRestFetchOptions options,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            HashSet<string> cachedTradable = null)
         {
             var result = new FundingRestFetchResult();
 
             // Набор реально торгуемых инструментов биржи (рыночные символы, как у ToMarketSymbol).
             // null = не удалось получить список → fail-open, символы не отсеиваем.
-            HashSet<string> tradable = options.ValidateTradableInstruments
-                ? await FetchTradableSymbolsAsync(exchangeId, options, cancellationToken).ConfigureAwait(false)
-                : null;
+            // Приоритет у переданного кэша (его обновляют по расписанию, без лишних запросов к API);
+            // on-demand fetch остаётся фолбэком, если кэш не передан или не содержит биржу.
+            HashSet<string> tradable = null;
+            if (options.ValidateTradableInstruments)
+            {
+                tradable = cachedTradable
+                    ?? await FetchTradableInstrumentsAsync(exchangeId, options, cancellationToken).ConfigureAwait(false);
+            }
 
             foreach (string symbol in symbols)
             {
@@ -283,11 +294,13 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
         /// Список реально торгуемых USDT-перпетуалов биржи (рыночные символы в формате ToMarketSymbol).
         /// Возвращает null при любой ошибке — вызывающий код тогда не отсеивает символы (fail-open).
         /// </summary>
-        private static async Task<HashSet<string>> FetchTradableSymbolsAsync(
+        public static async Task<HashSet<string>> FetchTradableInstrumentsAsync(
             string exchangeId,
             FundingRestFetchOptions options,
             CancellationToken cancellationToken)
         {
+            options ??= new FundingRestFetchOptions();
+            exchangeId = exchangeId?.Trim().ToLowerInvariant() ?? string.Empty;
             try
             {
                 return exchangeId switch
@@ -687,6 +700,142 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
             return decimal.TryParse(text, NumberStyles.Any, CultureInfo.InvariantCulture, out decimal value)
                 ? value
                 : 0m;
+        }
+    }
+
+    /// <summary>
+    /// Кэш наборов реально торгуемых инструментов по биржам.
+    /// Цель — снизить нагрузку на API: список инструментов подтягивается не каждый цикл скана,
+    /// а один раз (при первом использовании после старта) и далее обновляется по расписанию.
+    /// Экземпляр живёт в боте-сканере, поэтому при новом старте бота кэш создаётся пустым.
+    /// Потокобезопасен для сценария «один писатель (refresh) + читатели (snapshot)».
+    /// </summary>
+    public sealed class TradableInstrumentsCache
+    {
+        private readonly object _sync = new object();
+        private Dictionary<string, HashSet<string>> _byExchange =
+            new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+
+        public DateTime LastRefreshUtc { get; private set; } = DateTime.MinValue;
+
+        public bool IsEmpty
+        {
+            get
+            {
+                lock (_sync)
+                {
+                    return _byExchange.Count == 0;
+                }
+            }
+        }
+
+        /// <summary>Снимок текущего кэша для передачи в FundingRestFetcher (без копирования множеств).</summary>
+        public IReadOnlyDictionary<string, HashSet<string>> Snapshot()
+        {
+            lock (_sync)
+            {
+                return new Dictionary<string, HashSet<string>>(_byExchange, StringComparer.OrdinalIgnoreCase);
+            }
+        }
+
+        public void Clear()
+        {
+            lock (_sync)
+            {
+                _byExchange = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+                LastRefreshUtc = DateTime.MinValue;
+            }
+        }
+
+        /// <summary>
+        /// Перезагружает наборы инструментов для всех бирж. Если по бирже список получить не удалось
+        /// (endpoint вернул null) — сохраняется предыдущий набор (keep-last-good / fail-open).
+        /// Возвращает число бирж, по которым набор успешно получен в этом проходе.
+        /// </summary>
+        public async Task<int> RefreshAsync(
+            IReadOnlyList<string> exchangeIds,
+            FundingRestFetchOptions options,
+            CancellationToken cancellationToken)
+        {
+            options ??= new FundingRestFetchOptions();
+            var fetched = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+            int ok = 0;
+
+            foreach (string exchangeId in exchangeIds.Where(x => !string.IsNullOrWhiteSpace(x)))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                string ex = exchangeId.Trim().ToLowerInvariant();
+
+                HashSet<string> set = await FundingRestFetcher
+                    .FetchTradableInstrumentsAsync(ex, options, cancellationToken)
+                    .ConfigureAwait(false);
+
+                if (set != null && set.Count > 0)
+                {
+                    fetched[ex] = set;
+                    ok++;
+                }
+            }
+
+            lock (_sync)
+            {
+                // keep-last-good: не затираем удачно полученный ранее набор «пустышкой» при сбое.
+                foreach (var kv in fetched)
+                {
+                    _byExchange[kv.Key] = kv.Value;
+                }
+
+                LastRefreshUtc = DateTime.UtcNow;
+            }
+
+            return ok;
+        }
+
+        /// <summary>
+        /// Определяет, наступило ли время планового обновления (любое из times: HH:mm UTC),
+        /// которое ещё не было выполнено (последний refresh раньше этой отметки сегодня).
+        /// </summary>
+        public static bool IsScheduledRefreshDue(
+            DateTime nowUtc,
+            DateTime lastRefreshUtc,
+            IReadOnlyList<TimeSpan> times)
+        {
+            if (times == null || times.Count == 0)
+            {
+                return false;
+            }
+
+            foreach (TimeSpan t in times)
+            {
+                DateTime scheduledToday = nowUtc.Date + t;
+                if (nowUtc >= scheduledToday && lastRefreshUtc < scheduledToday)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>Парсит строку «00:45, 08:45, 16:45» в список TimeSpan (UTC время суток).</summary>
+        public static List<TimeSpan> ParseRefreshTimes(string raw)
+        {
+            var list = new List<TimeSpan>();
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                return list;
+            }
+
+            foreach (string part in raw.Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (TimeSpan.TryParseExact(part.Trim(), "hh\\:mm", CultureInfo.InvariantCulture, out TimeSpan ts) ||
+                    TimeSpan.TryParse(part.Trim(), CultureInfo.InvariantCulture, out ts))
+                {
+                    list.Add(ts);
+                }
+            }
+
+            return list;
         }
     }
 }

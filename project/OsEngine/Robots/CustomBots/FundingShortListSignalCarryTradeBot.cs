@@ -58,6 +58,7 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterString _suffixesToStrip;
         private StrategyParameterInt _apiRequestDelayMs;
         private StrategyParameterBool _validateTradableInstruments;
+        private StrategyParameterString _tradableRefreshTimes;
         private StrategyParameterBool _enableDebugLogs;
 
         private StrategyParameterString _balanceReportRegime;
@@ -97,6 +98,12 @@ namespace OsEngine.Robots.Arbitrage
         private List<string> _pendingScanCoins = new List<string>();
         private volatile bool _coinGlassFetchInProgress;
         private int _fetchGeneration;
+
+        // Кэш торгуемых инструментов: грузится один раз (первый скан после старта),
+        // обновляется по расписанию (Tradable Refresh Times). Снижает нагрузку на API.
+        private readonly TradableInstrumentsCache _tradableCache = new TradableInstrumentsCache();
+        private int _tradableRefreshInProgress;
+        private System.Threading.CancellationTokenSource _tradableRefreshCts;
         private CancellationTokenSource _scanCts;
 
         private bool _regimeMonitoringActive;
@@ -183,6 +190,7 @@ namespace OsEngine.Robots.Arbitrage
             _suffixesToStrip = CreateParameter("Suffixes to Strip", ".P, -USDT-SWAP, USDT, /USDT", tab);
             _apiRequestDelayMs = CreateParameter("API Request Delay (ms)", 500, 100, 5000, 100, "Advanced");
             _validateTradableInstruments = CreateParameter("Validate Tradable Instruments", true, "Advanced");
+            _tradableRefreshTimes = CreateParameter("Tradable Refresh Times (UTC)", "00:45, 08:45, 16:45", "Advanced");
             _enableDebugLogs = CreateParameter("Enable Debug Logs", false, "Advanced");
 
             const string balanceTab = "Balance Report";
@@ -499,6 +507,8 @@ namespace OsEngine.Robots.Arbitrage
 
                     if (scannerOn)
                     {
+                        MaybeRefreshTradableCache();
+
                         switch (_state)
                         {
                             case ShortListScannerState.Idle:
@@ -540,6 +550,97 @@ namespace OsEngine.Robots.Arbitrage
                 DateTime.UtcNow,
                 _scanAtHourMinute.ValueInt,
                 _lastScanUtc);
+        }
+
+        /// <summary>
+        /// Плановое обновление кэша торгуемых инструментов (00:45/08:45/16:45 UTC по умолчанию).
+        /// Запускается фоном, без блокировки poll. Снижает нагрузку на API: список тянется не
+        /// каждый цикл скана, а только по расписанию. Первичная загрузка (при пустом кэше)
+        /// выполняется в самом цикле скана перед запросом funding.
+        /// </summary>
+        private void MaybeRefreshTradableCache()
+        {
+            if (!_validateTradableInstruments.ValueBool)
+            {
+                return;
+            }
+
+            // Пустой кэш загрузит сам цикл скана (см. EnsureTradableCacheLoadedAsync) — здесь
+            // занимаемся только плановым обновлением уже загруженного кэша.
+            if (_tradableCache.IsEmpty)
+            {
+                return;
+            }
+
+            var times = TradableInstrumentsCache.ParseRefreshTimes(_tradableRefreshTimes.ValueString);
+            if (!TradableInstrumentsCache.IsScheduledRefreshDue(DateTime.UtcNow, _tradableCache.LastRefreshUtc, times))
+            {
+                return;
+            }
+
+            if (Interlocked.CompareExchange(ref _tradableRefreshInProgress, 1, 0) != 0)
+            {
+                return;
+            }
+
+            var exchangeIds = GetActiveExchangeIds();
+            var restOptions = new FundingRestFetchOptions
+            {
+                RequestDelayMs = _apiRequestDelayMs.ValueInt,
+                TimeoutSeconds = 15,
+                ValidateTradableInstruments = true
+            };
+
+            _tradableRefreshCts?.Dispose();
+            _tradableRefreshCts = new CancellationTokenSource();
+            var token = _tradableRefreshCts.Token;
+
+            Task.Run(async () =>
+            {
+                try
+                {
+                    int ok = await _tradableCache.RefreshAsync(exchangeIds, restOptions, token).ConfigureAwait(false);
+                    if (!_isDisposed)
+                    {
+                        SendLog($"🔄 Список торгуемых инструментов обновлён по расписанию (бирж: {ok})", LogMessageType.System);
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                }
+                catch (Exception ex)
+                {
+                    if (!_isDisposed)
+                    {
+                        SendLog($"⚠️ Обновление списка торгуемых инструментов: {ex.Message}", LogMessageType.System);
+                    }
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _tradableRefreshInProgress, 0);
+                }
+            }, token);
+        }
+
+        /// <summary>
+        /// Гарантирует первичную загрузку кэша торгуемых инструментов перед запросом funding.
+        /// Грузит только если кэш пуст («один раз при старте» — на первом цикле скана).
+        /// </summary>
+        private async Task EnsureTradableCacheLoadedAsync(
+            IReadOnlyList<string> exchangeIds,
+            FundingRestFetchOptions restOptions,
+            CancellationToken cancellationToken)
+        {
+            if (!_validateTradableInstruments.ValueBool || !_tradableCache.IsEmpty)
+            {
+                return;
+            }
+
+            int ok = await _tradableCache.RefreshAsync(exchangeIds, restOptions, cancellationToken).ConfigureAwait(false);
+            if (!_isDisposed)
+            {
+                SendLog($"📋 Список торгуемых инструментов загружен (бирж: {ok})", LogMessageType.System);
+            }
         }
 
         private void TryStartScanCycle()
@@ -638,6 +739,7 @@ namespace OsEngine.Robots.Arbitrage
                     .Select(c => FundingSymbolNormalizer.ToStandardSymbol(c + "/USDT"))
                     .ToList();
                 var commissions = BuildCommissionMap();
+                var activeExchangeIds = GetActiveExchangeIds();
                 var restOptions = new FundingRestFetchOptions
                 {
                     RequestDelayMs = _apiRequestDelayMs.ValueInt,
@@ -645,12 +747,20 @@ namespace OsEngine.Robots.Arbitrage
                     ValidateTradableInstruments = _validateTradableInstruments.ValueBool
                 };
 
+                // Первичная загрузка кэша торгуемых инструментов (один раз после старта);
+                // далее кэш обновляется по расписанию (MaybeRefreshTradableCache).
+                await EnsureTradableCacheLoadedAsync(activeExchangeIds, restOptions, cancellationToken).ConfigureAwait(false);
+                var tradableSnapshot = _validateTradableInstruments.ValueBool
+                    ? _tradableCache.Snapshot()
+                    : null;
+
                 var restResult = await FundingRestFetcher.FetchAllExchangesAsync(
-                    GetActiveExchangeIds(),
+                    activeExchangeIds,
                     commissions,
                     standardSymbols,
                     restOptions,
-                    cancellationToken).ConfigureAwait(false);
+                    cancellationToken,
+                    tradableSnapshot).ConfigureAwait(false);
 
                 cancellationToken.ThrowIfCancellationRequested();
 
@@ -1288,6 +1398,17 @@ namespace OsEngine.Robots.Arbitrage
             ParametrsChangeByUser -= OnParametersChangedByUser;
             DisposeBalanceReportUi();
 
+            try
+            {
+                _tradableRefreshCts?.Cancel();
+                _tradableRefreshCts?.Dispose();
+            }
+            catch
+            {
+            }
+
+            _tradableCache.Clear();
+
             lock (_sync)
             {
                 _scanMetrics.Clear();
@@ -1324,7 +1445,7 @@ namespace OsEngine.Robots.Arbitrage
 
     public static class ShortListScannerVersion
     {
-        public const string Version = "1.6.9";
+        public const string Version = "1.7.0";
         public const string BotName = "FundingShortListSignalCarryTradeBot";
     }
 

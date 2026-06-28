@@ -11,7 +11,7 @@
 
 > **Production — только два бота:** `FundingShortListSignalCarryTradeBot` + `FundingSignalCarryTradeBot`.
 
-> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.6.9`, Executor `v1.6.7`.
+> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.7.0`, Executor `v1.6.7`.
 
 ### Разработка и правки кода
 
@@ -475,10 +475,19 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 
 | Компонент | Версия |
 |-----------|--------|
-| FundingShortListSignalCarryTradeBot | **1.6.9** |
+| FundingShortListSignalCarryTradeBot | **1.7.0** |
 | FundingSignalCarryTradeBot | **1.6.7** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
+
+### Scanner v1.7.0 (2026-06-28)
+
+- **Кэширование списка торгуемых инструментов — снижение нагрузки на API.** Валидация листинга (v1.6.9) тянула `exchangeInfo`/`instruments` каждый цикл скана (~4 запроса/час = ~96/день). Теперь список кэшируется:
+  - **Первичная загрузка** — один раз при первом цикле скана после старта бота (`EnsureTradableCacheLoadedAsync`).
+  - **Плановое обновление** — по расписанию `Tradable Refresh Times (UTC)` (по умолчанию `00:45, 08:45, 16:45` — за 15 мин до funding-сеттлментов). Фоновая задача, не блокирует poll. Итого ~3 обновления × 4 биржи = **~12 запросов/день** вместо ~96.
+  - **Очистка при новом старте** — кэш живёт в экземпляре бота: при перезапуске создаётся пустым; явный `Clear()` в `DeleteBot`.
+  - **keep-last-good / fail-open** — если по бирже список получить не удалось, остаётся предыдущий удачный набор; funding-валидация для неё временно не применяется, сигналы не теряются.
+  - Параметры: `Tradable Refresh Times (UTC)` (Advanced). Реализация: `TradableInstrumentsCache`; `FundingRestFetcher.FetchAllExchangesAsync` принимает готовый снимок кэша (`tradableByExchange`), on-demand fetch остаётся фолбэком.
 
 ### Scanner v1.6.9 (2026-06-28)
 
