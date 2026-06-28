@@ -11,7 +11,7 @@
 
 > **Production — только два бота:** `FundingShortListSignalCarryTradeBot` + `FundingSignalCarryTradeBot`.
 
-> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.7.0`, Executor `v1.6.7`.
+> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.8.0`, Executor `v1.6.7`.
 
 ### Разработка и правки кода
 
@@ -475,10 +475,19 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 
 | Компонент | Версия |
 |-----------|--------|
-| FundingShortListSignalCarryTradeBot | **1.7.0** |
+| FundingShortListSignalCarryTradeBot | **1.8.0** |
 | FundingSignalCarryTradeBot | **1.6.7** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
+
+### Scanner v1.8.0 (2026-06-28)
+
+- **Полная вселенная скана + собственная сортировка по спреду — перестали теряться топ-доходные монеты.** Раньше `Shortlist Size` (по умолч. 30) служил одновременно лимитом скрейпа CoinGlass: сканер забирал только первые 30 строк **в том порядке, в каком их отдаёт headless-страница** (это НЕ сортировка по APR/спреду). Из-за этого самые доходные пары (напр. `ACT` с APR ~1050%) не попадали в выборку, а CSV заполнялся монетами со спредом ≈ 0.
+  - **Новый параметр `Scan Universe Size (CoinGlass scrape, 0 = all)`** (вкладка Scan, по умолчанию `0` = вся страница) — управляет размером скрейпа CoinGlass отдельно от shortlist.
+  - **`Shortlist Size`** теперь применяется **после** получения funding и расчёта спреда: набор ранжируется по `SpreadFund ↓` (`FundingShortlistBuilder.BuildRanked`) и обрезается до `Shortlist Size`. Экспортные пары дополнительно сортируются по `|SpreadFund| ↓` (`GenerateExportSignals`).
+  - **Итог:** сначала забираем всю вселенную монет с CoinGlass, считаем по ним funding/спред, и только потом сами выбираем топ по спреду — топовые монеты (ACT и т.п.) гарантированно доходят до executor.
+  - Кэш торгуемых инструментов (v1.7.0) по-прежнему отсекает мёртвые `(монета, биржа)`-комбинации до REST-запросов funding, поэтому рост вселенной не приводит к лишним запросам по делистнутым парам.
+  - В лог добавлено: `🎯 Shortlist по спреду: N монет из M (вселенная скана), топ: COIN spread=…%`.
 
 ### Scanner v1.7.0 (2026-06-28)
 

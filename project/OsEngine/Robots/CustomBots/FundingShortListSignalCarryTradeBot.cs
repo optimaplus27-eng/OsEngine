@@ -48,6 +48,7 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterString _regime;
         private StrategyParameterString _signalsOutputPath;
         private StrategyParameterInt _scanAtHourMinute;
+        private StrategyParameterInt _scanUniverseSize;
         private StrategyParameterInt _shortlistSize;
         private StrategyParameterInt _scanFundingWindowHours;
         private StrategyParameterInt _topSignalsToExport;
@@ -177,7 +178,8 @@ namespace OsEngine.Robots.Arbitrage
                 @"C:\FundingArbitrageSignalsBot\data\signals\current.csv",
                 tab);
             _scanAtHourMinute = CreateParameter("Scan At Hour Minute", 35, 0, 59, 1, scan);
-            _shortlistSize = CreateParameter("Shortlist Size (top by PNL, 0 = all)", 30, 0, 500, 1, scan);
+            _scanUniverseSize = CreateParameter("Scan Universe Size (CoinGlass scrape, 0 = all)", 0, 0, 1000, 10, scan);
+            _shortlistSize = CreateParameter("Shortlist Size (top by spread, 0 = all)", 30, 0, 500, 1, scan);
             _scanFundingWindowHours = CreateParameter("Scan Funding Window (hours)", 8, 1, 24, 1, scan);
             _topSignalsToExport = CreateParameter("Top Signals To Export (0 = all)", 0, 0, 500, 1, exportTab);
             _fallbackCoinList = CreateParameter("Fallback Coin List", "BTC,ETH,SOL", coinglass);
@@ -682,7 +684,7 @@ namespace OsEngine.Robots.Arbitrage
                 var options = new CoinGlassShortlistOptions
                 {
                     CoinGlassUrl = _coinGlassUrl.ValueString,
-                    TopN = _shortlistSize.ValueInt,
+                    TopN = _scanUniverseSize.ValueInt,
                     CacheTtlMinutes = _coinGlassCacheTtlMin.ValueInt,
                     TimeoutSeconds = _coinGlassTimeoutSec.ValueInt,
                     FallbackCoins = ParseFallbackCoins(),
@@ -865,6 +867,16 @@ namespace OsEngine.Robots.Arbitrage
                 FinishCycle();
                 return;
             }
+
+            int universeCoins = _scanMetrics
+                .Select(m => m.BaseCoin)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Count();
+            var topEntry = _shortlist[0];
+            SendLog(
+                $"🎯 Shortlist по спреду: {_shortlist.Count} монет из {universeCoins} (вселенная скана), " +
+                $"топ: {topEntry.BaseCoin} spread={topEntry.SpreadFund * 100m:F4}%",
+                LogMessageType.System);
 
             var filteredMetrics = FundingShortlistBuilder.FilterMetricsToShortlist(_scanMetrics, _shortlist);
             var exchangeIds = _exchangeIds.Select(p => p.ValueString).Where(x => !string.IsNullOrWhiteSpace(x)).ToList();
@@ -1445,7 +1457,7 @@ namespace OsEngine.Robots.Arbitrage
 
     public static class ShortListScannerVersion
     {
-        public const string Version = "1.7.0";
+        public const string Version = "1.8.0";
         public const string BotName = "FundingShortListSignalCarryTradeBot";
     }
 
