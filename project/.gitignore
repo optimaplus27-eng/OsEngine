@@ -22,3 +22,17 @@ Tests/WikiConnectionTest/**/app-settings.json
 !OsEngine/bin/Debug/Wiki/moex_iss_securities.md
 !OsEngine/bin/Debug/Wiki/qscalp_securities.md
 !OsEngine/bin/Debug/Wiki/tinvest_securities.md
+
+# Build artifacts that must stay ignored. Правила !OsEngine/ выше ре-включают всё дерево
+# проекта, из-за чего вывод сборки попадает в git status. Эти строки идут последними и
+# перекрывают негейты, оставляя в трекинге только намеренно поставляемые файлы (стартер, Wiki,
+# Images, коннекторные хелперы и т.п.).
+OsEngine/obj/
+OsEngine/bin/Debug/.playwright/
+OsEngine/bin/Debug/playwright.ps1
+OsEngine/bin/Debug/OsEngine.dll.config
+OsEngine/bin/Debug/OsEngine.dll
+OsEngine/bin/Debug/OsEngine.exe
+OsEngine/bin/Debug/OsEngine.pdb
+OsEngine/bin/Debug/Engine/
+OsEngine/bin/Debug/Log/
