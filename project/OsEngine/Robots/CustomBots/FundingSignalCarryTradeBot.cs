@@ -35,6 +35,12 @@ namespace OsEngine.Robots.Arbitrage
         private static readonly TimeSpan MemoryCleanupInterval = TimeSpan.FromMinutes(5);
         private static readonly TimeSpan WatchdogInterval = TimeSpan.FromMinutes(5);
         private static readonly TimeSpan WatcherDebounce = TimeSpan.FromMilliseconds(500);
+        // Самовосстановление poll-цикла. Инцидент 28.06: при живых Regime=On и коннекторах тик
+        // System.Threading.Timer перестал выполнять полезную работу (watchdog замолчал на 1.5 ч,
+        // funding-окна пропускались). Независимый heartbeat-таймер + проверка из обработчика свечей
+        // (управляется рыночными данными) пересоздают poll-таймер, если цикл «замолчал».
+        private static readonly TimeSpan PollStuckThreshold = TimeSpan.FromMinutes(3);
+        private static readonly TimeSpan HeartbeatInterval = TimeSpan.FromMinutes(5);
 
         private readonly List<BotTabScreener> _screeners = new List<BotTabScreener>();
         private readonly List<StrategyParameterString> _exchangeIds = new List<StrategyParameterString>();
@@ -43,6 +49,10 @@ namespace OsEngine.Robots.Arbitrage
         private readonly FundingSignalBotSharedState _shared = new FundingSignalBotSharedState();
         private readonly object _sync = new object();
         private readonly object _pollSync = new object();
+        // Отдельный лок жизненного цикла poll-таймера: create/dispose могут вызываться из разных
+        // потоков (heartbeat, обработчик свечей, смена параметров, Dispose) — защищаем от гонки,
+        // чтобы не «потерять» (не Dispose) старый Timer при пересоздании.
+        private readonly object _pollTimerLock = new object();
         private readonly string _statsFilePath;
 
         private StrategyParameterInt _screenerCount;
@@ -79,6 +89,10 @@ namespace OsEngine.Robots.Arbitrage
         private bool _candleEventsSubscribed;
         private string _lastWindowDiagSignature = string.Empty;
         private DateTime _lastWatchdogUtc = DateTime.MinValue;
+        // Метка живости poll-цикла: обновляется по завершении каждого успешного тика.
+        // По ней heartbeat/обработчик свечей определяют «замолчавший» цикл и пересоздают таймер.
+        private DateTime _lastPollWorkUtc = DateTime.MinValue;
+        private DateTime _lastPollRecoveryUtc = DateTime.MinValue;
 
         // Fix F: троттлинг повторяющихся логов (раз в минуту на монету), чтобы не засорять журнал.
         private static readonly TimeSpan RepeatLogThrottle = TimeSpan.FromMinutes(1);
@@ -86,6 +100,7 @@ namespace OsEngine.Robots.Arbitrage
         private readonly Dictionary<string, DateTime> _lastCloseIncompleteLog = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
 
         private System.Threading.Timer _pollTimer;
+        private System.Threading.Timer _heartbeatTimer;
         private FileSystemWatcher _signalWatcher;
         private DateTime _lastWatcherSignalUtc = DateTime.MinValue;
 
@@ -161,6 +176,11 @@ namespace OsEngine.Robots.Arbitrage
             ParametrsChangeByUser += OnParametersChangedByUser;
             ApplyRegimeMonitoring();
             ConfigureSecondaryTelegram();
+
+            // Независимый heartbeat: живёт всё время работы бота (отдельный таймер, не связан
+            // с поллингом). Пишет «бот жив» даже при Regime=Off и самовосстанавливает poll-цикл,
+            // если он замолчал при Regime=On.
+            _heartbeatTimer = new System.Threading.Timer(_ => OnHeartbeatTick(), null, TimeSpan.FromMinutes(1), HeartbeatInterval);
 
             DeleteEvent += DeleteBot;
 
@@ -387,10 +407,100 @@ namespace OsEngine.Robots.Arbitrage
                 _signalWatcher.EnableRaisingEvents = true;
             }
 
-            _pollTimer = new System.Threading.Timer(_ => OnPollTick(), null, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(_signalPollIntervalSec.ValueInt));
+            lock (_pollTimerLock)
+            {
+                _pollTimer = new System.Threading.Timer(_ => OnPollTick(), null, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(_signalPollIntervalSec.ValueInt));
+            }
+            _lastPollWorkUtc = DateTime.UtcNow;
 
             Connections.DisconnectAllCoins();
             _shared.State = SignalBotState.Idle;
+        }
+
+        // Heartbeat живёт всё время работы бота, независимо от poll-таймера и режима мониторинга.
+        // Цель: (1) при Regime=Off периодически подтверждать «бот жив» — чтобы тишина в логе больше
+        // не была двусмысленной; (2) при Regime=On страховать poll-цикл и самовосстанавливать его.
+        private void OnHeartbeatTick()
+        {
+            if (_shared.IsDisposed)
+            {
+                return;
+            }
+
+            try
+            {
+                if (_regime.ValueString != "On")
+                {
+                    SendBotLog("💤 Heartbeat: бот жив, Regime=Off (торговля выключена)", LogMessageType.System);
+                    return;
+                }
+
+                MaybeRecoverStuckPoll(DateTime.UtcNow, "heartbeat");
+            }
+            catch (Exception ex)
+            {
+                SendBotLog($"⚠️ Heartbeat error: {ex.Message}", LogMessageType.Error);
+            }
+        }
+
+        // Если при Regime=On poll-цикл не отрабатывал дольше порога — пересоздаём poll-таймер.
+        // Вызывается из двух независимых источников: heartbeat-таймер и обработчик свечей
+        // (рыночные данные), чтобы восстановление сработало даже при сбое планировщика таймеров.
+        private void MaybeRecoverStuckPoll(DateTime now, string source)
+        {
+            if (_shared.IsDisposed || !_signalMonitoringActive || _regime.ValueString != "On")
+            {
+                return;
+            }
+
+            if (_lastPollWorkUtc == DateTime.MinValue || (now - _lastPollWorkUtc) < PollStuckThreshold)
+            {
+                return;
+            }
+
+            // не пересоздаём чаще порога, чтобы не зациклить восстановление
+            if (_lastPollRecoveryUtc != DateTime.MinValue && (now - _lastPollRecoveryUtc) < PollStuckThreshold)
+            {
+                return;
+            }
+
+            _lastPollRecoveryUtc = now;
+            SendBotLog(
+                $"♻️ poll-цикл не отрабатывал {(now - _lastPollWorkUtc).TotalMinutes:F1} мин при Regime=On " +
+                $"(источник: {source}) — пересоздаю poll-таймер (self-heal)",
+                LogMessageType.Error);
+
+            RestartPollTimer();
+        }
+
+        // Лёгкое восстановление: пересоздаём только poll-таймер, не трогая подключения и состояние,
+        // чтобы не сбрасывать отслеживание пар/позиций при ложном/частом срабатывании.
+        private void RestartPollTimer()
+        {
+            lock (_pollTimerLock)
+            {
+                if (_shared.IsDisposed)
+                {
+                    return;
+                }
+
+                try
+                {
+                    _pollTimer?.Dispose();
+                }
+                catch
+                {
+                    // игнорируем — таймер мог быть уже мёртв
+                }
+
+                _pollTimer = new System.Threading.Timer(
+                    _ => OnPollTick(),
+                    null,
+                    TimeSpan.FromSeconds(1),
+                    TimeSpan.FromSeconds(_signalPollIntervalSec.ValueInt));
+            }
+
+            _lastPollWorkUtc = DateTime.UtcNow;
         }
 
         private void SignalWatcher_OnChanged(object sender, FileSystemEventArgs e)
@@ -405,11 +515,14 @@ namespace OsEngine.Robots.Arbitrage
 
         private void StopSignalMonitoring()
         {
-            if (_pollTimer != null)
+            lock (_pollTimerLock)
             {
-                _pollTimer.Change(Timeout.Infinite, Timeout.Infinite);
-                _pollTimer.Dispose();
-                _pollTimer = null;
+                if (_pollTimer != null)
+                {
+                    _pollTimer.Change(Timeout.Infinite, Timeout.Infinite);
+                    _pollTimer.Dispose();
+                    _pollTimer = null;
+                }
             }
 
             if (_signalWatcher != null)
@@ -453,6 +566,7 @@ namespace OsEngine.Robots.Arbitrage
                     ProcessSignalFile();
                     Connections.TrimFundingCaches();
                     LogWatchdogHeartbeat();
+                    _lastPollWorkUtc = DateTime.UtcNow;
                 }
                 catch (Exception ex)
                 {
@@ -1103,6 +1217,11 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             var now = DateTime.UtcNow;
+
+            // Свечи приходят от живых коннекторов независимо от poll-таймера — используем их как
+            // надёжный сторож: если poll-цикл «замолчал» при Regime=On, восстановим его здесь.
+            MaybeRecoverStuckPoll(now, "candle");
+
             if (!TabEventThrottle.ShouldProcess(_shared.LastHandleCandleCallByTab, tab, HandleCandleThrottle, now))
             {
                 return;
@@ -1316,6 +1435,13 @@ namespace OsEngine.Robots.Arbitrage
 
             _shared.IsDisposed = true;
             _signalMonitoringActive = false;
+
+            if (_heartbeatTimer != null)
+            {
+                _heartbeatTimer.Dispose();
+                _heartbeatTimer = null;
+            }
+
             StopSignalMonitoring();
             UnsubscribeFromEvents();
             PositionLifecycle.UnwireAll();

@@ -11,7 +11,7 @@
 
 > **Production — только два бота:** `FundingShortListSignalCarryTradeBot` + `FundingSignalCarryTradeBot`.
 
-> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.6.6`, Executor `v1.6.2`.
+> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.6.6`, Executor `v1.6.3`.
 
 ### Разработка и правки кода
 
@@ -476,7 +476,7 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.6.6** |
-| FundingSignalCarryTradeBot | **1.6.2** |
+| FundingSignalCarryTradeBot | **1.6.3** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
 
@@ -577,6 +577,16 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 ### Scanner v1.4.2 (2026-06-25)
 
 - **Top Signals To Export = 20** (было 10) — больше уникальных монет в CSV, чтобы в funding-окно попадало несколько монет.
+
+### Executor v1.6.3 (2026-06-28)
+
+**Самовосстановление poll-цикла + heartbeat (после инцидента «бот не торгует, сделок нет»).**
+
+- **Диагностика инцидента 28.06.** Торговый цикл `v134` замолчал в `02:36` и 1.5 ч не входил/не выходил → пропущены funding-окна. Снят срез потоков (`dotnet-stack`) и полный дамп памяти (`dotnet-dump` + SOS): процесс и все коннекторы (Binance/Bybit/OKX/BitGet) живы; `_regime="On"`, `IsDisposed=False`, poll-таймер армирован (`_canceled=False`, `_callbacksRunning=0`), лок `_pollSync` свободен, исключений нет. Вывод: тик `System.Threading.Timer` перестал выполнять полезную работу (редкий сбой выполнения колбэка), а не ошибка в логике входа.
+- **Защита от «тихой остановки».** Добавлена метка живости `_lastPollWorkUtc` (обновляется по завершении каждого успешного тика) и пересоздание poll-таймера (`RestartPollTimer`, без сброса подключений/состояния), если цикл при `Regime=On` молчит дольше `PollStuckThreshold` (3 мин).
+- **Два независимых сторожа** запускают восстановление: отдельный `heartbeat`-таймер (раз в 5 мин, живёт всё время работы бота) и обработчик свечей `HandleCandle` (управляется рыночными данными от живых коннекторов — надёжен даже при сбое планировщика таймеров).
+- **Heartbeat в лог даже при `Regime=Off`** («бот жив, торговля выключена») — тишина в журнале больше не двусмысленна.
+- Реализация: `OnHeartbeatTick`, `MaybeRecoverStuckPoll`, `RestartPollTimer`, `_lastPollWorkUtc`/`_lastPollRecoveryUtc`, `_heartbeatTimer`; логика входа/выхода и расчёты не затронуты.
 
 ### Executor v1.6.1 (2026-06-27)
 
