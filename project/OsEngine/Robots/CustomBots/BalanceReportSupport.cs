@@ -186,9 +186,11 @@ namespace OsEngine.Robots.Arbitrage
         }
 
         /// <summary>
-        /// Записывает слепок, ЗАМЕНЯЯ ранее записанные строки этого же момента (timestamp).
-        /// Нужно для «лучшего слепка за час»: первый снимок может застать лишь часть бирж
-        /// (остальные ещё подключаются), и его нужно дополнить, не плодя дубли в CSV.
+        /// Записывает «лучший слепок за час», СЛИВАЯ с ранее записанными строками этого же момента
+        /// (timestamp) по каждой бирже: положительное новое значение замещает старое, а ноль
+        /// (биржа в статусе Connect, но портфель ещё не прогружен / реконнект) НЕ затирает ранее
+        /// снятый положительный баланс. Так частичный нулевой баланс одной биржи не попадает в
+        /// отчёт и не даёт ложных «потерь»/заниженного TOTAL. Строки других слотов не трогаются.
         /// </summary>
         public static void UpsertSnapshot(string path, BalanceSnapshot snapshot)
         {
@@ -200,7 +202,8 @@ namespace OsEngine.Robots.Arbitrage
             EnsureDirectory(path);
 
             string timestamp = FormatTimestamp(snapshot.TimestampUtc);
-            var output = new List<string> { CsvHeader };
+            var merged = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
+            var preserved = new List<string>();
 
             if (File.Exists(path))
             {
@@ -214,16 +217,57 @@ namespace OsEngine.Robots.Arbitrage
                     }
 
                     string[] parts = line.Split(';');
-                    if (parts.Length >= 1 && string.Equals(parts[0].Trim(), timestamp, StringComparison.Ordinal))
+                    if (parts.Length < 3)
                     {
-                        continue; // прежние строки этого слота заменяем актуальными
+                        continue;
                     }
 
-                    output.Add(line);
+                    if (!string.Equals(parts[0].Trim(), timestamp, StringComparison.Ordinal))
+                    {
+                        preserved.Add(line); // строки других слотов сохраняем как есть
+                        continue;
+                    }
+
+                    string existingExchange = UnescapeCsv(parts[1]);
+                    if (string.Equals(existingExchange, TotalExchangeKey, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue; // TOTAL пересчитаем заново
+                    }
+
+                    if (decimal.TryParse(parts[2], NumberStyles.Any, CultureInfo.InvariantCulture, out decimal existingValue))
+                    {
+                        merged[existingExchange] = existingValue;
+                    }
                 }
             }
 
-            output.AddRange(BuildSnapshotLines(snapshot));
+            foreach (KeyValuePair<string, decimal> pair in snapshot.ExchangeBalances)
+            {
+                if (string.Equals(pair.Key, TotalExchangeKey, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (pair.Value > 0m)
+                {
+                    merged[pair.Key] = pair.Value;            // свежее положительное значение замещает
+                }
+                else if (!merged.ContainsKey(pair.Key))
+                {
+                    merged[pair.Key] = 0m;                    // ноль лишь добавляет ключ, но не затирает
+                }
+            }
+
+            var mergedSnapshot = new BalanceSnapshot { TimestampUtc = snapshot.TimestampUtc };
+            foreach (KeyValuePair<string, decimal> pair in merged)
+            {
+                mergedSnapshot.ExchangeBalances[pair.Key] = pair.Value;
+            }
+            mergedSnapshot.ExchangeBalances[TotalExchangeKey] = merged.Values.Sum();
+
+            var output = new List<string> { CsvHeader };
+            output.AddRange(preserved);
+            output.AddRange(BuildSnapshotLines(mergedSnapshot));
             File.WriteAllLines(path, output, Encoding.UTF8);
         }
 

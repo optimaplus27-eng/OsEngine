@@ -908,12 +908,15 @@ namespace OsEngine.Robots.Arbitrage
             }
         }
 
-        // Число подключённых бирж в слепке (ключи без служебного TOTAL). Метрика «полноты»
-        // снимка: чем больше бирж попало в слепок, тем он ближе к реальному совокупному балансу.
+        // Число бирж с ПОЛОЖИТЕЛЬНЫМ балансом в слепке (ключи без служебного TOTAL). Метрика
+        // «полноты»: биржа в статусе Connect, но с ещё не прогруженным портфелем (баланс 0) НЕ
+        // считается полной. Иначе частичный слепок с нулём по бирже навсегда блокирует дополнение,
+        // когда эта биржа реально прогрузится (счёт бирж не растёт → обновление пропускается).
         private static int CountConnectedExchanges(BalanceSnapshot snapshot)
         {
-            return snapshot.ExchangeBalances.Keys.Count(k =>
-                !string.Equals(k, BalanceSnapshotStore.TotalExchangeKey, StringComparison.OrdinalIgnoreCase));
+            return snapshot.ExchangeBalances.Count(k =>
+                !string.Equals(k.Key, BalanceSnapshotStore.TotalExchangeKey, StringComparison.OrdinalIgnoreCase)
+                && k.Value > 0m);
         }
 
         private IEnumerable<string> ParseExcludedExchanges()
@@ -1317,7 +1320,7 @@ namespace OsEngine.Robots.Arbitrage
 
     public static class ShortListScannerVersion
     {
-        public const string Version = "1.6.6";
+        public const string Version = "1.6.7";
         public const string BotName = "FundingShortListSignalCarryTradeBot";
     }
 
