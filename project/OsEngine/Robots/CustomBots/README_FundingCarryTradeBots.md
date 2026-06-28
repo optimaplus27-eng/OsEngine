@@ -11,7 +11,7 @@
 
 > **Production — только два бота:** `FundingShortListSignalCarryTradeBot` + `FundingSignalCarryTradeBot`.
 
-> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.6.8`, Executor `v1.6.6`.
+> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.6.8`, Executor `v1.6.7`.
 
 ### Разработка и правки кода
 
@@ -476,9 +476,16 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.6.8** |
-| FundingSignalCarryTradeBot | **1.6.6** |
+| FundingSignalCarryTradeBot | **1.6.7** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
+
+### Executor v1.6.7 (2026-06-28)
+
+- **Устранён флуд ошибок таблицы `Object reference not set to an instance of an object` (524 шт/сессию) и `Index was out of range` в таблице Signal Carry Pairs.**
+  - **Корневая причина:** `DataGridView` с `AutoSizeRowsMode = AllCellsExceptHeaders` пересчитывает высоту строк на каждый `Rows.Clear()`/`Rows.Add()`. Во время промежуточного состояния (строки/колонки в движении) этот авторазмер роняет грид то `Index out of range`, то NRE. Лок-снимок из v1.6.6 убрал гонку перечисления — но тем самым «снял маску»: код стал стабильно доходить до `Rows.Add`, где и срабатывал авторазмер, → NRE на каждом обновлении.
+  - **Фикс:** на время перестроения таблицы авторазмер строк выключается (`AutoSizeRowsMode.None`) + `SuspendLayout`, после — восстанавливается одним проходом по уже согласованному состоянию (колонок 11, у каждой строки 11 ячеек). Применено к обеим таблицам — Signal Carry Pairs и Coin Connect.
+  - Дополнительно в `UpdatePairsTable`: локальная копия ссылки на грид (защита от гонки с `DisposeUi`), проверка `_shared.IsDisposed`, реентранси-гард `_pairsTableUpdateRunning`, `BeginInvoke` вместо `Invoke`, null-guard для пар и строковых полей. Логика/расчёты не изменены.
 
 ### Executor v1.6.6 (2026-06-28)
 

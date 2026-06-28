@@ -46,6 +46,7 @@ namespace OsEngine.Robots.Arbitrage
         private bool _suppressConnectionsGridUpdate;
         private bool _connectionsTableUpdateRunning;
         private bool _connectionsTableUpdatePending;
+        private bool _pairsTableUpdateRunning;
         private DateTime _lastConnectionsTableUpdateUtc = DateTime.MinValue;
 
         private sealed class ConnectionsTableRowSnapshot
@@ -185,50 +186,79 @@ namespace OsEngine.Robots.Arbitrage
 
         public void UpdatePairsTable()
         {
-            if (_grid == null)
+            // Локальная копия ссылки: _grid может стать null в DisposeUi между проверками/инвоком.
+            DataGridView grid = _grid;
+            if (grid == null || _shared.IsDisposed)
             {
                 return;
             }
 
-            if (_grid.InvokeRequired)
+            if (grid.InvokeRequired)
             {
-                _grid.Invoke(UpdatePairsTable);
+                try
+                {
+                    grid.BeginInvoke(new Action(UpdatePairsTable));
+                }
+                catch
+                {
+                    // grid освобождён между проверкой и маршалингом — игнор.
+                }
                 return;
             }
+
+            // Защита от переивхода: Rows.Clear()/Add при включённом авторазмере строк
+            // прокачивает очередь сообщений и может реентрантно вызвать этот же метод.
+            if (_pairsTableUpdateRunning)
+            {
+                return;
+            }
+
+            _pairsTableUpdateRunning = true;
+
+            // Авторазмер строк (AllCellsExceptHeaders) меряет высоту по всем ячейкам на каждый
+            // Add/Clear. Во время промежуточного состояния (rows/columns в движении) это роняло
+            // DataGridView с "Index out of range" и "Object reference". Глушим на время перестроения.
+            DataGridViewAutoSizeRowsMode prevRowsMode = grid.AutoSizeRowsMode;
+            grid.AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.None;
+            grid.SuspendLayout();
 
             try
             {
-                // Снимок под общим локом: TradePairs мутируется потоком бота (Clear/AddRange),
-                // а перечисление в UI-потоке без синхронизации падало с "Index was out of range".
+                // Снимок под общим локом: TradePairs мутируется потоком бота (Clear/AddRange).
                 List<CarryTradePair> activePairs;
                 lock (_bot.Sync)
                 {
-                    activePairs = _shared.TradePairs.Where(x => x.IsActive).ToList();
+                    activePairs = _shared.TradePairs.Where(x => x != null && x.IsActive).ToList();
                 }
 
-                _grid.Rows.Clear();
+                if (grid.Columns.Count == 0)
+                {
+                    BuildTableColumns();
+                }
+
+                grid.Rows.Clear();
                 foreach (var p in activePairs)
                 {
                     var row = new DataGridViewRow();
-                    row.CreateCells(_grid,
-                        p.SecurityName,
+                    row.CreateCells(grid,
+                        p.SecurityName ?? string.Empty,
                         _shared.State.ToString(),
                         p.HasOpenPosition ? "Open" : "Closed",
-                        p.LongExName,
-                        p.ShortExName,
+                        p.LongExName ?? string.Empty,
+                        p.ShortExName ?? string.Empty,
                         p.EstimatedPnl.ToString("F3"),
-                        FormatPriorityCell(p),
+                        FormatPriorityCell(p) ?? string.Empty,
                         p.PriceLegSpreadPct.ToString("F3"),
                         p.NextFundingTimeLong.ToString("HH:mm:ss"),
-                        _shared.ActiveSignalCreatedAt,
-                        p.UniqueComment);
+                        _shared.ActiveSignalCreatedAt ?? string.Empty,
+                        p.UniqueComment ?? string.Empty);
                     row.DefaultCellStyle.BackColor = p.HasOpenPosition ? OsRowOpen : OsBackLight;
                     row.DefaultCellStyle.ForeColor = p.HasOpenPosition ? OsTextWhite : OsTextGray;
-                    _grid.Rows.Add(row);
+                    grid.Rows.Add(row);
                 }
 
                 var statusRow = new DataGridViewRow();
-                statusRow.CreateCells(_grid,
+                statusRow.CreateCells(grid,
                     "STATUS",
                     _shared.State.ToString(),
                     _shared.PositionsOpened ? "Open" : "Waiting",
@@ -236,18 +266,24 @@ namespace OsEngine.Robots.Arbitrage
                     $"Version: {FundingSignalBotVersion.Version}",
                     $"Trades: {_shared.TotalTrades}",
                     $"Success: {_shared.SuccessfulTrades}",
-                    _bot.Regime.ValueString,
-                    _bot.PriorityMode.ValueString,
+                    _bot.Regime?.ValueString ?? string.Empty,
+                    _bot.PriorityMode?.ValueString ?? string.Empty,
                     string.Empty,
-                    _bot.SignalsPath.ValueString,
+                    _bot.SignalsPath?.ValueString ?? string.Empty,
                     string.Empty);
                 statusRow.DefaultCellStyle.BackColor = OsHover;
                 statusRow.DefaultCellStyle.ForeColor = OsAccent;
-                _grid.Rows.Add(statusRow);
+                grid.Rows.Add(statusRow);
             }
             catch (Exception ex)
             {
                 _bot.SendBotLog($"Ошибка таблицы: {ex.Message}", LogMessageType.Error);
+            }
+            finally
+            {
+                grid.AutoSizeRowsMode = prevRowsMode;
+                grid.ResumeLayout();
+                _pairsTableUpdateRunning = false;
             }
         }
 
@@ -602,6 +638,11 @@ namespace OsEngine.Robots.Arbitrage
             int connectColumnIndex)
         {
             _suppressConnectionsGridUpdate = true;
+
+            // Глушим авторазмер строк на время перестроения (см. UpdatePairsTable) —
+            // иначе промежуточное состояние строк/колонок роняет DataGridView.
+            DataGridViewAutoSizeRowsMode prevRowsMode = _connectionsGrid.AutoSizeRowsMode;
+            _connectionsGrid.AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.None;
             _connectionsGrid.SuspendLayout();
 
             try
@@ -615,6 +656,7 @@ namespace OsEngine.Robots.Arbitrage
             }
             finally
             {
+                _connectionsGrid.AutoSizeRowsMode = prevRowsMode;
                 _connectionsGrid.ResumeLayout();
                 _suppressConnectionsGridUpdate = false;
             }
