@@ -78,6 +78,7 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterString _perExchangeCoinMode;
         private StrategyParameterString _globalCoinMode;
         private StrategyParameterString _maxOpenPriorityScore;
+        private StrategyParameterInt _maxWarmCoins;
 
         private StrategyParameterBool _secondTgEnabled;
         private StrategyParameterString _secondTgBotToken;
@@ -132,6 +133,7 @@ namespace OsEngine.Robots.Arbitrage
         internal StrategyParameterString PerExchangeCoinMode => _perExchangeCoinMode;
         internal StrategyParameterString GlobalCoinMode => _globalCoinMode;
         internal StrategyParameterString MaxOpenPriorityScore => _maxOpenPriorityScore;
+        internal StrategyParameterInt MaxWarmCoins => _maxWarmCoins;
 
         public FundingSignalCarryTradeBot(string name, StartProgram startProgram) : base(name, startProgram)
         {
@@ -278,6 +280,11 @@ namespace OsEngine.Robots.Arbitrage
                 "Any coins",
                 new[] { "One coin only", "Any coins" },
                 openFilters);
+            // Сколько монет держать «прогретыми» (подключёнными) одновременно. Включение EventsIsOn
+            // на десятках инструментов (4 биржи × N) перегружает rate-limited загрузку candle-series,
+            // и к окну входа большинство ног «не ready». При лимите капитала бот всё равно открывает
+            // 1–2 пары, поэтому держим тёплыми только топ-N (ближайший funding → лучший спред). 0 = все.
+            _maxWarmCoins = CreateParameter("Max Warm Coins (0=all)", 8, 0, 100, 1, openFilters);
 
             const string telegramTab = "Telegram (доп.)";
             _secondTgEnabled = CreateParameter("Доп. Telegram вкл.", false, telegramTab);
@@ -678,6 +685,14 @@ namespace OsEngine.Robots.Arbitrage
             {
                 SendBotLog("⚠️ CSV получен, но валидные пары не созданы", LogMessageType.System);
                 return;
+            }
+
+            // Снимок списка для прогрева в простое следующего часа: монеты, пережившие очистку
+            // TradePairs, будут держаться «тёплыми» в окне :10–:35, пока нет нового .csv.
+            lock (_sync)
+            {
+                _shared.WarmCarryoverPairs.Clear();
+                _shared.WarmCarryoverPairs.AddRange(_shared.TradePairs);
             }
 
             _shared.LastSignalFingerprint = fingerprint;

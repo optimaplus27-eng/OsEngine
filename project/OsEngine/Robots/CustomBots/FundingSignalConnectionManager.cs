@@ -27,6 +27,7 @@ namespace OsEngine.Robots.Arbitrage
             new Dictionary<BotTabSimple, FundingTabSubscription>();
         private System.Threading.Timer _startupEnforceTimer;
         private int _startupEnforceTicks;
+        private DateTime _lastWarmCapLog = DateTime.MinValue;
 
         public FundingSignalConnectionManager(
             FundingSignalCarryTradeBot bot,
@@ -435,17 +436,16 @@ namespace OsEngine.Robots.Arbitrage
             SignalBotState state;
             List<CarryTradePair> pairs = SnapshotActiveTradePairs(out state);
 
-            if (pairs.Count == 0)
+            // «Мёртвое» окно часа: активных пар нет (позиции закрыты ~:10, нового .csv ещё нет до ~:35)
+            // или бот в Idle/Cooldown. Нагрузки в это время нет — прогреваем монеты из старого списка,
+            // чтобы к новому .csv они уже были подписаны и успевали стать ready к окну входа.
+            if (pairs.Count == 0 || state == SignalBotState.Idle || state == SignalBotState.Cooldown)
             {
+                AddIdlePrewarmTabs(allowed);
                 return allowed;
             }
 
-            if (state == SignalBotState.Idle || state == SignalBotState.Cooldown)
-            {
-                return allowed;
-            }
-
-            foreach (var pair in pairs)
+            foreach (var pair in SelectWarmPairs(pairs))
             {
                 bool pinLegs = OpenPositionConnectionPolicy.PairHasOpenLegs(pair);
                 BotTabSimple longTab = pinLegs
@@ -471,15 +471,152 @@ namespace OsEngine.Robots.Arbitrage
                 CollectOpenPositionLegTabs(allowed);
             }
 
-            foreach (var tab in SnapshotConnectedTabs())
+            // Без лимита прогрева сохраняем все уже подключённые вкладки (стабильность, без churn).
+            // При активном лимите (Max Warm Coins > 0) этот пере-добавление пропускаем намеренно:
+            // иначе набор «тёплых» монет рос бы неограниченно и лимит не имел бы силы. Тогда вкладки
+            // вне топ-N будут отключены EnforceSelectiveConnection, освобождая пропускную способность
+            // коннекторов для приоритетных монет. Открытые ноги уже защищены выше.
+            if (_bot.MaxWarmCoins.ValueInt <= 0)
             {
-                if (tab != null && tab.EventsIsOn)
+                foreach (var tab in SnapshotConnectedTabs())
                 {
-                    allowed.Add(tab);
+                    if (tab != null && tab.EventsIsOn)
+                    {
+                        allowed.Add(tab);
+                    }
                 }
             }
 
             return allowed;
+        }
+
+        // Прогрев в «мёртвом» окне часа: держим тёплыми монеты из старого списка (.csv предыдущего
+        // часа), пока нет нового сигнала. Большая часть монет повторяется список-в-список, поэтому к
+        // новому .csv они уже подписаны. Лимит/липкость те же, что в боевом режиме (SelectWarmPairs).
+        // Включаем только при Regime=On и без открытых позиций.
+        private void AddIdlePrewarmTabs(HashSet<BotTabSimple> allowed)
+        {
+            if (!string.Equals(_bot.Regime.ValueString, "On", StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            if (_shared.PositionsOpened || (_bot.PositionLifecycle?.HasOpenCarryLegs() ?? false))
+            {
+                return;
+            }
+
+            List<CarryTradePair> carryover;
+            lock (_bot.Sync)
+            {
+                carryover = _shared.WarmCarryoverPairs.ToList();
+            }
+
+            if (carryover.Count == 0)
+            {
+                return;
+            }
+
+            foreach (var pair in SelectWarmPairs(carryover))
+            {
+                BotTabSimple longTab = GetTab(pair.LongExIdx, pair.SecurityName);
+                BotTabSimple shortTab = GetTab(pair.ShortExIdx, pair.SecurityName);
+
+                if (longTab != null)
+                {
+                    allowed.Add(longTab);
+                }
+
+                if (shortTab != null)
+                {
+                    allowed.Add(shortTab);
+                }
+            }
+        }
+
+        // Ограничиваем набор «прогреваемых» монет топ-N, чтобы коннекторы успевали поднять
+        // candle-series вовремя (иначе к окну входа большинство ног «не ready»). Набор делаем
+        // «липким»: монеты, уже прогретые в прошлом цикле и присутствующие в новом .csv, держим без
+        // отключения/переподключения (часть монет повторяется из списка в список). Ранжирование:
+        // окно ближайшего funding (раньше → важнее) → уже прогретые вперёд → больший funding-спред.
+        // Пары с открытыми ногами прогреваются всегда (вне лимита) — нельзя терять управление позицией.
+        private List<CarryTradePair> SelectWarmPairs(List<CarryTradePair> pairs)
+        {
+            int cap = _bot.MaxWarmCoins.ValueInt;
+            if (cap <= 0 || pairs.Count <= cap)
+            {
+                return pairs;
+            }
+
+            DateTime now = DateTime.UtcNow;
+
+            var withOpenLegs = new List<CarryTradePair>();
+            var rest = new List<CarryTradePair>();
+            foreach (var pair in pairs)
+            {
+                if (OpenPositionConnectionPolicy.PairHasOpenLegs(pair))
+                {
+                    withOpenLegs.Add(pair);
+                }
+                else
+                {
+                    rest.Add(pair);
+                }
+            }
+
+            int carriedOver = 0;
+            var ranked = rest
+                .OrderBy(p => FundingWindowBucket(now, p))
+                .ThenByDescending(p => IsPairWarm(p))
+                .ThenByDescending(p => Math.Abs(p.FundingShort - p.FundingLong))
+                .ToList();
+
+            var result = new List<CarryTradePair>(withOpenLegs);
+            foreach (var pair in ranked)
+            {
+                if (result.Count >= cap)
+                {
+                    break;
+                }
+
+                if (IsPairWarm(pair))
+                {
+                    carriedOver++;
+                }
+
+                result.Add(pair);
+            }
+
+            if ((now - _lastWarmCapLog) >= TimeSpan.FromMinutes(1))
+            {
+                _lastWarmCapLog = now;
+                _bot.SendBotLog(
+                    $"🔥 Прогрев ограничен топ-{cap} из {pairs.Count} активных монет " +
+                    $"(перенесено из прошлого списка без переподключения: {carriedOver}): " +
+                    string.Join(", ", result.Select(p => p.SecurityName).Distinct().Take(cap)),
+                    LogMessageType.System);
+            }
+
+            return result;
+        }
+
+        // Корзина окна ближайшего funding (по 5 минут): монеты, settle которых в одном окне, попадают
+        // в одну корзину — внутри неё решает «липкость» (уже прогретые) и спред, а не доли минуты.
+        // Монеты без известного времени funding (MinutesToNearestFunding == -1) отправляем в конец.
+        private static double FundingWindowBucket(DateTime now, CarryTradePair pair)
+        {
+            double mins = FundingTimingLogic.MinutesToNearestFunding(now, pair.NextFundingTimeLong, pair.NextFundingTimeShort);
+            return mins < 0 ? double.MaxValue : Math.Ceiling(mins / 5.0);
+        }
+
+        // Монета считается уже «тёплой», если обе её ноги сейчас подключены (EventsIsOn). Такие монеты
+        // переносим между .csv без отключения/переподключения, экономя rate-limited прогрев.
+        private bool IsPairWarm(CarryTradePair pair)
+        {
+            BotTabSimple longTab = GetTab(pair.LongExIdx, pair.SecurityName);
+            BotTabSimple shortTab = GetTab(pair.ShortExIdx, pair.SecurityName);
+            return longTab != null && longTab.EventsIsOn
+                && shortTab != null && shortTab.EventsIsOn;
         }
 
         private List<BotTabSimple> SnapshotConnectedTabs()

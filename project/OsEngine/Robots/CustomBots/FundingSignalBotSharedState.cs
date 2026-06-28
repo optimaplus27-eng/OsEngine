@@ -11,6 +11,10 @@ namespace OsEngine.Robots.Arbitrage
     internal sealed class FundingSignalBotSharedState
     {
         public readonly List<CarryTradePair> TradePairs = new List<CarryTradePair>();
+        // Снимок последнего применённого списка монет (старый .csv). Переживает очистку TradePairs,
+        // чтобы в «мёртвое» окно часа (позиции уже закрыты ~:10, нового .csv ещё нет до ~:35)
+        // прогревать монеты из старого списка — большая их часть повторится в новом списке.
+        public readonly List<CarryTradePair> WarmCarryoverPairs = new List<CarryTradePair>();
         public readonly List<BotTabSimple> ConnectedTabs = new List<BotTabSimple>();
         public readonly HashSet<BotTabSimple> ManuallyDisconnectedTabs = new HashSet<BotTabSimple>();
         public readonly List<PendingCoinConnect> PendingConnects = new List<PendingCoinConnect>();
