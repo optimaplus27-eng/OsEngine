@@ -82,6 +82,7 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterString _globalCoinMode;
         private StrategyParameterString _maxOpenPriorityScore;
         private StrategyParameterInt _maxWarmCoins;
+        private StrategyParameterInt _warmTierMinutes;
         private StrategyParameterBool _skipTradFiPerps;
         private StrategyParameterString _tradFiCoins;
         private HashSet<string> _tradFiCoinSet;
@@ -147,6 +148,7 @@ namespace OsEngine.Robots.Arbitrage
         internal StrategyParameterString GlobalCoinMode => _globalCoinMode;
         internal StrategyParameterString MaxOpenPriorityScore => _maxOpenPriorityScore;
         internal StrategyParameterInt MaxWarmCoins => _maxWarmCoins;
+        internal StrategyParameterInt WarmTierMinutes => _warmTierMinutes;
 
         public FundingSignalCarryTradeBot(string name, StartProgram startProgram) : base(name, startProgram)
         {
@@ -384,6 +386,13 @@ namespace OsEngine.Robots.Arbitrage
             // и к окну входа большинство ног «не ready». При лимите капитала бот всё равно открывает
             // 1–2 пары, поэтому держим тёплыми только топ-N (ближайший funding → лучший спред). 0 = все.
             _maxWarmCoins = CreateParameter("Max Warm Coins (0=all)", 8, 0, 100, 1, openFilters);
+            // Трёхтировый прогрев по времени до фандинга (экономия ресурсов/API). Прогреваем
+            // (держим подключёнными) только монеты, у которых ближайший settlement наступит в пределах
+            // Warm Tier Minutes; остальные — Cold (Disconnect, ждём новый .csv). Внутри warm-тира всё
+            // ещё действует кап Max Warm Coins и приоритет hot-монет (ближайший funding). Решение о тире
+            // берётся по next_funding_*_time (реальные данные биржи); funding_interval из CSV не нужен.
+            // 0 = тиринг выключен (поведение как раньше: только кап по количеству).
+            _warmTierMinutes = CreateParameter("Warm Tier Minutes (0=off)", 120, 0, 1440, 1, openFilters);
             // TradFi-перпы Binance (акции/товары/pre-market: TSLA, NVDA, XAU, SKHYNIX…) сканер v1.8.1
             // экспортирует наравне с криптой. Они торгуются только в часы соответствующего рынка и
             // встают на halt/выходных — окна торгов и стопы у разных бирж расходятся, риск незакрытой

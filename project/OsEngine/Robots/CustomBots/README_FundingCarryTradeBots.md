@@ -11,7 +11,7 @@
 
 > **Production — только два бота:** `FundingShortListSignalCarryTradeBot` + `FundingSignalCarryTradeBot`.
 
-> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.8.1`, Executor `v1.6.11`.
+> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.8.1`, Executor `v1.6.12`.
 
 ### Разработка и правки кода
 
@@ -476,9 +476,21 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.1** |
-| FundingSignalCarryTradeBot | **1.6.11** |
+| FundingSignalCarryTradeBot | **1.6.12** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
+
+### Executor v1.6.12 (2026-06-29)
+
+- **Трёхтировый прогрев по времени до фандинга — экономия ресурсов и нагрузки на API.** Раньше executor держал подключёнными топ-N монет (`Max Warm Coins`, по умолч. 8) независимо от того, когда у них settlement — в «мёртвой зоне» часа (:10–:35) и между funding-окнами вкладки оставались тёплыми и тратили rate-limited REST-загрузку candle-series + funding-чтения.
+  - **Новый параметр `Warm Tier Minutes (0=off)`** (вкладка Open Filters, по умолч. **120**). Прогреваем (держим `EventsIsOn=true`) только монеты, у которых ближайший settlement наступит в пределах warm-тира. Остальные — **Cold** (`Disconnect`, ждут новый `.csv` или своё окно). `0` = тиринг выключен (поведение как v1.6.11).
+  - **Hot-тир** (≤ `Max Minutes Before Funding`, по умолч. 60) — подмножество warm: монеты, готовые к входу в ближайшем окне. Отдельного параметра нет — hot определяется существующим окном входа.
+  - Решение о тире берётся по **`next_funding_*_time`** (реальные ISO-времена биржи из CSV + live `tab.Funding` для подключённых). `funding_interval_minutes` из CSV **не используется** (сканер пишет туда константу 480).
+  - Внутри warm-тира по-прежнему действуют **кап `Max Warm Coins`** и ранжирование (ближайший funding → липкость → спред). Пары с **открытыми ногами** не отключаются (защита позиции).
+  - **Idle-прогрев** (`WarmCarryoverPairs` в «мёртвой зоне») тоже фильтруется по warm-тиру — вне окна ±2 ч бот держит 0 вкладок.
+  - **Cold-drop:** при включённом тиринге липкое пере-добавление всех подключённых вкладок отключено — монеты, вышедшие за warm-окно, реально отключаются.
+  - В лог (раз в мин): `❄️ Тиринг: прогреваем N монет (settlement ≤ 120 мин), M — Cold`.
+  - Реализация: `FundingTimingLogic.IsWithinWarmTier`, `FilterByWarmTier` / `SelectWarmPairs` в `FundingSignalConnectionManager`.
 
 ### Executor v1.6.11 (2026-06-29)
 

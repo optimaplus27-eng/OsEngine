@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.11";
+        public const string Version = "1.6.12";
         public const string BotName = "FundingSignalCarryTradeBot";
     }
 
@@ -1367,6 +1367,26 @@ namespace OsEngine.Robots.Arbitrage
         {
             double mins = MinutesToNearestFunding(nowUtc, longFundingUtc, shortFundingUtc);
             return mins > 0 && mins <= windowMinutes;
+        }
+
+        /// <summary>
+        /// Трёхтировый прогрев: монета входит в warm-тир (её стоит держать подключённой), если
+        /// ближайший settlement наступит в пределах warmTierMinutes. warmTierMinutes ≤ 0 — тиринг
+        /// выключен, монета считается eligible. Время с неизвестным/прошедшим settlement → не eligible.
+        /// </summary>
+        public static bool IsWithinWarmTier(
+            DateTime nowUtc,
+            DateTime longFundingUtc,
+            DateTime shortFundingUtc,
+            int warmTierMinutes)
+        {
+            if (warmTierMinutes <= 0)
+            {
+                return true;
+            }
+
+            double mins = MinutesToNearestFunding(nowUtc, longFundingUtc, shortFundingUtc);
+            return mins > 0 && mins <= warmTierMinutes;
         }
 
         /// <summary>

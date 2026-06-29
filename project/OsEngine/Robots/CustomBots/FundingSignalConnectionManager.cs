@@ -34,6 +34,7 @@ namespace OsEngine.Robots.Arbitrage
         private DateTime _lastScreenerRefreshUtc = DateTime.MinValue;
         private int _screenerRefreshInProgress;
         private DateTime _lastWarmCapLog = DateTime.MinValue;
+        private DateTime _lastWarmTierLog = DateTime.MinValue;
 
         // Порог «список инструментов биржи загружен». Major-биржи (binance/bybit/okx/bitget) листят
         // сотни перпов, поэтому при полной загрузке вкладок на скринере заведомо много. Если их мало —
@@ -489,7 +490,10 @@ namespace OsEngine.Robots.Arbitrage
             // иначе набор «тёплых» монет рос бы неограниченно и лимит не имел бы силы. Тогда вкладки
             // вне топ-N будут отключены EnforceSelectiveConnection, освобождая пропускную способность
             // коннекторов для приоритетных монет. Открытые ноги уже защищены выше.
-            if (_bot.MaxWarmCoins.ValueInt <= 0)
+            // Тиринг по времени (Warm Tier Minutes > 0) тоже требует отключать «остывшие» монеты —
+            // при включённом тиринге липкое пере-добавление подключённых вкладок пропускаем, иначе
+            // Cold-монеты (вышедшие за warm-окно) никогда бы не отключились.
+            if (_bot.MaxWarmCoins.ValueInt <= 0 && _bot.WarmTierMinutes.ValueInt <= 0)
             {
                 foreach (var tab in SnapshotConnectedTabs())
                 {
@@ -555,13 +559,20 @@ namespace OsEngine.Robots.Arbitrage
         // Пары с открытыми ногами прогреваются всегда (вне лимита) — нельзя терять управление позицией.
         private List<CarryTradePair> SelectWarmPairs(List<CarryTradePair> pairs)
         {
+            DateTime now = DateTime.UtcNow;
+
+            // Тайм-гейт (трёхтировый прогрев): прогреваем только монеты, у которых ближайший settlement
+            // в пределах Warm Tier Minutes; остальные — Cold (не подключаем, ждём новый .csv). Пары с
+            // открытыми ногами не фильтруем (нельзя терять управление позицией). 0 = тиринг выключен.
+            List<CarryTradePair> eligible = FilterByWarmTier(pairs, now);
+
             int cap = _bot.MaxWarmCoins.ValueInt;
-            if (cap <= 0 || pairs.Count <= cap)
+            if (cap <= 0 || eligible.Count <= cap)
             {
-                return pairs;
+                return eligible;
             }
 
-            DateTime now = DateTime.UtcNow;
+            pairs = eligible;
 
             var withOpenLegs = new List<CarryTradePair>();
             var rest = new List<CarryTradePair>();
@@ -611,6 +622,52 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return result;
+        }
+
+        // Трёхтировый прогрев по времени до фандинга. Оставляем монеты, у которых ближайший settlement
+        // наступит в пределах Warm Tier Minutes (Warm/Hot), и пары с открытыми ногами (всегда). Остальные
+        // — Cold: не прогреваем (Disconnect через EnforceSelectiveConnection), ждём новый .csv. Решение
+        // берётся по NextFundingTime* (из CSV-сидов next_funding_*_time + live tab.Funding) — без
+        // ненадёжного funding_interval из CSV. WarmTierMinutes=0 → тиринг выключен, возвращаем как есть.
+        private List<CarryTradePair> FilterByWarmTier(List<CarryTradePair> pairs, DateTime now)
+        {
+            int warmTier = _bot.WarmTierMinutes.ValueInt;
+            if (warmTier <= 0 || pairs.Count == 0)
+            {
+                return pairs;
+            }
+
+            var eligible = new List<CarryTradePair>(pairs.Count);
+            int cold = 0;
+            foreach (var pair in pairs)
+            {
+                if (OpenPositionConnectionPolicy.PairHasOpenLegs(pair))
+                {
+                    eligible.Add(pair);
+                    continue;
+                }
+
+                if (FundingTimingLogic.IsWithinWarmTier(
+                        now, pair.NextFundingTimeLong, pair.NextFundingTimeShort, warmTier))
+                {
+                    eligible.Add(pair);
+                }
+                else
+                {
+                    cold++;
+                }
+            }
+
+            if (cold > 0 && (now - _lastWarmTierLog) >= TimeSpan.FromMinutes(1))
+            {
+                _lastWarmTierLog = now;
+                _bot.SendBotLog(
+                    $"❄️ Тиринг: прогреваем {eligible.Count} монет (settlement ≤ {warmTier} мин), " +
+                    $"{cold} — Cold (ждут своё окно/новый .csv)",
+                    LogMessageType.System);
+            }
+
+            return eligible;
         }
 
         // Корзина окна ближайшего funding (по 5 минут): монеты, settle которых в одном окне, попадают

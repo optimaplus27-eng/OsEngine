@@ -154,6 +154,55 @@ public class FundingSignalCarryTradeSupportTests
     }
 
     [Fact]
+    public void IsWithinWarmTier_EligibleWhenSettlementWithinTier()
+    {
+        var now = new DateTime(2026, 6, 29, 18, 0, 0, DateTimeKind.Utc);
+        var hot = now.AddMinutes(40);      // within 60 (hot)
+        var warm = now.AddMinutes(110);    // within 120 (warm)
+        var cold = now.AddMinutes(180);    // beyond 120 (cold)
+
+        Assert.True(FundingTimingLogic.IsWithinWarmTier(now, hot, DateTime.MinValue, 120));
+        Assert.True(FundingTimingLogic.IsWithinWarmTier(now, warm, DateTime.MinValue, 120));
+        Assert.False(FundingTimingLogic.IsWithinWarmTier(now, cold, DateTime.MinValue, 120));
+    }
+
+    [Fact]
+    public void IsWithinWarmTier_BoundaryIsInclusive()
+    {
+        var now = new DateTime(2026, 6, 29, 18, 0, 0, DateTimeKind.Utc);
+        var exactly = now.AddMinutes(120);
+        var justOver = now.AddMinutes(120).AddSeconds(30);
+
+        Assert.True(FundingTimingLogic.IsWithinWarmTier(now, exactly, DateTime.MinValue, 120));
+        Assert.False(FundingTimingLogic.IsWithinWarmTier(now, justOver, DateTime.MinValue, 120));
+    }
+
+    [Fact]
+    public void IsWithinWarmTier_UsesNearestLegAndIgnoresPastUnknown()
+    {
+        var now = new DateTime(2026, 6, 29, 18, 0, 0, DateTimeKind.Utc);
+        var past = now.AddMinutes(-30);
+        var warm = now.AddMinutes(90);
+
+        // nearest FUTURE leg (90 min) decides; past leg ignored
+        Assert.True(FundingTimingLogic.IsWithinWarmTier(now, past, warm, 120));
+        // both unknown/past → not eligible (cold)
+        Assert.False(FundingTimingLogic.IsWithinWarmTier(now, past, DateTime.MinValue, 120));
+        Assert.False(FundingTimingLogic.IsWithinWarmTier(now, DateTime.MinValue, DateTime.MinValue, 120));
+    }
+
+    [Fact]
+    public void IsWithinWarmTier_TieringDisabledTreatsAllEligible()
+    {
+        var now = new DateTime(2026, 6, 29, 18, 0, 0, DateTimeKind.Utc);
+        var farAway = now.AddMinutes(600);
+
+        // warmTierMinutes <= 0 → tiering off → always eligible (even unknown time)
+        Assert.True(FundingTimingLogic.IsWithinWarmTier(now, farAway, DateTime.MinValue, 0));
+        Assert.True(FundingTimingLogic.IsWithinWarmTier(now, DateTime.MinValue, DateTime.MinValue, 0));
+    }
+
+    [Fact]
     public void MinutesToNearestFunding_OnlyFutureEvents()
     {
         var now = new DateTime(2026, 6, 23, 14, 0, 0, DateTimeKind.Utc);
