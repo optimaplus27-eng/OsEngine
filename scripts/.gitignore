@@ -2,3 +2,7 @@
 leverage_state.json
 leverage_state.json.tmp
 logs/
+
+# third-party Sysinternals binaries (not for VCS)
+AutoLogon.zip
+AutoLogon/
