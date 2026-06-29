@@ -16,6 +16,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using OsEngine;
 using OsEngine.Entity;
 using OsEngine.Market;
@@ -142,6 +143,12 @@ namespace OsEngine.Robots.Arbitrage
                 return;
             }
 
+            // Инцидент 28.06: процесс executor'а завершился «тихо» в середине poll-тика (лог
+            // оборван на полуслове, без записи в WER). Чтобы будущий управляемый краш не остался
+            // без причины, ставим процесс-уровневый перехват: пишем исключение прямо на диск
+            // (синхронно, до гибели процесса) — штатный лог OsEngine очередью может не успеть.
+            InstallGlobalExceptionHandlers();
+
             _statsFilePath = $@"Engine\{name}_Stats.txt";
             InitializeParameters();
 
@@ -196,6 +203,82 @@ namespace OsEngine.Robots.Arbitrage
         {
             SendNewLogMessage(msg, t);
             MirrorToSecondaryTelegram(msg, t);
+        }
+
+        // Перехватчики ставятся один раз на процесс (несколько экземпляров бота не дублируют их).
+        private static int _globalHandlersInstalled;
+        private static readonly object _fatalLogSync = new object();
+
+        private static void InstallGlobalExceptionHandlers()
+        {
+            if (Interlocked.Exchange(ref _globalHandlersInstalled, 1) == 1)
+            {
+                return;
+            }
+
+            AppDomain.CurrentDomain.UnhandledException += OnGlobalUnhandledException;
+            TaskScheduler.UnobservedTaskException += OnGlobalUnobservedTaskException;
+        }
+
+        private static void OnGlobalUnhandledException(object sender, UnhandledExceptionEventArgs e)
+        {
+            WriteFatalLog(
+                $"AppDomain.UnhandledException (terminating={e.IsTerminating})",
+                e.ExceptionObject as Exception);
+        }
+
+        private static void OnGlobalUnobservedTaskException(object sender, UnobservedTaskExceptionEventArgs e)
+        {
+            WriteFatalLog("TaskScheduler.UnobservedTaskException", e.Exception);
+            // помечаем как обработанное, чтобы необработанное исключение Task не валило процесс
+            e.SetObserved();
+        }
+
+        // Пишем синхронно прямо в файл: при терминальном исключении процесс может умереть раньше,
+        // чем штатная (очередь) запись лога OsEngine успеет сброситься на диск.
+        private static void WriteFatalLog(string source, Exception ex)
+        {
+            try
+            {
+                string dir = Path.Combine("Engine", "Log");
+                Directory.CreateDirectory(dir);
+                string path = Path.Combine(dir, $"FatalErrors_{DateTime.Now:yyyy_M_d}.txt");
+
+                var sb = new System.Text.StringBuilder();
+                sb.AppendLine($"=== {DateTime.Now:dd.MM.yyyy HH:mm:ss} (UTC {DateTime.UtcNow:HH:mm:ss}) ===");
+                sb.AppendLine($"Источник: {source}");
+                sb.AppendLine($"Бот: {FundingSignalBotVersion.BotName} v{FundingSignalBotVersion.Version}");
+
+                Exception current = ex;
+                int depth = 0;
+                while (current != null)
+                {
+                    string prefix = depth == 0 ? string.Empty : $"--- inner[{depth}] ";
+                    sb.AppendLine($"{prefix}{current.GetType().FullName}: {current.Message}");
+                    if (!string.IsNullOrEmpty(current.StackTrace))
+                    {
+                        sb.AppendLine(current.StackTrace);
+                    }
+                    current = current.InnerException;
+                    depth++;
+                }
+
+                if (ex == null)
+                {
+                    sb.AppendLine("Объект исключения отсутствует (null).");
+                }
+
+                sb.AppendLine();
+
+                lock (_fatalLogSync)
+                {
+                    File.AppendAllText(path, sb.ToString());
+                }
+            }
+            catch
+            {
+                // последний рубеж: записать не удалось — поделать ничего нельзя
+            }
         }
 
         private bool LogThrottlePassed(Dictionary<string, DateTime> store, string key)

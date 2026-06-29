@@ -11,7 +11,7 @@
 
 > **Production — только два бота:** `FundingShortListSignalCarryTradeBot` + `FundingSignalCarryTradeBot`.
 
-> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.8.0`, Executor `v1.6.7`.
+> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.8.0`, Executor `v1.6.8`.
 
 ### Разработка и правки кода
 
@@ -476,9 +476,17 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.0** |
-| FundingSignalCarryTradeBot | **1.6.7** |
+| FundingSignalCarryTradeBot | **1.6.8** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
+
+### Executor v1.6.8 (2026-06-29)
+
+- **Глобальный перехват необработанных исключений — «тихий» обрыв больше не останется без причины.** Инцидент 28.06: процесс executor'а завершился прямо в середине poll-тика (лог оборван на полуслове в 20:38:35, на 29-е лога нет). Разбор показал: в журнале Windows нет ни `Application Error`/`.NET Runtime`/WER, ни событий выключения/сна — то есть управляемого краша не было, машина работала. Процесс завершился штатным выходом (закрытие окна OsEngine или снятие процесса). Но чтобы будущий *управляемый* краш фиксировался, добавлена страховка:
+  - `AppDomain.CurrentDomain.UnhandledException` — ловит терминальные исключения на любом потоке.
+  - `TaskScheduler.UnobservedTaskException` — ловит необработанные исключения «забытых» Task (и помечает их обработанными, чтобы они не валили процесс).
+  - Запись **синхронно прямо на диск** в `Engine\Log\FatalErrors_<дата>.txt` (полный тип/сообщение/стек + все inner-исключения), т.к. штатная очередь логов OsEngine при гибели процесса может не успеть сброситься.
+  - Обработчики ставятся **один раз на процесс** (idempotent, `Interlocked`), несколько экземпляров бота их не дублируют; они статические и не держат ссылку на экземпляр (без утечек).
 
 ### Scanner v1.8.0 (2026-06-28)
 
