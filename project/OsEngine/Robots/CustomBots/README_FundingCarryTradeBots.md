@@ -11,7 +11,7 @@
 
 > **Production — только два бота:** `FundingShortListSignalCarryTradeBot` + `FundingSignalCarryTradeBot`.
 
-> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.8.0`, Executor `v1.6.8`.
+> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.8.0`, Executor `v1.6.9`.
 
 ### Разработка и правки кода
 
@@ -476,9 +476,19 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.0** |
-| FundingSignalCarryTradeBot | **1.6.8** |
+| FundingSignalCarryTradeBot | **1.6.9** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
+
+### Executor v1.6.9 (2026-06-29)
+
+- **Лёгкое плановое обновление screener — новые листинги и повтор после session-exclusions без перезапуска OsEngine.** По расписанию `Screener Refresh Times (UTC)` (по умолчанию `01:45, 09:45, 17:45` — через час после обновления кэша торгуемых инструментов сканера):
+  - сбрасывает `SessionCoinExclusions` (монеты, ошибочно исключённые как «нет на Screener», снова участвуют в Connect);
+  - вызывает `AServer.ReloadSecurities()` для каждой биржи screener'а (best-effort подтягивание новых бумаг в `server.Securities`);
+  - добавляет в `SecuritiesNames` только монеты из текущего CSV / pending / warm-carryover, если они уже есть в списке сервера (не «Select All» — без раздувания вкладок);
+  - `NeedToReloadTabs` + `TryReLoadTabs()` досоздаёт вкладки; затем `RetryPendingConnects` + `EnforceSelectiveConnection`.
+  - Работает при любом `Regime` (вызывается из heartbeat, не из poll). Пустая строка в параметре = отключено.
+  - Реализация: `FundingSignalConnectionManager.MaybeScheduledScreenerRefresh`, расписание — `TradableInstrumentsCache.ParseRefreshTimes` / `IsScheduledRefreshDue` (как у сканера).
 
 ### Executor v1.6.8 (2026-06-29)
 

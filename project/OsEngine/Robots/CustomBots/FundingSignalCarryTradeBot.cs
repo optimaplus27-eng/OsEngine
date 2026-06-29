@@ -73,6 +73,7 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterBool _usePaperTrading;
         private StrategyParameterDecimal _maxPoses;
         private StrategyParameterInt _apiRequestDelayMs;
+        private StrategyParameterString _screenerRefreshTimes;
         private StrategyParameterString _suffixesToStrip;
         private StrategyParameterBool _enableDebugLogs;
         private StrategyParameterString _priorityMode;
@@ -125,6 +126,7 @@ namespace OsEngine.Robots.Arbitrage
         internal StrategyParameterBool UsePaperTrading => _usePaperTrading;
         internal StrategyParameterDecimal MaxPoses => _maxPoses;
         internal StrategyParameterInt ApiRequestDelayMs => _apiRequestDelayMs;
+        internal StrategyParameterString ScreenerRefreshTimes => _screenerRefreshTimes;
         internal StrategyParameterString SuffixesToStrip => _suffixesToStrip;
         internal StrategyParameterInt MaxMinutesBeforeFunding => _maxMinutesBeforeFunding;
         internal StrategyParameterInt OpenAtMinutesBeforeFunding => _openAtMinutesBeforeFunding;
@@ -340,6 +342,10 @@ namespace OsEngine.Robots.Arbitrage
             _usePaperTrading = CreateParameter("Paper Trading", true, tab);
             _maxPoses = CreateParameter("Max Portfolio Exposure %", 70m, 1m, 100m, 0.1m, tab);
             _apiRequestDelayMs = CreateParameter("API Request Delay (ms)", 500, 100, 5000, 100, "Advanced");
+            _screenerRefreshTimes = CreateParameter(
+                "Screener Refresh Times (UTC)",
+                "01:45, 09:45, 17:45",
+                "Advanced");
             _suffixesToStrip = CreateParameter("Suffixes to Strip", ".P, -USDT-SWAP, USDT, /USDT", tab);
             _enableDebugLogs = CreateParameter("Enable Debug Logs", false, tab);
             const string openFilters = "Open Filters";
@@ -519,6 +525,8 @@ namespace OsEngine.Robots.Arbitrage
 
             try
             {
+                Connections.MaybeScheduledScreenerRefresh();
+
                 if (_regime.ValueString != "On")
                 {
                     SendBotLog("💤 Heartbeat: бот жив, Regime=Off (торговля выключена)", LogMessageType.System);

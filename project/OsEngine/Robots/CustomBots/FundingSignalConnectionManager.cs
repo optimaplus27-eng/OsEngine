@@ -4,10 +4,14 @@ using System.Linq;
 using System.Threading;
 using OsEngine;
 using FundingEntity = OsEngine.Entity.Funding;
+using OsEngine.Entity;
 using OsEngine.Logging;
+using OsEngine.Market;
 using OsEngine.Market.Connectors;
+using OsEngine.Market.Servers;
 using OsEngine.OsTrader.Panels;
 using OsEngine.OsTrader.Panels.Tab;
+using OsEngine.Robots.Arbitrage.FundingSignals;
 
 namespace OsEngine.Robots.Arbitrage
 {
@@ -27,6 +31,8 @@ namespace OsEngine.Robots.Arbitrage
             new Dictionary<BotTabSimple, FundingTabSubscription>();
         private System.Threading.Timer _startupEnforceTimer;
         private int _startupEnforceTicks;
+        private DateTime _lastScreenerRefreshUtc = DateTime.MinValue;
+        private int _screenerRefreshInProgress;
         private DateTime _lastWarmCapLog = DateTime.MinValue;
 
         // Порог «список инструментов биржи загружен». Major-биржи (binance/bybit/okx/bitget) листят
@@ -835,6 +841,290 @@ namespace OsEngine.Robots.Arbitrage
         public void ClearSessionCoinExclusions()
         {
             _shared.SessionCoinExclusions.Clear();
+        }
+
+        /// <summary>
+        /// Лёгкое плановое обновление screener: сброс session-exclusions, перезапрос списка бумаг
+        /// сервера, добавление монет из текущего CSV в SecuritiesNames и досоздание вкладок.
+        /// Не «Select All» — только монеты из активного сигнала / pending / warm-carryover.
+        /// </summary>
+        public void MaybeScheduledScreenerRefresh()
+        {
+            if (_shared.IsDisposed)
+            {
+                return;
+            }
+
+            var times = TradableInstrumentsCache.ParseRefreshTimes(_bot.ScreenerRefreshTimes.ValueString);
+            if (!TradableInstrumentsCache.IsScheduledRefreshDue(
+                    DateTime.UtcNow,
+                    _lastScreenerRefreshUtc,
+                    times))
+            {
+                return;
+            }
+
+            if (Interlocked.CompareExchange(ref _screenerRefreshInProgress, 1, 0) != 0)
+            {
+                return;
+            }
+
+            MainWindow.GetDispatcher.BeginInvoke(() =>
+            {
+                try
+                {
+                    if (_shared.IsDisposed)
+                    {
+                        return;
+                    }
+
+                    ScheduledScreenerRefreshSummary summary = PerformScheduledScreenerRefresh();
+                    _lastScreenerRefreshUtc = DateTime.UtcNow;
+
+                    if (summary.ScreenersTouched > 0 || summary.ExclusionsCleared > 0)
+                    {
+                        _bot.SendBotLog(
+                            $"🔄 Screener refresh по расписанию: монет={summary.CoinsChecked}, " +
+                            $"добавлено в списки={summary.SecuritiesAdded}, " +
+                            $"скринеров={summary.ScreenersTouched}, " +
+                            $"сброшено исключений={summary.ExclusionsCleared}",
+                            LogMessageType.System);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    _bot.SendBotLog($"⚠️ Screener refresh по расписанию: {ex.Message}", LogMessageType.Error);
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _screenerRefreshInProgress, 0);
+                }
+            });
+        }
+
+        private readonly struct ScheduledScreenerRefreshSummary
+        {
+            public ScheduledScreenerRefreshSummary(
+                int coinsChecked,
+                int securitiesAdded,
+                int screenersTouched,
+                int exclusionsCleared)
+            {
+                CoinsChecked = coinsChecked;
+                SecuritiesAdded = securitiesAdded;
+                ScreenersTouched = screenersTouched;
+                ExclusionsCleared = exclusionsCleared;
+            }
+
+            public int CoinsChecked { get; }
+            public int SecuritiesAdded { get; }
+            public int ScreenersTouched { get; }
+            public int ExclusionsCleared { get; }
+        }
+
+        private ScheduledScreenerRefreshSummary PerformScheduledScreenerRefresh()
+        {
+            int exclusionsCleared = _shared.SessionCoinExclusions.Count;
+            ClearSessionCoinExclusions();
+
+            HashSet<string> coins = CollectCoinsForScreenerRefresh();
+            int securitiesAdded = 0;
+            int screenersTouched = 0;
+
+            for (int i = 0; i < _screeners.Count; i++)
+            {
+                BotTabScreener screener = _screeners[i];
+                IServer server = ResolveScreenerServer(screener);
+
+                if (server is AServer aServer)
+                {
+                    try
+                    {
+                        aServer.ReloadSecurities();
+                    }
+                    catch
+                    {
+                        // best-effort: продолжаем с текущим снимком server.Securities
+                    }
+                }
+
+                int added = MergeCoinsIntoScreenerSecurities(i, screener, server, coins);
+                securitiesAdded += added;
+
+                EnsureScreenerTabsLoaded(i);
+                screener.NeedToReloadTabs = true;
+                screener.TryReLoadTabs();
+                screener.SaveSettings();
+                screenersTouched++;
+            }
+
+            RetryPendingConnects();
+            EnforceSelectiveConnection();
+            _bot.Ui.UpdateConnectionsTableIfDue();
+
+            return new ScheduledScreenerRefreshSummary(
+                coins.Count,
+                securitiesAdded,
+                screenersTouched,
+                exclusionsCleared);
+        }
+
+        private HashSet<string> CollectCoinsForScreenerRefresh()
+        {
+            var coins = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (CarryTradePair pair in SnapshotAllTradePairs())
+            {
+                if (!string.IsNullOrWhiteSpace(pair.SecurityName))
+                {
+                    coins.Add(pair.SecurityName.Trim());
+                }
+            }
+
+            for (int i = 0; i < _shared.PendingConnects.Count; i++)
+            {
+                if (!string.IsNullOrWhiteSpace(_shared.PendingConnects[i].BaseCoin))
+                {
+                    coins.Add(_shared.PendingConnects[i].BaseCoin.Trim());
+                }
+            }
+
+            for (int i = 0; i < _shared.WarmCarryoverPairs.Count; i++)
+            {
+                string coin = _shared.WarmCarryoverPairs[i].SecurityName;
+                if (!string.IsNullOrWhiteSpace(coin))
+                {
+                    coins.Add(coin.Trim());
+                }
+            }
+
+            return coins;
+        }
+
+        private static IServer ResolveScreenerServer(BotTabScreener screener)
+        {
+            List<IServer> servers = ServerMaster.GetServers();
+            if (servers == null || screener == null)
+            {
+                return null;
+            }
+
+            for (int i = 0; i < servers.Count; i++)
+            {
+                IServer server = servers[i];
+                if (server.ServerType == screener.ServerType &&
+                    string.Equals(server.ServerNameAndPrefix, screener.ServerName, StringComparison.Ordinal))
+                {
+                    return server;
+                }
+            }
+
+            return null;
+        }
+
+        private int MergeCoinsIntoScreenerSecurities(
+            int screenerIdx,
+            BotTabScreener screener,
+            IServer server,
+            HashSet<string> coins)
+        {
+            if (screener == null || server?.Securities == null || coins == null || coins.Count == 0)
+            {
+                return 0;
+            }
+
+            string exchangeId = GetExchangeId(screenerIdx);
+            string symbolExample = screenerIdx < _bot.SymbolExamples.Count
+                ? _bot.SymbolExamples[screenerIdx].ValueString
+                : string.Empty;
+            string suffixes = _bot.SuffixesToStrip.ValueString;
+            string secClassFilter = screener.SecuritiesClass;
+            int added = 0;
+
+            foreach (string coin in coins)
+            {
+                if (ScreenerAlreadyHasCoin(screener, coin, exchangeId, symbolExample, suffixes))
+                {
+                    continue;
+                }
+
+                Security match = FindSecurityForCoin(
+                    server.Securities,
+                    coin,
+                    exchangeId,
+                    symbolExample,
+                    suffixes,
+                    secClassFilter);
+
+                if (match == null)
+                {
+                    continue;
+                }
+
+                screener.SecuritiesNames.Add(new ActivatedSecurity
+                {
+                    SecurityName = match.Name,
+                    SecurityClass = match.NameClass,
+                    IsOn = true
+                });
+                added++;
+            }
+
+            return added;
+        }
+
+        private static bool ScreenerAlreadyHasCoin(
+            BotTabScreener screener,
+            string coin,
+            string exchangeId,
+            string symbolExample,
+            string suffixes)
+        {
+            for (int i = 0; i < screener.SecuritiesNames.Count; i++)
+            {
+                if (ExchangeSymbolTemplate.SecurityMatchesCoin(
+                        screener.SecuritiesNames[i].SecurityName,
+                        coin,
+                        exchangeId,
+                        symbolExample,
+                        suffixes))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static Security FindSecurityForCoin(
+            List<Security> securities,
+            string coin,
+            string exchangeId,
+            string symbolExample,
+            string suffixes,
+            string secClassFilter)
+        {
+            for (int i = 0; i < securities.Count; i++)
+            {
+                Security sec = securities[i];
+                if (!string.IsNullOrEmpty(secClassFilter) &&
+                    !string.Equals(sec.NameClass, secClassFilter, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                if (ExchangeSymbolTemplate.SecurityMatchesCoin(
+                        sec.Name,
+                        coin,
+                        exchangeId,
+                        symbolExample,
+                        suffixes))
+                {
+                    return sec;
+                }
+            }
+
+            return null;
         }
 
         public void ReleaseMonitoringResources()
