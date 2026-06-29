@@ -11,7 +11,7 @@
 
 > **Production — только два бота:** `FundingShortListSignalCarryTradeBot` + `FundingSignalCarryTradeBot`.
 
-> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.8.0`, Executor `v1.6.9`.
+> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.8.1`, Executor `v1.6.11`.
 
 ### Разработка и правки кода
 
@@ -475,10 +475,26 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 
 | Компонент | Версия |
 |-----------|--------|
-| FundingShortListSignalCarryTradeBot | **1.8.0** |
-| FundingSignalCarryTradeBot | **1.6.9** |
+| FundingShortListSignalCarryTradeBot | **1.8.1** |
+| FundingSignalCarryTradeBot | **1.6.11** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
+
+### Executor v1.6.11 (2026-06-29)
+
+- **Автообновление списка TradFi-монет с Binance в плановом screener-refresh — блок-лист больше не устаревает.** Список TradFi (v1.6.10) был статичным дефолтом и устаревал по мере добавления Binance новых equity-перпов. Теперь в плановом screener-refresh (`Screener Refresh Times (UTC)`, по умолч. 01:45/09:45/17:45) executor подтягивает актуальные базовые монеты TradFi с Binance:
+  - `FundingRestFetcher.FetchBinanceTradFiBaseCoinsAsync` — `GET /fapi/v1/exchangeInfo`, отбор `contractType=TRADIFI_PERPETUAL` + `quoteAsset=USDT` + `status=TRADING`, возвращает базовые монеты (TSLA, NVDA, XAU, SKHYNIX…).
+  - Фоновая задача (fire-and-forget, не блокирует refresh/UI), `Interlocked`-guard от наложения, отдельный `CancellationTokenSource` (отменяется в `DeleteBot`).
+  - **keep-last-good:** при ошибке сети прошлый набор сохраняется; параметр `TradFi Coins (CSV)` **не перезаписывается** — динамический набор Binance объединяется с ручным списком (`IsTradFiCoin` проверяет оба).
+  - В лог: `🧾 Список TradFi-монет обновлён с Binance: N`.
+
+### Executor v1.6.10 (2026-06-29)
+
+- **Фильтр TradFi-перпов на стороне executor — защита от риска незакрытой ноги вне торговой сессии.** После фикса сканера v1.8.1 в CSV приходят TradFi-перпы Binance (акции/товары/pre-market: TSLA, NVDA, XAU, SKHYNIX, BRKB…). Они торгуются только в часы соответствующего рынка (US/KR equity, товарные сессии), встают на halt и на выходных, и окна торгов/стопы у разных бирж расходятся — открытая carry-пара рискует остаться с одной ногой.
+  - **Параметр `Skip TradFi Perps`** (вкладка Open Filters, по умолчанию **вкл.**) — пары, чья монета в списке TradFi, не загружаются из CSV (фильтр в `LoadPairsFromSignals` до создания пар/подключения).
+  - **Параметр `TradFi Coins (CSV)`** — редактируемый список базовых монет (дефолт = 107 TradFi-тикеров Binance на 2026-06-29). Сверяется с базовой монетой сигнала (как в CSV/Screener), регистронезависимо.
+  - В лог: `🚫 Пропущено TradFi-перпов: N монет (…)`.
+  - **Чтобы торговать TradFi** — снять галку `Skip TradFi Perps` (на свой риск) или убрать нужные монеты из списка. Список со временем устаревает (Binance добавляет equity-перпы) — при необходимости дополнить вручную.
 
 ### Executor v1.6.9 (2026-06-29)
 
@@ -497,6 +513,13 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
   - `TaskScheduler.UnobservedTaskException` — ловит необработанные исключения «забытых» Task (и помечает их обработанными, чтобы они не валили процесс).
   - Запись **синхронно прямо на диск** в `Engine\Log\FatalErrors_<дата>.txt` (полный тип/сообщение/стек + все inner-исключения), т.к. штатная очередь логов OsEngine при гибели процесса может не успеть сброситься.
   - Обработчики ставятся **один раз на процесс** (idempotent, `Interlocked`), несколько экземпляров бота их не дублируют; они статические и не держат ссылку на экземпляр (без утечек).
+
+### Scanner v1.8.1 (2026-06-29)
+
+- **Захват TradFi-перпов Binance (акции/товары/pre-market) — перестали теряться монеты с Binance-ногой.** Сверка с CoinGlass показала: equity-тикеры (SKHYNIX, SAMSUNG, LRCX, BRKB…) попадали в CSV только с ногами bybit/okx/bitget, а LAB/RE/BRKB пропадали целиком — везде, где CoinGlass рекомендовал ногу Binance, её у нас не было.
+  - **Причина:** tradable-фильтр Binance (`FetchBinanceTradableAsync`) принимал только `contractType == "PERPETUAL"`. Но Binance листит TradFi-перпы под `contractType == "TRADIFI_PERPETUAL"` (`underlyingType` = EQUITY/COMMODITY/KR_EQUITY/PREMARKET). По ним `premiumIndex` штатно отдаёт funding, но из-за фильтра символ не попадал в tradable-набор → пара с Binance-ногой отбрасывалась до запроса funding. Терялось **107** инструментов (94 EQUITY + 8 COMMODITY + 3 KR_EQUITY + 2 PREMARKET).
+  - **Фикс:** фильтр принимает `PERPETUAL` **и** `TRADIFI_PERPETUAL`. Квартальные `CURRENT_QUARTER`/`NEXT_QUARTER` (срочные, не перпы) по-прежнему отсекаются.
+  - **⚠️ Внимание для executor:** TradFi-перпы торгуются только в часы соответствующего рынка (US/KR equity, товарные сессии) и стоят на выходных/праздниках. Кросс-биржевой carry по ним возможен, но окна торгов и halt у разных бирж могут расходиться — риск незакрытой ноги. При необходимости отключить их в исполнении — нужен отдельный фильтр на стороне executor (пока не добавлен).
 
 ### Scanner v1.8.0 (2026-06-28)
 

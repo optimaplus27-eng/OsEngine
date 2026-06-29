@@ -339,12 +339,57 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
                 string quote = item.TryGetProperty("quoteAsset", out JsonElement qa) ? qa.GetString() : null;
                 string symbol = item.TryGetProperty("symbol", out JsonElement sy) ? sy.GetString() : null;
 
+                // Binance листит перпы под двумя contractType: обычная крипта — "PERPETUAL",
+                // а TradFi-перпы (акции/товары/pre-market, underlyingType EQUITY/COMMODITY/
+                // KR_EQUITY/PREMARKET) — "TRADIFI_PERPETUAL". По обоим premiumIndex отдаёт funding,
+                // поэтому берём оба. Квартальные CURRENT_QUARTER/NEXT_QUARTER (срочные, не перпы)
+                // остаются отсечёнными.
                 if (string.Equals(status, "TRADING", StringComparison.OrdinalIgnoreCase) &&
-                    string.Equals(contractType, "PERPETUAL", StringComparison.OrdinalIgnoreCase) &&
+                    (string.Equals(contractType, "PERPETUAL", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(contractType, "TRADIFI_PERPETUAL", StringComparison.OrdinalIgnoreCase)) &&
                     string.Equals(quote, "USDT", StringComparison.OrdinalIgnoreCase) &&
                     !string.IsNullOrEmpty(symbol))
                 {
                     set.Add(symbol);
+                }
+            }
+
+            return set.Count > 0 ? set : null;
+        }
+
+        /// <summary>
+        /// Базовые монеты TradFi-перпов Binance (contractType=TRADIFI_PERPETUAL, USDT, TRADING):
+        /// акции/товары/pre-market (TSLA, NVDA, XAU, SKHYNIX…). Используется executor'ом для
+        /// актуализации блок-листа «не торговать TradFi». null = не удалось получить (fail-open).
+        /// </summary>
+        public static async Task<HashSet<string>> FetchBinanceTradFiBaseCoinsAsync(
+            FundingRestFetchOptions options,
+            CancellationToken cancellationToken)
+        {
+            options ??= new FundingRestFetchOptions();
+            const string url = "https://fapi.binance.com/fapi/v1/exchangeInfo";
+            using JsonDocument doc = await GetJsonAsync(url, options.TimeoutSeconds, cancellationToken).ConfigureAwait(false);
+
+            if (!doc.RootElement.TryGetProperty("symbols", out JsonElement symbols) ||
+                symbols.ValueKind != JsonValueKind.Array)
+            {
+                return null;
+            }
+
+            var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (JsonElement item in symbols.EnumerateArray())
+            {
+                string status = item.TryGetProperty("status", out JsonElement st) ? st.GetString() : null;
+                string contractType = item.TryGetProperty("contractType", out JsonElement ct) ? ct.GetString() : null;
+                string quote = item.TryGetProperty("quoteAsset", out JsonElement qa) ? qa.GetString() : null;
+                string baseAsset = item.TryGetProperty("baseAsset", out JsonElement ba) ? ba.GetString() : null;
+
+                if (string.Equals(status, "TRADING", StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(contractType, "TRADIFI_PERPETUAL", StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(quote, "USDT", StringComparison.OrdinalIgnoreCase) &&
+                    !string.IsNullOrEmpty(baseAsset))
+                {
+                    set.Add(baseAsset.Trim().ToUpperInvariant());
                 }
             }
 

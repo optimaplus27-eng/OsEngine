@@ -927,6 +927,9 @@ namespace OsEngine.Robots.Arbitrage
             int exclusionsCleared = _shared.SessionCoinExclusions.Count;
             ClearSessionCoinExclusions();
 
+            // Актуализируем блок-лист TradFi-монет с Binance (fire-and-forget, не блокирует refresh).
+            _bot.RefreshTradFiCoinsFromBinance();
+
             HashSet<string> coins = CollectCoinsForScreenerRefresh();
             int securitiesAdded = 0;
             int screenersTouched = 0;

@@ -25,6 +25,7 @@ using OsEngine.Logging;
 using OsEngine.OsTrader.Panels;
 using OsEngine.OsTrader.Panels.Attributes;
 using OsEngine.OsTrader.Panels.Tab;
+using OsEngine.Robots.Arbitrage.FundingSignals;
 
 namespace OsEngine.Robots.Arbitrage
 {
@@ -81,6 +82,15 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterString _globalCoinMode;
         private StrategyParameterString _maxOpenPriorityScore;
         private StrategyParameterInt _maxWarmCoins;
+        private StrategyParameterBool _skipTradFiPerps;
+        private StrategyParameterString _tradFiCoins;
+        private HashSet<string> _tradFiCoinSet;
+        private string _tradFiCoinSetSource;
+        // Динамический набор TradFi-монет, подтягиваемый с Binance в плановом screener-refresh
+        // (актуализирует блок-лист без ручного ведения). Объединяется со списком из параметра.
+        private volatile HashSet<string> _tradFiDynamicCoins;
+        private int _tradFiRefreshInProgress;
+        private CancellationTokenSource _tradFiRefreshCts;
 
         private StrategyParameterBool _secondTgEnabled;
         private StrategyParameterString _secondTgBotToken;
@@ -374,6 +384,12 @@ namespace OsEngine.Robots.Arbitrage
             // и к окну входа большинство ног «не ready». При лимите капитала бот всё равно открывает
             // 1–2 пары, поэтому держим тёплыми только топ-N (ближайший funding → лучший спред). 0 = все.
             _maxWarmCoins = CreateParameter("Max Warm Coins (0=all)", 8, 0, 100, 1, openFilters);
+            // TradFi-перпы Binance (акции/товары/pre-market: TSLA, NVDA, XAU, SKHYNIX…) сканер v1.8.1
+            // экспортирует наравне с криптой. Они торгуются только в часы соответствующего рынка и
+            // встают на halt/выходных — окна торгов и стопы у разных бирж расходятся, риск незакрытой
+            // ноги. По умолчанию executor их НЕ торгует. Список — базовые монеты (как в CSV/Screener).
+            _skipTradFiPerps = CreateParameter("Skip TradFi Perps", true, openFilters);
+            _tradFiCoins = CreateParameter("TradFi Coins (CSV)", DefaultTradFiCoins, openFilters);
 
             const string telegramTab = "Telegram (доп.)";
             _secondTgEnabled = CreateParameter("Доп. Telegram вкл.", false, telegramTab);
@@ -410,6 +426,106 @@ namespace OsEngine.Robots.Arbitrage
             {
                 _secondaryTelegram.Send(msg);
             }
+        }
+
+        // Базовые монеты TradFi-перпов Binance (contractType=TRADIFI_PERPETUAL: EQUITY/COMMODITY/
+        // KR_EQUITY/PREMARKET) на 2026-06-29. Список редактируемый в параметре «TradFi Coins (CSV)».
+        private const string DefaultTradFiCoins =
+            "AAOI, AAPL, ADBE, ALAB, AMAT, AMD, AMZN, ANTHROPIC, ARM, ASML, ASTS, AVGO, AXTI, BABA, " +
+            "BBX, BE, BMNR, BRKB, BX, BZ, CBRS, CIEN, CL, COHR, COIN, COPPER, COST, CRCL, CRDO, CRM, " +
+            "CRWD, CRWV, CSCO, DELL, DIS, DKNG, DRAM, EBAY, EWJ, EWT, EWY, EWZ, FLNC, GLW, GME, GOOGL, " +
+            "HD, HIMS, HOOD, HPE, HYUNDAI, IBM, INTC, IREN, IWM, JPM, KLAC, KORU, LITE, LLY, LRCX, META, " +
+            "MRVL, MSFT, MSTR, MU, NATGAS, NBIS, NFLX, NOK, NOW, NVDA, NVO, ONDS, OPENAI, ORCL, PAYP, " +
+            "PLTR, QCOM, QNTX, QQQ, RIVN, RKLB, SAMSUNG, SKHYNIX, SMCI, SNDK, SONY, SOXL, SPCX, SPY, " +
+            "STXX, TSLA, TSM, UBER, URNM, USAR, UVXY, V, WDC, WMT, XAG, XAU, XLE, XPD, XPT, ZM";
+
+        private bool IsTradFiCoin(string coin)
+        {
+            if (!_skipTradFiPerps.ValueBool || string.IsNullOrWhiteSpace(coin))
+            {
+                return false;
+            }
+
+            string source = _tradFiCoins.ValueString ?? string.Empty;
+            if (_tradFiCoinSet == null || !ReferenceEquals(_tradFiCoinSetSource, source))
+            {
+                _tradFiCoinSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (string part in source.Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    string trimmed = part.Trim();
+                    if (trimmed.Length > 0)
+                    {
+                        _tradFiCoinSet.Add(trimmed);
+                    }
+                }
+
+                _tradFiCoinSetSource = source;
+            }
+
+            string normalized = coin.Trim();
+            if (_tradFiCoinSet.Contains(normalized))
+            {
+                return true;
+            }
+
+            HashSet<string> dynamicCoins = _tradFiDynamicCoins;
+            return dynamicCoins != null && dynamicCoins.Contains(normalized);
+        }
+
+        /// <summary>
+        /// Подтягивает актуальные базовые монеты TradFi-перпов с Binance и обновляет динамический
+        /// блок-лист. Fire-and-forget из планового screener-refresh; не блокирует UI. keep-last-good:
+        /// при ошибке прошлый набор сохраняется. Параметр «TradFi Coins (CSV)» не перезаписывается.
+        /// </summary>
+        internal void RefreshTradFiCoinsFromBinance()
+        {
+            if (_shared.IsDisposed)
+            {
+                return;
+            }
+
+            if (Interlocked.CompareExchange(ref _tradFiRefreshInProgress, 1, 0) != 0)
+            {
+                return;
+            }
+
+            _tradFiRefreshCts?.Dispose();
+            _tradFiRefreshCts = new CancellationTokenSource();
+            CancellationToken token = _tradFiRefreshCts.Token;
+            var restOptions = new FundingRestFetchOptions { TimeoutSeconds = 15 };
+
+            Task.Run(async () =>
+            {
+                try
+                {
+                    HashSet<string> coins = await FundingRestFetcher
+                        .FetchBinanceTradFiBaseCoinsAsync(restOptions, token)
+                        .ConfigureAwait(false);
+
+                    if (coins != null && coins.Count > 0 && !_shared.IsDisposed)
+                    {
+                        int before = _tradFiDynamicCoins?.Count ?? 0;
+                        _tradFiDynamicCoins = coins;
+                        SendBotLog(
+                            $"🧾 Список TradFi-монет обновлён с Binance: {coins.Count} (было дин. {before})",
+                            LogMessageType.System);
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                }
+                catch (Exception ex)
+                {
+                    if (!_shared.IsDisposed)
+                    {
+                        SendBotLog($"⚠️ Обновление списка TradFi-монет: {ex.Message}", LogMessageType.System);
+                    }
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _tradFiRefreshInProgress, 0);
+                }
+            }, token);
         }
 
         private static string DefaultExchangeId(int index)
@@ -829,6 +945,7 @@ namespace OsEngine.Robots.Arbitrage
             var exchangeIds = _exchangeIds.Select(p => p.ValueString).ToList();
             var tabNames = _screeners.Select(s => s.TabName).ToList();
             var loadedPairs = new List<CarryTradePair>();
+            var skippedTradFiCoins = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
             foreach (var record in records)
             {
@@ -848,6 +965,12 @@ namespace OsEngine.Robots.Arbitrage
                 }
 
                 string coin = CoinNameNormalizer.GetBaseCoinFromSignalSymbol(record.Symbol, _suffixesToStrip.ValueString);
+
+                if (IsTradFiCoin(coin))
+                {
+                    skippedTradFiCoins.Add(coin);
+                    continue;
+                }
                 DateTime nextLong = record.NextFundingLongTime?.ToUniversalTime() ?? DateTime.MinValue;
                 DateTime nextShort = record.NextFundingShortTime?.ToUniversalTime() ?? nextLong;
 
@@ -869,6 +992,15 @@ namespace OsEngine.Robots.Arbitrage
                 };
 
                 loadedPairs.Add(pair);
+            }
+
+            if (skippedTradFiCoins.Count > 0)
+            {
+                SendBotLog(
+                    $"🚫 Пропущено TradFi-перпов: {skippedTradFiCoins.Count} монет " +
+                    $"({string.Join(", ", skippedTradFiCoins.OrderBy(c => c).Take(12))}" +
+                    $"{(skippedTradFiCoins.Count > 12 ? "…" : string.Empty)})",
+                    LogMessageType.System);
             }
 
             // Fix B: одна монета — одна пара. CSV экспортирует все биржевые комбинации монеты
@@ -1552,6 +1684,17 @@ namespace OsEngine.Robots.Arbitrage
             UnsubscribeFromEvents();
             PositionLifecycle.UnwireAll();
             Connections.DisconnectAllCoins();
+
+            try
+            {
+                _tradFiRefreshCts?.Cancel();
+                _tradFiRefreshCts?.Dispose();
+                _tradFiRefreshCts = null;
+            }
+            catch
+            {
+                // игнорируем — CTS мог быть уже освобождён
+            }
 
             lock (_sync)
             {

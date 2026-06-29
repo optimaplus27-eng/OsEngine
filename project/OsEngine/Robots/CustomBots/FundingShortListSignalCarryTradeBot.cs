@@ -1457,7 +1457,7 @@ namespace OsEngine.Robots.Arbitrage
 
     public static class ShortListScannerVersion
     {
-        public const string Version = "1.8.0";
+        public const string Version = "1.8.1";
         public const string BotName = "FundingShortListSignalCarryTradeBot";
     }
 
