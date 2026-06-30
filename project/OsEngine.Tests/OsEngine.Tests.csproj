@@ -13,6 +13,8 @@
     <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="..\OsEngine\Logging\LogMessageType.cs" Link="Logging\LogMessageType.cs" />
+    <Compile Include="..\OsEngine\Logging\TelegramApiEntities.cs" Link="Logging\TelegramApiEntities.cs" />
     <Compile Include="..\OsEngine\Robots\CustomBots\FundingSignalCarryTradeSupport.cs" Link="FundingSignalCarryTradeSupport.cs" />
     <Compile Include="..\OsEngine\Robots\CustomBots\CarryTradeOpenPriority.cs" Link="CarryTradeOpenPriority.cs" />
     <Compile Include="..\OsEngine\Robots\CustomBots\FundingSignals\FundingSignalsService.cs" Link="FundingSignals\FundingSignalsService.cs" />
