@@ -1230,6 +1230,20 @@ namespace OsEngine.Robots.Arbitrage
                     pair.NextFundingTimeLong,
                     pair.NextFundingTimeShort);
 
+                // Сброс счётчиков фейлов при смене settlement; затем проверка cooldown после OpeningFail —
+                // без неё повторный вход шёл бы каждые 10 с и плодил осиротевшие ноги.
+                CarryTradeReentryGuard.RegisterAttempt(pair, targetFunding);
+                if (CarryTradeReentryGuard.IsReentryBlocked(pair, now, out string reentryReason))
+                {
+                    skippedReasons[pair.SecurityName] = reentryReason;
+                    if (EnableDebugLogs.ValueBool && LogThrottlePassed(_lastEntryWaitLog, pair.SecurityName))
+                    {
+                        SendBotLog($"⛔ {pair.SecurityName}: вход заблокирован — {reentryReason}", LogMessageType.System);
+                    }
+
+                    continue;
+                }
+
                 SendBotLog(
                     $"⏰ {now:HH:mm} UTC — до funding {pair.SecurityName} {mins:F0} мин " +
                     $"(окно {_openAtMinutesBeforeFunding.ValueInt}–{_maxMinutesBeforeFunding.ValueInt}, " +

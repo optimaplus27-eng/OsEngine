@@ -16,7 +16,7 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.13", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.14", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
@@ -766,5 +766,90 @@ public class FundingSignalCarryTradeSupportTests
         Assert.Equal(150, ScreenerLoadThresholds.GetMinTabsForExchange("binance"));
         Assert.Equal(150, ScreenerLoadThresholds.GetMinTabsForExchange("BYBIT"));
         Assert.Equal(50, ScreenerLoadThresholds.GetMinTabsForExchange("unknown"));
+    }
+
+    [Fact]
+    public void ReentryGuard_BlocksAfterFail_UntilCooldownExpires()
+    {
+        var pair = new CarryTradePair { SecurityName = "LAB" };
+        var settlement = new DateTime(2026, 6, 30, 1, 0, 0, DateTimeKind.Utc);
+        var t0 = new DateTime(2026, 6, 30, 0, 59, 41, DateTimeKind.Utc);
+
+        CarryTradeReentryGuard.RegisterAttempt(pair, settlement);
+        Assert.False(CarryTradeReentryGuard.IsReentryBlocked(pair, t0, out _));
+
+        CarryTradeReentryGuard.RegisterFail(pair, t0);
+        Assert.True(CarryTradeReentryGuard.IsReentryBlocked(pair, t0.AddSeconds(10), out string reason));
+        Assert.Contains("cooldown", reason);
+
+        Assert.False(CarryTradeReentryGuard.IsReentryBlocked(pair, t0.AddSeconds(61), out _));
+    }
+
+    [Fact]
+    public void ReentryGuard_MarksWindowMissed_AfterMaxFails()
+    {
+        var pair = new CarryTradePair { SecurityName = "LAB" };
+        var settlement = new DateTime(2026, 6, 30, 1, 0, 0, DateTimeKind.Utc);
+        var t0 = new DateTime(2026, 6, 30, 0, 59, 41, DateTimeKind.Utc);
+
+        CarryTradeReentryGuard.RegisterAttempt(pair, settlement);
+        CarryTradeReentryGuard.RegisterFail(pair, t0);
+        Assert.False(pair.FundingOpenWindowMissed);
+
+        CarryTradeReentryGuard.RegisterFail(pair, t0.AddSeconds(61));
+        Assert.True(pair.FundingOpenWindowMissed);
+        Assert.Equal(CarryTradeReentryGuard.MaxFailsPerSettlement, pair.OpenFailCount);
+    }
+
+    [Fact]
+    public void ReentryGuard_ResetsCounters_OnNewSettlement()
+    {
+        var pair = new CarryTradePair { SecurityName = "LAB" };
+        var s1 = new DateTime(2026, 6, 30, 1, 0, 0, DateTimeKind.Utc);
+        var s2 = new DateTime(2026, 6, 30, 2, 0, 0, DateTimeKind.Utc);
+        var t0 = new DateTime(2026, 6, 30, 0, 59, 41, DateTimeKind.Utc);
+
+        CarryTradeReentryGuard.RegisterAttempt(pair, s1);
+        CarryTradeReentryGuard.RegisterFail(pair, t0);
+        Assert.Equal(1, pair.OpenFailCount);
+
+        CarryTradeReentryGuard.RegisterAttempt(pair, s2);
+        Assert.Equal(0, pair.OpenFailCount);
+        Assert.False(CarryTradeReentryGuard.IsReentryBlocked(pair, t0, out _));
+    }
+
+    [Fact]
+    public void VolumeValidator_RejectsVolumeThatRoundsToZero()
+    {
+        bool ok = CarryTradeVolumeValidator.LegAcceptsVolume(
+            0.4m, decimalsVolume: 0, minTradeAmount: 1m, minInContractCurrency: false, price: 100m, out string reason);
+        Assert.False(ok);
+        Assert.Contains("округляется до 0", reason);
+    }
+
+    [Fact]
+    public void VolumeValidator_RejectsBelowMinContracts()
+    {
+        bool ok = CarryTradeVolumeValidator.LegAcceptsVolume(
+            1m, decimalsVolume: 0, minTradeAmount: 5m, minInContractCurrency: false, price: 100m, out string reason);
+        Assert.False(ok);
+        Assert.Contains("< min", reason);
+    }
+
+    [Fact]
+    public void VolumeValidator_RejectsBelowMinNotional()
+    {
+        bool ok = CarryTradeVolumeValidator.LegAcceptsVolume(
+            1m, decimalsVolume: 2, minTradeAmount: 50m, minInContractCurrency: true, price: 10m, out string reason);
+        Assert.False(ok);
+        Assert.Contains("notional", reason);
+    }
+
+    [Fact]
+    public void VolumeValidator_AcceptsValidVolume()
+    {
+        bool ok = CarryTradeVolumeValidator.LegAcceptsVolume(
+            2m, decimalsVolume: 2, minTradeAmount: 1m, minInContractCurrency: false, price: 10m, out _);
+        Assert.True(ok);
     }
 }

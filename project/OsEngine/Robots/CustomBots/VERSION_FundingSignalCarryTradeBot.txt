@@ -1,8 +1,10 @@
 Bot: FundingSignalCarryTradeBot
-Version: 1.6.13
+Version: 1.6.14
 Role: Executor (CSV reader, carry-trade open/close)
 Signal source: C:\FundingArbitrageSignalsBot\data\signals\current.csv
 Pair with: FundingShortListSignalCarryTradeBot (scanner/writer) v1.8.1
+
+Changes: v1.6.14 — фикс шторма осиротевших ног (анализ логов v134 30.06: LAB long на Bybit открывался, short на OKX отвергался «Максимальный объём: 0», откат → повторный вход каждые 10 с → десятки сирот). (1) CarryTradeReentryGuard: после OpeningFail монета блокируется на cooldown 60 с; после 2 фейлов в одном settlement окно пропускается (FundingOpenWindowMissed). Счётчики привязаны к settlement, сбрасываются на новом окне. (2) CarryTradeVolumeValidator: pre-check объёма короткой ноги до выставления ордеров (округление до 0 / ниже MinTradeAmount в контрактах или валюте контракта) — длинная нога не открывается, если короткую биржа заведомо отвергнет. (3) OnPositionOpeningFail регистрирует фейл в guard и пишет счётчик фейлов в лог.
 
 Changes: v1.6.13 — три фикса по анализу логов v134 (29.06): (1) TradFi-фильтр применяется при КАЖДОМ обновлении CSV и после обновления списка с Binance — объединённый блок-лист TradFiCoinRegistry (параметр + динамика Binance + дефолт), PurgeTradFiPairsFromState удаляет TradFi-пары из TradePairs/WarmCarryover и отключает вкладки; при Regime On сразу запускается RefreshTradFiCoinsFromBinance. (2) Троттлинг debug-лога «funding time unchanged (pin)» — 1 раз в 5 мин на монету/биржу. (3) Порог «список инструментов загружен» для major-бирж (binance/bybit/okx/bitget) поднят с 50 до 150 вкладок (ScreenerLoadThresholds) — при неполном Screener монета уходит в pending-retry без ложного Error «не найдена на Screener».
 

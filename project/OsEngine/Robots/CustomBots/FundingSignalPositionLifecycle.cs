@@ -617,8 +617,15 @@ namespace OsEngine.Robots.Arbitrage
                 }
 
                 ClearPairOpenState(pair);
+
+                // Блокируем повторный вход по этой монете: cooldown + при превышении лимита фейлов —
+                // пропуск окна. Иначе пара «без ног» снова открывается на следующем poll (шторм сирот).
+                CarryTradeReentryGuard.RegisterFail(pair, DateTime.UtcNow);
+
                 _bot.SendBotLog(
-                    $"↩️ {pair.SecurityName}: OpeningFail #{position.Number} — откат противоположной ноги",
+                    $"↩️ {pair.SecurityName}: OpeningFail #{position.Number} — откат противоположной ноги " +
+                    $"(фейлов {pair.OpenFailCount}/{CarryTradeReentryGuard.MaxFailsPerSettlement}" +
+                    $"{(pair.FundingOpenWindowMissed ? ", окно пропущено" : string.Empty)})",
                     LogMessageType.System);
                 _bot.Ui.UpdatePairsTable();
                 _bot.SavePairsTable();

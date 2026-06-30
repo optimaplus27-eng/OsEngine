@@ -11,7 +11,7 @@
 
 > **Production — только два бота:** `FundingShortListSignalCarryTradeBot` + `FundingSignalCarryTradeBot`.
 
-> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.8.1`, Executor `v1.6.13`.
+> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.8.1`, Executor `v1.6.14`.
 
 ### Разработка и правки кода
 
@@ -476,9 +476,17 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.1** |
-| FundingSignalCarryTradeBot | **1.6.13** |
+| FundingSignalCarryTradeBot | **1.6.14** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
+
+### Executor v1.6.14 (2026-06-30)
+
+- **Фикс шторма осиротевших ног при частичном открытии пары.** Анализ логов v134 (30.06): LAB long на Bybit открывался, short на OKX отвергался биржей (`Максимальный объём: 0`), откат оставлял пару «без ног» → бот заново входил **каждые 10 с**, плодя десятки сирот (122 `EXECUTE`, 122 `OpeningFail`, 53+ orphan-sweep за ночь).
+  - **`CarryTradeReentryGuard`** (тестируемый): после `OpeningFail` монета блокируется на **cooldown 60 с**; после **2 фейлов** в одном settlement окно помечается `FundingOpenWindowMissed` (вход до следующего funding-окна прекращается). Счётчики привязаны к settlement и сбрасываются на новом окне.
+  - **`CarryTradeVolumeValidator`** (тестируемый): **pre-check объёма короткой ноги** до выставления ордеров — если объём округляется до 0 или ниже `MinTradeAmount` (в контрактах или валюте контракта), длинная нога **не открывается** (бесполезный ордер, который биржа отвергнет, больше не создаётся).
+  - `OnPositionOpeningFail` регистрирует фейл в guard и пишет счётчик `фейлов N/2` в лог.
+  - В лог при блокировке: `⛔ {coin}: вход заблокирован — cooldown после OpeningFail (Ns, фейлов k/2)`.
 
 ### Executor v1.6.13 (2026-06-29)
 

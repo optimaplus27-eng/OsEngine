@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.13";
+        public const string Version = "1.6.14";
         public const string BotName = "FundingSignalCarryTradeBot";
     }
 
@@ -2122,6 +2122,138 @@ namespace OsEngine.Robots.Arbitrage
         }
     }
 
+    /// <summary>
+    /// Защита от шторма повторных входов после OpeningFail. Если одна нога открылась, а вторую
+    /// биржа отвергла (например OKX: «Максимальный объём: 0»), откат оставляет пару «без ног»,
+    /// и без этой защиты бот заново входит каждые 10 с, плодя сирот. Логика чистая — тестируется.
+    /// </summary>
+    public static class CarryTradeReentryGuard
+    {
+        // Минимальная пауза между попытками входа после фейла: даёт async-открытию/откату завершиться
+        // и не плодит десятки ног при отклонении биржей.
+        public static readonly TimeSpan FailCooldown = TimeSpan.FromSeconds(60);
+
+        // После стольких фейлов в одном settlement монета пропускается до следующего funding-окна.
+        public const int MaxFailsPerSettlement = 2;
+
+        /// <summary>
+        /// Привязывает счётчики к текущему settlement; при смене окна обнуляет их.
+        /// </summary>
+        public static void RegisterAttempt(CarryTradePair pair, DateTime settlementUtc)
+        {
+            if (pair == null)
+            {
+                return;
+            }
+
+            if (pair.OpenAttemptSettlementUtc != settlementUtc)
+            {
+                pair.OpenAttemptSettlementUtc = settlementUtc;
+                pair.OpenFailCount = 0;
+                pair.ReentryBlockedUntilUtc = DateTime.MinValue;
+            }
+        }
+
+        /// <summary>
+        /// Регистрирует неуспех открытия (OpeningFail/откат): ставит cooldown и, при превышении лимита
+        /// фейлов в окне, помечает окно пропущенным (FundingOpenWindowMissed).
+        /// </summary>
+        public static void RegisterFail(CarryTradePair pair, DateTime nowUtc)
+        {
+            if (pair == null)
+            {
+                return;
+            }
+
+            pair.OpenFailCount++;
+            pair.ReentryBlockedUntilUtc = nowUtc + FailCooldown;
+
+            if (pair.OpenFailCount >= MaxFailsPerSettlement)
+            {
+                pair.FundingOpenWindowMissed = true;
+            }
+        }
+
+        /// <summary>
+        /// true → вход сейчас запрещён (активен cooldown после фейла).
+        /// </summary>
+        public static bool IsReentryBlocked(CarryTradePair pair, DateTime nowUtc, out string reason)
+        {
+            reason = string.Empty;
+            if (pair == null)
+            {
+                return false;
+            }
+
+            if (pair.ReentryBlockedUntilUtc > nowUtc)
+            {
+                double sec = (pair.ReentryBlockedUntilUtc - nowUtc).TotalSeconds;
+                reason = $"cooldown после OpeningFail ({sec:F0}s, фейлов {pair.OpenFailCount}/{MaxFailsPerSettlement})";
+                return true;
+            }
+
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Pre-check объёма короткой ноги до выставления ордеров: если объём округляется до 0 или ниже
+    /// минимального лота биржи, ордер всё равно будет отвергнут («Максимальный объём: 0») — лучше
+    /// не открывать длинную ногу вовсе. Логика чистая — тестируется.
+    /// </summary>
+    public static class CarryTradeVolumeValidator
+    {
+        public static bool LegAcceptsVolume(
+            decimal volume,
+            int decimalsVolume,
+            decimal minTradeAmount,
+            bool minInContractCurrency,
+            decimal price,
+            out string reason)
+        {
+            reason = string.Empty;
+
+            if (volume <= 0)
+            {
+                reason = "объём ≤ 0";
+                return false;
+            }
+
+            decimal rounded = decimalsVolume >= 0
+                ? Math.Round(volume, decimalsVolume, MidpointRounding.ToZero)
+                : volume;
+
+            if (rounded <= 0)
+            {
+                reason = $"объём {volume} округляется до 0 (decimals={decimalsVolume})";
+                return false;
+            }
+
+            if (minTradeAmount > 0)
+            {
+                if (minInContractCurrency)
+                {
+                    if (price > 0)
+                    {
+                        decimal notional = rounded * price;
+                        if (notional < minTradeAmount)
+                        {
+                            reason = $"notional {notional:F4} < min {minTradeAmount} (валюта контракта)";
+                            return false;
+                        }
+                    }
+                }
+                else if (rounded < minTradeAmount)
+                {
+                    reason = $"объём {rounded} < min {minTradeAmount} контрактов";
+                    return false;
+                }
+            }
+
+            return true;
+        }
+    }
+
     public class CarryTradePair
     {
         public string SecurityName { get; set; } = string.Empty;
@@ -2147,6 +2279,13 @@ namespace OsEngine.Robots.Arbitrage
         // Runtime-only (не сериализуется в SaveStr): отслеживание зависшего закрытия и алерта о сироте.
         public DateTime ClosingSinceUtc { get; set; }
         public bool OrphanAlerted { get; set; }
+
+        // Runtime-only: защита от шторма повторных входов после OpeningFail (одна нога открылась,
+        // вторую биржа отвергла → откат → пара снова «без ног» → повторный вход каждые 10 с).
+        // Счётчики привязаны к конкретному settlement (OpenAttemptSettlementUtc); при смене окна сбрасываются.
+        public DateTime OpenAttemptSettlementUtc { get; set; }
+        public int OpenFailCount { get; set; }
+        public DateTime ReentryBlockedUntilUtc { get; set; }
 
         public string UniqueComment { get; set; } = string.Empty;
         public int OpenPriorityScore { get; set; }

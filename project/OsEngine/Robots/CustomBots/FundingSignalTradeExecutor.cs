@@ -361,6 +361,15 @@ namespace OsEngine.Robots.Arbitrage
                 return false;
             }
 
+            // Pre-check короткой ноги: если объём округляется до 0 / ниже минимального лота биржи —
+            // биржа отвергнет SellAtLimit («Максимальный объём: 0»), оставив осиротевшую long-ногу.
+            if (!ShortLegAcceptsVolume(pair, tShort, volume, bidShort, out string shortVolReason))
+            {
+                LogOpenSkip(pair.SecurityName, $"short {pair.ShortExName}: {shortVolReason}");
+                skipReason = "short volume";
+                return false;
+            }
+
             var pnl = CalculatePairPnlWithFees(pair, volume, tLong, tShort);
             pair.EstimatedPnl = pnl;
 
@@ -584,6 +593,38 @@ namespace OsEngine.Robots.Arbitrage
                     $"⚠️ {pair.SecurityName}: не удалось откатить long — {ex.Message}",
                     LogMessageType.Error);
             }
+        }
+
+        private bool ShortLegAcceptsVolume(
+            CarryTradePair pair,
+            BotTabSimple tShort,
+            decimal volume,
+            decimal bidShort,
+            out string reason)
+        {
+            reason = string.Empty;
+
+            // В paper/эмуляторе ордера не уходят на биржу — pre-check не нужен.
+            if (_bot.UsePaperTrading.ValueBool || tShort == null || (tShort.EmulatorIsOn))
+            {
+                return true;
+            }
+
+            var security = tShort.Security;
+            if (security == null)
+            {
+                // Без метаданных бумаги не можем проверить — не блокируем (ready-проверка уже прошла).
+                return true;
+            }
+
+            bool minInContractCurrency = security.MinTradeAmountType == MinTradeAmountType.C_Currency;
+            return CarryTradeVolumeValidator.LegAcceptsVolume(
+                volume,
+                security.DecimalsVolume,
+                security.MinTradeAmount,
+                minInContractCurrency,
+                bidShort,
+                out reason);
         }
 
         private static bool TryGetEntryPrices(
