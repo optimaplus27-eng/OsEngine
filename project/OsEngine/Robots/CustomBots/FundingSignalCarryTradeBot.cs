@@ -85,8 +85,9 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterInt _warmTierMinutes;
         private StrategyParameterBool _skipTradFiPerps;
         private StrategyParameterString _tradFiCoins;
-        private HashSet<string> _tradFiCoinSet;
-        private string _tradFiCoinSetSource;
+        private HashSet<string> _tradFiMergedSet;
+        private string _tradFiMergedSetParamSource;
+        private HashSet<string> _tradFiMergedSetDynamicRef;
         // Динамический набор TradFi-монет, подтягиваемый с Binance в плановом screener-refresh
         // (актуализирует блок-лист без ручного ведения). Объединяется со списком из параметра.
         private volatile HashSet<string> _tradFiDynamicCoins;
@@ -398,7 +399,7 @@ namespace OsEngine.Robots.Arbitrage
             // встают на halt/выходных — окна торгов и стопы у разных бирж расходятся, риск незакрытой
             // ноги. По умолчанию executor их НЕ торгует. Список — базовые монеты (как в CSV/Screener).
             _skipTradFiPerps = CreateParameter("Skip TradFi Perps", true, openFilters);
-            _tradFiCoins = CreateParameter("TradFi Coins (CSV)", DefaultTradFiCoins, openFilters);
+            _tradFiCoins = CreateParameter("TradFi Coins (CSV)", TradFiCoinRegistry.DefaultTradFiCoins, openFilters);
 
             const string telegramTab = "Telegram (доп.)";
             _secondTgEnabled = CreateParameter("Доп. Telegram вкл.", false, telegramTab);
@@ -437,48 +438,81 @@ namespace OsEngine.Robots.Arbitrage
             }
         }
 
-        // Базовые монеты TradFi-перпов Binance (contractType=TRADIFI_PERPETUAL: EQUITY/COMMODITY/
-        // KR_EQUITY/PREMARKET) на 2026-06-29. Список редактируемый в параметре «TradFi Coins (CSV)».
-        private const string DefaultTradFiCoins =
-            "AAOI, AAPL, ADBE, ALAB, AMAT, AMD, AMZN, ANTHROPIC, ARM, ASML, ASTS, AVGO, AXTI, BABA, " +
-            "BBX, BE, BMNR, BRKB, BX, BZ, CBRS, CIEN, CL, COHR, COIN, COPPER, COST, CRCL, CRDO, CRM, " +
-            "CRWD, CRWV, CSCO, DELL, DIS, DKNG, DRAM, EBAY, EWJ, EWT, EWY, EWZ, FLNC, GLW, GME, GOOGL, " +
-            "HD, HIMS, HOOD, HPE, HYUNDAI, IBM, INTC, IREN, IWM, JPM, KLAC, KORU, LITE, LLY, LRCX, META, " +
-            "MRVL, MSFT, MSTR, MU, NATGAS, NBIS, NFLX, NOK, NOW, NVDA, NVO, ONDS, OPENAI, ORCL, PAYP, " +
-            "PLTR, QCOM, QNTX, QQQ, RIVN, RKLB, SAMSUNG, SKHYNIX, SMCI, SNDK, SONY, SOXL, SPCX, SPY, " +
-            "STXX, TSLA, TSM, UBER, URNM, USAR, UVXY, V, WDC, WMT, XAG, XAU, XLE, XPD, XPT, ZM";
-
         private bool IsTradFiCoin(string coin)
         {
-            if (!_skipTradFiPerps.ValueBool || string.IsNullOrWhiteSpace(coin))
+            if (!_skipTradFiPerps.ValueBool)
             {
                 return false;
             }
 
-            string source = _tradFiCoins.ValueString ?? string.Empty;
-            if (_tradFiCoinSet == null || !ReferenceEquals(_tradFiCoinSetSource, source))
+            return TradFiCoinRegistry.IsTradFiCoin(coin, GetTradFiMergedSet());
+        }
+
+        private HashSet<string> GetTradFiMergedSet()
+        {
+            string param = _tradFiCoins.ValueString ?? string.Empty;
+            HashSet<string> dynamic = _tradFiDynamicCoins;
+
+            if (_tradFiMergedSet != null &&
+                ReferenceEquals(_tradFiMergedSetParamSource, param) &&
+                ReferenceEquals(_tradFiMergedSetDynamicRef, dynamic))
             {
-                _tradFiCoinSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                foreach (string part in source.Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries))
+                return _tradFiMergedSet;
+            }
+
+            _tradFiMergedSet = TradFiCoinRegistry.BuildMergedSet(param, dynamic);
+            _tradFiMergedSetParamSource = param;
+            _tradFiMergedSetDynamicRef = dynamic;
+            return _tradFiMergedSet;
+        }
+
+        /// <summary>
+        /// Удаляет TradFi-пары из TradePairs / WarmCarryover и отключает лишние вкладки.
+        /// Вызывается после обновления динамического списка с Binance и при hot-reload CSV.
+        /// </summary>
+        internal void PurgeTradFiPairsFromState(string reason)
+        {
+            if (!_skipTradFiPerps.ValueBool)
+            {
+                return;
+            }
+
+            HashSet<string> merged = GetTradFiMergedSet();
+            int removed = 0;
+
+            lock (_sync)
+            {
+                removed += RemoveTradFiPairsFromList(_shared.TradePairs, merged);
+                removed += RemoveTradFiPairsFromList(_shared.WarmCarryoverPairs, merged);
+            }
+
+            if (removed <= 0)
+            {
+                return;
+            }
+
+            Connections.EnforceSelectiveConnection();
+            SendBotLog(
+                $"🚫 TradFi-фильтр ({reason}): удалено {removed} пар, вкладки отключены",
+                LogMessageType.System);
+            Ui.UpdatePairsTable();
+            Ui.UpdateConnectionsTable(force: true);
+        }
+
+        private static int RemoveTradFiPairsFromList(List<CarryTradePair> pairs, HashSet<string> tradFiCoins)
+        {
+            int removed = 0;
+            for (int i = pairs.Count - 1; i >= 0; i--)
+            {
+                string coin = pairs[i].SecurityName?.Trim() ?? string.Empty;
+                if (coin.Length > 0 && tradFiCoins.Contains(coin))
                 {
-                    string trimmed = part.Trim();
-                    if (trimmed.Length > 0)
-                    {
-                        _tradFiCoinSet.Add(trimmed);
-                    }
+                    pairs.RemoveAt(i);
+                    removed++;
                 }
-
-                _tradFiCoinSetSource = source;
             }
 
-            string normalized = coin.Trim();
-            if (_tradFiCoinSet.Contains(normalized))
-            {
-                return true;
-            }
-
-            HashSet<string> dynamicCoins = _tradFiDynamicCoins;
-            return dynamicCoins != null && dynamicCoins.Contains(normalized);
+            return removed;
         }
 
         /// <summary>
@@ -515,9 +549,18 @@ namespace OsEngine.Robots.Arbitrage
                     {
                         int before = _tradFiDynamicCoins?.Count ?? 0;
                         _tradFiDynamicCoins = coins;
+                        _tradFiMergedSet = null;
                         SendBotLog(
                             $"🧾 Список TradFi-монет обновлён с Binance: {coins.Count} (было дин. {before})",
                             LogMessageType.System);
+
+                        MainWindow.GetDispatcher.BeginInvoke(() =>
+                        {
+                            if (!_shared.IsDisposed)
+                            {
+                                PurgeTradFiPairsFromState("обновление списка Binance");
+                            }
+                        });
                     }
                 }
                 catch (OperationCanceledException)
@@ -636,6 +679,7 @@ namespace OsEngine.Robots.Arbitrage
 
             Connections.DisconnectAllCoins();
             _shared.State = SignalBotState.Idle;
+            RefreshTradFiCoinsFromBinance();
         }
 
         // Heartbeat живёт всё время работы бота, независимо от poll-таймера и режима мониторинга.
@@ -1027,6 +1071,8 @@ namespace OsEngine.Robots.Arbitrage
                 _shared.TradePairs.Clear();
                 _shared.TradePairs.AddRange(dedupedPairs);
             }
+
+            PurgeTradFiPairsFromState("загрузка CSV");
         }
 
         /// <summary>

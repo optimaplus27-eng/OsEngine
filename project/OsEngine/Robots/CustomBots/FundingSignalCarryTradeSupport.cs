@@ -19,8 +19,94 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.12";
+        public const string Version = "1.6.13";
         public const string BotName = "FundingSignalCarryTradeBot";
+    }
+
+    /// <summary>
+    /// Объединённый блок-лист TradFi-монет: параметр бота + динамика с Binance + базовый дефолт.
+    /// </summary>
+    public static class TradFiCoinRegistry
+    {
+        // Базовые монеты TradFi-перпов Binance (contractType=TRADIFI_PERPETUAL) на 2026-06-29.
+        public const string DefaultTradFiCoins =
+            "AAOI, AAPL, ADBE, ALAB, AMAT, AMD, AMZN, ANTHROPIC, ARM, ASML, ASTS, AVGO, AXTI, BABA, " +
+            "BBX, BE, BMNR, BRKB, BX, BZ, CBRS, CIEN, CL, COHR, COIN, COPPER, COST, CRCL, CRDO, CRM, " +
+            "CRWD, CRWV, CSCO, DELL, DIS, DKNG, DRAM, EBAY, EWJ, EWT, EWY, EWZ, FLNC, GLW, GME, GOOGL, " +
+            "HD, HIMS, HOOD, HPE, HYUNDAI, IBM, INTC, IREN, IWM, JPM, KLAC, KORU, LITE, LLY, LRCX, META, " +
+            "MRVL, MSFT, MSTR, MU, NATGAS, NBIS, NFLX, NOK, NOW, NVDA, NVO, ONDS, OPENAI, ORCL, PAYP, " +
+            "PLTR, QCOM, QNTX, QQQ, RIVN, RKLB, SAMSUNG, SKHYNIX, SMCI, SNDK, SONY, SOXL, SPCX, SPY, " +
+            "STXX, TSLA, TSM, UBER, URNM, USAR, UVXY, V, WDC, WMT, XAG, XAU, XLE, XPD, XPT, ZM";
+
+        public static HashSet<string> BuildMergedSet(string parameterCsv, IReadOnlyCollection<string> dynamicCoins)
+        {
+            var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            MergeCsv(set, parameterCsv);
+            MergeCsv(set, DefaultTradFiCoins);
+
+            if (dynamicCoins != null)
+            {
+                foreach (string coin in dynamicCoins)
+                {
+                    if (!string.IsNullOrWhiteSpace(coin))
+                    {
+                        set.Add(coin.Trim());
+                    }
+                }
+            }
+
+            return set;
+        }
+
+        public static bool IsTradFiCoin(string coin, HashSet<string> mergedSet)
+        {
+            if (mergedSet == null || mergedSet.Count == 0 || string.IsNullOrWhiteSpace(coin))
+            {
+                return false;
+            }
+
+            return mergedSet.Contains(coin.Trim());
+        }
+
+        private static void MergeCsv(HashSet<string> set, string csv)
+        {
+            if (string.IsNullOrWhiteSpace(csv))
+            {
+                return;
+            }
+
+            foreach (string part in csv.Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                string trimmed = part.Trim();
+                if (trimmed.Length > 0)
+                {
+                    set.Add(trimmed);
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Минимальное число вкладок на screener, при котором список инструментов считается загруженным.
+    /// </summary>
+    public static class ScreenerLoadThresholds
+    {
+        public const int DefaultMinTabs = 50;
+        public const int MajorExchangeMinTabs = 150;
+
+        public static int GetMinTabsForExchange(string exchangeId)
+        {
+            switch (exchangeId?.Trim().ToLowerInvariant())
+            {
+                case "binance":
+                case "bybit":
+                case "okx":
+                case "bitget":
+                    return MajorExchangeMinTabs;
+                default:
+                    return DefaultMinTabs;
+            }
+        }
     }
 
     /// <summary>

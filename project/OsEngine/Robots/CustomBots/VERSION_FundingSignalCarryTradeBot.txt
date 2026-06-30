@@ -1,8 +1,10 @@
 Bot: FundingSignalCarryTradeBot
-Version: 1.6.2
+Version: 1.6.13
 Role: Executor (CSV reader, carry-trade open/close)
 Signal source: C:\FundingArbitrageSignalsBot\data\signals\current.csv
-Pair with: FundingShortListSignalCarryTradeBot (scanner/writer) v1.5.2
+Pair with: FundingShortListSignalCarryTradeBot (scanner/writer) v1.8.1
+
+Changes: v1.6.13 — три фикса по анализу логов v134 (29.06): (1) TradFi-фильтр применяется при КАЖДОМ обновлении CSV и после обновления списка с Binance — объединённый блок-лист TradFiCoinRegistry (параметр + динамика Binance + дефолт), PurgeTradFiPairsFromState удаляет TradFi-пары из TradePairs/WarmCarryover и отключает вкладки; при Regime On сразу запускается RefreshTradFiCoinsFromBinance. (2) Троттлинг debug-лога «funding time unchanged (pin)» — 1 раз в 5 мин на монету/биржу. (3) Порог «список инструментов загружен» для major-бирж (binance/bybit/okx/bitget) поднят с 50 до 150 вкладок (ScreenerLoadThresholds) — при неполном Screener монета уходит в pending-retry без ложного Error «не найдена на Screener».
 
 Changes: v1.6.2 — в уведомлениях о позиции добавлена биржа второй строкой (между «Источник» и «Номер»). Решение БЕЗ правки ядра OsEngine: бот подписывается на PositionOpeningSuccesEvent/PositionClosingSuccesEvent своих вкладок и сам публикует обогащённое уведомление (формат как в OsEngine + строка «Биржа: <ServerName>», тип User → основной Telegram + второй бот). Чтобы не дублировать встроенное «Trade»-уведомление, отключите в настройках Telegram бота тип «Trade», оставив «User».
 Changes: v1.6.1 — устранён медленный рост памяти за длинную сессию (24/7): троттл-словари с ключами по номеру позиции/бирже (_lastOrphanSweepClose, _lastForceCloseAttempt, _lastCloseWarn) теперь чистятся от записей старше 10 мин (PruneThrottleMaps в SweepOrphans раз в 60 c); лог-троттлеры по монете (_lastEntryWaitLog, _lastCloseIncompleteLog) очищаются при завершении цикла и в DeleteBot. Аудит подтвердил отсутствие утечек по событиям/таймерам/потокам/UI.

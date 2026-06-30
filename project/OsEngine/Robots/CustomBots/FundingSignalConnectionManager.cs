@@ -23,6 +23,8 @@ namespace OsEngine.Robots.Arbitrage
         private const int MinConnections = 2;
         private static readonly TimeSpan MemoryCleanupInterval = TimeSpan.FromMinutes(5);
         private static readonly TimeSpan FundingEventThrottle = TimeSpan.FromSeconds(2);
+        private static readonly TimeSpan FundingPinLogThrottle = TimeSpan.FromMinutes(5);
+        private static readonly TimeSpan ScreenerLoadingLogThrottle = TimeSpan.FromMinutes(1);
 
         private readonly FundingSignalCarryTradeBot _bot;
         private readonly FundingSignalBotSharedState _shared;
@@ -35,13 +37,11 @@ namespace OsEngine.Robots.Arbitrage
         private int _screenerRefreshInProgress;
         private DateTime _lastWarmCapLog = DateTime.MinValue;
         private DateTime _lastWarmTierLog = DateTime.MinValue;
+        private readonly Dictionary<string, DateTime> _lastFundingPinLog =
+            new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<int, DateTime> _lastScreenerLoadingLog = new Dictionary<int, DateTime>();
 
-        // Порог «список инструментов биржи загружен». Major-биржи (binance/bybit/okx/bitget) листят
-        // сотни перпов, поэтому при полной загрузке вкладок на скринере заведомо много. Если их мало —
-        // скринер ещё догружает инструменты (после старта/реконнекта список приходит по алфавиту), и
-        // отсутствие монеты в нём НЕ означает, что её там нет. В этом случае нельзя исключать пару
-        // навсегда (это убивало short-ногу до перезапуска OsEngine) — отдаём в pending-retry.
-        private const int LoadedScreenerMinTabs = 50;
+        // Порог «список инструментов биржи загружен» — см. ScreenerLoadThresholds (major-биржи ~150+ перпов).
 
         public FundingSignalConnectionManager(
             FundingSignalCarryTradeBot bot,
@@ -1386,9 +1386,13 @@ namespace OsEngine.Robots.Arbitrage
                 else if (_bot.EnableDebugLogs.ValueBool &&
                          CarryTradeFundingTimeLogic.IsKnownFundingTime(funding.NextFundingTime))
                 {
-                    _bot.SendBotLog(
-                        $"🔍 {securityName}@{screenerIdx}: funding time unchanged (pin) next={cache.NextFundingTime:HH:mm} UTC",
-                        LogMessageType.System);
+                    string pinKey = $"{securityName}@{screenerIdx}";
+                    if (ShouldLogFundingPin(pinKey, nowUtc))
+                    {
+                        _bot.SendBotLog(
+                            $"🔍 {securityName}@{screenerIdx}: funding time unchanged (pin) next={cache.NextFundingTime:HH:mm} UTC",
+                            LogMessageType.System);
+                    }
                 }
                 else if (_bot.EnableDebugLogs.ValueBool && funding.CurrentValue != 0)
                 {
@@ -1443,6 +1447,90 @@ namespace OsEngine.Robots.Arbitrage
             var retainTabs = BuildActiveTabReferences();
             TabEventThrottle.PruneInactiveKeys(_shared.LastHandleCandleCallByTab, retainTabs);
             TabEventThrottle.PruneInactiveKeys(_shared.LastFundingEventByTab, retainTabs);
+            PruneFundingPinLogKeys(retainTabs);
+        }
+
+        private bool ShouldLogFundingPin(string key, DateTime nowUtc)
+        {
+            if (string.IsNullOrEmpty(key))
+            {
+                return false;
+            }
+
+            if (_lastFundingPinLog.TryGetValue(key, out DateTime last) && (nowUtc - last) < FundingPinLogThrottle)
+            {
+                return false;
+            }
+
+            _lastFundingPinLog[key] = nowUtc;
+            return true;
+        }
+
+        private void PruneFundingPinLogKeys(HashSet<BotTabSimple> retainTabs)
+        {
+            if (_lastFundingPinLog.Count == 0)
+            {
+                return;
+            }
+
+            var activeKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < _screeners.Count; i++)
+            {
+                foreach (var tab in SnapshotScreenerTabs(i))
+                {
+                    if (tab?.Connector == null || (retainTabs != null && !retainTabs.Contains(tab)))
+                    {
+                        continue;
+                    }
+
+                    string coin = CoinNameNormalizer.GetBaseCoinName(
+                        tab.Connector.SecurityName,
+                        _bot.SuffixesToStrip.ValueString);
+                    if (!string.IsNullOrEmpty(coin))
+                    {
+                        activeKeys.Add($"{coin}@{i}");
+                    }
+                }
+            }
+
+            foreach (string key in _lastFundingPinLog.Keys.ToList())
+            {
+                if (!activeKeys.Contains(key))
+                {
+                    _lastFundingPinLog.Remove(key);
+                }
+            }
+        }
+
+        private bool IsScreenerInstrumentListLoaded(int screenerIdx)
+        {
+            if (screenerIdx < 0 || screenerIdx >= _screeners.Count)
+            {
+                return false;
+            }
+
+            int tabCount = 0;
+            foreach (var tab in SnapshotScreenerTabs(screenerIdx))
+            {
+                if (tab?.Connector != null)
+                {
+                    tabCount++;
+                }
+            }
+
+            return tabCount >= ScreenerLoadThresholds.GetMinTabsForExchange(GetExchangeId(screenerIdx));
+        }
+
+        private bool ShouldLogScreenerLoading(int screenerIdx, DateTime nowUtc)
+        {
+            if (_lastScreenerLoadingLog.TryGetValue(screenerIdx, out DateTime last) &&
+                (nowUtc - last) < ScreenerLoadingLogThrottle)
+            {
+                return false;
+            }
+
+            _lastScreenerLoadingLog[screenerIdx] = nowUtc;
+            return true;
         }
 
         private HashSet<BotTabSimple> BuildActiveTabReferences()
@@ -1742,12 +1830,16 @@ namespace OsEngine.Robots.Arbitrage
             // Скринер ещё догружает список инструментов (после старта/реконнекта он приходит частями,
             // по алфавиту). Монета может «не находиться» лишь потому, что её часть списка не пришла.
             // Не исключаем и не шумим Error — отдаём в pending-retry: подключится, когда список дойдёт.
-            if (available.Count < LoadedScreenerMinTabs)
+            if (!IsScreenerInstrumentListLoaded(screenerIdx))
             {
-                _bot.SendBotLog(
-                    $"⏳ {baseCoin} на {exchangeId}: скринер ещё грузит инструменты " +
-                    $"(загружено {available.Count}) — повтор подключения позже",
-                    LogMessageType.System);
+                if (ShouldLogScreenerLoading(screenerIdx, DateTime.UtcNow))
+                {
+                    _bot.SendBotLog(
+                        $"⏳ {baseCoin} на {exchangeId}: скринер ещё грузит инструменты " +
+                        $"(загружено {available.Count}, нужно ≥{ScreenerLoadThresholds.GetMinTabsForExchange(exchangeId)}) — повтор подключения позже",
+                        LogMessageType.System);
+                }
+
                 return false;
             }
 

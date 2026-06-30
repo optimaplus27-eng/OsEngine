@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using OsEngine.Robots.Arbitrage;
 using OsEngine.Robots.Arbitrage.FundingSignals;
 using Xunit;
@@ -15,7 +16,7 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.5.9", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.13", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
@@ -737,5 +738,33 @@ public class FundingSignalCarryTradeSupportTests
         Assert.StartsWith("🕐 время открытия:", line);
         Assert.Contains("18:09:02 UTC", line);
         Assert.Contains("21:09:02 MSK", line);
+    }
+
+    [Fact]
+    public void TradFiCoinRegistry_MergesParameterDynamicAndDefaults()
+    {
+        var dynamic = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "NEWCOIN" };
+        var merged = TradFiCoinRegistry.BuildMergedSet("CUSTOM", dynamic);
+
+        Assert.True(merged.Contains("CUSTOM"));
+        Assert.True(merged.Contains("NEWCOIN"));
+        Assert.True(merged.Contains("SKHYNIX"));
+        Assert.True(merged.Contains("SAMSUNG"));
+    }
+
+    [Fact]
+    public void TradFiCoinRegistry_IsTradFiCoin_CaseInsensitive()
+    {
+        var merged = TradFiCoinRegistry.BuildMergedSet(string.Empty, null);
+        Assert.True(TradFiCoinRegistry.IsTradFiCoin("skhynix", merged));
+        Assert.False(TradFiCoinRegistry.IsTradFiCoin("BTC", merged));
+    }
+
+    [Fact]
+    public void ScreenerLoadThresholds_MajorExchanges_UseHigherMinTabs()
+    {
+        Assert.Equal(150, ScreenerLoadThresholds.GetMinTabsForExchange("binance"));
+        Assert.Equal(150, ScreenerLoadThresholds.GetMinTabsForExchange("BYBIT"));
+        Assert.Equal(50, ScreenerLoadThresholds.GetMinTabsForExchange("unknown"));
     }
 }

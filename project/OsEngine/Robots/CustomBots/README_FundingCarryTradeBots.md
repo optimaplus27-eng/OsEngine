@@ -11,7 +11,7 @@
 
 > **Production — только два бота:** `FundingShortListSignalCarryTradeBot` + `FundingSignalCarryTradeBot`.
 
-> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.8.1`, Executor `v1.6.12`.
+> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.8.1`, Executor `v1.6.13`.
 
 ### Разработка и правки кода
 
@@ -476,9 +476,15 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.1** |
-| FundingSignalCarryTradeBot | **1.6.12** |
+| FundingSignalCarryTradeBot | **1.6.13** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
+
+### Executor v1.6.13 (2026-06-29)
+
+- **TradFi-фильтр при каждом обновлении CSV.** `IsTradFiCoin` теперь использует объединённый блок-лист (`TradFiCoinRegistry`): параметр `TradFi Coins (CSV)` + динамика с Binance + базовый дефолт. После hot-reload CSV и после фонового обновления списка с Binance вызывается `PurgeTradFiPairsFromState` — TradFi-пары удаляются из `TradePairs` / `WarmCarryover`, лишние вкладки отключаются. При `Regime On` сразу запускается `RefreshTradFiCoinsFromBinance`.
+- **Троттлинг debug-лога `funding time unchanged (pin)`** — не чаще 1 раза в 5 мин на монету/биржу (вместо каждые ~10 с на десятках warm-монет).
+- **Отложенный connect при неполном Screener.** Порог «список загружен» для major-бирж (binance/bybit/okx/bitget) поднят с 50 до **150** вкладок (`ScreenerLoadThresholds`). Пока список не догружен — монета уходит в `pending-retry` без `Error` «не найдена на Screener».
 
 ### Executor v1.6.12 (2026-06-29)
 
