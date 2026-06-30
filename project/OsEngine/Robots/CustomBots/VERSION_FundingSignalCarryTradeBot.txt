@@ -1,8 +1,10 @@
 Bot: FundingSignalCarryTradeBot
-Version: 1.6.14
+Version: 1.6.15
 Role: Executor (CSV reader, carry-trade open/close)
 Signal source: C:\FundingArbitrageSignalsBot\data\signals\current.csv
 Pair with: FundingShortListSignalCarryTradeBot (scanner/writer) v1.8.1
+
+Changes: v1.6.15 — аддитивная подготовка под бота-наследника FundingSignalCarryTradePNLBot (выход по PnL). Поведение базового бота НЕ изменено: (1) условие закрытия открытой пары вынесено в protected virtual ShouldCloseOpenPair(pair, now, out reason) — базовая реализация прежняя (выход по времени Exit After Hour); (2) в CarryTradePair добавлено поле OpenVolume (qty при входе), проставляется в TradeExecutor.ExecuteOpenPositions — нужно наследнику для расчёта PNL_trading, в т.ч. в paper-режиме. Утечек не вносит (нет новых событий/таймеров/коллекций).
 
 Changes: v1.6.14 — фикс шторма осиротевших ног (анализ логов v134 30.06: LAB long на Bybit открывался, short на OKX отвергался «Максимальный объём: 0», откат → повторный вход каждые 10 с → десятки сирот). (1) CarryTradeReentryGuard: после OpeningFail монета блокируется на cooldown 60 с; после 2 фейлов в одном settlement окно пропускается (FundingOpenWindowMissed). Счётчики привязаны к settlement, сбрасываются на новом окне. (2) CarryTradeVolumeValidator: pre-check объёма короткой ноги до выставления ордеров (округление до 0 / ниже MinTradeAmount в контрактах или валюте контракта) — длинная нога не открывается, если короткую биржа заведомо отвергнет. (3) OnPositionOpeningFail регистрирует фейл в guard и пишет счётчик фейлов в лог.
 

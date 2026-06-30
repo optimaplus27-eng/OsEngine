@@ -1,0 +1,32 @@
+Bot: FundingSignalCarryTradePNLBot
+Version: 1.0.0
+Role: Executor (наследник FundingSignalCarryTradeBot) — выход по реализованному торговому PnL
+Signal source: C:\FundingArbitrageSignalsBot\data\signals\current.csv
+Pair with: FundingShortListSignalCarryTradeBot (scanner/writer) v1.8.1
+Base bot: FundingSignalCarryTradeBot v1.6.15
+
+Описание: клон FundingSignalCarryTradeBot с другой ТОЛЬКО логикой закрытия позиций.
+Вход в funding-окне, подключения, приоритеты, orphan-sweep, paper-trading, UI, Telegram —
+наследуются без изменений (через наследование класса, без дублирования кода).
+
+Логика выхода (отличие от базового бота):
+  - выход по фиксированному времени (Exit After Hour) НЕ используется;
+  - позиция закрывается, когда реализованный торговый PnL по ценам стакана PNL_trading > 0;
+  - условие PNL_trading > 0 действует "PNL Exit Max Minutes" минут (по умолчанию 50) от
+    времени открытия позиции; по истечении лимита позиция закрывается безусловно (без учёта PnL);
+  - при закрытии по PnL до funding settlement пара помечается FundingOpenWindowMissed,
+    чтобы не переоткрылась в том же funding-окне.
+
+Формула:
+  PNL_trading = (ВыходЛонг − ВходЛонг)·qty + (ВходШорт − ВыходШорт)·qty − Комиссии4Сделки
+  Комиссии4Сделки = (ВходЛонг + ВыходЛонг)·qty·feeLong + (ВыходШорт + ВходШорт)·qty·feeShort
+  где: ВходЛонг/ВходШорт — цены входа из пары; ВыходЛонг = текущий bid лонг-ноги;
+       ВыходШорт = текущий ask шорт-ноги; qty = объём при открытии; fee — комиссия биржи (Commission ExN%).
+
+Параметры:
+  PNL Exit Max Minutes (Settings) — окно действия условия PnL>0, по умолчанию 50 мин (далее закрытие безусловно).
+  Остальные параметры — наследуются от FundingSignalCarryTradeBot.
+
+Чистая логика закрытия (CarryTradeClosePnlLogic) покрыта unit-тестами в OsEngine.Tests.
+
+Changes: v1.0.0 — первый релиз бота.

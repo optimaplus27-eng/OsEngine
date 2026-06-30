@@ -5,24 +5,26 @@
 | Роль | Бот | Задача |
 |------|-----|--------|
 | **Scanner (writer)** | `FundingShortListSignalCarryTradeBot` | Сканирует рынки → пишет `current.csv` |
-| **Executor (reader)** | `FundingSignalCarryTradeBot` | Читает CSV → открывает/закрывает carry-сделки |
+| **Executor (reader)** | `FundingSignalCarryTradeBot` | Читает CSV → открывает/закрывает carry-сделки (выход по времени) |
+| **Executor (reader), PnL-выход** | `FundingSignalCarryTradePNLBot` | Наследник executor'а: выход по `PNL_trading > 0` (окно 50 мин), затем безусловно |
 
 Один бот **не торгует**, другой **не сканирует**. Связь — только через CSV-файл.
 
-> **Production — только два бота:** `FundingShortListSignalCarryTradeBot` + `FundingSignalCarryTradeBot`.
+> **Production — два бота:** `FundingShortListSignalCarryTradeBot` + executor (`FundingSignalCarryTradeBot` **или** `FundingSignalCarryTradePNLBot`). Оба executor'а читают один и тот же `current.csv` и отличаются только логикой закрытия позиций.
 
-> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.8.1`, Executor `v1.6.14`.
+> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.8.1`, Executor `v1.6.15`, Executor PnL `v1.0.0`.
 
 ### Разработка и правки кода
 
 | Файл | Статус |
 |------|--------|
-| `FundingSignalCarryTradeBot.cs` | **Production executor — оркестрация** (параметры, CSV poll, lifecycle) |
+| `FundingSignalCarryTradeBot.cs` | **Production executor — оркестрация** (параметры, CSV poll, lifecycle); закрытие вынесено в `protected virtual ShouldCloseOpenPair` |
+| `FundingSignalCarryTradePNLBot.cs` | **Executor-наследник:** переопределяет только `ShouldCloseOpenPair` — выход по `PNL_trading > 0` / таймауту |
 | `FundingSignalConnectionManager.cs` | Connect/Disconnect, кэши, funding, ready |
 | `FundingSignalCarryTradeUi.cs` | WinForms: Coin Connect + Signal Carry Pairs |
 | `FundingSignalTradeExecutor.cs` | **Торговая логика** open/close/PnL (редактируемый production-код) |
 | `FundingSignalPositionLifecycle.cs` | OpeningFail-откат, закрытие по `UniqueComment`, блок нового цикла при сиротах |
-| `FundingSignalCarryTradeSupport.cs` | CSV, тайминг, `CarryTradePair` — unit-тестируемая логика |
+| `FundingSignalCarryTradeSupport.cs` | CSV, тайминг, `CarryTradePair`, `CarryTradeClosePnlLogic` — unit-тестируемая логика |
 | `FundingShortListSignalCarryTradeBot.cs` | Production scanner — правится по необходимости |
 | `DynamicCarryTradeBot.cs` | **НЕ эталон кода.** Legacy-монолит (скан + торговля в одном боте); только для ручной отладки и сравнения поведения, не для копирования логики в executor |
 
@@ -171,7 +173,7 @@ timestamp_utc;exchange;balance_usd
 
 ---
 
-### 2. Executor — `FundingSignalCarryTradeBot` v1.6.2
+### 2. Executor — `FundingSignalCarryTradeBot` v1.6.15
 
 **Роль:** тонкий исполнитель carry-сделок по CSV. Оркестрация в `FundingSignalCarryTradeBot.cs`; Connect — `FundingSignalConnectionManager`; торговля — `FundingSignalTradeExecutor`.
 
@@ -241,6 +243,43 @@ timestamp_utc;exchange;balance_usd
 **Состояния:** `Idle` → `SignalLoaded` → `WaitingFunding` → `PositionsOpen` → `Closing` → `Cooldown`
 
 **Recovery (v1.4.6):** при `WaitingFunding` без открытых ног — перезагрузка CSV при новом `created_at`; если все пары N мин без входа (`Stale Cycle Recovery`, default 30) → `Idle` и повторное чтение CSV.
+
+---
+
+### 3. Executor (PnL-выход) — `FundingSignalCarryTradePNLBot` v1.0.0
+
+**Роль:** клон executor'а `FundingSignalCarryTradeBot` с **другой логикой закрытия позиций**. Реализован **наследованием** (`: FundingSignalCarryTradeBot`) — переопределён только метод `ShouldCloseOpenPair`. Весь остальной код (CSV, вход, подключения, приоритеты, orphan-sweep, paper-trading, UI, Telegram) наследуется без дублирования.
+
+**Отличие — только выход:**
+
+| Бот | Условие закрытия |
+|-----|------------------|
+| `FundingSignalCarryTradeBot` | **по времени:** `Exit After Hour` мин после settlement funding |
+| `FundingSignalCarryTradePNLBot` | **по PnL:** `PNL_trading > 0` в окне `PNL Exit Max Minutes` (default **50** мин); по истечении окна — закрытие **безусловно** |
+
+**Формула `PNL_trading`** (валюта котировки, USDT):
+
+```
+PNL_trading = (ВыходЛонг − ВходЛонг)·qty + (ВходШорт − ВыходШорт)·qty − Комиссии4Сделки
+Комиссии4Сделки = (ВходЛонг + ВыходЛонг)·qty·feeLong + (ВыходШорт + ВходШорт)·qty·feeShort
+```
+
+- **ВходЛонг / ВходШорт** — цены входа из пары (`EntryPriceLong` / `EntryPriceShort`)
+- **ВыходЛонг** — текущий `bid` лонг-ноги; **ВыходШорт** — текущий `ask` шорт-ноги
+- **qty** — объём при открытии (`CarryTradePair.OpenVolume`, фиксируется в момент входа)
+- **fee** — комиссия биржи (`Commission ExN%` / 100)
+
+**Логика закрытия (`ShouldCloseOpenPair` override):**
+1. в пределах `PNL Exit Max Minutes` от `EntryTime` — закрытие, если `PNL_trading > 0`;
+2. по истечении окна — закрытие безусловно (без учёта PnL);
+3. при закрытии по PnL **до** funding settlement пара помечается `FundingOpenWindowMissed` — чтобы не переоткрылась в том же funding-окне;
+4. если цены/объём недоступны (нет вкладок/стакана) — закрытие по PnL откладывается до следующего poll (таймаут продолжает действовать).
+
+**Параметры:** `PNL Exit Max Minutes` (Settings, default 50) + все параметры базового executor'а. Параметр `Exit After Hour` присутствует в UI (унаследован), но этим ботом **не используется**.
+
+**Чистая логика** — `CarryTradeClosePnlLogic` в `FundingSignalCarryTradeSupport.cs` (`CalculateTradePnl`, `CalculateRoundTripCommissions`, `ShouldClose`), покрыта unit-тестами в `OsEngine.Tests`.
+
+**Память:** новых событий/таймеров/коллекций не вводит; очистка — через базовый `DeleteBot()`.
 
 ---
 
@@ -476,9 +515,24 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.1** |
-| FundingSignalCarryTradeBot | **1.6.14** |
+| FundingSignalCarryTradeBot | **1.6.15** |
+| FundingSignalCarryTradePNLBot | **1.0.0** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
+
+### Executor PnL v1.0.0 (2026-06-30) — `FundingSignalCarryTradePNLBot`
+
+- **Новый бот: клон executor'а с выходом по реализованному торговому PnL** вместо выхода по времени. Реализован наследованием от `FundingSignalCarryTradeBot` — переопределён только `ShouldCloseOpenPair`; вход/подключения/UI/Telegram наследуются без дублирования кода.
+- **Логика выхода:** в окне `PNL Exit Max Minutes` (default 50) позиция закрывается при `PNL_trading > 0`; по истечении окна — безусловно. При закрытии по PnL до funding settlement пара помечается `FundingOpenWindowMissed` (без переоткрытия в том же окне).
+- **Формула:** `PNL_trading = (ВыходЛонг−ВходЛонг)·qty + (ВходШорт−ВыходШорт)·qty − Комиссии4Сделки`; выход лонга = bid, выход шорта = ask; qty из `CarryTradePair.OpenVolume`.
+- **Чистая логика** `CarryTradeClosePnlLogic` (CalculateTradePnl / CalculateRoundTripCommissions / ShouldClose) покрыта unit-тестами.
+
+### Executor v1.6.15 (2026-06-30)
+
+- **Аддитивная подготовка под бота-наследника `FundingSignalCarryTradePNLBot`.** Поведение базового executor'а **не изменено**.
+  - Условие закрытия открытой пары вынесено в `protected virtual ShouldCloseOpenPair(pair, now, out reason)` — базовая реализация прежняя (выход по `Exit After Hour`).
+  - В `CarryTradePair` добавлено поле `OpenVolume` (qty при входе), проставляется в `TradeExecutor.ExecuteOpenPositions` — нужно наследнику для расчёта `PNL_trading`, в т.ч. в paper-режиме.
+  - Утечек не вносит (нет новых событий/таймеров/коллекций).
 
 ### Executor v1.6.14 (2026-06-30)
 
@@ -971,7 +1025,8 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 CustomBots/
 ├── FundingShortListSignalCarryTradeBot.cs   # Scanner (CoinGlass + REST) + Balance Report
 ├── BalanceReportSupport.cs                  # Слепки балансов бирж, CSV, отчёты
-├── FundingSignalCarryTradeBot.cs            # Executor — оркестрация
+├── FundingSignalCarryTradeBot.cs            # Executor — оркестрация (выход по времени)
+├── FundingSignalCarryTradePNLBot.cs         # Executor-наследник — выход по PNL_trading
 ├── FundingSignalConnectionManager.cs        # Connect, caches, funding
 ├── FundingSignalCarryTradeUi.cs             # WinForms UI
 ├── FundingSignalTradeExecutor.cs            # Open/close/PnL

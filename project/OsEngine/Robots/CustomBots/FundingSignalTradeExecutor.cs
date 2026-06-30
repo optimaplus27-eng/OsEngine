@@ -502,6 +502,7 @@ namespace OsEngine.Robots.Arbitrage
 
                     pair.EntryPriceLong = askLong;
                     pair.EntryPriceShort = bidShort;
+                    pair.OpenVolume = volume;
                     pair.EntryTime = DateTime.UtcNow;
 
                     // Гарантированно уникальный комментарий ставится в момент входа (а не при загрузке CSV),

@@ -1339,19 +1339,13 @@ namespace OsEngine.Robots.Arbitrage
                         pair.NextFundingTimeShort);
                 }
 
-                if (!FundingTimingLogic.ShouldCloseExit(
-                        now,
-                        pair.TargetFundingUtc,
-                        _exitAfterHourMinutes.ValueInt,
-                        pairHasOpenPosition: true,
-                        pairCloseCompleted: false))
+                if (!ShouldCloseOpenPair(pair, now, out string closeReason))
                 {
                     continue;
                 }
 
-                var exitAt = FundingTimingLogic.GetExitDeadlineUtc(pair.TargetFundingUtc, _exitAfterHourMinutes.ValueInt);
                 SendBotLog(
-                    $"🎯 {now:HH:mm} UTC — закрытие {pair.SecurityName} (дедлайн {exitAt:HH:mm} UTC)",
+                    $"🎯 {now:HH:mm} UTC — закрытие {pair.SecurityName} ({closeReason})",
                     LogMessageType.System);
                 _shared.State = SignalBotState.Closing;
 
@@ -1367,6 +1361,31 @@ namespace OsEngine.Robots.Arbitrage
                     _shared.State = SignalBotState.PositionsOpen;
                 }
             }
+        }
+
+        /// <summary>
+        /// Решение о закрытии открытой пары. Базовая реализация — выход по времени:
+        /// N минут после фактического funding settlement (Exit After Hour). Боты-наследники
+        /// (например FundingSignalCarryTradePNLBot) переопределяют логику выхода.
+        /// </summary>
+        /// <param name="reason">Причина закрытия для лога (заполняется только при возврате true).</param>
+        protected virtual bool ShouldCloseOpenPair(CarryTradePair pair, DateTime now, out string reason)
+        {
+            reason = string.Empty;
+
+            if (!FundingTimingLogic.ShouldCloseExit(
+                    now,
+                    pair.TargetFundingUtc,
+                    _exitAfterHourMinutes.ValueInt,
+                    pairHasOpenPosition: true,
+                    pairCloseCompleted: false))
+            {
+                return false;
+            }
+
+            var exitAt = FundingTimingLogic.GetExitDeadlineUtc(pair.TargetFundingUtc, _exitAfterHourMinutes.ValueInt);
+            reason = $"дедлайн {exitAt:HH:mm} UTC";
+            return true;
         }
 
         private void TryCompleteSignalCycle(DateTime now)

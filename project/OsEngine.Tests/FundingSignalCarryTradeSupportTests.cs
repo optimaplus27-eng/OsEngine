@@ -16,8 +16,15 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.14", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.15", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
+    }
+
+    [Fact]
+    public void PnlBotVersion_IsSet()
+    {
+        Assert.Equal("1.0.0", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
     [Fact]
@@ -851,5 +858,145 @@ public class FundingSignalCarryTradeSupportTests
         bool ok = CarryTradeVolumeValidator.LegAcceptsVolume(
             2m, decimalsVolume: 2, minTradeAmount: 1m, minInContractCurrency: false, price: 10m, out _);
         Assert.True(ok);
+    }
+
+    // ── FundingSignalCarryTradePNLBot: закрытие по PNL_trading ──────────────────────────
+
+    [Fact]
+    public void ClosePnl_NoFees_ProfitableWhenLongRisesAndShortFalls()
+    {
+        // Лонг вошёл @100, вышел @110 (+10); Шорт вошёл @100, вышел @95 (+5); qty=1; комиссий нет.
+        decimal pnl = CarryTradeClosePnlLogic.CalculateTradePnl(
+            entryPriceLong: 100m, exitPriceLong: 110m, qtyLong: 1m, commissionLongFraction: 0m,
+            entryPriceShort: 100m, exitPriceShort: 95m, qtyShort: 1m, commissionShortFraction: 0m);
+
+        Assert.Equal(15m, pnl);
+    }
+
+    [Fact]
+    public void ClosePnl_NoFees_LossWhenLongFallsAndShortRises()
+    {
+        // Лонг 100→90 (−10), Шорт 100→105 (−5), qty=1, без комиссий → −15.
+        decimal pnl = CarryTradeClosePnlLogic.CalculateTradePnl(
+            100m, 90m, 1m, 0m,
+            100m, 105m, 1m, 0m);
+
+        Assert.Equal(-15m, pnl);
+    }
+
+    [Fact]
+    public void ClosePnl_RoundTripCommissions_MatchFormula()
+    {
+        // fee 0.1% обе ноги, qty=2.
+        // комиссии = (100+110)*2*0.001 + (95+100)*2*0.001 = 0.42 + 0.39 = 0.81
+        decimal fees = CarryTradeClosePnlLogic.CalculateRoundTripCommissions(
+            100m, 110m, 2m, 0.001m,
+            100m, 95m, 2m, 0.001m);
+
+        Assert.Equal(0.81m, fees);
+    }
+
+    [Fact]
+    public void ClosePnl_FeesReduceProfit()
+    {
+        // price-PnL = 15*2 = 30; комиссии = 0.81 (см. выше) → 29.19.
+        decimal pnl = CarryTradeClosePnlLogic.CalculateTradePnl(
+            100m, 110m, 2m, 0.001m,
+            100m, 95m, 2m, 0.001m);
+
+        Assert.Equal(29.19m, pnl);
+    }
+
+    [Fact]
+    public void ClosePnl_HighFeesCanTurnSmallProfitNegative()
+    {
+        // price-PnL = +1 (qty=1); комиссии при fee 1% = (100+100.5)*0.01 + (99.5+100)*0.01 ≈ 4.0
+        decimal pnl = CarryTradeClosePnlLogic.CalculateTradePnl(
+            100m, 100.5m, 1m, 0.01m,
+            100m, 99.5m, 1m, 0.01m);
+
+        Assert.True(pnl < 0m);
+    }
+
+    [Fact]
+    public void ShouldClose_WithinWindow_PositivePnl_Closes()
+    {
+        var entry = new DateTime(2026, 6, 30, 12, 0, 0, DateTimeKind.Utc);
+        var now = entry.AddMinutes(10);
+
+        bool close = CarryTradeClosePnlLogic.ShouldClose(
+            entry, now, maxHoldMinutes: 50, pnl: 1.5m, pnlIsKnown: true, out string reason);
+
+        Assert.True(close);
+        Assert.Contains("PNL_trading", reason);
+    }
+
+    [Fact]
+    public void ShouldClose_WithinWindow_NonPositivePnl_Waits()
+    {
+        var entry = new DateTime(2026, 6, 30, 12, 0, 0, DateTimeKind.Utc);
+        var now = entry.AddMinutes(10);
+
+        Assert.False(CarryTradeClosePnlLogic.ShouldClose(
+            entry, now, 50, pnl: 0m, pnlIsKnown: true, out _));
+        Assert.False(CarryTradeClosePnlLogic.ShouldClose(
+            entry, now, 50, pnl: -5m, pnlIsKnown: true, out _));
+    }
+
+    [Fact]
+    public void ShouldClose_WithinWindow_PnlUnknown_Waits()
+    {
+        var entry = new DateTime(2026, 6, 30, 12, 0, 0, DateTimeKind.Utc);
+        var now = entry.AddMinutes(10);
+
+        // даже при положительном "значении" pnl, если оно не рассчитано — не закрываем
+        Assert.False(CarryTradeClosePnlLogic.ShouldClose(
+            entry, now, 50, pnl: 99m, pnlIsKnown: false, out _));
+    }
+
+    [Fact]
+    public void ShouldClose_AfterMaxMinutes_ClosesRegardlessOfPnl()
+    {
+        var entry = new DateTime(2026, 6, 30, 12, 0, 0, DateTimeKind.Utc);
+        var now = entry.AddMinutes(50);
+
+        bool close = CarryTradeClosePnlLogic.ShouldClose(
+            entry, now, 50, pnl: -100m, pnlIsKnown: true, out string reason);
+
+        Assert.True(close);
+        Assert.Contains("истекло", reason);
+    }
+
+    [Fact]
+    public void ShouldClose_AfterMaxMinutes_ClosesEvenWhenPnlUnknown()
+    {
+        var entry = new DateTime(2026, 6, 30, 12, 0, 0, DateTimeKind.Utc);
+        var now = entry.AddMinutes(60);
+
+        Assert.True(CarryTradeClosePnlLogic.ShouldClose(
+            entry, now, 50, pnl: 0m, pnlIsKnown: false, out _));
+    }
+
+    [Fact]
+    public void ShouldClose_NoEntryTime_NeverCloses()
+    {
+        var now = new DateTime(2026, 6, 30, 12, 0, 0, DateTimeKind.Utc);
+
+        Assert.False(CarryTradeClosePnlLogic.ShouldClose(
+            DateTime.MinValue, now, 50, pnl: 100m, pnlIsKnown: true, out _));
+    }
+
+    [Fact]
+    public void ShouldClose_PnlPriorityBeforeTimeout_StillUsesPnl()
+    {
+        // В пределах окна положительный PnL закрывает раньше таймаута.
+        var entry = new DateTime(2026, 6, 30, 12, 0, 0, DateTimeKind.Utc);
+        var now = entry.AddMinutes(49);
+
+        bool close = CarryTradeClosePnlLogic.ShouldClose(
+            entry, now, 50, pnl: 0.01m, pnlIsKnown: true, out string reason);
+
+        Assert.True(close);
+        Assert.Contains("PNL_trading", reason);
     }
 }

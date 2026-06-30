@@ -19,8 +19,19 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.14";
+        public const string Version = "1.6.15";
         public const string BotName = "FundingSignalCarryTradeBot";
+    }
+
+    /// <summary>
+    /// Версия бота-наследника FundingSignalCarryTradePNLBot (выход по реализованному
+    /// торговому PnL вместо выхода по времени). Логика входа/подключений наследуется от
+    /// FundingSignalCarryTradeBot — здесь версионируется только PnL-вариант закрытия.
+    /// </summary>
+    public static class FundingSignalPnlBotVersion
+    {
+        public const string Version = "1.0.0";
+        public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
     /// <summary>
@@ -1706,6 +1717,96 @@ namespace OsEngine.Robots.Arbitrage
     }
 
     /// <summary>
+    /// Логика закрытия позиций для FundingSignalCarryTradePNLBot: расчёт реализованного
+    /// торгового PnL (PNL_trading) по ценам входа/выхода обеих ног с учётом комиссий 4 сделок
+    /// и решение о закрытии (PNL_trading > 0 ИЛИ истёк лимит времени удержания).
+    /// Чистая логика без UI/коннекторов — покрывается unit-тестами.
+    /// </summary>
+    public static class CarryTradeClosePnlLogic
+    {
+        /// <summary>
+        /// PNL_trading в валюте котировки (USDT):
+        ///   (ВыходЛонг − ВходЛонг)·qtyLong + (ВходШорт − ВыходШорт)·qtyShort − Комиссии4Сделки.
+        /// Комиссии4Сделки = (ВходЛонг + ВыходЛонг)·qtyLong·feeLong + (ВыходШорт + ВходШорт)·qtyShort·feeShort.
+        /// Комиссии задаются долей (0.001 = 0.1%).
+        /// </summary>
+        public static decimal CalculateTradePnl(
+            decimal entryPriceLong,
+            decimal exitPriceLong,
+            decimal qtyLong,
+            decimal commissionLongFraction,
+            decimal entryPriceShort,
+            decimal exitPriceShort,
+            decimal qtyShort,
+            decimal commissionShortFraction)
+        {
+            decimal pricePnl =
+                (exitPriceLong - entryPriceLong) * qtyLong +
+                (entryPriceShort - exitPriceShort) * qtyShort;
+
+            decimal fees = CalculateRoundTripCommissions(
+                entryPriceLong, exitPriceLong, qtyLong, commissionLongFraction,
+                entryPriceShort, exitPriceShort, qtyShort, commissionShortFraction);
+
+            return pricePnl - fees;
+        }
+
+        /// <summary>
+        /// Комиссии за 4 сделки (открытие+закрытие обеих ног).
+        /// </summary>
+        public static decimal CalculateRoundTripCommissions(
+            decimal entryPriceLong,
+            decimal exitPriceLong,
+            decimal qtyLong,
+            decimal commissionLongFraction,
+            decimal entryPriceShort,
+            decimal exitPriceShort,
+            decimal qtyShort,
+            decimal commissionShortFraction)
+        {
+            return (entryPriceLong + exitPriceLong) * qtyLong * commissionLongFraction +
+                   (exitPriceShort + entryPriceShort) * qtyShort * commissionShortFraction;
+        }
+
+        /// <summary>
+        /// Решение о закрытии позиции:
+        /// 1) если с момента открытия прошло ≥ maxHoldMinutes — закрыть безусловно;
+        /// 2) иначе закрыть, только если pnl &gt; 0.
+        /// </summary>
+        public static bool ShouldClose(
+            DateTime entryTimeUtc,
+            DateTime nowUtc,
+            int maxHoldMinutes,
+            decimal pnl,
+            bool pnlIsKnown,
+            out string reason)
+        {
+            reason = string.Empty;
+
+            if (entryTimeUtc == DateTime.MinValue)
+            {
+                return false;
+            }
+
+            double heldMinutes = (nowUtc.ToUniversalTime() - entryTimeUtc.ToUniversalTime()).TotalMinutes;
+
+            if (maxHoldMinutes > 0 && heldMinutes >= maxHoldMinutes)
+            {
+                reason = $"истекло {maxHoldMinutes} мин удержания (держим {heldMinutes:F0} мин) — закрытие без учёта PnL";
+                return true;
+            }
+
+            if (pnlIsKnown && pnl > 0m)
+            {
+                reason = $"PNL_trading={pnl:F4} USDT > 0 (держим {heldMinutes:F0} мин)";
+                return true;
+            }
+
+            return false;
+        }
+    }
+
+    /// <summary>
     /// Защита от скрещённого/устаревшего стакана (bid выше ask на одной бирже —
     /// невозможно на живом рынке) при расчёте price-PnL снапшота.
     /// </summary>
@@ -2268,6 +2369,11 @@ namespace OsEngine.Robots.Arbitrage
         public bool HasOpenPosition { get; set; }
         public decimal EntryPriceLong { get; set; }
         public decimal EntryPriceShort { get; set; }
+
+        // Объём (qty) в монетах, зафиксированный при открытии. Нужен боту-наследнику
+        // FundingSignalCarryTradePNLBot для расчёта PNL_trading при закрытии (в т.ч. в paper-режиме,
+        // где реальных позиций на вкладках нет). Одинаков для обеих ног.
+        public decimal OpenVolume { get; set; }
         public DateTime EntryTime { get; set; }
         public int PosLong { get; set; }
         public int PosShort { get; set; }
@@ -2300,7 +2406,7 @@ namespace OsEngine.Robots.Arbitrage
             SecurityName, LongExIdx, ShortExIdx, LongExName, ShortExName,
             FundingLong, FundingShort, EstimatedPnl,
             IsActive, HasOpenPosition, EntryPriceLong, EntryPriceShort,
-            EntryTime.Ticks, PosLong, PosShort, NextFundingTimeLong.Ticks, NextFundingTimeShort.Ticks, UniqueComment);
+            EntryTime.Ticks, PosLong, PosShort, NextFundingTimeLong.Ticks, NextFundingTimeShort.Ticks, UniqueComment, OpenVolume);
     }
 
   public static class OpenPositionConnectionPolicy
