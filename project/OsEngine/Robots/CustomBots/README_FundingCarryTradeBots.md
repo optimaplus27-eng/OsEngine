@@ -6,20 +6,20 @@
 |------|-----|--------|
 | **Scanner (writer)** | `FundingShortListSignalCarryTradeBot` | Сканирует рынки → пишет `current.csv` |
 | **Executor (reader)** | `FundingSignalCarryTradeBot` | Читает CSV → открывает/закрывает carry-сделки (выход по времени) |
-| **Executor (reader), PnL-выход** | `FundingSignalCarryTradePNLBot` | Наследник executor'а: выход по `PNL_trading > 0` (окно 50 мин), затем безусловно |
+| **Executor (reader), PnL-выход** | `FundingSignalCarryTradePNLBot` | Наследник executor'а: двухфазный выход — PNL_funding gate, armed `PNL_trading>0`, дедлайн **:50 UTC** |
 
 Один бот **не торгует**, другой **не сканирует**. Связь — только через CSV-файл.
 
 > **Production — два бота:** `FundingShortListSignalCarryTradeBot` + executor (`FundingSignalCarryTradeBot` **или** `FundingSignalCarryTradePNLBot`). Оба executor'а читают один и тот же `current.csv` и отличаются только логикой закрытия позиций.
 
-> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.8.1`, Executor `v1.6.15`, Executor PnL `v1.0.0`.
+> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.8.1`, Executor `v1.6.15`, Executor PnL `v1.2.0`.
 
 ### Разработка и правки кода
 
 | Файл | Статус |
 |------|--------|
 | `FundingSignalCarryTradeBot.cs` | **Production executor — оркестрация** (параметры, CSV poll, lifecycle); закрытие вынесено в `protected virtual ShouldCloseOpenPair` |
-| `FundingSignalCarryTradePNLBot.cs` | **Executor-наследник:** переопределяет только `ShouldCloseOpenPair` — выход по `PNL_trading > 0` / таймауту |
+| `FundingSignalCarryTradePNLBot.cs` | **Executor-наследник:** двухфазный выход — PNL_funding gate, armed `PNL_trading>0`, дедлайн **:50 UTC** |
 | `FundingSignalConnectionManager.cs` | Connect/Disconnect, кэши, funding, ready |
 | `FundingSignalCarryTradeUi.cs` | WinForms: Coin Connect + Signal Carry Pairs |
 | `FundingSignalTradeExecutor.cs` | **Торговая логика** open/close/PnL (редактируемый production-код) |
@@ -246,38 +246,50 @@ timestamp_utc;exchange;balance_usd
 
 ---
 
-### 3. Executor (PnL-выход) — `FundingSignalCarryTradePNLBot` v1.0.0
+### 3. Executor (PnL-выход) — `FundingSignalCarryTradePNLBot` v1.2.0
 
 **Роль:** клон executor'а `FundingSignalCarryTradeBot` с **другой логикой закрытия позиций**. Реализован **наследованием** (`: FundingSignalCarryTradeBot`) — переопределён только метод `ShouldCloseOpenPair`. Весь остальной код (CSV, вход, подключения, приоритеты, orphan-sweep, paper-trading, UI, Telegram) наследуется без дублирования.
 
-**Отличие — только выход:**
+**Отличие — только выход (двухфазная логика v1.1):**
+
+| Фаза | Условие |
+|------|---------|
+| **HOLD** | После каждого funding settlement считаем `PNL_funding`. Если ≥ 0 — держим (может пережить несколько часов). |
+| **ARMED** | Если `PNL_funding < 0` — охота за выходом: `PNL_trading > 0` или дедлайн `PNL Exit Before Minute Of Hour` UTC (**:50** по умолчанию) |
 
 | Бот | Условие закрытия |
 |-----|------------------|
 | `FundingSignalCarryTradeBot` | **по времени:** `Exit After Hour` мин после settlement funding |
-| `FundingSignalCarryTradePNLBot` | **по PnL:** `PNL_trading > 0` в окне `PNL Exit Max Minutes` (default **50** мин); по истечении окна — закрытие **безусловно** |
+| `FundingSignalCarryTradePNLBot` | **двухфазно:** funding gate → armed `PNL_trading > 0` / дедлайн **:50 UTC** |
 
-**Формула `PNL_trading`** (валюта котировки, USDT):
+**Формула `PNL_funding`** (после settlement, gate):
 
 ```
-PNL_trading = (ВыходЛонг − ВходЛонг)·qty + (ВходШорт − ВыходШорт)·qty − Комиссии4Сделки
-Комиссии4Сделки = (ВходЛонг + ВыходЛонг)·qty·feeLong + (ВыходШорт + ВходШорт)·qty·feeShort
+ПолученныйФандинг = AskЛонг·qty·rateЛонг·(−1) + BidШорт·qty·rateШорт·(−1)
+PNL_funding = ПолученныйФандинг − Комиссии4Сделки
+Комиссии4Сделки = (ВходЛонг + AskЛонг)·qty·feeLong + (BidШорт + ВходШорт)·qty·feeShort
 ```
 
-- **ВходЛонг / ВходШорт** — цены входа из пары (`EntryPriceLong` / `EntryPriceShort`)
-- **ВыходЛонг** — текущий `bid` лонг-ноги; **ВыходШорт** — текущий `ask` шорт-ноги
-- **qty** — объём при открытии (`CarryTradePair.OpenVolume`, фиксируется в момент входа)
+**Формула `PNL_trading`** (только в armed-режиме):
+
+```
+PNL_trading = (BidЛонг − ВходЛонг)·qty + (ВходШорт − AskШорт)·qty − Комиссии4Сделки
+Комиссии4Сделки = (ВходЛонг + BidЛонг)·qty·feeLong + (AskШорт + ВходШорт)·qty·feeShort
+```
+
+- **qty** — объём при открытии (`CarryTradePair.OpenVolume`)
 - **fee** — комиссия биржи (`Commission ExN%` / 100)
+- **rate** — live-ставка фандинга (`pair.FundingLong` / `pair.FundingShort`)
 
 **Логика закрытия (`ShouldCloseOpenPair` override):**
-1. в пределах `PNL Exit Max Minutes` от `EntryTime` — закрытие, если `PNL_trading > 0`;
-2. по истечении окна — закрытие безусловно (без учёта PnL);
-3. при закрытии по PnL **до** funding settlement пара помечается `FundingOpenWindowMissed` — чтобы не переоткрылась в том же funding-окне;
-4. если цены/объём недоступны (нет вкладок/стакана) — закрытие по PnL откладывается до следующего poll (таймаут продолжает действовать).
+1. **HOLD:** после settlement (`now >= TargetFundingUtc`) — расчёт `PNL_funding`; при ≥ 0 сдвиг `TargetFundingUtc` на следующий funding; закрытия нет;
+2. **ARMED:** при `PNL_funding < 0` — `TradingExitArmed = true`; закрытие при `PNL_trading > 0` или при достижении `PNL Exit Before Minute Of Hour` UTC (default **:50**); armed после дедлайна — **немедленно**;
+3. при закрытии пара помечается `FundingOpenWindowMissed`;
+4. если цены/объём недоступны — расчёт/gate откладывается до следующего poll.
 
-**Параметры:** `PNL Exit Max Minutes` (Settings, default 50) + все параметры базового executor'а. Параметр `Exit After Hour` присутствует в UI (унаследован), но этим ботом **не используется**.
+**Параметры:** `PNL Exit Before Minute Of Hour` (Settings, default **50** — закрыть до :50 UTC-часа). `Exit After Hour` унаследован, но **не используется**.
 
-**Чистая логика** — `CarryTradeClosePnlLogic` в `FundingSignalCarryTradeSupport.cs` (`CalculateTradePnl`, `CalculateRoundTripCommissions`, `ShouldClose`), покрыта unit-тестами в `OsEngine.Tests`.
+**Чистая логика** — `CarryTradeClosePnlLogic` в `FundingSignalCarryTradeSupport.cs` (`CalculateFundingPnl`, `ShouldCloseWhenArmed`, `IsSettlementReadyForFundingGate`, …), покрыта unit-тестами в `OsEngine.Tests`.
 
 **Память:** новых событий/таймеров/коллекций не вводит; очистка — через базовый `DeleteBot()`.
 
@@ -516,9 +528,27 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.1** |
 | FundingSignalCarryTradeBot | **1.6.15** |
-| FundingSignalCarryTradePNLBot | **1.0.0** |
+| FundingSignalCarryTradePNLBot | **1.2.0** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
+
+### Executor PnL v1.2.0 (2026-07-01) — `FundingSignalCarryTradePNLBot`
+
+- **`PNL Exit Max Minutes` → `PNL Exit Before Minute Of Hour`** (default 50): armed-выход до **:50 UTC-часа**, не таймер от armed.
+- **Цель дедлайна:** не мешать новому входу (~:55), не переносить позицию в следующий funding-час, не платить убыточный фандинг повторно.
+- **Armed после :50** — немедленное закрытие на том же poll.
+- **Support:** `IsArmedExitDeadlineReached`, `WasArmedAfterExitDeadline`; обновлён `ShouldCloseWhenArmed`.
+- **Память:** новых событий/таймеров/коллекций не вводит; `TradingExitArmed*` — runtime-only на `CarryTradePair` (не в `SaveStr`), очистка через базовый `DeleteBot()`.
+
+### Executor PnL v1.1.0 (2026-07-01) — `FundingSignalCarryTradePNLBot`
+
+- **Двухфазный выход вместо v1.0 «PNL_trading>0 от EntryTime».**
+  - **HOLD:** после каждого funding settlement — расчёт `PNL_funding`; при ≥ 0 позиция держится (несколько settlement'ов).
+  - **ARMED:** при `PNL_funding < 0` — закрытие при `PNL_trading > 0` или по `PNL Exit Max Minutes` **с момента armed** (не от входа).
+- **Комиссии в `PNL_funding`:** Ask лонг + Bid шорт (как FullBot).
+- **Формулы:** `ПолученныйФандинг = Ask·qty·rate·(−1) + Bid·qty·rate·(−1)`; `PNL_trading` — bid лонг / ask шорт.
+- **Support:** `CarryTradePair.TradingExitArmed`, `TradingExitArmedUtc`, `LastProcessedSettlementUtc`; `CarryTradeClosePnlLogic.CalculateFundingPnl`, `ShouldCloseWhenArmed`, `IsSettlementReadyForFundingGate`.
+- **Тесты:** +8 unit-тестов для funding gate / armed-режима.
 
 ### Executor PnL v1.0.0 (2026-06-30) — `FundingSignalCarryTradePNLBot`
 
@@ -1026,7 +1056,7 @@ CustomBots/
 ├── FundingShortListSignalCarryTradeBot.cs   # Scanner (CoinGlass + REST) + Balance Report
 ├── BalanceReportSupport.cs                  # Слепки балансов бирж, CSV, отчёты
 ├── FundingSignalCarryTradeBot.cs            # Executor — оркестрация (выход по времени)
-├── FundingSignalCarryTradePNLBot.cs         # Executor-наследник — выход по PNL_trading
+├── FundingSignalCarryTradePNLBot.cs         # Executor-наследник — двухфазный PNL-выход (funding gate + armed)
 ├── FundingSignalConnectionManager.cs        # Connect, caches, funding
 ├── FundingSignalCarryTradeUi.cs             # WinForms UI
 ├── FundingSignalTradeExecutor.cs            # Open/close/PnL

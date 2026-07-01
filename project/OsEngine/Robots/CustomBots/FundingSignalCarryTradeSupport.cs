@@ -30,8 +30,19 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.0.0";
+        public const string Version = "1.2.0";
         public const string BotName = "FundingSignalCarryTradePNLBot";
+    }
+
+    /// <summary>
+    /// Версия бота-наследника FundingSignalCarryTradeFullBot (выход по полному PnL с учётом
+    /// фактически полученного фандинга: закрытие при PNL &lt; 0, без выхода по времени и без
+    /// выхода по PNL_trading&gt;0). Логика входа/подключений наследуется от FundingSignalCarryTradeBot.
+    /// </summary>
+    public static class FundingSignalFullBotVersion
+    {
+        public const string Version = "1.0.0";
+        public const string BotName = "FundingSignalCarryTradeFullBot";
     }
 
     /// <summary>
@@ -1717,9 +1728,9 @@ namespace OsEngine.Robots.Arbitrage
     }
 
     /// <summary>
-    /// Логика закрытия позиций для FundingSignalCarryTradePNLBot: расчёт реализованного
-    /// торгового PnL (PNL_trading) по ценам входа/выхода обеих ног с учётом комиссий 4 сделок
-    /// и решение о закрытии (PNL_trading > 0 ИЛИ истёк лимит времени удержания).
+    /// Логика закрытия позиций для FundingSignalCarryTradePNLBot (v1.1+):
+    /// двухфазный выход — после funding settlement проверяется PNL_funding; при PNL_funding &lt; 0
+    /// включается armed-режим и позиция закрывается по PNL_trading &gt; 0 (или по таймауту armed).
     /// Чистая логика без UI/коннекторов — покрывается unit-тестами.
     /// </summary>
     public static class CarryTradeClosePnlLogic
@@ -1769,9 +1780,10 @@ namespace OsEngine.Robots.Arbitrage
         }
 
         /// <summary>
-        /// Решение о закрытии позиции:
+        /// Решение о закрытии позиции (legacy v1.0 — от EntryTime):
         /// 1) если с момента открытия прошло ≥ maxHoldMinutes — закрыть безусловно;
         /// 2) иначе закрыть, только если pnl &gt; 0.
+        /// v1.1+ PNL-бот использует ShouldCloseWhenArmed вместо этого метода.
         /// </summary>
         public static bool ShouldClose(
             DateTime entryTimeUtc,
@@ -1799,6 +1811,263 @@ namespace OsEngine.Robots.Arbitrage
             if (pnlIsKnown && pnl > 0m)
             {
                 reason = $"PNL_trading={pnl:F4} USDT > 0 (держим {heldMinutes:F0} мин)";
+                return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Снимок «полученного фандинга» по ТЗ PNL-бота (обе ноги × (−1)):
+        /// AskЛонг·qty·rateЛонг·(−1) + BidШорт·qty·rateШорт·(−1).
+        /// Ставки — доли (0.0005 = 0.05%).
+        /// </summary>
+        public static decimal CalculateFundingSnapshot(
+            decimal askLong,
+            decimal qtyLong,
+            decimal fundingRateLong,
+            decimal bidShort,
+            decimal qtyShort,
+            decimal fundingRateShort)
+        {
+            return askLong * qtyLong * fundingRateLong * (-1m) +
+                   bidShort * qtyShort * fundingRateShort * (-1m);
+        }
+
+        /// <summary>
+        /// PNL_funding = ПолученныйФандинг − Комиссии4Сделки.
+        /// Комиссии оцениваются по Ask лонг + Bid шорт (как в FullBot).
+        /// </summary>
+        public static decimal CalculateFundingPnl(
+            decimal entryPriceLong,
+            decimal askLong,
+            decimal qtyLong,
+            decimal fundingRateLong,
+            decimal commissionLongFraction,
+            decimal entryPriceShort,
+            decimal bidShort,
+            decimal qtyShort,
+            decimal fundingRateShort,
+            decimal commissionShortFraction)
+        {
+            decimal received = CalculateFundingSnapshot(
+                askLong, qtyLong, fundingRateLong,
+                bidShort, qtyShort, fundingRateShort);
+
+            decimal fees = CarryTradeFullClosePnlLogic.CalculateRoundTripCommissions(
+                entryPriceLong, askLong, qtyLong, commissionLongFraction,
+                bidShort, entryPriceShort, qtyShort, commissionShortFraction);
+
+            return received - fees;
+        }
+
+        /// <summary>true → включаем armed-режим (охота за PNL_trading &gt; 0).</summary>
+        public static bool ShouldArmTradingExit(decimal fundingPnl) => fundingPnl < 0m;
+
+        /// <summary>
+        /// Settlement прошёл и ещё не обработан для funding-gate.
+        /// </summary>
+        public static bool IsSettlementReadyForFundingGate(
+            DateTime nowUtc,
+            DateTime targetFundingUtc,
+            DateTime lastProcessedSettlementUtc)
+        {
+            if (targetFundingUtc.Year <= 1970)
+            {
+                return false;
+            }
+
+            DateTime target = targetFundingUtc.ToUniversalTime();
+            if (nowUtc.ToUniversalTime() < target)
+            {
+                return false;
+            }
+
+            return lastProcessedSettlementUtc.ToUniversalTime() < target;
+        }
+
+        /// <summary>
+        /// Следующий funding после только что прошедшего settlement.
+        /// </summary>
+        public static DateTime GetNextFundingUtcAfterSettlement(
+            DateTime settledFundingUtc,
+            DateTime longFundingUtc,
+            DateTime shortFundingUtc)
+        {
+            DateTime searchFrom = settledFundingUtc.ToUniversalTime().AddMinutes(1);
+            return FundingTimingLogic.GetNearestFutureFundingUtc(
+                searchFrom,
+                longFundingUtc,
+                shortFundingUtc);
+        }
+
+        /// <summary>
+        /// Дедлайн armed-выхода: текущая минута UTC-часа достигла exitBeforeMinuteOfHour (например 50 → :50).
+        /// </summary>
+        public static bool IsArmedExitDeadlineReached(DateTime nowUtc, int exitBeforeMinuteOfHour)
+        {
+            if (exitBeforeMinuteOfHour <= 0)
+            {
+                return false;
+            }
+
+            return nowUtc.ToUniversalTime().Minute >= exitBeforeMinuteOfHour;
+        }
+
+        /// <summary>
+        /// Armed включился уже после дедлайна (например armed в :52 при exitBeforeMinuteOfHour=50).
+        /// </summary>
+        public static bool WasArmedAfterExitDeadline(DateTime armedAtUtc, int exitBeforeMinuteOfHour)
+        {
+            if (armedAtUtc == DateTime.MinValue || exitBeforeMinuteOfHour <= 0)
+            {
+                return false;
+            }
+
+            return armedAtUtc.ToUniversalTime().Minute >= exitBeforeMinuteOfHour;
+        }
+
+        /// <summary>
+        /// Закрытие в armed-режиме: PNL_trading &gt; 0 до дедлайна
+        /// или безусловно при достижении exitBeforeMinuteOfHour UTC-часа
+        /// (PNL Exit Before Minute Of Hour — страховка только после PNL_funding &lt; 0).
+        /// </summary>
+        public static bool ShouldCloseWhenArmed(
+            DateTime armedAtUtc,
+            DateTime nowUtc,
+            int exitBeforeMinuteOfHour,
+            decimal tradingPnl,
+            bool tradingPnlKnown,
+            out string reason)
+        {
+            reason = string.Empty;
+
+            if (armedAtUtc == DateTime.MinValue)
+            {
+                return false;
+            }
+
+            DateTime armed = armedAtUtc.ToUniversalTime();
+            DateTime now = nowUtc.ToUniversalTime();
+
+            if (WasArmedAfterExitDeadline(armed, exitBeforeMinuteOfHour))
+            {
+                reason =
+                    $"armed в :{armed.Minute:D2} UTC (после :{exitBeforeMinuteOfHour:D2}) — немедленное закрытие";
+                return true;
+            }
+
+            if (IsArmedExitDeadlineReached(now, exitBeforeMinuteOfHour))
+            {
+                reason =
+                    $"достигнута :{exitBeforeMinuteOfHour:D2} UTC — закрытие без учёта PNL_trading";
+                return true;
+            }
+
+            if (tradingPnlKnown && tradingPnl > 0m)
+            {
+                reason =
+                    $"PNL_trading={tradingPnl:F4} USDT > 0 (armed, до :{exitBeforeMinuteOfHour:D2} UTC)";
+                return true;
+            }
+
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Логика закрытия позиций для FundingSignalCarryTradeFullBot: расчёт полного PnL с учётом
+    /// фактически полученного фандинга (по живой ставке обеих бирж) и решение о закрытии
+    /// (PNL &lt; 0). В отличие от CarryTradeClosePnlLogic здесь НЕТ выхода по времени и НЕТ выхода
+    /// по PNL_trading&gt;0: позиция держится, пока PNL ≥ 0, и закрывается при первом PNL &lt; 0.
+    /// Чистая логика без UI/коннекторов — покрывается unit-тестами.
+    ///
+    /// Формула (все цены/комиссии в валюте котировки; ставки фандинга — доли, 0.0005 = 0.05%):
+    ///   PNL = ПолученныйФандинг
+    ///         − (АскЛонг − ВходЛонг)·qtyЛонг
+    ///         − (ВходШорт − БидШорт)·qtyШорт
+    ///         − Комиссии4Сделки
+    ///   Комиссии4Сделки = (ВходЛонг + АскЛонг)·qtyЛонг·feeЛонг + (БидШорт + ВходШорт)·qtyШорт·feeШорт
+    ///   ПолученныйФандинг = АскЛонг·qtyЛонг·rateЛонг − БидШорт·qtyШорт·rateШорт
+    /// где АскЛонг — текущий ask на бирже Лонг, БидШорт — текущий bid на бирже Шорт.
+    /// </summary>
+    public static class CarryTradeFullClosePnlLogic
+    {
+        /// <summary>
+        /// Полученный фандинг = АскЛонг·qtyЛонг·rateЛонг − БидШорт·qtyШорт·rateШорт.
+        /// Ставки задаются долей (0.0005 = 0.05%).
+        /// </summary>
+        public static decimal CalculateReceivedFunding(
+            decimal askLong,
+            decimal qtyLong,
+            decimal fundingRateLong,
+            decimal bidShort,
+            decimal qtyShort,
+            decimal fundingRateShort)
+        {
+            return askLong * qtyLong * fundingRateLong -
+                   bidShort * qtyShort * fundingRateShort;
+        }
+
+        /// <summary>
+        /// Комиссии за 4 сделки (открытие+закрытие обеих ног):
+        /// (ВходЛонг + АскЛонг)·qtyЛонг·feeЛонг + (БидШорт + ВходШорт)·qtyШорт·feeШорт.
+        /// </summary>
+        public static decimal CalculateRoundTripCommissions(
+            decimal entryPriceLong,
+            decimal askLong,
+            decimal qtyLong,
+            decimal commissionLongFraction,
+            decimal bidShort,
+            decimal entryPriceShort,
+            decimal qtyShort,
+            decimal commissionShortFraction)
+        {
+            return (entryPriceLong + askLong) * qtyLong * commissionLongFraction +
+                   (bidShort + entryPriceShort) * qtyShort * commissionShortFraction;
+        }
+
+        /// <summary>
+        /// Полный PNL:
+        ///   ПолученныйФандинг − (АскЛонг − ВходЛонг)·qtyЛонг − (ВходШорт − БидШорт)·qtyШорт − Комиссии4Сделки.
+        /// </summary>
+        public static decimal CalculatePnl(
+            decimal entryPriceLong,
+            decimal askLong,
+            decimal qtyLong,
+            decimal commissionLongFraction,
+            decimal fundingRateLong,
+            decimal entryPriceShort,
+            decimal bidShort,
+            decimal qtyShort,
+            decimal commissionShortFraction,
+            decimal fundingRateShort)
+        {
+            decimal receivedFunding = CalculateReceivedFunding(
+                askLong, qtyLong, fundingRateLong,
+                bidShort, qtyShort, fundingRateShort);
+
+            decimal longPriceTerm = (askLong - entryPriceLong) * qtyLong;
+            decimal shortPriceTerm = (entryPriceShort - bidShort) * qtyShort;
+
+            decimal fees = CalculateRoundTripCommissions(
+                entryPriceLong, askLong, qtyLong, commissionLongFraction,
+                bidShort, entryPriceShort, qtyShort, commissionShortFraction);
+
+            return receivedFunding - longPriceTerm - shortPriceTerm - fees;
+        }
+
+        /// <summary>
+        /// Решение о закрытии: закрыть, только если PNL рассчитан и PNL &lt; 0.
+        /// Никакого выхода по времени или по PNL&gt;0 — позиция держится, пока PNL ≥ 0.
+        /// </summary>
+        public static bool ShouldClose(decimal pnl, bool pnlIsKnown, out string reason)
+        {
+            reason = string.Empty;
+
+            if (pnlIsKnown && pnl < 0m)
+            {
+                reason = $"PNL={pnl:F4} USDT < 0";
                 return true;
             }
 
@@ -2381,6 +2650,12 @@ namespace OsEngine.Robots.Arbitrage
         public DateTime NextFundingTimeShort { get; set; }
         public DateTime TargetFundingUtc { get; set; }
         public bool FundingOpenWindowMissed { get; set; }
+
+        // Runtime-only (FundingSignalCarryTradePNLBot v1.1): двухфазный выход — сначала PNL_funding
+        // после settlement, затем (если PNL_funding < 0) охота за PNL_trading > 0.
+        public bool TradingExitArmed { get; set; }
+        public DateTime TradingExitArmedUtc { get; set; }
+        public DateTime LastProcessedSettlementUtc { get; set; }
 
         // Runtime-only (не сериализуется в SaveStr): отслеживание зависшего закрытия и алерта о сироте.
         public DateTime ClosingSinceUtc { get; set; }

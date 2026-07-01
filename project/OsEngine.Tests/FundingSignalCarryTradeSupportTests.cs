@@ -23,7 +23,7 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.0.0", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.2.0", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -998,5 +998,197 @@ public class FundingSignalCarryTradeSupportTests
 
         Assert.True(close);
         Assert.Contains("PNL_trading", reason);
+    }
+
+    // ── FundingSignalCarryTradePNLBot v1.1+: funding gate + armed exit ────────────────
+
+
+    [Fact]
+    public void FundingSnapshot_MatchesLiteralFormula_BothLegsTimesMinusOne()
+    {
+        // Ask·qty·rate·(−1) + Bid·qty·rate·(−1)
+        // = 100·1·0.01·(−1) + 100·1·0.005·(−1) = −1 − 0.5 = −1.5
+        decimal snapshot = CarryTradeClosePnlLogic.CalculateFundingSnapshot(
+            askLong: 100m, qtyLong: 1m, fundingRateLong: 0.01m,
+            bidShort: 100m, qtyShort: 1m, fundingRateShort: 0.005m);
+
+        Assert.Equal(-1.5m, snapshot);
+    }
+
+    [Fact]
+    public void FundingPnl_UsesAskLongAndBidShortCommissionsLikeFullBot()
+    {
+        // snapshot = −1.5 (см. выше)
+        // fees = (100+100)·1·0.001 + (100+100)·1·0.001 = 0.4
+        // PNL_funding = −1.5 − 0.4 = −1.9
+        decimal pnl = CarryTradeClosePnlLogic.CalculateFundingPnl(
+            entryPriceLong: 100m, askLong: 100m, qtyLong: 1m, fundingRateLong: 0.01m, commissionLongFraction: 0.001m,
+            entryPriceShort: 100m, bidShort: 100m, qtyShort: 1m, fundingRateShort: 0.005m, commissionShortFraction: 0.001m);
+
+        Assert.Equal(-1.9m, pnl);
+    }
+
+    [Fact]
+    public void ShouldArmTradingExit_WhenFundingPnlNegative()
+    {
+        Assert.True(CarryTradeClosePnlLogic.ShouldArmTradingExit(-0.01m));
+        Assert.False(CarryTradeClosePnlLogic.ShouldArmTradingExit(0m));
+        Assert.False(CarryTradeClosePnlLogic.ShouldArmTradingExit(1m));
+    }
+
+    [Fact]
+    public void IsSettlementReadyForFundingGate_OnlyAfterTargetAndOnce()
+    {
+        var target = new DateTime(2026, 6, 30, 13, 0, 0, DateTimeKind.Utc);
+        var before = target.AddMinutes(-1);
+        var after = target.AddMinutes(1);
+
+        Assert.False(CarryTradeClosePnlLogic.IsSettlementReadyForFundingGate(before, target, DateTime.MinValue));
+        Assert.True(CarryTradeClosePnlLogic.IsSettlementReadyForFundingGate(after, target, DateTime.MinValue));
+        Assert.False(CarryTradeClosePnlLogic.IsSettlementReadyForFundingGate(after, target, target));
+    }
+
+    [Fact]
+    public void ShouldCloseWhenArmed_PositiveTradingPnl_Closes()
+    {
+        var armed = new DateTime(2026, 6, 30, 13, 5, 0, DateTimeKind.Utc);
+        var now = armed.AddMinutes(10);
+
+        bool close = CarryTradeClosePnlLogic.ShouldCloseWhenArmed(
+            armed, now, exitBeforeMinuteOfHour: 50, tradingPnl: 2m, tradingPnlKnown: true, out string reason);
+
+        Assert.True(close);
+        Assert.Contains("PNL_trading", reason);
+    }
+
+    [Fact]
+    public void ShouldCloseWhenArmed_NegativeTradingPnl_WaitsUntilHourDeadline()
+    {
+        var armed = new DateTime(2026, 6, 30, 13, 5, 0, DateTimeKind.Utc);
+        var now = new DateTime(2026, 6, 30, 13, 15, 0, DateTimeKind.Utc);
+
+        Assert.False(CarryTradeClosePnlLogic.ShouldCloseWhenArmed(
+            armed, now, 50, tradingPnl: -5m, tradingPnlKnown: true, out _));
+    }
+
+    [Fact]
+    public void ShouldCloseWhenArmed_ClosesAtMinuteOfHourDeadline()
+    {
+        var armed = new DateTime(2026, 6, 30, 13, 0, 0, DateTimeKind.Utc);
+        var now = new DateTime(2026, 6, 30, 13, 50, 0, DateTimeKind.Utc);
+
+        bool close = CarryTradeClosePnlLogic.ShouldCloseWhenArmed(
+            armed, now, exitBeforeMinuteOfHour: 50, tradingPnl: -100m, tradingPnlKnown: true, out string reason);
+
+        Assert.True(close);
+        Assert.Contains(":50", reason);
+    }
+
+    [Fact]
+    public void ShouldCloseWhenArmed_ArmedAfterDeadline_ClosesImmediately()
+    {
+        var armed = new DateTime(2026, 6, 30, 13, 52, 0, DateTimeKind.Utc);
+
+        bool close = CarryTradeClosePnlLogic.ShouldCloseWhenArmed(
+            armed, armed, exitBeforeMinuteOfHour: 50, tradingPnl: -100m, tradingPnlKnown: true, out string reason);
+
+        Assert.True(close);
+        Assert.Contains("немедленное", reason);
+    }
+
+    [Fact]
+    public void IsArmedExitDeadlineReached_AtOrAfterTargetMinute()
+    {
+        var before = new DateTime(2026, 6, 30, 13, 49, 59, DateTimeKind.Utc);
+        var at = new DateTime(2026, 6, 30, 13, 50, 0, DateTimeKind.Utc);
+
+        Assert.False(CarryTradeClosePnlLogic.IsArmedExitDeadlineReached(before, 50));
+        Assert.True(CarryTradeClosePnlLogic.IsArmedExitDeadlineReached(at, 50));
+    }
+
+    [Fact]
+    public void GetNextFundingUtcAfterSettlement_AdvancesBeyondSettledHour()
+    {
+        var settled = new DateTime(2026, 6, 30, 12, 0, 0, DateTimeKind.Utc);
+        var longNext = new DateTime(2026, 6, 30, 16, 0, 0, DateTimeKind.Utc);
+        var shortNext = new DateTime(2026, 6, 30, 20, 0, 0, DateTimeKind.Utc);
+
+        DateTime next = CarryTradeClosePnlLogic.GetNextFundingUtcAfterSettlement(settled, longNext, shortNext);
+
+        Assert.Equal(new DateTime(2026, 6, 30, 16, 0, 0, DateTimeKind.Utc), next);
+    }
+
+    // ── FundingSignalCarryTradeFullBot: закрытие по полному PNL < 0 ──────────────────────
+
+    [Fact]
+    public void FullBotVersion_IsSet()
+    {
+        Assert.Equal("1.0.0", FundingSignalFullBotVersion.Version);
+        Assert.Equal("FundingSignalCarryTradeFullBot", FundingSignalFullBotVersion.BotName);
+    }
+
+    [Fact]
+    public void FullPnl_ReceivedFunding_MatchesLiteralFormula()
+    {
+        // АскЛонг·qty·rateЛонг − БидШорт·qty·rateШорт
+        // = 100·1·0.01 − 100·1·0.005 = 1 − 0.5 = 0.5
+        decimal funding = CarryTradeFullClosePnlLogic.CalculateReceivedFunding(
+            askLong: 100m, qtyLong: 1m, fundingRateLong: 0.01m,
+            bidShort: 100m, qtyShort: 1m, fundingRateShort: 0.005m);
+
+        Assert.Equal(0.5m, funding);
+    }
+
+    [Fact]
+    public void FullPnl_RoundTripCommissions_MatchFormula()
+    {
+        // (ВходЛонг+АскЛонг)·qty·feeЛонг + (БидШорт+ВходШорт)·qty·feeШорт
+        // = (100+110)·2·0.001 + (95+100)·2·0.001 = 0.42 + 0.39 = 0.81
+        decimal fees = CarryTradeFullClosePnlLogic.CalculateRoundTripCommissions(
+            entryPriceLong: 100m, askLong: 110m, qtyLong: 2m, commissionLongFraction: 0.001m,
+            bidShort: 95m, entryPriceShort: 100m, qtyShort: 2m, commissionShortFraction: 0.001m);
+
+        Assert.Equal(0.81m, fees);
+    }
+
+    [Fact]
+    public void FullPnl_AdverseMove_IsNegative()
+    {
+        // Цена против позиции + комиссии → PNL < 0.
+        // Received = 101·0.001 − 99·0.001 = 0.101 − 0.099 = 0.002
+        // longTerm = (101−100)·1 = 1; shortTerm = (100−99)·1 = 1
+        // fees = (100+101)·0.001 + (99+100)·0.001 = 0.201 + 0.199 = 0.4
+        // PNL = 0.002 − 1 − 1 − 0.4 = −2.398
+        decimal pnl = CarryTradeFullClosePnlLogic.CalculatePnl(
+            entryPriceLong: 100m, askLong: 101m, qtyLong: 1m, commissionLongFraction: 0.001m, fundingRateLong: 0.001m,
+            entryPriceShort: 100m, bidShort: 99m, qtyShort: 1m, commissionShortFraction: 0.001m, fundingRateShort: 0.001m);
+
+        Assert.Equal(-2.398m, pnl);
+    }
+
+    [Fact]
+    public void FullPnl_FundingExceedsCosts_IsNonNegative()
+    {
+        // Без движения цены и комиссий, фандинг в нашу пользу (rateLong > rateShort) → PNL ≥ 0.
+        // Received = 100·0.01 − 100·0.001 = 1 − 0.1 = 0.9
+        decimal pnl = CarryTradeFullClosePnlLogic.CalculatePnl(
+            entryPriceLong: 100m, askLong: 100m, qtyLong: 1m, commissionLongFraction: 0m, fundingRateLong: 0.01m,
+            entryPriceShort: 100m, bidShort: 100m, qtyShort: 1m, commissionShortFraction: 0m, fundingRateShort: 0.001m);
+
+        Assert.Equal(0.9m, pnl);
+    }
+
+    [Fact]
+    public void FullShouldClose_OnlyWhenPnlKnownAndNegative()
+    {
+        Assert.True(CarryTradeFullClosePnlLogic.ShouldClose(-0.0001m, pnlIsKnown: true, out string reason));
+        Assert.Contains("PNL", reason);
+
+        // PNL ровно 0 — не закрываем (условие строго < 0).
+        Assert.False(CarryTradeFullClosePnlLogic.ShouldClose(0m, pnlIsKnown: true, out _));
+        // PNL положительный — держим.
+        Assert.False(CarryTradeFullClosePnlLogic.ShouldClose(5m, pnlIsKnown: true, out _));
+        // PNL неизвестен — не закрываем, даже если значение отрицательное.
+        Assert.False(CarryTradeFullClosePnlLogic.ShouldClose(-100m, pnlIsKnown: false, out _));
     }
 }
