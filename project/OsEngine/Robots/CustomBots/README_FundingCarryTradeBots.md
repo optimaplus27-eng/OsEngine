@@ -6,20 +6,20 @@
 |------|-----|--------|
 | **Scanner (writer)** | `FundingShortListSignalCarryTradeBot` | Сканирует рынки → пишет `current.csv` |
 | **Executor (reader)** | `FundingSignalCarryTradeBot` | Читает CSV → открывает/закрывает carry-сделки (выход по времени) |
-| **Executor (reader), PnL-выход** | `FundingSignalCarryTradePNLBot` | Наследник executor'а: двухфазный выход — PNL_funding gate, armed `PNL_trading>0`, дедлайн **:50 UTC** |
+| **Executor (reader), PnL-выход** | `FundingSignalCarryTradePNLBot` | Двухфазный выход + **post-settlement отчёт** в Telegram (v1.3) |
 
 Один бот **не торгует**, другой **не сканирует**. Связь — только через CSV-файл.
 
 > **Production — два бота:** `FundingShortListSignalCarryTradeBot` + executor (`FundingSignalCarryTradeBot` **или** `FundingSignalCarryTradePNLBot`). Оба executor'а читают один и тот же `current.csv` и отличаются только логикой закрытия позиций.
 
-> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.8.1`, Executor `v1.6.15`, Executor PnL `v1.2.0`.
+> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.8.1`, Executor `v1.6.15`, Executor PnL `v1.3.0`.
 
 ### Разработка и правки кода
 
 | Файл | Статус |
 |------|--------|
 | `FundingSignalCarryTradeBot.cs` | **Production executor — оркестрация** (параметры, CSV poll, lifecycle); закрытие вынесено в `protected virtual ShouldCloseOpenPair` |
-| `FundingSignalCarryTradePNLBot.cs` | **Executor-наследник:** двухфазный выход — PNL_funding gate, armed `PNL_trading>0`, дедлайн **:50 UTC** |
+| `FundingSignalCarryTradePNLBot.cs` | **Executor-наследник:** двухфазный выход + post-settlement Telegram-отчёт (v1.3) |
 | `FundingSignalConnectionManager.cs` | Connect/Disconnect, кэши, funding, ready |
 | `FundingSignalCarryTradeUi.cs` | WinForms: Coin Connect + Signal Carry Pairs |
 | `FundingSignalTradeExecutor.cs` | **Торговая логика** open/close/PnL (редактируемый production-код) |
@@ -246,7 +246,7 @@ timestamp_utc;exchange;balance_usd
 
 ---
 
-### 3. Executor (PnL-выход) — `FundingSignalCarryTradePNLBot` v1.2.0
+### 3. Executor (PnL-выход) — `FundingSignalCarryTradePNLBot` v1.3.0
 
 **Роль:** клон executor'а `FundingSignalCarryTradeBot` с **другой логикой закрытия позиций**. Реализован **наследованием** (`: FundingSignalCarryTradeBot`) — переопределён только метод `ShouldCloseOpenPair`. Весь остальной код (CSV, вход, подключения, приоритеты, orphan-sweep, paper-trading, UI, Telegram) наследуется без дублирования.
 
@@ -291,7 +291,13 @@ PNL_trading = (BidЛонг − ВходЛонг)·qty + (ВходШорт − As
 
 **Чистая логика** — `CarryTradeClosePnlLogic` в `FundingSignalCarryTradeSupport.cs` (`CalculateFundingPnl`, `ShouldCloseWhenArmed`, `IsSettlementReadyForFundingGate`, …), покрыта unit-тестами в `OsEngine.Tests`.
 
-**Память:** новых событий/таймеров/коллекций не вводит; очистка — через базовый `DeleteBot()`.
+**Post-settlement отчёт (v1.3, только PNL-бот):** после каждого funding settlement — Telegram **User**-сообщение в формате open-snapshot:
+- **settled rate** — `tab.Funding.PreviousValue` / `CurrentValue` (OsEngine) с fallback на кэш пары;
+- **funding получено/выплачено** — settled rate × notional (ask лонг / bid шорт);
+- **PNL открытие/закрытие** — по `EntryPrice` и текущему стакану (bid лонг / ask шорт);
+- один отчёт на settlement (`LastSettlementReportUtc`).
+
+**Память:** новых событий/таймеров/коллекций не вводит; `TradingExitArmed*` / `LastSettlementReportUtc` — runtime-only на `CarryTradePair` (не в `SaveStr`), очистка через базовый `DeleteBot()`.
 
 ---
 
@@ -528,9 +534,17 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.1** |
 | FundingSignalCarryTradeBot | **1.6.15** |
-| FundingSignalCarryTradePNLBot | **1.2.0** |
+| FundingSignalCarryTradePNLBot | **1.3.0** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
+
+### Executor PnL v1.3.0 (2026-07-01) — `FundingSignalCarryTradePNLBot`
+
+- **Post-settlement Telegram-отчёт** после каждого funding settlement (формат как open-snapshot).
+- **Settled rate:** `CarryTradeSettledFundingRateResolver` — `tab.Funding` PreviousValue/CurrentValue, fallback кэш пары.
+- **PNL по стакану:** `CarryTradeSettlementSnapshotBuilder` — вход из `EntryPrice`, выход bid/ask; funding по settled rate.
+- **Только PNL-бот;** `LastSettlementReportUtc` — не дублировать отчёт.
+- **Память:** новых событий/таймеров/коллекций не вводит; `LastSettlementReportUtc` — runtime-only на `CarryTradePair` (не в `SaveStr`), очистка через базовый `DeleteBot()`.
 
 ### Executor PnL v1.2.0 (2026-07-01) — `FundingSignalCarryTradePNLBot`
 
@@ -1056,7 +1070,7 @@ CustomBots/
 ├── FundingShortListSignalCarryTradeBot.cs   # Scanner (CoinGlass + REST) + Balance Report
 ├── BalanceReportSupport.cs                  # Слепки балансов бирж, CSV, отчёты
 ├── FundingSignalCarryTradeBot.cs            # Executor — оркестрация (выход по времени)
-├── FundingSignalCarryTradePNLBot.cs         # Executor-наследник — двухфазный PNL-выход (funding gate + armed)
+├── FundingSignalCarryTradePNLBot.cs         # Executor-наследник — PNL gate + armed + settlement-отчёт
 ├── FundingSignalConnectionManager.cs        # Connect, caches, funding
 ├── FundingSignalCarryTradeUi.cs             # WinForms UI
 ├── FundingSignalTradeExecutor.cs            # Open/close/PnL

@@ -23,7 +23,7 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.2.0", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.0", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -1116,6 +1116,84 @@ public class FundingSignalCarryTradeSupportTests
         DateTime next = CarryTradeClosePnlLogic.GetNextFundingUtcAfterSettlement(settled, longNext, shortNext);
 
         Assert.Equal(new DateTime(2026, 6, 30, 16, 0, 0, DateTimeKind.Utc), next);
+    }
+
+    [Fact]
+    public void SettledFundingRateResolver_UsesPreviousValueWhenTimeMatches()
+    {
+        var settled = new DateTime(2026, 6, 30, 4, 0, 0, DateTimeKind.Utc);
+
+        bool ok = CarryTradeSettledFundingRateResolver.TryResolveRateFraction(
+            tabCurrentValuePercent: -0.5000m,
+            tabPreviousValuePercent: -0.9953m,
+            tabPreviousFundingTimeUtc: settled,
+            tabNextFundingTimeUtc: settled.AddHours(8),
+            cacheRateFraction: 0m,
+            pairRateFraction: 0m,
+            settled,
+            out decimal rate);
+
+        Assert.True(ok);
+        Assert.Equal(-0.009953m, rate, 6);
+    }
+
+    [Fact]
+    public void SettlementSnapshot_UsesEntryPricesForTradePnl()
+    {
+        var snapshot = CarryTradeSettlementSnapshotBuilder.Build(new CarryTradeSettlementSnapshotInput
+        {
+            Coin = "LAB",
+            LongExchange = "BYBIT",
+            ShortExchange = "OKX",
+            Volume = 1m,
+            EntryPriceLong = 14.80m,
+            EntryPriceShort = 14.25m,
+            FundingRateLong = -0.009953m,
+            FundingRateShort = -0.006411m,
+            AskLong = 14.851m,
+            BidLong = 14.85m,
+            AskShort = 14.259m,
+            BidShort = 14.258m,
+            CommissionLongFraction = 0.00055m,
+            CommissionShortFraction = 0.00055m,
+            IncludeShortLegFunding = true,
+            PriorityText = "off",
+            OpenTimeUtc = new DateTime(2026, 6, 30, 3, 58, 31, DateTimeKind.Utc),
+            SettlementUtc = new DateTime(2026, 6, 30, 4, 0, 0, DateTimeKind.Utc),
+            NextFundingUtc = new DateTime(2026, 6, 30, 8, 0, 0, DateTimeKind.Utc)
+        });
+
+        Assert.Equal(0.05m, snapshot.LongLeg.PricePnlUsdt, 2);
+        Assert.Equal(-0.009m, snapshot.ShortLeg.PricePnlUsdt, 3);
+        Assert.True(Math.Abs(snapshot.LongLeg.FundingUsdt - 0.1478m) < 0.01m);
+    }
+
+    [Fact]
+    public void SettlementSnapshot_Format_ContainsSettlementHeader()
+    {
+        var snapshot = CarryTradeSettlementSnapshotBuilder.Build(new CarryTradeSettlementSnapshotInput
+        {
+            Coin = "LAB",
+            LongExchange = "BYBIT",
+            ShortExchange = "OKX",
+            Volume = 1m,
+            EntryPriceLong = 14.8m,
+            EntryPriceShort = 14.25m,
+            FundingRateLong = -0.01m,
+            FundingRateShort = -0.006m,
+            AskLong = 14.85m,
+            BidLong = 14.84m,
+            AskShort = 14.26m,
+            BidShort = 14.25m,
+            CommissionLongFraction = 0.001m,
+            CommissionShortFraction = 0.001m,
+            IncludeShortLegFunding = true,
+            SettlementUtc = new DateTime(2026, 6, 30, 4, 0, 0, DateTimeKind.Utc)
+        });
+
+        string message = CarryTradeOpenSnapshotBuilder.FormatTelegramMessage(snapshot);
+        Assert.Contains("отчёт после funding settlement", message);
+        Assert.Contains("settlement:", message);
     }
 
     // ── FundingSignalCarryTradeFullBot: закрытие по полному PNL < 0 ──────────────────────

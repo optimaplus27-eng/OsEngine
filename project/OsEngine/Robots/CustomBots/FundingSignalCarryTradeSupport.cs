@@ -30,7 +30,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.2.0";
+        public const string Version = "1.3.0";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -2128,6 +2128,189 @@ namespace OsEngine.Robots.Arbitrage
         public bool PriceDataReliable => !HasCrossedBook;
         public DateTime OpenTimeUtc { get; set; }
         public DateTime? NextFundingUtc { get; set; }
+
+        /// <summary>Заполнено в post-settlement отчёте (PNL-бот).</summary>
+        public DateTime? SettlementUtc { get; set; }
+    }
+
+    /// <summary>
+    /// Ставка funding, применённая на settlement: tab.Funding (PreviousValue / CurrentValue) или кэш пары.
+    /// Значения CurrentValue/PreviousValue — как в OsEngine (проценты: 0.05 = 0.05%).
+    /// </summary>
+    public static class CarryTradeSettledFundingRateResolver
+    {
+        private const double SettlementMatchToleranceMinutes = 90;
+
+        public static bool TryResolveRateFraction(
+            decimal tabCurrentValuePercent,
+            decimal tabPreviousValuePercent,
+            DateTime tabPreviousFundingTimeUtc,
+            DateTime tabNextFundingTimeUtc,
+            decimal cacheRateFraction,
+            decimal pairRateFraction,
+            DateTime settledUtc,
+            out decimal rateFraction)
+        {
+            rateFraction = 0m;
+            DateTime settled = settledUtc.ToUniversalTime();
+
+            if (tabPreviousValuePercent != 0m &&
+                MatchesSettlement(tabPreviousFundingTimeUtc, settled))
+            {
+                rateFraction = CarryTradePnlLogic.FromOsEngineValue(tabPreviousValuePercent);
+                return true;
+            }
+
+            if (tabCurrentValuePercent != 0m)
+            {
+                DateTime nextFunding = tabNextFundingTimeUtc.ToUniversalTime();
+                if (nextFunding.Year > 1970 && nextFunding > settled.AddMinutes(1) &&
+                    tabPreviousValuePercent != 0m)
+                {
+                    rateFraction = CarryTradePnlLogic.FromOsEngineValue(tabPreviousValuePercent);
+                    return true;
+                }
+
+                rateFraction = CarryTradePnlLogic.FromOsEngineValue(tabCurrentValuePercent);
+                return true;
+            }
+
+            if (cacheRateFraction != 0m)
+            {
+                rateFraction = cacheRateFraction;
+                return true;
+            }
+
+            if (pairRateFraction != 0m)
+            {
+                rateFraction = pairRateFraction;
+                return true;
+            }
+
+            return false;
+        }
+
+        private static bool MatchesSettlement(DateTime fundingTimeUtc, DateTime settledUtc)
+        {
+            if (fundingTimeUtc.Year <= 1970)
+            {
+                return false;
+            }
+
+            return Math.Abs((fundingTimeUtc.ToUniversalTime() - settledUtc).TotalMinutes) <
+                   SettlementMatchToleranceMinutes;
+        }
+    }
+
+    public sealed class CarryTradeSettlementSnapshotInput
+    {
+        public string Coin { get; set; } = string.Empty;
+        public string LongExchange { get; set; } = string.Empty;
+        public string ShortExchange { get; set; } = string.Empty;
+        public decimal Volume { get; set; }
+        public decimal EntryPriceLong { get; set; }
+        public decimal EntryPriceShort { get; set; }
+        public decimal FundingRateLong { get; set; }
+        public decimal FundingRateShort { get; set; }
+        public decimal AskLong { get; set; }
+        public decimal BidLong { get; set; }
+        public decimal AskShort { get; set; }
+        public decimal BidShort { get; set; }
+        public decimal CommissionLongFraction { get; set; }
+        public decimal CommissionShortFraction { get; set; }
+        public bool IncludeShortLegFunding { get; set; }
+        public string PriorityText { get; set; } = string.Empty;
+        public DateTime OpenTimeUtc { get; set; } = DateTime.UtcNow;
+        public DateTime SettlementUtc { get; set; }
+        public DateTime? NextFundingUtc { get; set; }
+    }
+
+    public static class CarryTradeSettlementSnapshotBuilder
+    {
+        public static CarryTradeOpenSnapshot Build(CarryTradeSettlementSnapshotInput input)
+        {
+            if (input == null)
+            {
+                throw new ArgumentNullException(nameof(input));
+            }
+
+            decimal volume = input.Volume;
+            decimal longFundingUsdt = -input.FundingRateLong * volume * input.AskLong;
+            decimal shortFundingUsdt = input.IncludeShortLegFunding
+                ? input.FundingRateShort * volume * input.BidShort
+                : 0m;
+
+            decimal longCommOpen = input.EntryPriceLong * volume * input.CommissionLongFraction;
+            decimal longCommClose = input.BidLong * volume * input.CommissionLongFraction;
+            decimal shortCommOpen = input.EntryPriceShort * volume * input.CommissionShortFraction;
+            decimal shortCommClose = input.AskShort * volume * input.CommissionShortFraction;
+
+            bool longBookCrossed = CarryTradeBookSanity.IsBookCrossed(input.AskLong, input.BidLong);
+            bool shortBookCrossed = CarryTradeBookSanity.IsBookCrossed(input.AskShort, input.BidShort);
+
+            decimal longPricePnl = (input.BidLong - input.EntryPriceLong) * volume;
+            decimal shortPricePnl = (input.EntryPriceShort - input.AskShort) * volume;
+
+            decimal longTradePnl = longPricePnl - longCommOpen - longCommClose;
+            decimal shortTradePnl = shortPricePnl - shortCommOpen - shortCommClose;
+
+            decimal totalPnlUsdt = longFundingUsdt + shortFundingUsdt + longTradePnl + shortTradePnl;
+            decimal capital = input.AskLong * volume + input.BidShort * volume;
+            decimal roiPercent = capital > 0m ? totalPnlUsdt / capital * 100m : 0m;
+
+            decimal executorPnlPercent = CarryTradePnlLogic.CalculatePairPnlPercent(
+                input.FundingRateLong,
+                input.FundingRateShort,
+                volume,
+                input.AskLong,
+                input.BidShort,
+                input.BidLong,
+                input.AskShort,
+                input.CommissionLongFraction,
+                input.CommissionShortFraction,
+                input.IncludeShortLegFunding);
+
+            return new CarryTradeOpenSnapshot
+            {
+                SymbolDisplay = $"{input.Coin}/USDT",
+                PriorityText = input.PriorityText ?? string.Empty,
+                Volume = volume,
+                LongExchange = input.LongExchange ?? string.Empty,
+                ShortExchange = input.ShortExchange ?? string.Empty,
+                IncludeShortLegFunding = input.IncludeShortLegFunding,
+                LongLeg = new CarryTradeOpenSnapshotLeg
+                {
+                    FundingRateFraction = input.FundingRateLong,
+                    FundingUsdt = longFundingUsdt,
+                    Ask = input.AskLong,
+                    Bid = input.BidLong,
+                    PricePnlUsdt = longPricePnl,
+                    CommissionOpenUsdt = longCommOpen,
+                    CommissionCloseUsdt = longCommClose,
+                    TradePnlUsdt = longTradePnl,
+                    BookCrossed = longBookCrossed
+                },
+                ShortLeg = new CarryTradeOpenSnapshotLeg
+                {
+                    FundingRateFraction = input.FundingRateShort,
+                    FundingUsdt = shortFundingUsdt,
+                    Ask = input.AskShort,
+                    Bid = input.BidShort,
+                    PricePnlUsdt = shortPricePnl,
+                    CommissionOpenUsdt = shortCommOpen,
+                    CommissionCloseUsdt = shortCommClose,
+                    TradePnlUsdt = shortTradePnl,
+                    BookCrossed = shortBookCrossed
+                },
+                TotalPnlUsdt = totalPnlUsdt,
+                RoiPercent = roiPercent,
+                ExecutorPnlPercent = executorPnlPercent,
+                HasCrossedBook = longBookCrossed || shortBookCrossed,
+                OpenTimeUtc = CarryTradeSnapshotTime.NormalizeUtc(input.OpenTimeUtc),
+                NextFundingUtc = CarryTradeSnapshotTime.NormalizeUtc(input.NextFundingUtc),
+                SettlementUtc = CarryTradeSnapshotTime.NormalizeUtc(input.SettlementUtc)
+            };
+        }
     }
 
     public sealed class CarryTradeOpenSnapshotInput
@@ -2348,6 +2531,35 @@ namespace OsEngine.Robots.Arbitrage
             };
         }
 
+        public static string BuildPriorityText(CarryTradePair pair, string priorityMode)
+        {
+            if (pair == null)
+            {
+                return "off";
+            }
+
+            if (priorityMode == CarryTradeOpenPriorityModes.Pnl)
+            {
+                return $"best pnl {pair.EstimatedPnl:F3}%";
+            }
+
+            if (!string.IsNullOrEmpty(pair.OpenPriorityTier))
+            {
+                return $"tier {pair.OpenPriorityTier}, score {pair.OpenPriorityScore}";
+            }
+
+            if (pair.OpenPriorityScore > 0 ||
+                pair.PnlPriorityScore > 0 ||
+                pair.SpreadPriorityScore > 0 ||
+                pair.LiquidityPriorityScore > 0)
+            {
+                return
+                    $"score {pair.OpenPriorityScore} (pnl {pair.PnlPriorityScore}, spread {pair.SpreadPriorityScore}, liq {pair.LiquidityPriorityScore})";
+            }
+
+            return "off";
+        }
+
         public static string FormatTelegramMessage(CarryTradeOpenSnapshot snapshot)
         {
             if (snapshot == null)
@@ -2357,9 +2569,20 @@ namespace OsEngine.Robots.Arbitrage
 
             var sb = new StringBuilder();
             sb.AppendLine($"💰 {snapshot.SymbolDisplay} Funding Arbitrage");
+            if (snapshot.SettlementUtc.HasValue)
+            {
+                sb.AppendLine("📋 отчёт после funding settlement");
+            }
+
             sb.AppendLine($"⭐ приоритет: {snapshot.PriorityText}");
             sb.AppendLine($"📦 объём: {FormatQty(snapshot.Volume)}");
             sb.AppendLine($"🕐 время открытия: {CarryTradeSnapshotTime.FormatUtcAndMsk(snapshot.OpenTimeUtc)}");
+
+            if (snapshot.SettlementUtc.HasValue)
+            {
+                sb.AppendLine(
+                    $"⏱ settlement: {CarryTradeSnapshotTime.FormatUtcAndMsk(snapshot.SettlementUtc.Value)}");
+            }
 
             if (snapshot.NextFundingUtc.HasValue &&
                 CarryTradeFundingTimeLogic.IsKnownFundingTime(snapshot.NextFundingUtc.Value))
@@ -2656,6 +2879,7 @@ namespace OsEngine.Robots.Arbitrage
         public bool TradingExitArmed { get; set; }
         public DateTime TradingExitArmedUtc { get; set; }
         public DateTime LastProcessedSettlementUtc { get; set; }
+        public DateTime LastSettlementReportUtc { get; set; }
 
         // Runtime-only (не сериализуется в SaveStr): отслеживание зависшего закрытия и алерта о сироте.
         public DateTime ClosingSinceUtc { get; set; }
