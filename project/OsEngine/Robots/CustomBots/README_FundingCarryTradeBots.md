@@ -12,7 +12,7 @@
 
 > **Production — два бота:** `FundingShortListSignalCarryTradeBot` + executor (`FundingSignalCarryTradeBot` **или** `FundingSignalCarryTradePNLBot`). Оба executor'а читают один и тот же `current.csv` и отличаются только логикой закрытия позиций.
 
-> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.8.1`, Executor `v1.6.15`, Executor PnL `v1.3.0`.
+> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.8.2`, Executor `v1.6.16`, Executor PnL `v1.3.1`.
 
 ### Разработка и правки кода
 
@@ -173,7 +173,7 @@ timestamp_utc;exchange;balance_usd
 
 ---
 
-### 2. Executor — `FundingSignalCarryTradeBot` v1.6.15
+### 2. Executor — `FundingSignalCarryTradeBot` v1.6.16
 
 **Роль:** тонкий исполнитель carry-сделок по CSV. Оркестрация в `FundingSignalCarryTradeBot.cs`; Connect — `FundingSignalConnectionManager`; торговля — `FundingSignalTradeExecutor`.
 
@@ -246,7 +246,7 @@ timestamp_utc;exchange;balance_usd
 
 ---
 
-### 3. Executor (PnL-выход) — `FundingSignalCarryTradePNLBot` v1.3.0
+### 3. Executor (PnL-выход) — `FundingSignalCarryTradePNLBot` v1.3.1
 
 **Роль:** клон executor'а `FundingSignalCarryTradeBot` с **другой логикой закрытия позиций**. Реализован **наследованием** (`: FundingSignalCarryTradeBot`) — переопределён только метод `ShouldCloseOpenPair`. Весь остальной код (CSV, вход, подключения, приоритеты, orphan-sweep, paper-trading, UI, Telegram) наследуется без дублирования.
 
@@ -532,11 +532,17 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 
 | Компонент | Версия |
 |-----------|--------|
-| FundingShortListSignalCarryTradeBot | **1.8.1** |
-| FundingSignalCarryTradeBot | **1.6.15** |
-| FundingSignalCarryTradePNLBot | **1.3.0** |
+| FundingShortListSignalCarryTradeBot | **1.8.2** |
+| FundingSignalCarryTradeBot | **1.6.16** |
+| FundingSignalCarryTradePNLBot | **1.3.1** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
+
+### Executor PnL v1.3.1 (2026-07-01) — `FundingSignalCarryTradePNLBot`
+
+- **Armed-close:** `TryResolveExitPrices` — при `askShort=0` fallback на `bidShort` (фикс TAIKO: armed без выхода из-за пустого ask шорта).
+- **🚨 ARMED STUCK:** после 5 мин в armed без известного `PNL_trading` — диагностический лог (троттл 5 мин).
+- **Память:** `PruneArmedExitDiagnostics` на каждом poll close-check; `_armedExitDiagnostics.Clear()` в `DeleteBot`.
 
 ### Executor PnL v1.3.0 (2026-07-01) — `FundingSignalCarryTradePNLBot`
 
@@ -570,6 +576,13 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 - **Логика выхода:** в окне `PNL Exit Max Minutes` (default 50) позиция закрывается при `PNL_trading > 0`; по истечении окна — безусловно. При закрытии по PnL до funding settlement пара помечается `FundingOpenWindowMissed` (без переоткрытия в том же окне).
 - **Формула:** `PNL_trading = (ВыходЛонг−ВходЛонг)·qty + (ВходШорт−ВыходШорт)·qty − Комиссии4Сделки`; выход лонга = bid, выход шорта = ask; qty из `CarryTradePair.OpenVolume`.
 - **Чистая логика** `CarryTradeClosePnlLogic` (CalculateTradePnl / CalculateRoundTripCommissions / ShouldClose) покрыта unit-тестами.
+
+### Executor v1.6.16 (2026-07-01)
+
+- **Debug logs** (`Enable Debug Logs = On`): WARM START/READY по ногам, 📐 PNL CHECK перед входом; улучшенный 🎯 ARMED в PNL-наследнике.
+- **`WarmPairSelectionLogic`:** ранжирование `Max Warm Coins` — imminent in-window (Open At + 10 мин) → ближайший funding bucket → carryover → spread.
+- **Armed/открытые ноги** не уходят в Cold tier (`RequiresLegPreservationForConnection`).
+- **Память:** `PruneWarmDiagnostics` для `_warmLegDiagnostics` / `_coinTradeReadyLogged`; хук `OnBeforeClosePairsCheck` для наследников.
 
 ### Executor v1.6.15 (2026-06-30)
 
@@ -637,6 +650,10 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
   - `TaskScheduler.UnobservedTaskException` — ловит необработанные исключения «забытых» Task (и помечает их обработанными, чтобы они не валили процесс).
   - Запись **синхронно прямо на диск** в `Engine\Log\FatalErrors_<дата>.txt` (полный тип/сообщение/стек + все inner-исключения), т.к. штатная очередь логов OsEngine при гибели процесса может не успеть сброситься.
   - Обработчики ставятся **один раз на процесс** (idempotent, `Interlocked`), несколько экземпляров бота их не дублируют; они статические и не держат ссылку на экземпляр (без утечек).
+
+### Scanner v1.8.2 (2026-07-01)
+
+- **Watchdog зависшего скана:** параметр `Scan Hang Timeout (min)` (default **5**). Если CoinGlass/REST-цикл не завершился за N минут — отмена через CTS (`TryAbortHungScan`), сброс in-progress, предупреждение в лог. `ShortListScanWatchdogLogic` — unit-тесты.
 
 ### Scanner v1.8.1 (2026-06-29)
 

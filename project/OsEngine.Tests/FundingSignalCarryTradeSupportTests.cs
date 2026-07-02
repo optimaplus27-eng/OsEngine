@@ -16,14 +16,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.15", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.16", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.0", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.1", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -208,6 +208,152 @@ public class FundingSignalCarryTradeSupportTests
         // warmTierMinutes <= 0 → tiering off → always eligible (even unknown time)
         Assert.True(FundingTimingLogic.IsWithinWarmTier(now, farAway, DateTime.MinValue, 0));
         Assert.True(FundingTimingLogic.IsWithinWarmTier(now, DateTime.MinValue, DateTime.MinValue, 0));
+    }
+
+    private static WarmPairRankInput BuildWarmRankInput(
+        string coin,
+        DateTime nowUtc,
+        double minutesToFunding,
+        decimal fundingSpread = 0.01m,
+        bool isAlreadyWarm = false,
+        bool hasOpenLegs = false)
+    {
+        DateTime fundingUtc = nowUtc.AddMinutes(minutesToFunding);
+        return new WarmPairRankInput
+        {
+            Coin = coin,
+            NextFundingTimeLong = fundingUtc,
+            NextFundingTimeShort = fundingUtc,
+            FundingLong = 0m,
+            FundingShort = fundingSpread,
+            IsAlreadyWarm = isAlreadyWarm,
+            HasOpenLegs = hasOpenLegs
+        };
+    }
+
+    [Fact]
+    public void WarmPairSelection_Cap20_From24_ReturnsExactly20UniqueCoins()
+    {
+        var now = new DateTime(2026, 7, 1, 18, 40, 0, DateTimeKind.Utc);
+        var pairs = Enumerable.Range(1, 24)
+            .Select(i => BuildWarmRankInput($"COIN{i}", now, minutesToFunding: 30 + i, fundingSpread: 0.001m * i))
+            .ToList();
+
+        var selection = WarmPairSelectionLogic.Select(pairs, cap: 20, now, openAtMinutesBeforeFunding: 5);
+
+        Assert.Equal(20, selection.Selected.Count);
+        Assert.Equal(20, selection.Selected.Select(p => p.Coin).Distinct(StringComparer.OrdinalIgnoreCase).Count());
+    }
+
+    [Fact]
+    public void WarmPairSelection_PrioritizesImminentInWindow_OverDistantHigherSpread()
+    {
+        var now = new DateTime(2026, 7, 1, 19, 47, 0, DateTimeKind.Utc);
+        var imminentTaiko = BuildWarmRankInput("TAIKO", now, minutesToFunding: 8, fundingSpread: 0.001m);
+        var distant = BuildWarmRankInput("FARAWAY", now, minutesToFunding: 90, fundingSpread: 0.5m);
+
+        var selection = WarmPairSelectionLogic.Select(
+            new[] { distant, imminentTaiko },
+            cap: 1,
+            now,
+            openAtMinutesBeforeFunding: 5);
+
+        Assert.Single(selection.Selected);
+        Assert.Equal("TAIKO", selection.Selected[0].Coin);
+        Assert.Empty(selection.ImminentExcludedCoins);
+    }
+
+    [Fact]
+    public void WarmPairSelection_ImminentExcluded_ReportsCoinsInWindowBeyondCap()
+    {
+        var now = new DateTime(2026, 7, 1, 19, 47, 0, DateTimeKind.Utc);
+        var imminentTaiko = BuildWarmRankInput("TAIKO", now, minutesToFunding: 8, fundingSpread: 0.001m);
+        var imminentLab = BuildWarmRankInput("LAB", now, minutesToFunding: 6, fundingSpread: 0.5m);
+
+        var selection = WarmPairSelectionLogic.Select(
+            new[] { imminentTaiko, imminentLab },
+            cap: 1,
+            now,
+            openAtMinutesBeforeFunding: 5);
+
+        Assert.Equal("LAB", selection.Selected[0].Coin);
+        Assert.Contains("TAIKO", selection.ImminentExcludedCoins);
+    }
+
+    [Fact]
+    public void WarmPairSelection_CarryoverWinsWithinSameFundingBucket()
+    {
+        var now = new DateTime(2026, 7, 1, 18, 52, 0, DateTimeKind.Utc);
+        var carryover = BuildWarmRankInput("WARM", now, minutesToFunding: 8, fundingSpread: 0.001m, isAlreadyWarm: true);
+        var newcomer = BuildWarmRankInput("NEW", now, minutesToFunding: 8, fundingSpread: 0.5m);
+
+        var selection = WarmPairSelectionLogic.Select(
+            new[] { newcomer, carryover },
+            cap: 1,
+            now,
+            openAtMinutesBeforeFunding: 5);
+
+        Assert.Equal("WARM", selection.Selected[0].Coin);
+        Assert.Equal(1, selection.CarriedOverCount);
+    }
+
+    [Fact]
+    public void WarmPairSelection_OpenLegs_AlwaysIncluded_WithBestRankedWithinCap()
+    {
+        var now = new DateTime(2026, 7, 1, 18, 50, 0, DateTimeKind.Utc);
+        var openLeg = BuildWarmRankInput("TAIKO", now, minutesToFunding: 10, hasOpenLegs: true);
+        var rankedA = BuildWarmRankInput("LAB", now, minutesToFunding: 8, fundingSpread: 0.2m);
+        var rankedB = BuildWarmRankInput("SLX", now, minutesToFunding: 9, fundingSpread: 0.1m);
+
+        var selection = WarmPairSelectionLogic.Select(
+            new[] { rankedB, rankedA, openLeg },
+            cap: 2,
+            now,
+            openAtMinutesBeforeFunding: 5);
+
+        Assert.Equal(2, selection.Selected.Count);
+        Assert.Contains(selection.Selected, p => p.Coin == "TAIKO" && p.HasOpenLegs);
+        Assert.Contains(selection.Selected, p => p.Coin == "LAB");
+    }
+
+    [Fact]
+    public void WarmPairSelection_IsImminentEntryPriority_UsesOpenAtPlusBuffer()
+    {
+        var now = new DateTime(2026, 7, 1, 19, 50, 0, DateTimeKind.Utc);
+        DateTime fundingIn12 = now.AddMinutes(12);
+
+        Assert.True(WarmPairSelectionLogic.IsImminentEntryPriority(now, fundingIn12, fundingIn12, openAtMinutesBeforeFunding: 5));
+        Assert.False(WarmPairSelectionLogic.IsImminentEntryPriority(now, now.AddMinutes(20), now.AddMinutes(20), openAtMinutesBeforeFunding: 5));
+    }
+
+    [Fact]
+    public void ShortListScanWatchdog_AbortsAfterTimeout()
+    {
+        var started = new DateTime(2026, 7, 1, 15, 40, 12, DateTimeKind.Utc);
+        var before = started.AddMinutes(4).AddSeconds(59);
+        var at = started.AddMinutes(5);
+
+        Assert.False(ShortListScanWatchdogLogic.ShouldAbortHang(started, before, hangTimeoutMinutes: 5));
+        Assert.True(ShortListScanWatchdogLogic.ShouldAbortHang(started, at, hangTimeoutMinutes: 5));
+    }
+
+    [Fact]
+    public void ShortListScanWatchdog_DisabledWhenTimeoutZero()
+    {
+        var started = new DateTime(2026, 7, 1, 15, 40, 0, DateTimeKind.Utc);
+        var later = started.AddHours(3);
+
+        Assert.False(ShortListScanWatchdogLogic.ShouldAbortHang(started, later, hangTimeoutMinutes: 0));
+    }
+
+    [Fact]
+    public void ShortListScanWatchdog_FormatAbortMessage_MentionsShortlistRequest()
+    {
+        string message = ShortListScanWatchdogLogic.FormatAbortMessage("FetchingCoinGlass", 6, 5);
+
+        Assert.Contains("Scan hang watchdog", message);
+        Assert.Contains("FetchingCoinGlass", message);
+        Assert.Contains("📡 Запрос shortlist", message);
     }
 
     [Fact]
@@ -409,6 +555,112 @@ public class FundingSignalCarryTradeSupportTests
             includeShortLegFunding: true);
 
         Assert.Equal(signal.PnlPct, executorPnl);
+    }
+
+    // Production log: PricePNLLog_2026_7_1.txt — TAIKO binance long / bybit short, vol 156, comm ~0.052%.
+    private const decimal TaikoLogVolume = 156m;
+    private const decimal TaikoLogCommissionFraction = 0.00052m;
+    private const decimal TaikoLogAskLong = 0.1285m;
+    private const decimal TaikoLogBidLong = 0.1284m;
+    private const decimal TaikoLogAskShort = 0.12821m;
+    private const decimal TaikoLogBidShort = 0.1282m;
+
+    [Fact]
+    public void Taiko_18_55_OpenSnapshot_MatchesLoggedExecutorPnl()
+    {
+        // 01.07.2026 18:55:04 UTC — вход paper, лог: «PNL% (funding+fees, модель бота): 0.025%».
+        const decimal rateLong = -0.003013m;
+        const decimal rateShort = -0.000424m;
+
+        var snapshot = CarryTradeOpenSnapshotBuilder.Build(new CarryTradeOpenSnapshotInput
+        {
+            Coin = "TAIKO",
+            LongExchange = "BINANCE",
+            ShortExchange = "BYBIT",
+            Volume = TaikoLogVolume,
+            FundingRateLong = rateLong,
+            FundingRateShort = rateShort,
+            AskLong = TaikoLogAskLong,
+            BidLong = TaikoLogBidLong,
+            AskShort = TaikoLogAskShort,
+            BidShort = TaikoLogBidShort,
+            CommissionLongFraction = TaikoLogCommissionFraction,
+            CommissionShortFraction = TaikoLogCommissionFraction,
+            IncludeShortLegFunding = true,
+            OpenTimeUtc = new DateTime(2026, 7, 1, 18, 55, 4, DateTimeKind.Utc),
+            NextFundingUtc = new DateTime(2026, 7, 1, 19, 0, 0, DateTimeKind.Utc)
+        });
+
+        Assert.InRange(snapshot.ExecutorPnlPercent, 0.024m, 0.027m);
+
+        var breakdown = CarryTradePnlLogic.CalculatePnlBreakdown(
+            rateLong,
+            rateShort,
+            TaikoLogVolume,
+            TaikoLogAskLong,
+            TaikoLogBidShort,
+            TaikoLogBidLong,
+            TaikoLogAskShort,
+            TaikoLogCommissionFraction,
+            TaikoLogCommissionFraction,
+            includeShortLegFunding: true);
+
+        Assert.Equal(snapshot.ExecutorPnlPercent, breakdown.PnlPercent, 6);
+        Assert.Equal(0.026m, decimal.Round(snapshot.ExecutorPnlPercent, 3, MidpointRounding.AwayFromZero));
+    }
+
+    [Fact]
+    public void Taiko_17_55_Reject_MatchesLoggedNegativePnl()
+    {
+        // 01.07.2026 17:55:05 UTC — отказ: «TAIKO PNL -0,088% < 0,01%» (узкий funding-edge + комиссии).
+        const decimal rateLong = -0.00381m;
+        const decimal rateShort = -0.00350m;
+
+        decimal pnl = CarryTradePnlLogic.CalculatePairPnlPercent(
+            rateLong,
+            rateShort,
+            TaikoLogVolume,
+            TaikoLogAskLong,
+            TaikoLogBidShort,
+            TaikoLogBidLong,
+            TaikoLogAskShort,
+            TaikoLogCommissionFraction,
+            TaikoLogCommissionFraction,
+            includeShortLegFunding: true);
+
+        Assert.InRange(pnl, -0.089m, -0.087m);
+        Assert.Equal(-0.088m, decimal.Round(pnl, 3, MidpointRounding.AwayFromZero));
+        Assert.True(pnl < 0.01m, "ниже Min PNL% 0.01% — вход должен быть отклонён");
+    }
+
+    [Fact]
+    public void Taiko_CsvSpread_Exceeds_ExecutorPnl()
+    {
+        // csvSpread = FundingShort − FundingLong (доли); на 18:55 разница ставок ~0.26%, execPnl ~0.025% после 4 комиссий.
+        const decimal rateLong = -0.003013m;
+        const decimal rateShort = -0.000424m;
+        decimal csvSpread = rateShort - rateLong;
+
+        var breakdown = CarryTradePnlLogic.CalculatePnlBreakdown(
+            rateLong,
+            rateShort,
+            TaikoLogVolume,
+            TaikoLogAskLong,
+            TaikoLogBidShort,
+            TaikoLogBidLong,
+            TaikoLogAskShort,
+            TaikoLogCommissionFraction,
+            TaikoLogCommissionFraction,
+            includeShortLegFunding: true);
+
+        decimal csvSpreadPct = csvSpread * 100m;
+        Assert.True(csvSpreadPct > breakdown.PnlPercent * 5m,
+            $"csvSpread {csvSpreadPct:F3}% должен сильно превышать execPnl {breakdown.PnlPercent:F3}%");
+
+        string logLine = breakdown.FormatCheckLog("TAIKO", csvSpread);
+        Assert.Contains("📐 PNL CHECK TAIKO", logLine);
+        Assert.Contains("csvSpread=", logLine);
+        Assert.Contains("execPnl=", logLine);
     }
 
     [Fact]
@@ -1082,6 +1334,55 @@ public class FundingSignalCarryTradeSupportTests
 
         Assert.True(close);
         Assert.Contains(":50", reason);
+    }
+
+    [Fact]
+    public void ShouldCloseWhenArmed_ClosesAtDeadline_EvenWhenTradingPnlUnknown()
+    {
+        var armed = new DateTime(2026, 7, 1, 21, 0, 0, DateTimeKind.Utc);
+        var now = new DateTime(2026, 7, 1, 21, 50, 0, DateTimeKind.Utc);
+
+        bool close = CarryTradeClosePnlLogic.ShouldCloseWhenArmed(
+            armed, now, exitBeforeMinuteOfHour: 50, tradingPnl: 0m, tradingPnlKnown: false, out string reason);
+
+        Assert.True(close);
+        Assert.Contains("без учёта PNL_trading", reason);
+    }
+
+    [Fact]
+    public void TryResolveExitPrices_UsesBidShortWhenAskShortZero()
+    {
+        bool ok = CarryTradeClosePnlLogic.TryResolveExitPrices(
+            bidLong: 0.1284m,
+            askShort: 0m,
+            bidShort: 0.1282m,
+            out decimal exitLong,
+            out decimal exitShort,
+            out bool usedFallback);
+
+        Assert.True(ok);
+        Assert.Equal(0.1284m, exitLong);
+        Assert.Equal(0.1282m, exitShort);
+        Assert.True(usedFallback);
+    }
+
+    [Fact]
+    public void ShouldLogArmedStuck_AfterFiveMinutes_Throttled()
+    {
+        var since = new DateTime(2026, 7, 1, 21, 32, 0, DateTimeKind.Utc);
+        var now = since.AddMinutes(6);
+        var lastLog = since.AddMinutes(5).AddSeconds(30);
+
+        Assert.True(CarryTradeClosePnlLogic.ShouldLogArmedStuck(since, now, stuckAfterMinutes: 5, lastLoggedUtc: DateTime.MinValue));
+        Assert.False(CarryTradeClosePnlLogic.ShouldLogArmedStuck(since, now, stuckAfterMinutes: 5, lastLoggedUtc: lastLog));
+    }
+
+    [Fact]
+    public void OpenPositionConnectionPolicy_ArmedPair_RequiresLegPreservation()
+    {
+        var pair = new CarryTradePair { TradingExitArmed = true };
+
+        Assert.True(OpenPositionConnectionPolicy.RequiresLegPreservationForConnection(pair));
     }
 
     [Fact]

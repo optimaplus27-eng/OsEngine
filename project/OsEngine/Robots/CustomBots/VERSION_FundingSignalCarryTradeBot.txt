@@ -1,28 +1,11 @@
 Bot: FundingSignalCarryTradeBot
-Version: 1.6.15
+Version: 1.6.16
 Role: Executor (CSV reader, carry-trade open/close)
 Signal source: C:\FundingArbitrageSignalsBot\data\signals\current.csv
-Pair with: FundingShortListSignalCarryTradeBot (scanner/writer) v1.8.1
+Pair with: FundingShortListSignalCarryTradeBot (scanner/writer) v1.8.2
+
+Changes: v1.6.16 — диагностика и warm-ранжирование без изменения базового выхода по времени. (1) Enable Debug Logs: WARM START/READY по ногам, 📐 PNL CHECK перед входом, улучшенный 🎯 ARMED в наследнике. (2) WarmPairSelectionLogic: ранжирование Max Warm Coins — imminent in-window (Open At + 10 мин) → ближайший funding bucket → carryover → spread; armed/открытые ноги не уходят в Cold (RequiresLegPreservationForConnection). (3) Память: PruneWarmDiagnostics для _warmLegDiagnostics/_coinTradeReadyLogged; хук OnBeforeClosePairsCheck для наследников.
 
 Changes: v1.6.15 — аддитивная подготовка под бота-наследника FundingSignalCarryTradePNLBot (выход по PnL). Поведение базового бота НЕ изменено: (1) условие закрытия открытой пары вынесено в protected virtual ShouldCloseOpenPair(pair, now, out reason) — базовая реализация прежняя (выход по времени Exit After Hour); (2) в CarryTradePair добавлено поле OpenVolume (qty при входе), проставляется в TradeExecutor.ExecuteOpenPositions — нужно наследнику для расчёта PNL_trading, в т.ч. в paper-режиме. Утечек не вносит (нет новых событий/таймеров/коллекций).
 
 Changes: v1.6.14 — фикс шторма осиротевших ног (анализ логов v134 30.06: LAB long на Bybit открывался, short на OKX отвергался «Максимальный объём: 0», откат → повторный вход каждые 10 с → десятки сирот). (1) CarryTradeReentryGuard: после OpeningFail монета блокируется на cooldown 60 с; после 2 фейлов в одном settlement окно пропускается (FundingOpenWindowMissed). Счётчики привязаны к settlement, сбрасываются на новом окне. (2) CarryTradeVolumeValidator: pre-check объёма короткой ноги до выставления ордеров (округление до 0 / ниже MinTradeAmount в контрактах или валюте контракта) — длинная нога не открывается, если короткую биржа заведомо отвергнет. (3) OnPositionOpeningFail регистрирует фейл в guard и пишет счётчик фейлов в лог.
-
-Changes: v1.6.13 — три фикса по анализу логов v134 (29.06): (1) TradFi-фильтр применяется при КАЖДОМ обновлении CSV и после обновления списка с Binance — объединённый блок-лист TradFiCoinRegistry (параметр + динамика Binance + дефолт), PurgeTradFiPairsFromState удаляет TradFi-пары из TradePairs/WarmCarryover и отключает вкладки; при Regime On сразу запускается RefreshTradFiCoinsFromBinance. (2) Троттлинг debug-лога «funding time unchanged (pin)» — 1 раз в 5 мин на монету/биржу. (3) Порог «список инструментов загружен» для major-бирж (binance/bybit/okx/bitget) поднят с 50 до 150 вкладок (ScreenerLoadThresholds) — при неполном Screener монета уходит в pending-retry без ложного Error «не найдена на Screener».
-
-Changes: v1.6.2 — в уведомлениях о позиции добавлена биржа второй строкой (между «Источник» и «Номер»). Решение БЕЗ правки ядра OsEngine: бот подписывается на PositionOpeningSuccesEvent/PositionClosingSuccesEvent своих вкладок и сам публикует обогащённое уведомление (формат как в OsEngine + строка «Биржа: <ServerName>», тип User → основной Telegram + второй бот). Чтобы не дублировать встроенное «Trade»-уведомление, отключите в настройках Telegram бота тип «Trade», оставив «User».
-Changes: v1.6.1 — устранён медленный рост памяти за длинную сессию (24/7): троттл-словари с ключами по номеру позиции/бирже (_lastOrphanSweepClose, _lastForceCloseAttempt, _lastCloseWarn) теперь чистятся от записей старше 10 мин (PruneThrottleMaps в SweepOrphans раз в 60 c); лог-троттлеры по монете (_lastEntryWaitLog, _lastCloseIncompleteLog) очищаются при завершении цикла и в DeleteBot. Аудит подтвердил отсутствие утечек по событиям/таймерам/потокам/UI.
-Changes: v1.6.0 — фикс осиротевших ног и незакрытых позиций (по анализу логов v134 26.06):
-  A. Надёжное закрытие: при IsConnected=false вкладка ноги форс-переподключается; если закрытие застряло ≥3 мин — форс-закрытие по рынку (CloseAtMarket) с троттлингом 30 сек и одноразовым ORPHAN-алертом в Telegram (вместо тихого вечного «не завершено»). Закрытие ищет позиции по ВСЕМ вкладкам скринеров (даже отключённым).
-  B. Дедупликация пар по монете при загрузке CSV: одна монета → одна пара (макс |funding spread|, при равенстве — наименьшее расхождение времени фандинга ног). Устраняет несколько коротких ног на общей вкладке (AGLD×3, LSK×2 и т.п.).
-  C. Усиленная проверка открытых ног: HasOpenCarryLegs сканирует все вкладки скринеров (сирота на отключённой вкладке больше не «невидима» и не разблокирует reload).
-  D. Сканер сирот (раз в 60 сек): закрывает carry-позиции без активной пары (остаются после reload/очистки) с переподключением и алертом.
-  E. Корректность paper-режима: «виртуальное» закрытие только когда реальных позиций на вкладках нет; иначе закрытие по-настоящему (эмулятор/боевой коннектор).
-  F. Троттлинг логов «вход ждёт funding» / «закрытие не завершено» (раз в минуту на монету).
-  G. Sanity по расхождению settlement ног: дедупликация предпочитает выровненные по времени фандинга пары.
-Changes: v1.5.9 — дополнительный (второй) Telegram-канал, настраиваемый из UI (вкладка «Telegram (доп.)»): свой bot-token и chat id, независимый от основного бота OsEngine. Уровень зеркалирования (User / User+Error / Все). Снапшоты сделок и логи дублируются во второй бот.
-v1.5.8 — UI-вкладки (Coin Connect, Signal Carry Pairs) в фирменном стиле OsEngine: тёмная палитра #111217/#151a1e, оранжевый акцент #FF5500, шапка вкладки (оранжевый жирный заголовок + серое описание), плоские кнопки FlatStyle.Flat (hover — оранжевая рамка/текст, press — оранжевая заливка, курсор-рука, приглушение при Disabled), тёмные цвета строк таблицы пар.
-Changes: v1.5.7 — watchdog-лог: раз в 5 мин в poll-tick пишется «💓 жив, state, пар активно N (с позициями M), ближайший funding COIN в HH:MM». Отсутствие heartbeat сразу показывает тихое зависание poll-цикла.
-Changes: v1.5.6 — гарантированно уникальный комментарий пары (COIN_yyyyMMdd_HHmmssfff_SEQ) ставится в момент входа: исключает коллизию контроля/закрытия позиций при повторном открытии монеты с одинаковым created_at.
-Changes: v1.5.5 — фикс закрытия: закрытие по фактическим позициям на вкладках (не по индексам CSV), очистка «зомби»-пар без живых ног, троттлинг предупреждения «не подключена» (1 раз в 2 мин вместо спама каждые 10 сек).
-Changes: v1.5.4 — диагностика окна funding (уникальных монет в окне / открыто / отсеяно с причинами).

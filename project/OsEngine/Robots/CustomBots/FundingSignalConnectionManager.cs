@@ -40,6 +40,18 @@ namespace OsEngine.Robots.Arbitrage
         private readonly Dictionary<string, DateTime> _lastFundingPinLog =
             new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<int, DateTime> _lastScreenerLoadingLog = new Dictionary<int, DateTime>();
+        private readonly Dictionary<BotTabSimple, string> _tabWarmReasons = new Dictionary<BotTabSimple, string>();
+        private readonly Dictionary<string, WarmLegDiagnosticState> _warmLegDiagnostics =
+            new Dictionary<string, WarmLegDiagnosticState>(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> _coinTradeReadyLogged =
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        private sealed class WarmLegDiagnosticState
+        {
+            public bool Connected;
+            public bool Ready;
+            public DateTime ConnectedSinceUtc = DateTime.MinValue;
+        }
 
         // Порог «список инструментов биржи загружен» — см. ScreenerLoadThresholds (major-биржи ~150+ перпов).
 
@@ -422,9 +434,14 @@ namespace OsEngine.Robots.Arbitrage
                     }
 
                     bool shouldConnect = allowed.Contains(tab) && !_shared.ManuallyDisconnectedTabs.Contains(tab);
-                    if (tab.EventsIsOn != shouldConnect)
+                    bool wasOn = tab.EventsIsOn;
+                    if (wasOn != shouldConnect)
                     {
                         tab.EventsIsOn = shouldConnect;
+                        if (_bot.EnableDebugLogs.ValueBool)
+                        {
+                            OnWarmTabConnectionChanged(tab, shouldConnect, wasOn);
+                        }
                     }
                 }
             }
@@ -442,11 +459,17 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             SyncFundingEventSubscriptions();
+
+            if (_bot.EnableDebugLogs.ValueBool)
+            {
+                TrackWarmReadyTransitions();
+            }
         }
 
         public HashSet<BotTabSimple> GetAllowedSignalTabs()
         {
             var allowed = new HashSet<BotTabSimple>();
+            _tabWarmReasons.Clear();
             SignalBotState state;
             List<CarryTradePair> pairs = SnapshotActiveTradePairs(out state);
 
@@ -462,6 +485,9 @@ namespace OsEngine.Robots.Arbitrage
             foreach (var pair in SelectWarmPairs(pairs))
             {
                 bool pinLegs = OpenPositionConnectionPolicy.PairHasOpenLegs(pair);
+                string warmReason = pinLegs
+                    ? "open-leg"
+                    : IsPairWarm(pair) ? "carryover" : "top-N";
                 BotTabSimple longTab = pinLegs
                     ? GetTabOrFind(pair.LongExIdx, pair.SecurityName)
                     : GetTab(pair.LongExIdx, pair.SecurityName);
@@ -469,15 +495,8 @@ namespace OsEngine.Robots.Arbitrage
                     ? GetTabOrFind(pair.ShortExIdx, pair.SecurityName)
                     : GetTab(pair.ShortExIdx, pair.SecurityName);
 
-                if (longTab != null)
-                {
-                    allowed.Add(longTab);
-                }
-
-                if (shortTab != null)
-                {
-                    allowed.Add(shortTab);
-                }
+                AllowWarmTab(allowed, longTab, warmReason);
+                AllowWarmTab(allowed, shortTab, warmReason);
             }
 
             if (OpenPositionConnectionPolicy.RequiresLegPreservation(state, _shared.PositionsOpened))
@@ -538,16 +557,9 @@ namespace OsEngine.Robots.Arbitrage
             {
                 BotTabSimple longTab = GetTab(pair.LongExIdx, pair.SecurityName);
                 BotTabSimple shortTab = GetTab(pair.ShortExIdx, pair.SecurityName);
-
-                if (longTab != null)
-                {
-                    allowed.Add(longTab);
-                }
-
-                if (shortTab != null)
-                {
-                    allowed.Add(shortTab);
-                }
+                string warmReason = IsPairWarm(pair) ? "idle-carryover" : "idle-top-N";
+                AllowWarmTab(allowed, longTab, warmReason);
+                AllowWarmTab(allowed, shortTab, warmReason);
             }
         }
 
@@ -555,8 +567,8 @@ namespace OsEngine.Robots.Arbitrage
         // candle-series вовремя (иначе к окну входа большинство ног «не ready»). Набор делаем
         // «липким»: монеты, уже прогретые в прошлом цикле и присутствующие в новом .csv, держим без
         // отключения/переподключения (часть монет повторяется из списка в список). Ранжирование:
-        // окно ближайшего funding (раньше → важнее) → уже прогретые вперёд → больший funding-спред.
-        // Пары с открытыми ногами прогреваются всегда (вне лимита) — нельзя терять управление позицией.
+        // imminent in-window (Open At + 10 мин) → окно ближайшего funding (корзины 5 мин) →
+        // уже прогретые вперёд → больший funding-спред. Пары с открытыми ногами прогреваются всегда.
         private List<CarryTradePair> SelectWarmPairs(List<CarryTradePair> pairs)
         {
             DateTime now = DateTime.UtcNow;
@@ -572,51 +584,52 @@ namespace OsEngine.Robots.Arbitrage
                 return eligible;
             }
 
-            pairs = eligible;
-
-            var withOpenLegs = new List<CarryTradePair>();
-            var rest = new List<CarryTradePair>();
-            foreach (var pair in pairs)
+            var rankInputs = eligible.Select(p => new WarmPairRankInput
             {
-                if (OpenPositionConnectionPolicy.PairHasOpenLegs(pair))
-                {
-                    withOpenLegs.Add(pair);
-                }
-                else
-                {
-                    rest.Add(pair);
-                }
-            }
+                Coin = p.SecurityName,
+                NextFundingTimeLong = p.NextFundingTimeLong,
+                NextFundingTimeShort = p.NextFundingTimeShort,
+                FundingLong = p.FundingLong,
+                FundingShort = p.FundingShort,
+                HasOpenLegs = OpenPositionConnectionPolicy.RequiresLegPreservationForConnection(p),
+                IsAlreadyWarm = IsPairWarm(p)
+            }).ToList();
 
-            int carriedOver = 0;
-            var ranked = rest
-                .OrderBy(p => FundingWindowBucket(now, p))
-                .ThenByDescending(p => IsPairWarm(p))
-                .ThenByDescending(p => Math.Abs(p.FundingShort - p.FundingLong))
-                .ToList();
+            var selection = WarmPairSelectionLogic.Select(
+                rankInputs,
+                cap,
+                now,
+                _bot.OpenAtMinutesBeforeFunding.ValueInt);
 
-            var result = new List<CarryTradePair>(withOpenLegs);
-            foreach (var pair in ranked)
+            var selectedByCoin = selection.Selected.ToDictionary(
+                p => p.Coin,
+                StringComparer.OrdinalIgnoreCase);
+
+            var result = new List<CarryTradePair>(selection.Selected.Count);
+            foreach (var selected in selection.Selected)
             {
-                if (result.Count >= cap)
+                CarryTradePair? pair = eligible.FirstOrDefault(p =>
+                    string.Equals(p.SecurityName, selected.Coin, StringComparison.OrdinalIgnoreCase));
+                if (pair != null)
                 {
-                    break;
+                    result.Add(pair);
                 }
-
-                if (IsPairWarm(pair))
-                {
-                    carriedOver++;
-                }
-
-                result.Add(pair);
             }
 
             if ((now - _lastWarmCapLog) >= TimeSpan.FromMinutes(1))
             {
                 _lastWarmCapLog = now;
+                string excludedPart = selection.ImminentExcludedCoins.Count > 0
+                    ? $"; in-window пропущено ({selection.ImminentExcludedCoins.Count}): " +
+                      string.Join(", ", selection.ImminentExcludedCoins.Take(8)) +
+                      (selection.ImminentExcludedCoins.Count > 8 ? "…" : string.Empty)
+                    : string.Empty;
+
                 _bot.SendBotLog(
-                    $"🔥 Прогрев ограничен топ-{cap} из {pairs.Count} активных монет " +
-                    $"(перенесено из прошлого списка без переподключения: {carriedOver}): " +
+                    $"🔥 Прогрев ограничен топ-{cap} из {eligible.Count} активных монет " +
+                    $"(перенесено из прошлого списка без переподключения: {selection.CarriedOverCount})" +
+                    excludedPart +
+                    ": " +
                     string.Join(", ", result.Select(p => p.SecurityName).Distinct().Take(cap)),
                     LogMessageType.System);
             }
@@ -641,7 +654,7 @@ namespace OsEngine.Robots.Arbitrage
             int cold = 0;
             foreach (var pair in pairs)
             {
-                if (OpenPositionConnectionPolicy.PairHasOpenLegs(pair))
+                if (OpenPositionConnectionPolicy.RequiresLegPreservationForConnection(pair))
                 {
                     eligible.Add(pair);
                     continue;
@@ -668,15 +681,6 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return eligible;
-        }
-
-        // Корзина окна ближайшего funding (по 5 минут): монеты, settle которых в одном окне, попадают
-        // в одну корзину — внутри неё решает «липкость» (уже прогретые) и спред, а не доли минуты.
-        // Монеты без известного времени funding (MinutesToNearestFunding == -1) отправляем в конец.
-        private static double FundingWindowBucket(DateTime now, CarryTradePair pair)
-        {
-            double mins = FundingTimingLogic.MinutesToNearestFunding(now, pair.NextFundingTimeLong, pair.NextFundingTimeShort);
-            return mins < 0 ? double.MaxValue : Math.Ceiling(mins / 5.0);
         }
 
         // Монета считается уже «тёплой», если обе её ноги сейчас подключены (EventsIsOn). Такие монеты
@@ -730,16 +734,8 @@ namespace OsEngine.Robots.Arbitrage
 
                 var longTab = GetTabOrFind(pair.LongExIdx, pair.SecurityName);
                 var shortTab = GetTabOrFind(pair.ShortExIdx, pair.SecurityName);
-
-                if (longTab != null)
-                {
-                    target.Add(longTab);
-                }
-
-                if (shortTab != null)
-                {
-                    target.Add(shortTab);
-                }
+                AllowWarmTab(target, longTab, "open-leg");
+                AllowWarmTab(target, shortTab, "open-leg");
             }
         }
 
@@ -1978,6 +1974,196 @@ namespace OsEngine.Robots.Arbitrage
                 }
             }
         }
+
+        private void AllowWarmTab(HashSet<BotTabSimple> allowed, BotTabSimple tab, string reason)
+        {
+            if (tab == null)
+            {
+                return;
+            }
+
+            allowed.Add(tab);
+            if (!_tabWarmReasons.ContainsKey(tab))
+            {
+                _tabWarmReasons[tab] = reason;
+            }
+        }
+
+        private void OnWarmTabConnectionChanged(BotTabSimple tab, bool connected, bool wasConnected)
+        {
+            if (tab?.Connector == null)
+            {
+                return;
+            }
+
+            string coin = CoinNameNormalizer.GetBaseCoinName(tab.Connector.SecurityName, _bot.SuffixesToStrip.ValueString);
+            int screenerIdx = FindScreenerIndex(tab);
+            string exchange = screenerIdx >= 0 && screenerIdx < _screeners.Count
+                ? CarryTradeSnapshotFormatting.FormatExchangeId(_bot.ExchangeIds[screenerIdx].ValueString, _screeners[screenerIdx].TabName)
+                : tab.TabName;
+            string legKey = BuildLegDiagnosticKey(screenerIdx, coin);
+
+            if (connected && !wasConnected)
+            {
+                _tabWarmReasons.TryGetValue(tab, out string reason);
+                reason = string.IsNullOrWhiteSpace(reason) ? "selective" : reason;
+                if (!_warmLegDiagnostics.TryGetValue(legKey, out WarmLegDiagnosticState state))
+                {
+                    state = new WarmLegDiagnosticState();
+                    _warmLegDiagnostics[legKey] = state;
+                }
+
+                state.Connected = true;
+                state.Ready = false;
+                state.ConnectedSinceUtc = DateTime.UtcNow;
+                _coinTradeReadyLogged.Remove(coin);
+
+                _bot.SendBotLog(
+                    $"🔥 WARM START {coin} {exchange} reason={reason}",
+                    LogMessageType.System);
+                return;
+            }
+
+            if (!connected && wasConnected)
+            {
+                if (_warmLegDiagnostics.TryGetValue(legKey, out WarmLegDiagnosticState state))
+                {
+                    state.Connected = false;
+                    state.Ready = false;
+                    state.ConnectedSinceUtc = DateTime.MinValue;
+                }
+
+                _coinTradeReadyLogged.Remove(coin);
+            }
+        }
+
+        private void TrackWarmReadyTransitions()
+        {
+            foreach (var pair in SnapshotActiveTradePairs())
+            {
+                string coin = pair.SecurityName;
+                if (string.IsNullOrWhiteSpace(coin))
+                {
+                    continue;
+                }
+
+                bool longReady = IsLegReady(pair.LongExIdx, coin);
+                bool shortReady = IsLegReady(pair.ShortExIdx, coin);
+                UpdateLegReadyState(pair.LongExIdx, coin, longReady);
+                UpdateLegReadyState(pair.ShortExIdx, coin, shortReady);
+
+                if (longReady && shortReady)
+                {
+                    if (_coinTradeReadyLogged.Add(coin))
+                    {
+                        double warmSeconds = GetCoinWarmSeconds(pair);
+                        _bot.SendBotLog(
+                            $"✅ WARM READY {coin} long={pair.LongExName} short={pair.ShortExName} after={warmSeconds:F0}s",
+                            LogMessageType.System);
+                    }
+                }
+                else
+                {
+                    _coinTradeReadyLogged.Remove(coin);
+                }
+            }
+
+            PruneWarmDiagnostics();
+        }
+
+        private void PruneWarmDiagnostics()
+        {
+            if (!_bot.EnableDebugLogs.ValueBool)
+            {
+                if (_warmLegDiagnostics.Count > 0 || _coinTradeReadyLogged.Count > 0)
+                {
+                    _warmLegDiagnostics.Clear();
+                    _coinTradeReadyLogged.Clear();
+                }
+
+                return;
+            }
+
+            var activeLegKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var pair in SnapshotActiveTradePairs())
+            {
+                if (string.IsNullOrWhiteSpace(pair.SecurityName))
+                {
+                    continue;
+                }
+
+                activeLegKeys.Add(BuildLegDiagnosticKey(pair.LongExIdx, pair.SecurityName));
+                activeLegKeys.Add(BuildLegDiagnosticKey(pair.ShortExIdx, pair.SecurityName));
+            }
+
+            foreach (string key in _warmLegDiagnostics.Keys.ToList())
+            {
+                if (!activeLegKeys.Contains(key))
+                {
+                    _warmLegDiagnostics.Remove(key);
+                }
+            }
+
+            var activeCoins = new HashSet<string>(
+                SnapshotActiveTradePairs()
+                    .Select(p => p.SecurityName)
+                    .Where(c => !string.IsNullOrWhiteSpace(c)),
+                StringComparer.OrdinalIgnoreCase);
+
+            foreach (string coin in _coinTradeReadyLogged.ToList())
+            {
+                if (!activeCoins.Contains(coin))
+                {
+                    _coinTradeReadyLogged.Remove(coin);
+                }
+            }
+        }
+
+        private void UpdateLegReadyState(int screenerIdx, string coin, bool ready)
+        {
+            string legKey = BuildLegDiagnosticKey(screenerIdx, coin);
+            if (!_warmLegDiagnostics.TryGetValue(legKey, out WarmLegDiagnosticState state))
+            {
+                return;
+            }
+
+            state.Ready = ready && state.Connected;
+        }
+
+        private double GetCoinWarmSeconds(CarryTradePair pair)
+        {
+            double longSec = GetLegWarmSeconds(pair.LongExIdx, pair.SecurityName);
+            double shortSec = GetLegWarmSeconds(pair.ShortExIdx, pair.SecurityName);
+            return Math.Max(longSec, shortSec);
+        }
+
+        private double GetLegWarmSeconds(int screenerIdx, string coin)
+        {
+            string legKey = BuildLegDiagnosticKey(screenerIdx, coin);
+            if (!_warmLegDiagnostics.TryGetValue(legKey, out WarmLegDiagnosticState state) ||
+                state.ConnectedSinceUtc == DateTime.MinValue)
+            {
+                return 0;
+            }
+
+            return (DateTime.UtcNow - state.ConnectedSinceUtc).TotalSeconds;
+        }
+
+        private int FindScreenerIndex(BotTabSimple tab)
+        {
+            for (int i = 0; i < _screeners.Count; i++)
+            {
+                if (SnapshotScreenerTabs(_screeners[i]).Contains(tab))
+                {
+                    return i;
+                }
+            }
+
+            return -1;
+        }
+
+        private static string BuildLegDiagnosticKey(int screenerIdx, string coin) =>
+            $"{screenerIdx}:{coin}";
     }
 
     internal sealed class FundingTabSubscription

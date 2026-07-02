@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.15";
+        public const string Version = "1.6.16";
         public const string BotName = "FundingSignalCarryTradeBot";
     }
 
@@ -30,7 +30,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.0";
+        public const string Version = "1.3.1";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -1641,6 +1641,198 @@ namespace OsEngine.Robots.Arbitrage
         }
     }
 
+    /// <summary>
+    /// Вход для ранжирования Max Warm Coins (чистая логика — unit-тесты без ConnectionManager).
+    /// </summary>
+    public sealed class WarmPairRankInput
+    {
+        public string Coin { get; set; } = string.Empty;
+        public DateTime NextFundingTimeLong { get; set; }
+        public DateTime NextFundingTimeShort { get; set; }
+        public decimal FundingLong { get; set; }
+        public decimal FundingShort { get; set; }
+        public bool HasOpenLegs { get; set; }
+        public bool IsAlreadyWarm { get; set; }
+    }
+
+    /// <summary>
+    /// Результат SelectWarmPairs: выбранные монеты и монеты в imminent-окне, не попавшие в cap.
+    /// </summary>
+    public sealed class WarmPairSelectionResult
+    {
+        public IReadOnlyList<WarmPairRankInput> Selected { get; }
+        public int CarriedOverCount { get; }
+        public IReadOnlyList<string> ImminentExcludedCoins { get; }
+
+        public WarmPairSelectionResult(
+            IReadOnlyList<WarmPairRankInput> selected,
+            int carriedOverCount,
+            IReadOnlyList<string> imminentExcludedCoins)
+        {
+            Selected = selected ?? Array.Empty<WarmPairRankInput>();
+            CarriedOverCount = carriedOverCount;
+            ImminentExcludedCoins = imminentExcludedCoins ?? Array.Empty<string>();
+        }
+    }
+
+    /// <summary>
+    /// Лимит Max Warm Coins и ранжирование прогрева: imminent in-window → funding bucket → липкость → spread.
+    /// </summary>
+    public static class WarmPairSelectionLogic
+    {
+        public const int DefaultImminentBufferMinutes = 10;
+
+        /// <summary>
+        /// Приоритет прогрева: settlement в ближайшие openAt+buffer минут (напр. 5+10=15 при Open At=5).
+        /// </summary>
+        public static bool IsImminentEntryPriority(
+            DateTime nowUtc,
+            DateTime longFundingUtc,
+            DateTime shortFundingUtc,
+            int openAtMinutesBeforeFunding,
+            int imminentBufferMinutes = DefaultImminentBufferMinutes)
+        {
+            if (openAtMinutesBeforeFunding <= 0)
+            {
+                return false;
+            }
+
+            double mins = FundingTimingLogic.MinutesToNearestFunding(nowUtc, longFundingUtc, shortFundingUtc);
+            return mins > 0 && mins <= openAtMinutesBeforeFunding + imminentBufferMinutes;
+        }
+
+        /// <summary>
+        /// Корзина окна ближайшего funding (шаг 5 мин). Неизвестное время → в конец.
+        /// </summary>
+        public static double FundingWindowBucket(
+            DateTime nowUtc,
+            DateTime longFundingUtc,
+            DateTime shortFundingUtc)
+        {
+            double mins = FundingTimingLogic.MinutesToNearestFunding(nowUtc, longFundingUtc, shortFundingUtc);
+            return mins < 0 ? double.MaxValue : Math.Ceiling(mins / 5.0);
+        }
+
+        public static IReadOnlyList<WarmPairRankInput> RankForWarmCap(
+            IReadOnlyList<WarmPairRankInput> pairs,
+            DateTime nowUtc,
+            int openAtMinutesBeforeFunding,
+            int imminentBufferMinutes = DefaultImminentBufferMinutes)
+        {
+            if (pairs == null || pairs.Count == 0)
+            {
+                return Array.Empty<WarmPairRankInput>();
+            }
+
+            return pairs
+                .OrderByDescending(p => IsImminentEntryPriority(
+                    nowUtc,
+                    p.NextFundingTimeLong,
+                    p.NextFundingTimeShort,
+                    openAtMinutesBeforeFunding,
+                    imminentBufferMinutes))
+                .ThenBy(p => FundingWindowBucket(nowUtc, p.NextFundingTimeLong, p.NextFundingTimeShort))
+                .ThenByDescending(p => p.IsAlreadyWarm)
+                .ThenByDescending(p => Math.Abs(p.FundingShort - p.FundingLong))
+                .ToList();
+        }
+
+        /// <summary>
+        /// Топ-N уникальных монет для прогрева. Пары с открытыми ногами всегда в результате (вне cap).
+        /// </summary>
+        public static WarmPairSelectionResult Select(
+            IReadOnlyList<WarmPairRankInput> pairs,
+            int cap,
+            DateTime nowUtc,
+            int openAtMinutesBeforeFunding,
+            int imminentBufferMinutes = DefaultImminentBufferMinutes)
+        {
+            if (pairs == null || pairs.Count == 0)
+            {
+                return new WarmPairSelectionResult(Array.Empty<WarmPairRankInput>(), 0, Array.Empty<string>());
+            }
+
+            if (cap <= 0)
+            {
+                return new WarmPairSelectionResult(pairs.ToList(), 0, Array.Empty<string>());
+            }
+
+            var withOpenLegs = pairs.Where(p => p.HasOpenLegs).ToList();
+            var rest = pairs.Where(p => !p.HasOpenLegs).ToList();
+            var ranked = RankForWarmCap(rest, nowUtc, openAtMinutesBeforeFunding, imminentBufferMinutes);
+
+            var result = new List<WarmPairRankInput>(withOpenLegs);
+            var selectedCoins = new HashSet<string>(
+                withOpenLegs.Select(p => p.Coin),
+                StringComparer.OrdinalIgnoreCase);
+
+            int carriedOver = 0;
+            foreach (var pair in ranked)
+            {
+                if (selectedCoins.Count >= cap)
+                {
+                    break;
+                }
+
+                if (!selectedCoins.Add(pair.Coin))
+                {
+                    continue;
+                }
+
+                if (pair.IsAlreadyWarm)
+                {
+                    carriedOver++;
+                }
+
+                result.Add(pair);
+            }
+
+            var imminentCoins = pairs
+                .Where(p => IsImminentEntryPriority(
+                    nowUtc,
+                    p.NextFundingTimeLong,
+                    p.NextFundingTimeShort,
+                    openAtMinutesBeforeFunding,
+                    imminentBufferMinutes))
+                .Select(p => p.Coin)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            var selectedCoinSet = result
+                .Select(p => p.Coin)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            var imminentExcluded = imminentCoins
+                .Except(selectedCoinSet, StringComparer.OrdinalIgnoreCase)
+                .OrderBy(c => c, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            return new WarmPairSelectionResult(result, carriedOver, imminentExcluded);
+        }
+    }
+
+    /// <summary>
+    /// Watchdog зависшего цикла сканера (CoinGlass / REST funding) для FundingShortListSignalCarryTradeBot.
+    /// </summary>
+    public static class ShortListScanWatchdogLogic
+    {
+        public static bool ShouldAbortHang(
+            DateTime fetchStartedUtc,
+            DateTime nowUtc,
+            int hangTimeoutMinutes)
+        {
+            if (hangTimeoutMinutes <= 0 || fetchStartedUtc.Year <= 1970)
+            {
+                return false;
+            }
+
+            return (nowUtc - fetchStartedUtc).TotalMinutes >= hangTimeoutMinutes;
+        }
+
+        public static string FormatAbortMessage(string phase, double elapsedMinutes, int timeoutMinutes) =>
+            $"⏱️ Scan hang watchdog: {phase} без прогресса {elapsedMinutes:F0} мин " +
+            $"(лимит {timeoutMinutes} мин) — принудительный сброс после 📡 Запрос shortlist";
+    }
+
     public static class CarryTradePnlLogic
     {
         /// <summary>
@@ -1724,6 +1916,93 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return (fundingProfit - totalCommissions) / totalTrade * 100m;
+        }
+
+        /// <summary>
+        /// Разложение PnL% для отладочных логов (📐 PNL CHECK) и unit-тестов.
+        /// </summary>
+        public static CarryTradePnlBreakdown CalculatePnlBreakdown(
+            decimal fundingRateLong,
+            decimal fundingRateShort,
+            decimal volume,
+            decimal askLong,
+            decimal bidShort,
+            decimal bidLong,
+            decimal askShort,
+            decimal commissionLongFraction,
+            decimal commissionShortFraction,
+            bool includeShortLegFunding)
+        {
+            decimal fundingProfit = CalculateFundingProfit(
+                fundingRateLong,
+                fundingRateShort,
+                volume,
+                askLong,
+                bidShort,
+                includeShortLegFunding);
+
+            decimal totalCommissions =
+                askLong * volume * commissionLongFraction +
+                bidShort * volume * commissionShortFraction +
+                bidLong * volume * commissionLongFraction +
+                askShort * volume * commissionShortFraction;
+
+            decimal totalTrade = (askLong + bidLong) * volume;
+            decimal pnlPercent = totalTrade <= 0m
+                ? 0m
+                : (fundingProfit - totalCommissions) / totalTrade * 100m;
+
+            return new CarryTradePnlBreakdown(
+                fundingProfit,
+                totalCommissions,
+                totalTrade,
+                pnlPercent,
+                includeShortLegFunding,
+                fundingRateLong,
+                fundingRateShort);
+        }
+    }
+
+    /// <summary>
+    /// Компоненты расчёта executor-PnL% перед входом.
+    /// </summary>
+    public readonly struct CarryTradePnlBreakdown
+    {
+        public decimal FundingProfit { get; }
+        public decimal Commissions { get; }
+        public decimal TotalTradeNotional { get; }
+        public decimal PnlPercent { get; }
+        public bool IncludeShortLegFunding { get; }
+        public decimal FundingRateLong { get; }
+        public decimal FundingRateShort { get; }
+
+        public CarryTradePnlBreakdown(
+            decimal fundingProfit,
+            decimal commissions,
+            decimal totalTradeNotional,
+            decimal pnlPercent,
+            bool includeShortLegFunding,
+            decimal fundingRateLong,
+            decimal fundingRateShort)
+        {
+            FundingProfit = fundingProfit;
+            Commissions = commissions;
+            TotalTradeNotional = totalTradeNotional;
+            PnlPercent = pnlPercent;
+            IncludeShortLegFunding = includeShortLegFunding;
+            FundingRateLong = fundingRateLong;
+            FundingRateShort = fundingRateShort;
+        }
+
+        /// <summary>
+        /// csvSpreadFraction — разница ставок funding из CSV (доля, не %).
+        /// </summary>
+        public string FormatCheckLog(string coin, decimal csvSpreadFraction)
+        {
+            return
+                $"📐 PNL CHECK {coin} csvSpread={csvSpreadFraction * 100m:F4}% execPnl={PnlPercent:F3}% " +
+                $"fundingUSDT={FundingProfit:F4} commUSDT={Commissions:F4} notional={TotalTradeNotional:F2} " +
+                $"includeShort={IncludeShortLegFunding} rateL={FundingRateLong:F4} rateS={FundingRateShort:F4}";
         }
     }
 
@@ -1972,6 +2251,69 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return false;
+        }
+
+        /// <summary>
+        /// Цены выхода для PNL_trading: long по bid; short по ask, при ask=0 — fallback на bid
+        /// (консервативная оценка, чтобы armed не зависал без PNL при пустом ask).
+        /// </summary>
+        public static bool TryResolveExitPrices(
+            decimal bidLong,
+            decimal askShort,
+            decimal bidShort,
+            out decimal exitLong,
+            out decimal exitShort,
+            out bool usedShortAskFallback)
+        {
+            exitLong = bidLong;
+            exitShort = askShort;
+            usedShortAskFallback = false;
+
+            if (exitLong <= 0m)
+            {
+                return false;
+            }
+
+            if (exitShort > 0m)
+            {
+                return true;
+            }
+
+            if (bidShort > 0m)
+            {
+                exitShort = bidShort;
+                usedShortAskFallback = true;
+                return true;
+            }
+
+            return false;
+        }
+
+        public static bool ShouldLogArmedStuck(
+            DateTime priceUnknownSinceUtc,
+            DateTime nowUtc,
+            int stuckAfterMinutes,
+            DateTime lastLoggedUtc,
+            int logThrottleMinutes = 5)
+        {
+            if (priceUnknownSinceUtc.Year <= 1970 || stuckAfterMinutes <= 0)
+            {
+                return false;
+            }
+
+            double unknownMin = (nowUtc - priceUnknownSinceUtc).TotalMinutes;
+            if (unknownMin < stuckAfterMinutes)
+            {
+                return false;
+            }
+
+            if (lastLoggedUtc.Year > 1970 &&
+                (nowUtc - lastLoggedUtc).TotalMinutes < logThrottleMinutes)
+            {
+                return false;
+            }
+
+            return true;
         }
     }
 
@@ -2913,6 +3255,14 @@ namespace OsEngine.Robots.Arbitrage
         public static bool PairHasOpenLegs(CarryTradePair pair)
         {
             return pair != null && (pair.HasOpenPosition || pair.PosLong > 0 || pair.PosShort > 0);
+        }
+
+        /// <summary>
+        /// Armed-режим PNL-бота: ноги нельзя отключать тирингом, даже если флаги позиции рассинхронизированы.
+        /// </summary>
+        public static bool RequiresLegPreservationForConnection(CarryTradePair pair)
+        {
+            return PairHasOpenLegs(pair) || (pair?.TradingExitArmed ?? false);
         }
 
         public static bool RequiresLegPreservation(SignalBotState state, bool positionsOpened)

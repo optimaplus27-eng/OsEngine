@@ -10,6 +10,8 @@
  * v1.3: Telegram-отчёт после settlement (settled rate + PNL по стакану).
  */
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using OsEngine.Entity;
 using OsEngine.Logging;
 using OsEngine.OsTrader.Panels;
@@ -22,8 +24,18 @@ namespace OsEngine.Robots.Arbitrage
     public class FundingSignalCarryTradePNLBot : FundingSignalCarryTradeBot
     {
         private const string PnlBotName = "FundingSignalCarryTradePNLBot";
+        private const int ArmedStuckAfterMinutes = 5;
 
         private StrategyParameterInt _pnlExitBeforeMinuteOfHour;
+
+        private readonly Dictionary<string, ArmedExitDiagnostics> _armedExitDiagnostics =
+            new Dictionary<string, ArmedExitDiagnostics>(StringComparer.OrdinalIgnoreCase);
+
+        private sealed class ArmedExitDiagnostics
+        {
+            public DateTime PriceUnknownSinceUtc = DateTime.MinValue;
+            public DateTime LastStuckLogUtc = DateTime.MinValue;
+        }
 
         public FundingSignalCarryTradePNLBot(string name, StartProgram startProgram)
             : base(name, startProgram)
@@ -41,6 +53,13 @@ namespace OsEngine.Robots.Arbitrage
                 $"двухфазный выход: PNL_funding gate после settlement, затем PNL_trading>0 " +
                 $"(дедлайн :{_pnlExitBeforeMinuteOfHour.ValueInt:D2} UTC); post-settlement отчёт в Telegram",
                 LogMessageType.System);
+
+            DeleteEvent += () => _armedExitDiagnostics.Clear();
+        }
+
+        protected override void OnBeforeClosePairsCheck(DateTime nowUtc)
+        {
+            PruneArmedExitDiagnostics();
         }
 
         protected override bool ShouldCloseOpenPair(CarryTradePair pair, DateTime now, out string reason)
@@ -59,11 +78,20 @@ namespace OsEngine.Robots.Arbitrage
 
             bool tradingKnown = TryCalculateTradePnl(pair, out decimal tradingPnl, out string tradingReason);
 
-            if (!tradingKnown && EnableDebugLogs.ValueBool)
+            if (!tradingKnown)
             {
-                SendBotLog(
-                    $"🔍 {pair.SecurityName}: PNL_trading не рассчитан (armed) — {tradingReason}",
-                    LogMessageType.System);
+                LogArmedStuckIfNeeded(pair, now, exitBeforeMinute, tradingReason);
+
+                if (EnableDebugLogs.ValueBool)
+                {
+                    SendBotLog(
+                        $"🔍 {pair.SecurityName}: PNL_trading не рассчитан (armed) — {tradingReason}",
+                        LogMessageType.System);
+                }
+            }
+            else
+            {
+                ClearArmedExitDiagnostics(pair.SecurityName);
             }
 
             bool shouldClose = CarryTradeClosePnlLogic.ShouldCloseWhenArmed(
@@ -131,10 +159,11 @@ namespace OsEngine.Robots.Arbitrage
             {
                 pair.TradingExitArmed = true;
                 pair.TradingExitArmedUtc = now;
+                int exitMinute = _pnlExitBeforeMinuteOfHour?.ValueInt ?? 50;
                 SendBotLog(
-                    $"⚠️ {pair.SecurityName}: settlement {settledUtc:HH:mm} UTC — " +
-                    $"PNL_funding={fundingPnl:F4} USDT < 0 → охота за выходом по PNL_trading>0 " +
-                    $"(дедлайн :{_pnlExitBeforeMinuteOfHour?.ValueInt ?? 50:D2} UTC)",
+                    $"🎯 ARMED {pair.SecurityName}: settlement {settledUtc:HH:mm} UTC — " +
+                    $"PNL_funding={fundingPnl:F4} USDT < 0; охота PNL_trading>0 до :{exitMinute:D2} UTC " +
+                    $"(armedAt={now:HH:mm:ss} UTC)",
                     LogMessageType.System);
                 return;
             }
@@ -388,12 +417,26 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             decimal exitLong = tLong.PriceBestBid;
-            decimal exitShort = tShort.PriceBestAsk;
+            decimal exitShortAsk = tShort.PriceBestAsk;
+            decimal exitShortBid = tShort.PriceBestBid;
 
-            if (exitLong <= 0m || exitShort <= 0m)
+            if (!CarryTradeClosePnlLogic.TryResolveExitPrices(
+                    exitLong,
+                    exitShortAsk,
+                    exitShortBid,
+                    out decimal resolvedExitLong,
+                    out decimal resolvedExitShort,
+                    out bool usedShortAskFallback))
             {
-                reason = $"нет цены выхода (bidLong={exitLong}, askShort={exitShort})";
+                reason = $"нет цены выхода (bidLong={exitLong}, askShort={exitShortAsk}, bidShort={exitShortBid})";
                 return false;
+            }
+
+            if (usedShortAskFallback && EnableDebugLogs.ValueBool)
+            {
+                SendBotLog(
+                    $"ℹ️ {pair.SecurityName}: armed exit — askShort=0, оценка PNL_trading по bidShort={exitShortBid}",
+                    LogMessageType.System);
             }
 
             decimal feeLong = CommissionPercents[pair.LongExIdx].ValueDecimal / 100m;
@@ -401,15 +444,81 @@ namespace OsEngine.Robots.Arbitrage
 
             pnl = CarryTradeClosePnlLogic.CalculateTradePnl(
                 pair.EntryPriceLong,
-                exitLong,
+                resolvedExitLong,
                 pair.OpenVolume,
                 feeLong,
                 pair.EntryPriceShort,
-                exitShort,
+                resolvedExitShort,
                 pair.OpenVolume,
                 feeShort);
 
             return true;
+        }
+
+        private void LogArmedStuckIfNeeded(
+            CarryTradePair pair,
+            DateTime now,
+            int exitBeforeMinute,
+            string tradingReason)
+        {
+            if (string.IsNullOrWhiteSpace(pair.SecurityName))
+            {
+                return;
+            }
+
+            if (!_armedExitDiagnostics.TryGetValue(pair.SecurityName, out ArmedExitDiagnostics diag))
+            {
+                diag = new ArmedExitDiagnostics { PriceUnknownSinceUtc = now };
+                _armedExitDiagnostics[pair.SecurityName] = diag;
+            }
+            else if (diag.PriceUnknownSinceUtc.Year <= 1970)
+            {
+                diag.PriceUnknownSinceUtc = now;
+            }
+
+            if (!CarryTradeClosePnlLogic.ShouldLogArmedStuck(
+                    diag.PriceUnknownSinceUtc,
+                    now,
+                    ArmedStuckAfterMinutes,
+                    diag.LastStuckLogUtc))
+            {
+                return;
+            }
+
+            double unknownMin = (now - diag.PriceUnknownSinceUtc).TotalMinutes;
+            diag.LastStuckLogUtc = now;
+            SendBotLog(
+                $"🚨 ARMED STUCK {pair.SecurityName}: PNL_trading неизвестен {unknownMin:F0} мин — {tradingReason}; " +
+                $"принудительное закрытие в :{exitBeforeMinute:D2} UTC (или CloseAtMarket)",
+                LogMessageType.Error);
+        }
+
+        private void ClearArmedExitDiagnostics(string coin)
+        {
+            if (!string.IsNullOrWhiteSpace(coin))
+            {
+                _armedExitDiagnostics.Remove(coin);
+            }
+        }
+
+        private void PruneArmedExitDiagnostics()
+        {
+            var armedCoins = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var pair in Connections.GetActiveTradePairsSnapshot())
+            {
+                if (pair.TradingExitArmed && !string.IsNullOrWhiteSpace(pair.SecurityName))
+                {
+                    armedCoins.Add(pair.SecurityName);
+                }
+            }
+
+            foreach (string key in _armedExitDiagnostics.Keys.ToList())
+            {
+                if (!armedCoins.Contains(key))
+                {
+                    _armedExitDiagnostics.Remove(key);
+                }
+            }
         }
 
         private string FormatExchangeLabel(int exchangeIdx, string fallbackTabName)

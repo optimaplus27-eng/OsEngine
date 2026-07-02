@@ -373,6 +373,11 @@ namespace OsEngine.Robots.Arbitrage
             var pnl = CalculatePairPnlWithFees(pair, volume, tLong, tShort);
             pair.EstimatedPnl = pnl;
 
+            if (_bot.EnableDebugLogs.ValueBool)
+            {
+                LogPnlCheck(pair, volume, tLong, tShort, fundingLong, fundingShort, pnl);
+            }
+
             if (pnl < _bot.MinPnlPercent.ValueDecimal)
             {
                 _bot.SendBotLog($"❌ {pair.SecurityName} PNL {pnl:F3}% < {_bot.MinPnlPercent.ValueDecimal}%", LogMessageType.System);
@@ -872,6 +877,42 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return "off";
+        }
+
+        private void LogPnlCheck(
+            CarryTradePair pair,
+            decimal volume,
+            BotTabSimple tLong,
+            BotTabSimple tShort,
+            decimal fundingLong,
+            decimal fundingShort,
+            decimal pnl)
+        {
+            decimal askLong = tLong.PriceBestAsk;
+            decimal bidShort = tShort.PriceBestBid;
+            decimal bidLong = tLong.PriceBestBid;
+            decimal askShort = tShort.PriceBestAsk;
+            bool includeShortLegFunding = CarryTradePnlLogic.ShouldSubtractShortLegFunding(
+                pair.NextFundingTimeLong,
+                pair.NextFundingTimeShort,
+                _bot.FundingLegToleranceMinutes.ValueInt);
+            decimal commissionLong = _bot.CommissionPercents[pair.LongExIdx].ValueDecimal / 100m;
+            decimal commissionShort = _bot.CommissionPercents[pair.ShortExIdx].ValueDecimal / 100m;
+
+            var breakdown = CarryTradePnlLogic.CalculatePnlBreakdown(
+                fundingLong,
+                fundingShort,
+                volume,
+                askLong,
+                bidShort,
+                bidLong,
+                askShort,
+                commissionLong,
+                commissionShort,
+                includeShortLegFunding);
+
+            decimal csvSpread = pair.FundingShort - pair.FundingLong;
+            LogDebug(breakdown.FormatCheckLog(pair.SecurityName, csvSpread));
         }
 
         private void LogDebug(string message)

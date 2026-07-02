@@ -1,9 +1,9 @@
 Bot: FundingSignalCarryTradePNLBot
-Version: 1.3.0
+Version: 1.3.1
 Role: Executor (наследник FundingSignalCarryTradeBot) — двухфазный выход: PNL_funding gate, затем PNL_trading
 Signal source: C:\FundingArbitrageSignalsBot\data\signals\current.csv
-Pair with: FundingShortListSignalCarryTradeBot (scanner/writer) v1.8.1
-Base bot: FundingSignalCarryTradeBot v1.6.15
+Pair with: FundingShortListSignalCarryTradeBot (scanner/writer) v1.8.2
+Base bot: FundingSignalCarryTradeBot v1.6.16
 
 Описание: клон FundingSignalCarryTradeBot с другой ТОЛЬКО логикой закрытия позиций.
 Вход в funding-окне, подключения, приоритеты, orphan-sweep, paper-trading, UI, Telegram —
@@ -34,6 +34,7 @@ Post-settlement отчёт (v1.3, Telegram User):
 Чистая логика закрытия (CarryTradeClosePnlLogic) покрыта unit-тестами в OsEngine.Tests.
 
 Changes:
+  v1.3.1 — armed-close: fallback askShort=0 → bidShort (TryResolveExitPrices); 🚨 ARMED STUCK после 5 мин без известного PNL_trading; PruneArmedExitDiagnostics + очистка _armedExitDiagnostics в DeleteBot.
   v1.3.0 — post-settlement Telegram-отчёт (settled rate, PNL по стакану); CarryTradeSettlementSnapshotBuilder.
   v1.2.0 — PNL Exit Before Minute Of Hour: дедлайн :50 UTC-часа; armed после дедлайна — немедленно.
   v1.1.0 — двухфазный выход: PNL_funding gate, armed-режим.

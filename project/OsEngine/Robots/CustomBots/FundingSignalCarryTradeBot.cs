@@ -1324,6 +1324,8 @@ namespace OsEngine.Robots.Arbitrage
 
         private void TryClosePairsPastExitDeadline(DateTime now)
         {
+            OnBeforeClosePairsCheck(now);
+
             foreach (var pair in Connections.GetActiveTradePairsSnapshot())
             {
                 if (!OpenPositionConnectionPolicy.PairHasOpenLegs(pair))
@@ -1369,6 +1371,13 @@ namespace OsEngine.Robots.Arbitrage
         /// (например FundingSignalCarryTradePNLBot) переопределяют логику выхода.
         /// </summary>
         /// <param name="reason">Причина закрытия для лога (заполняется только при возврате true).</param>
+        /// <summary>
+        /// Хук перед проверкой закрытия открытых пар (наследники — prune runtime-словарей).
+        /// </summary>
+        protected virtual void OnBeforeClosePairsCheck(DateTime nowUtc)
+        {
+        }
+
         protected virtual bool ShouldCloseOpenPair(CarryTradePair pair, DateTime now, out string reason)
         {
             reason = string.Empty;

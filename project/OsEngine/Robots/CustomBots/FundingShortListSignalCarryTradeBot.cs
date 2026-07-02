@@ -56,6 +56,7 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterString _coinGlassUrl;
         private StrategyParameterInt _coinGlassCacheTtlMin;
         private StrategyParameterInt _coinGlassTimeoutSec;
+        private StrategyParameterInt _scanHangTimeoutMin;
         private StrategyParameterString _suffixesToStrip;
         private StrategyParameterInt _apiRequestDelayMs;
         private StrategyParameterBool _validateTradableInstruments;
@@ -98,6 +99,7 @@ namespace OsEngine.Robots.Arbitrage
         private bool _isDisposed;
         private List<string> _pendingScanCoins = new List<string>();
         private volatile bool _coinGlassFetchInProgress;
+        private DateTime _scanFetchStartedUtc = DateTime.MinValue;
         private int _fetchGeneration;
 
         // Кэш торгуемых инструментов: грузится один раз (первый скан после старта),
@@ -189,6 +191,7 @@ namespace OsEngine.Robots.Arbitrage
                 coinglass);
             _coinGlassCacheTtlMin = CreateParameter("CoinGlass Cache TTL (min)", 30, 5, 240, 5, coinglass);
             _coinGlassTimeoutSec = CreateParameter("CoinGlass Timeout (sec)", 120, 30, 300, 10, coinglass);
+            _scanHangTimeoutMin = CreateParameter("Scan Hang Timeout (min)", 5, 0, 60, 1, coinglass);
             _suffixesToStrip = CreateParameter("Suffixes to Strip", ".P, -USDT-SWAP, USDT, /USDT", tab);
             _apiRequestDelayMs = CreateParameter("API Request Delay (ms)", 500, 100, 5000, 100, "Advanced");
             _validateTradableInstruments = CreateParameter("Validate Tradable Instruments", true, "Advanced");
@@ -453,6 +456,7 @@ namespace OsEngine.Robots.Arbitrage
             _scanCts?.Dispose();
             _scanCts = null;
             _coinGlassFetchInProgress = false;
+            _scanFetchStartedUtc = DateTime.MinValue;
 
             lock (_pollSync)
             {
@@ -518,7 +522,7 @@ namespace OsEngine.Robots.Arbitrage
                                 break;
                             case ShortListScannerState.FetchingCoinGlass:
                             case ShortListScannerState.FetchingFundingRest:
-                                // async fetch in progress
+                                TryAbortHungScan();
                                 break;
                             case ShortListScannerState.GeneratingSignals:
                                 GenerateAndExportSignals();
@@ -665,6 +669,7 @@ namespace OsEngine.Robots.Arbitrage
 
             _state = ShortListScannerState.FetchingCoinGlass;
             _coinGlassFetchInProgress = true;
+            _scanFetchStartedUtc = DateTime.UtcNow;
             int fetchGeneration = Interlocked.Increment(ref _fetchGeneration);
             _scanCts?.Cancel();
             _scanCts?.Dispose();
@@ -919,13 +924,44 @@ namespace OsEngine.Robots.Arbitrage
         private void FinishCycle()
         {
             _lastScanUtc = DateTime.UtcNow;
+            _scanFetchStartedUtc = DateTime.MinValue;
             _state = ShortListScannerState.Cooldown;
             SendLog($"✅ Цикл shortlist-сканера завершён. Следующий скан в :{_scanAtHourMinute.ValueInt:D2} UTC", LogMessageType.System);
         }
 
         private void ResetToIdle()
         {
+            _scanFetchStartedUtc = DateTime.MinValue;
             _state = ShortListScannerState.Idle;
+        }
+
+        /// <summary>
+        /// Сброс зависшего скана (CoinGlass Playwright или REST funding) по таймауту Scan Hang Timeout.
+        /// </summary>
+        private void TryAbortHungScan()
+        {
+            DateTime now = DateTime.UtcNow;
+            int timeoutMin = _scanHangTimeoutMin.ValueInt;
+            if (!ShortListScanWatchdogLogic.ShouldAbortHang(_scanFetchStartedUtc, now, timeoutMin))
+            {
+                return;
+            }
+
+            double elapsedMin = (_scanFetchStartedUtc > DateTime.MinValue)
+                ? (now - _scanFetchStartedUtc).TotalMinutes
+                : 0;
+
+            SendLog(
+                ShortListScanWatchdogLogic.FormatAbortMessage(_state.ToString(), elapsedMin, timeoutMin),
+                LogMessageType.Error);
+
+            Interlocked.Increment(ref _fetchGeneration);
+            _scanCts?.Cancel();
+            _scanCts?.Dispose();
+            _scanCts = null;
+            _coinGlassFetchInProgress = false;
+            _pendingScanCoins.Clear();
+            ResetToIdle();
         }
 
         private List<string> ParseFallbackCoins()
@@ -1457,7 +1493,7 @@ namespace OsEngine.Robots.Arbitrage
 
     public static class ShortListScannerVersion
     {
-        public const string Version = "1.8.1";
+        public const string Version = "1.8.2";
         public const string BotName = "FundingShortListSignalCarryTradeBot";
     }
 
