@@ -48,6 +48,8 @@ namespace OsEngine.Robots.Arbitrage
         private bool _connectionsTableUpdatePending;
         private bool _pairsTableUpdateRunning;
         private DateTime _lastConnectionsTableUpdateUtc = DateTime.MinValue;
+        private System.Windows.Forms.Timer _connectionsDebounceTimer;
+        private const int ConnectionsTableDebounceMs = 400;
 
         private sealed class ConnectionsTableRowSnapshot
         {
@@ -136,7 +138,48 @@ namespace OsEngine.Robots.Arbitrage
                 return;
             }
 
-            UpdateConnectionsTable(force: true);
+            ScheduleConnectionsTableUpdate();
+        }
+
+        /// <summary>
+        /// Отложенное обновление Connect-таблицы: пакетные Connect/Disconnect сливаются в один rebuild.
+        /// </summary>
+        public void ScheduleConnectionsTableUpdate()
+        {
+            if (_shared.IsDisposed || _connectionsGrid == null)
+            {
+                return;
+            }
+
+            if (_connectionsGrid.InvokeRequired)
+            {
+                try
+                {
+                    _connectionsGrid.BeginInvoke(new Action(ScheduleConnectionsTableUpdate));
+                }
+                catch
+                {
+                    // grid освобождён между проверкой и маршалингом
+                }
+
+                return;
+            }
+
+            if (_connectionsDebounceTimer == null)
+            {
+                _connectionsDebounceTimer = new System.Windows.Forms.Timer
+                {
+                    Interval = ConnectionsTableDebounceMs
+                };
+                _connectionsDebounceTimer.Tick += (_, __) =>
+                {
+                    _connectionsDebounceTimer.Stop();
+                    UpdateConnectionsTable(force: true);
+                };
+            }
+
+            _connectionsDebounceTimer.Stop();
+            _connectionsDebounceTimer.Start();
         }
 
         public void UpdateConnectionsTable(bool force = false)
@@ -352,6 +395,13 @@ namespace OsEngine.Robots.Arbitrage
             _connectionsHost = null;
             _connectionsTableUpdateRunning = false;
             _connectionsTableUpdatePending = false;
+
+            if (_connectionsDebounceTimer != null)
+            {
+                _connectionsDebounceTimer.Stop();
+                _connectionsDebounceTimer.Dispose();
+                _connectionsDebounceTimer = null;
+            }
         }
 
         private Control BuildTabContainer(Control content, string title, string description, params Button[] buttons)
@@ -586,7 +636,7 @@ namespace OsEngine.Robots.Arbitrage
                 if (_connectionsTableUpdatePending)
                 {
                     _connectionsTableUpdatePending = false;
-                    RebuildConnectionsTableFull(connectColumnIndex);
+                    ScheduleConnectionsTableUpdate();
                 }
             }
         }
@@ -664,6 +714,11 @@ namespace OsEngine.Robots.Arbitrage
 
         private void AddConnectionsTableRow(int connectColumnIndex, ConnectionsTableRowSnapshot snapshot)
         {
+            if (_connectionsGrid.Columns.Count < 5)
+            {
+                return;
+            }
+
             int rowIndex = _connectionsGrid.Rows.Add(
                 snapshot.ExchangeName,
                 snapshot.Symbol,

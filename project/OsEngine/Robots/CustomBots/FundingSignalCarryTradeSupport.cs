@@ -1759,7 +1759,23 @@ namespace OsEngine.Robots.Arbitrage
 
             var withOpenLegs = pairs.Where(p => p.HasOpenLegs).ToList();
             var rest = pairs.Where(p => !p.HasOpenLegs).ToList();
-            var ranked = RankForWarmCap(rest, nowUtc, openAtMinutesBeforeFunding, imminentBufferMinutes);
+            var imminent = rest
+                .Where(p => IsImminentEntryPriority(
+                    nowUtc,
+                    p.NextFundingTimeLong,
+                    p.NextFundingTimeShort,
+                    openAtMinutesBeforeFunding,
+                    imminentBufferMinutes))
+                .ToList();
+            var discretionary = rest
+                .Where(p => !IsImminentEntryPriority(
+                    nowUtc,
+                    p.NextFundingTimeLong,
+                    p.NextFundingTimeShort,
+                    openAtMinutesBeforeFunding,
+                    imminentBufferMinutes))
+                .ToList();
+            var ranked = RankForWarmCap(discretionary, nowUtc, openAtMinutesBeforeFunding, imminentBufferMinutes);
 
             var result = new List<WarmPairRankInput>(withOpenLegs);
             var selectedCoins = new HashSet<string>(
@@ -1767,6 +1783,22 @@ namespace OsEngine.Robots.Arbitrage
                 StringComparer.OrdinalIgnoreCase);
 
             int carriedOver = 0;
+
+            foreach (var pair in imminent)
+            {
+                if (!selectedCoins.Add(pair.Coin))
+                {
+                    continue;
+                }
+
+                if (pair.IsAlreadyWarm)
+                {
+                    carriedOver++;
+                }
+
+                result.Add(pair);
+            }
+
             foreach (var pair in ranked)
             {
                 if (selectedCoins.Count >= cap)

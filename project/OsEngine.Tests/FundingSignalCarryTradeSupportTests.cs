@@ -276,16 +276,18 @@ public class FundingSignalCarryTradeSupportTests
             now,
             openAtMinutesBeforeFunding: 5);
 
-        Assert.Equal("LAB", selection.Selected[0].Coin);
-        Assert.Contains("TAIKO", selection.ImminentExcludedCoins);
+        Assert.Equal(2, selection.Selected.Count);
+        Assert.Contains(selection.Selected, p => p.Coin == "LAB");
+        Assert.Contains(selection.Selected, p => p.Coin == "TAIKO");
+        Assert.Empty(selection.ImminentExcludedCoins);
     }
 
     [Fact]
     public void WarmPairSelection_CarryoverWinsWithinSameFundingBucket()
     {
         var now = new DateTime(2026, 7, 1, 18, 52, 0, DateTimeKind.Utc);
-        var carryover = BuildWarmRankInput("WARM", now, minutesToFunding: 8, fundingSpread: 0.001m, isAlreadyWarm: true);
-        var newcomer = BuildWarmRankInput("NEW", now, minutesToFunding: 8, fundingSpread: 0.5m);
+        var carryover = BuildWarmRankInput("WARM", now, minutesToFunding: 25, fundingSpread: 0.001m, isAlreadyWarm: true);
+        var newcomer = BuildWarmRankInput("NEW", now, minutesToFunding: 25, fundingSpread: 0.5m);
 
         var selection = WarmPairSelectionLogic.Select(
             new[] { newcomer, carryover },
@@ -301,9 +303,9 @@ public class FundingSignalCarryTradeSupportTests
     public void WarmPairSelection_OpenLegs_AlwaysIncluded_WithBestRankedWithinCap()
     {
         var now = new DateTime(2026, 7, 1, 18, 50, 0, DateTimeKind.Utc);
-        var openLeg = BuildWarmRankInput("TAIKO", now, minutesToFunding: 10, hasOpenLegs: true);
-        var rankedA = BuildWarmRankInput("LAB", now, minutesToFunding: 8, fundingSpread: 0.2m);
-        var rankedB = BuildWarmRankInput("SLX", now, minutesToFunding: 9, fundingSpread: 0.1m);
+        var openLeg = BuildWarmRankInput("TAIKO", now, minutesToFunding: 25, hasOpenLegs: true);
+        var rankedA = BuildWarmRankInput("LAB", now, minutesToFunding: 20, fundingSpread: 0.2m);
+        var rankedB = BuildWarmRankInput("SLX", now, minutesToFunding: 22, fundingSpread: 0.1m);
 
         var selection = WarmPairSelectionLogic.Select(
             new[] { rankedB, rankedA, openLeg },

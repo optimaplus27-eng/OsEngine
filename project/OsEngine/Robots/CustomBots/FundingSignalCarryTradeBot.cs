@@ -113,6 +113,7 @@ namespace OsEngine.Robots.Arbitrage
         private static readonly TimeSpan RepeatLogThrottle = TimeSpan.FromMinutes(1);
         private readonly Dictionary<string, DateTime> _lastEntryWaitLog = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, DateTime> _lastCloseIncompleteLog = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, DateTime> _lastFundingWindowAttemptLog = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
 
         private System.Threading.Timer _pollTimer;
         private System.Threading.Timer _heartbeatTimer;
@@ -496,7 +497,7 @@ namespace OsEngine.Robots.Arbitrage
                 $"🚫 TradFi-фильтр ({reason}): удалено {removed} пар, вкладки отключены",
                 LogMessageType.System);
             Ui.UpdatePairsTable();
-            Ui.UpdateConnectionsTable(force: true);
+            Ui.ScheduleConnectionsTableUpdate();
         }
 
         private static int RemoveTradFiPairsFromList(List<CarryTradePair> pairs, HashSet<string> tradFiCoins)
@@ -969,7 +970,7 @@ namespace OsEngine.Robots.Arbitrage
 
             SendBotLog($"📥 Загружено {_shared.TradePairs.Count} пар из CSV (created_at={_shared.ActiveSignalCreatedAt})", LogMessageType.System);
             Ui.UpdatePairsTable();
-            Ui.UpdateConnectionsTable(force: true);
+            Ui.ScheduleConnectionsTableUpdate();
         }
 
         private void ResetWaitingCycleBeforeReload()
@@ -1186,7 +1187,9 @@ namespace OsEngine.Robots.Arbitrage
 
                 if (!Connections.TryGetFundingDiagnostics(pair, out string fundingReason))
                 {
-                    if (EnableDebugLogs.ValueBool && !string.IsNullOrEmpty(fundingReason) &&
+                    if (EnableDebugLogs.ValueBool &&
+                        !string.IsNullOrEmpty(fundingReason) &&
+                        !fundingReason.StartsWith("settlement не в ближайший час", StringComparison.Ordinal) &&
                         LogThrottlePassed(_lastEntryWaitLog, pair.SecurityName))
                     {
                         SendBotLog($"🔍 {pair.SecurityName}: вход ждёт funding — {fundingReason}", LogMessageType.System);
@@ -1244,11 +1247,17 @@ namespace OsEngine.Robots.Arbitrage
                     continue;
                 }
 
-                SendBotLog(
-                    $"⏰ {now:HH:mm} UTC — до funding {pair.SecurityName} {mins:F0} мин " +
-                    $"(окно {_openAtMinutesBeforeFunding.ValueInt}–{_maxMinutesBeforeFunding.ValueInt}, " +
-                    $"settlement {targetFunding:HH:mm} UTC). Открытие только {pair.SecurityName}...",
-                    LogMessageType.System);
+                bool logAttempt = LogThrottlePassed(_lastFundingWindowAttemptLog, pair.SecurityName);
+                if (logAttempt)
+                {
+                    SendBotLog(
+                        $"⏰ {now:HH:mm} UTC — до funding {pair.SecurityName} {mins:F0} мин " +
+                        $"(окно {_openAtMinutesBeforeFunding.ValueInt}–{_maxMinutesBeforeFunding.ValueInt}, " +
+                        $"settlement {targetFunding:HH:mm} UTC). Открытие только {pair.SecurityName}...",
+                        LogMessageType.System);
+                }
+
+                Connections.EnsureFundingWindowLegsConnected(pair);
 
                 if (Trade.TryOpenSinglePair(pair, out string openSkipReason))
                 {
@@ -1272,9 +1281,12 @@ namespace OsEngine.Robots.Arbitrage
                         skippedReasons[pair.SecurityName] = openSkipReason;
                     }
 
-                    SendBotLog(
-                        $"⚠️ {pair.SecurityName}: вход не выполнен — повтор на следующем poll (пока в окне)",
-                        LogMessageType.System);
+                    if (logAttempt)
+                    {
+                        SendBotLog(
+                            $"⚠️ {pair.SecurityName}: вход не выполнен — повтор на следующем poll (пока в окне)",
+                            LogMessageType.System);
+                    }
                 }
             }
 
@@ -1419,6 +1431,7 @@ namespace OsEngine.Robots.Arbitrage
             _shared.StaleWaitingFundingSinceUtc = DateTime.MinValue;
             _shared.TradePairs.Clear();
             _lastEntryWaitLog.Clear();
+            _lastFundingWindowAttemptLog.Clear();
             _lastCloseIncompleteLog.Clear();
             Connections.ClearFundingCaches();
 
@@ -1799,6 +1812,7 @@ namespace OsEngine.Robots.Arbitrage
                 _shared.ConnectedTabs.Clear();
                 Connections.ClearFundingCaches();
                 _lastEntryWaitLog.Clear();
+            _lastFundingWindowAttemptLog.Clear();
                 _lastCloseIncompleteLog.Clear();
                 _shared.LastHandleCandleCallByTab.Clear();
                 _shared.LastFundingEventByTab.Clear();

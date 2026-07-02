@@ -102,6 +102,16 @@ namespace OsEngine.Robots.Arbitrage
             return tab != null && tab.EventsIsOn && tab.IsConnected && tab.IsReadyToTrade && tab.Connector != null;
         }
 
+        public static string DescribeTabReadiness(BotTabSimple tab)
+        {
+            if (tab == null)
+            {
+                return "tab=null";
+            }
+
+            return $"EventsIsOn={tab.EventsIsOn}, IsConnected={tab.IsConnected}, IsReadyToTrade={tab.IsReadyToTrade}";
+        }
+
         public BotTabSimple GetTabOrFind(int screenerIdx, string baseCoin)
         {
             var tab = GetTab(screenerIdx, baseCoin);
@@ -122,7 +132,7 @@ namespace OsEngine.Robots.Arbitrage
 
                 DisconnectAllCoins();
                 EnforceSelectiveConnection();
-                _bot.Ui.UpdateConnectionsTable(force: true);
+                _bot.Ui.ScheduleConnectionsTableUpdate();
             });
 
             _startupEnforceTimer = new System.Threading.Timer(_ =>
@@ -141,7 +151,7 @@ namespace OsEngine.Robots.Arbitrage
                     }
 
                     EnforceSelectiveConnection();
-                    _bot.Ui.UpdateConnectionsTable(force: true);
+                    _bot.Ui.ScheduleConnectionsTableUpdate();
                 });
 
                 if (_startupEnforceTicks >= 20)
@@ -365,7 +375,7 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             _bot.SendBotLog("🔌 Все монеты переведены в Disconnect (EventsIsOn=false)", LogMessageType.System);
-            _bot.Ui.UpdateConnectionsTable(force: true);
+            _bot.Ui.ScheduleConnectionsTableUpdate();
         }
 
         public void EnsureOpenLegTabsConnected(CarryTradePair pair)
@@ -466,6 +476,45 @@ namespace OsEngine.Robots.Arbitrage
             }
         }
 
+        /// <summary>
+        /// Перед входом в funding-окно: обе ноги должны быть подключены и прогреты (candle-series).
+        /// Binance часто отстаёт от Bybit из-за rate-limit REST при массовом EventsIsOn.
+        /// </summary>
+        public void EnsureFundingWindowLegsConnected(CarryTradePair pair)
+        {
+            if (pair == null || string.IsNullOrWhiteSpace(pair.SecurityName))
+            {
+                return;
+            }
+
+            bool changed = false;
+            foreach (int screenerIdx in new[] { pair.LongExIdx, pair.ShortExIdx })
+            {
+                BotTabSimple tab = GetTabOrFind(screenerIdx, pair.SecurityName);
+                if (tab == null)
+                {
+                    continue;
+                }
+
+                if (!tab.EventsIsOn)
+                {
+                    tab.EventsIsOn = true;
+                    changed = true;
+                }
+                else if (!tab.IsConnected)
+                {
+                    ForceReconnectTab(tab);
+                    changed = true;
+                }
+            }
+
+            if (changed)
+            {
+                RebuildTabCaches();
+                EnforceSelectiveConnection();
+            }
+        }
+
         public HashSet<BotTabSimple> GetAllowedSignalTabs()
         {
             var allowed = new HashSet<BotTabSimple>();
@@ -488,12 +537,8 @@ namespace OsEngine.Robots.Arbitrage
                 string warmReason = pinLegs
                     ? "open-leg"
                     : IsPairWarm(pair) ? "carryover" : "top-N";
-                BotTabSimple longTab = pinLegs
-                    ? GetTabOrFind(pair.LongExIdx, pair.SecurityName)
-                    : GetTab(pair.LongExIdx, pair.SecurityName);
-                BotTabSimple shortTab = pinLegs
-                    ? GetTabOrFind(pair.ShortExIdx, pair.SecurityName)
-                    : GetTab(pair.ShortExIdx, pair.SecurityName);
+                BotTabSimple longTab = GetTabOrFind(pair.LongExIdx, pair.SecurityName);
+                BotTabSimple shortTab = GetTabOrFind(pair.ShortExIdx, pair.SecurityName);
 
                 AllowWarmTab(allowed, longTab, warmReason);
                 AllowWarmTab(allowed, shortTab, warmReason);
@@ -555,8 +600,8 @@ namespace OsEngine.Robots.Arbitrage
 
             foreach (var pair in SelectWarmPairs(carryover))
             {
-                BotTabSimple longTab = GetTab(pair.LongExIdx, pair.SecurityName);
-                BotTabSimple shortTab = GetTab(pair.ShortExIdx, pair.SecurityName);
+                BotTabSimple longTab = GetTabOrFind(pair.LongExIdx, pair.SecurityName);
+                BotTabSimple shortTab = GetTabOrFind(pair.ShortExIdx, pair.SecurityName);
                 string warmReason = IsPairWarm(pair) ? "idle-carryover" : "idle-top-N";
                 AllowWarmTab(allowed, longTab, warmReason);
                 AllowWarmTab(allowed, shortTab, warmReason);
@@ -823,7 +868,7 @@ namespace OsEngine.Robots.Arbitrage
             SyncFundingEventSubscriptions();
             _bot.PositionLifecycle?.WireSignalTabs();
             _bot.SendBotLog($"🔌 Connect выполнен для {_shared.ConnectedTabs.Count} табов", LogMessageType.System);
-            _bot.Ui.UpdateConnectionsTable(force: true);
+            _bot.Ui.ScheduleConnectionsTableUpdate();
         }
 
         public void DisconnectCoinsForCurrentPairs()
@@ -858,7 +903,7 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             _bot.SendBotLog("🔌 Монеты сигнала отключены (Disconnect)", LogMessageType.System);
-            _bot.Ui.UpdateConnectionsTable(force: true);
+            _bot.Ui.ScheduleConnectionsTableUpdate();
         }
 
         public void RetryPendingConnects()
@@ -1747,7 +1792,7 @@ namespace OsEngine.Robots.Arbitrage
             tab.EventsIsOn = ShouldTabBeConnectedForSignal(tab);
             _bot.PositionLifecycle?.WireTab(tab);
             SyncFundingEventSubscriptions();
-            _bot.Ui.UpdateConnectionsTable(force: true);
+            _bot.Ui.ScheduleConnectionsTableUpdate();
         }
 
         private void ConnectCoinOnScreener(int screenerIdx, string baseCoin)

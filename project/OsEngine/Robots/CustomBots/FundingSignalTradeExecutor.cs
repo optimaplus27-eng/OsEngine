@@ -13,11 +13,14 @@ namespace OsEngine.Robots.Arbitrage
     internal sealed class FundingSignalTradeExecutor
     {
         private const int MinConnections = 2;
+        private static readonly TimeSpan LegNotReadyLogThrottle = TimeSpan.FromMinutes(1);
 
         private readonly FundingSignalCarryTradeBot _bot;
         private readonly FundingSignalBotSharedState _shared;
         private readonly FundingSignalConnectionManager _connections;
         private readonly FundingSignalPositionLifecycle _lifecycle;
+        private readonly Dictionary<string, DateTime> _lastLegNotReadyLog =
+            new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
 
         public FundingSignalTradeExecutor(
             FundingSignalCarryTradeBot bot,
@@ -301,10 +304,17 @@ namespace OsEngine.Robots.Arbitrage
             bool shortReady = _connections.IsLegReady(pair.ShortExIdx, pair.SecurityName);
             if (!longReady || !shortReady)
             {
-                _bot.SendBotLog(
-                    $"⚠️ {pair.SecurityName}: нога не ready " +
-                    $"(long {pair.LongExName}={longReady}, short {pair.ShortExName}={shortReady})",
-                    LogMessageType.System);
+                if (ShouldLogLegNotReady(pair.SecurityName))
+                {
+                    BotTabSimple longTabDiag = _connections.GetTabOrFind(pair.LongExIdx, pair.SecurityName);
+                    BotTabSimple shortTabDiag = _connections.GetTabOrFind(pair.ShortExIdx, pair.SecurityName);
+                    _bot.SendBotLog(
+                        $"⚠️ {pair.SecurityName}: нога не ready " +
+                        $"(long {pair.LongExName}={longReady} [{FundingSignalConnectionManager.DescribeTabReadiness(longTabDiag)}], " +
+                        $"short {pair.ShortExName}={shortReady} [{FundingSignalConnectionManager.DescribeTabReadiness(shortTabDiag)}])",
+                        LogMessageType.System);
+                }
+
                 skipReason = "нога не ready";
                 return false;
             }
@@ -913,6 +923,24 @@ namespace OsEngine.Robots.Arbitrage
 
             decimal csvSpread = pair.FundingShort - pair.FundingLong;
             LogDebug(breakdown.FormatCheckLog(pair.SecurityName, csvSpread));
+        }
+
+        private bool ShouldLogLegNotReady(string coin)
+        {
+            if (string.IsNullOrWhiteSpace(coin))
+            {
+                return false;
+            }
+
+            DateTime now = DateTime.UtcNow;
+            if (_lastLegNotReadyLog.TryGetValue(coin, out DateTime last) &&
+                (now - last) < LegNotReadyLogThrottle)
+            {
+                return false;
+            }
+
+            _lastLegNotReadyLog[coin] = now;
+            return true;
         }
 
         private void LogDebug(string message)
