@@ -871,6 +871,174 @@ namespace OsEngine.Robots.Arbitrage
             _bot.Ui.ScheduleConnectionsTableUpdate();
         }
 
+        /// <summary>
+        /// После hot-reload CSV: connect только новые/перемапленные монеты; warm overlap не отключаем.
+        /// </summary>
+        public void ApplyCsvPairDiff(SignalCsvPairDiffResult diff)
+        {
+            if (diff == null)
+            {
+                ConnectCoinsForCurrentPairs();
+                return;
+            }
+
+            List<CarryTradePair> retainPairs = SnapshotAllTradePairs();
+
+            foreach (CarryTradePair pair in diff.Removed)
+            {
+                DisconnectPairLegsIfUnused(pair, retainPairs);
+            }
+
+            foreach (SignalCsvPairRemap remap in diff.Remapped)
+            {
+                DisconnectPairLegsIfUnused(remap.Previous, retainPairs);
+            }
+
+            PurgeFundingCachesForCoins(CollectCoinsForDiffPurge(diff));
+
+            foreach (CarryTradePair pair in diff.Added)
+            {
+                ConnectCoinOnScreener(pair.LongExIdx, pair.SecurityName);
+                ConnectCoinOnScreener(pair.ShortExIdx, pair.SecurityName);
+            }
+
+            foreach (SignalCsvPairRemap remap in diff.Remapped)
+            {
+                ConnectCoinOnScreener(remap.Current.LongExIdx, remap.Current.SecurityName);
+                ConnectCoinOnScreener(remap.Current.ShortExIdx, remap.Current.SecurityName);
+            }
+
+            RebuildTabCaches();
+            EnforceSelectiveConnection();
+            SyncFundingEventSubscriptions();
+            _bot.PositionLifecycle?.WireSignalTabs();
+
+            int connectOps = diff.Added.Count * 2 + diff.Remapped.Count * 2;
+            _bot.SendBotLog(
+                $"🔌 CSV diff-connect: +{diff.Added.Count} ↺{diff.Remapped.Count} kept-warm={diff.Unchanged.Count} " +
+                $"−{diff.Removed.Count} (операций connect ~{connectOps}, табов {_shared.ConnectedTabs.Count})",
+                LogMessageType.System);
+            _bot.Ui.ScheduleConnectionsTableUpdate();
+        }
+
+        private static IEnumerable<string> CollectCoinsForDiffPurge(SignalCsvPairDiffResult diff)
+        {
+            foreach (CarryTradePair pair in diff.Removed)
+            {
+                if (!string.IsNullOrWhiteSpace(pair.SecurityName))
+                {
+                    yield return pair.SecurityName.Trim();
+                }
+            }
+
+            foreach (SignalCsvPairRemap remap in diff.Remapped)
+            {
+                if (!string.IsNullOrWhiteSpace(remap.Previous?.SecurityName))
+                {
+                    yield return remap.Previous.SecurityName.Trim();
+                }
+            }
+        }
+
+        public void PurgeFundingCachesForCoins(IEnumerable<string> coins)
+        {
+            if (coins == null)
+            {
+                return;
+            }
+
+            var coinSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string coin in coins)
+            {
+                if (!string.IsNullOrWhiteSpace(coin))
+                {
+                    coinSet.Add(coin.Trim());
+                }
+            }
+
+            if (coinSet.Count == 0)
+            {
+                return;
+            }
+
+            for (int i = 0; i < _shared.FundingCaches.Count; i++)
+            {
+                foreach (string key in _shared.FundingCaches[i].Keys.ToList())
+                {
+                    if (coinSet.Contains(key))
+                    {
+                        _shared.FundingCaches[i].Remove(key);
+                    }
+                }
+            }
+        }
+
+        private void DisconnectPairLegsIfUnused(CarryTradePair pair, IReadOnlyList<CarryTradePair> retainPairs)
+        {
+            if (pair == null || string.IsNullOrWhiteSpace(pair.SecurityName))
+            {
+                return;
+            }
+
+            DisconnectLegIfUnused(pair.LongExIdx, pair.SecurityName, retainPairs);
+            DisconnectLegIfUnused(pair.ShortExIdx, pair.SecurityName, retainPairs);
+        }
+
+        private void DisconnectLegIfUnused(int screenerIdx, string coin, IReadOnlyList<CarryTradePair> retainPairs)
+        {
+            if (IsLegNeededByAnyPair(screenerIdx, coin, retainPairs))
+            {
+                return;
+            }
+
+            BotTabSimple tab = GetTabOrFind(screenerIdx, coin);
+            if (tab == null || !tab.EventsIsOn)
+            {
+                return;
+            }
+
+            tab.EventsIsOn = false;
+            lock (_bot.Sync)
+            {
+                _shared.ConnectedTabs.Remove(tab);
+            }
+
+            if (_bot.EnableDebugLogs.ValueBool)
+            {
+                _bot.SendBotLog(
+                    $"❄️ CSV diff: отключена нога {coin} на {_screeners[screenerIdx].TabName} (нет в новом списке)",
+                    LogMessageType.System);
+            }
+        }
+
+        private static bool IsLegNeededByAnyPair(int screenerIdx, string coin, IReadOnlyList<CarryTradePair> pairs)
+        {
+            if (pairs == null || string.IsNullOrWhiteSpace(coin))
+            {
+                return false;
+            }
+
+            foreach (CarryTradePair pair in pairs)
+            {
+                if (pair == null || !pair.IsActive)
+                {
+                    continue;
+                }
+
+                if (!string.Equals(pair.SecurityName, coin, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (pair.LongExIdx == screenerIdx || pair.ShortExIdx == screenerIdx)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
         public void DisconnectCoinsForCurrentPairs()
         {
             if (OpenPositionConnectionPolicy.RequiresLegPreservation(_shared.State, _shared.PositionsOpened) ||

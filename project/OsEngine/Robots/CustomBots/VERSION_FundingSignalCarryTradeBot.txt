@@ -1,8 +1,10 @@
 Bot: FundingSignalCarryTradeBot
-Version: 1.6.16
+Version: 1.6.17
 Role: Executor (CSV reader, carry-trade open/close)
 Signal source: C:\FundingArbitrageSignalsBot\data\signals\current.csv
 Pair with: FundingShortListSignalCarryTradeBot (scanner/writer) v1.8.2
+
+Changes: v1.6.17 — post-CSV diff-only connect: пересекающиеся монеты с теми же ногами (long/short idx) не отключаются и не переподключаются (SignalCsvPairDiffLogic, ApplyCsvPairDiff). При hot-reload CSV в WaitingFunding — PrepareWaitingCycleForCsvReload без mass-disconnect; disconnect только removed/remapped ног. Снижает subscribe storm после :35 (~17% inclusive в профиле). Unit-тесты SignalCsvPairDiff_*.
 
 Changes: v1.6.16 — диагностика и warm-ранжирование без изменения базового выхода по времени. (1) Enable Debug Logs: WARM START/READY по ногам, 📐 PNL CHECK перед входом, улучшенный 🎯 ARMED в наследнике. (2) WarmPairSelectionLogic: ранжирование Max Warm Coins — imminent in-window (Open At + 10 мин) → ближайший funding bucket → carryover → spread; armed/открытые ноги не уходят в Cold (RequiresLegPreservationForConnection). (3) Память: PruneWarmDiagnostics для _warmLegDiagnostics/_coinTradeReadyLogged; хук OnBeforeClosePairsCheck для наследников.
 

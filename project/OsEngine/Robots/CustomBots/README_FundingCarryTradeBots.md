@@ -10,9 +10,9 @@
 
 Один бот **не торгует**, другой **не сканирует**. Связь — только через CSV-файл.
 
-> **Production — два бота:** `FundingShortListSignalCarryTradeBot` + executor (`FundingSignalCarryTradeBot` **или** `FundingSignalCarryTradePNLBot`). Оба executor'а читают один и тот же `current.csv` и отличаются только логикой закрытия позиций.
+> **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Базовый `FundingSignalCarryTradeBot` не используется. Оба executor'а читают один `current.csv`; PNL отличается только логикой закрытия (наследование от core).
 
-> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.8.2`, Executor `v1.6.16`, Executor PnL `v1.3.1`.
+> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.8.2`, **Executor PNL `v1.3.2`** (core `v1.6.17`).
 
 ### Разработка и правки кода
 
@@ -173,7 +173,7 @@ timestamp_utc;exchange;balance_usd
 
 ---
 
-### 2. Executor — `FundingSignalCarryTradeBot` v1.6.16
+### 2. Executor — `FundingSignalCarryTradeBot` v1.6.17
 
 **Роль:** тонкий исполнитель carry-сделок по CSV. Оркестрация в `FundingSignalCarryTradeBot.cs`; Connect — `FundingSignalConnectionManager`; торговля — `FundingSignalTradeExecutor`.
 
@@ -246,7 +246,7 @@ timestamp_utc;exchange;balance_usd
 
 ---
 
-### 3. Executor (PnL-выход) — `FundingSignalCarryTradePNLBot` v1.3.1
+### 3. Executor (production) — `FundingSignalCarryTradePNLBot` v1.3.2
 
 **Роль:** клон executor'а `FundingSignalCarryTradeBot` с **другой логикой закрытия позиций**. Реализован **наследованием** (`: FundingSignalCarryTradeBot`) — переопределён только метод `ShouldCloseOpenPair`. Весь остальной код (CSV, вход, подключения, приоритеты, orphan-sweep, paper-trading, UI, Telegram) наследуется без дублирования.
 
@@ -476,6 +476,71 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 
 ---
 
+## Фаза 4 — 24ч paper-валидация (чеклист)
+
+**Подготовка (до старта)**
+
+- [ ] Scanner v140 `Regime = On`, PricePNL `Regime = On`
+- [ ] `Paper Trading = true` на executor
+- [ ] Один путь `current.csv` у scanner и executor
+- [ ] Коннекторы Binance / Bybit / OKX / Bitget подключены, API валидны
+- [ ] `Max Warm Coins` = 8–20 (production-значение)
+- [ ] `Enable Debug Logs` = true на время валидации (потом можно Off)
+- [ ] Зафиксировать стартовый WorkingSet OsEngine (Диспетчер задач)
+
+**Scanner (каждый час, :35 UTC)**
+
+- [ ] CSV появляется ≤ **3 мин** после :35 UTC (`created_at` / лог v140)
+- [ ] Цикл CoinGlass + REST завершается без watchdog abort (v1.8.2, timeout 5 мин)
+- [ ] В логе: `✅ Цикл shortlist-сканера завершён`, экспорт N сигналов
+- [ ] Нет зависания >10 мин на одном скане
+
+**Executor — CSV reload (после :35)**
+
+- [ ] Лог `📥 Загружено N пар` + `diff +A −R =K ↺M` (v1.6.17)
+- [ ] `kept-warm` / `=K` ≥ **80%** монет из предыдущего списка (пересечение списков)
+- [ ] Нет mass `Disconnect` при hot-reload в `WaitingFunding`
+- [ ] `🔌 CSV diff-connect` — операций connect ≈ 2×(A+M), не 2×N
+
+**Warm / готовность к входу**
+
+- [ ] До :54 UTC: `✅ WARM READY` для imminent-монет (settlement в ближайший час)
+- [ ] ≥ **80%** imminent-монет `ready` к :54 (обе ноги `IsReadyToTrade`)
+- [ ] Нет массовых `long tab=False` на Binance в окне входа (TAIKO-инцидент)
+
+**Entry window (:54–:56 UTC)**
+
+- [ ] `⏰ :5X UTC — до funding` для монет с settlement :00
+- [ ] `📐 PNL CHECK` перед входом
+- [ ] Входы при PNL ≥ min; отсев логируется (не шторм повторов)
+- [ ] `[PAPER] LONG/SHORT` в Trade-логе при успешном входе
+
+**Settlement / hold / exit**
+
+- [ ] Post-settlement отчёт в Telegram (PNL-бот)
+- [ ] `PNL_funding ≥ 0` → hold; `< 0` → `🎯 ARMED`
+- [ ] Armed exit: закрытие при `PNL_trading > 0` или до :50 UTC
+- [ ] Нет `🚨 ARMED STUCK` >5 мин (bid-fallback v1.3.1)
+- [ ] Orphan-sweep: нет накопления сирот после OpeningFail
+
+**Стабильность / UI / память**
+
+- [ ] Watchdog каждые 5 мин (`💓 жив, state=...`)
+- [ ] OsEngine UI отвечает в :35 и :54 (нет freeze >30 с)
+- [ ] WorkingSet стабилизируется < **3 GB** за 24 ч (рост <500 MB/ч без новых монет)
+- [ ] `PollStuckThreshold` не срабатывает (нет «тихой остановки» >3 мин)
+
+**Артефакты по итогам 24 ч**
+
+- [ ] `v140Log_*.txt`, `PricePNLLog_*.txt` за сутки
+- [ ] `current.csv` timestamps (≥20 циклов)
+- [ ] Profile A/B при необходимости (`scripts/Profile-OsEngine.ps1`)
+- [ ] Сводка: входов / пропусков / armed exits / инцидентов
+
+**Критерий успеха фазы 4:** все пункты «каждый час» выполнены ≥ **20/24** часов; zero critical (UI hang, missed CSV, mass disconnect storm).
+
+---
+
 ## Временная шкала одного цикла (UTC)
 
 ```
@@ -533,10 +598,15 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.2** |
-| FundingSignalCarryTradeBot | **1.6.16** |
-| FundingSignalCarryTradePNLBot | **1.3.1** |
+| FundingSignalCarryTradeBot | **1.6.17** |
+| FundingSignalCarryTradePNLBot | **1.3.2** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
+
+### Executor PnL v1.3.2 (2026-07-02) — `FundingSignalCarryTradePNLBot` (production)
+
+- **Наследует core v1.6.17:** post-CSV diff-only connect (`SignalCsvPairDiffLogic`, `ApplyCsvPairDiff`) — warm overlap после :35 не переподключается. Лог: `diff +A −R =K ↺M`, `CSV diff-connect`.
+- UI Version: `1.3.2 (core 1.6.17)`. Профилирование сценариев B/C — при запущенном **PricePNL** (`PricePNLLog_*`).
 
 ### Executor PnL v1.3.1 (2026-07-01) — `FundingSignalCarryTradePNLBot`
 
@@ -576,6 +646,10 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 - **Логика выхода:** в окне `PNL Exit Max Minutes` (default 50) позиция закрывается при `PNL_trading > 0`; по истечении окна — безусловно. При закрытии по PnL до funding settlement пара помечается `FundingOpenWindowMissed` (без переоткрытия в том же окне).
 - **Формула:** `PNL_trading = (ВыходЛонг−ВходЛонг)·qty + (ВходШорт−ВыходШорт)·qty − Комиссии4Сделки`; выход лонга = bid, выход шорта = ask; qty из `CarryTradePair.OpenVolume`.
 - **Чистая логика** `CarryTradeClosePnlLogic` (CalculateTradePnl / CalculateRoundTripCommissions / ShouldClose) покрыта unit-тестами.
+
+### Executor v1.6.17 (2026-07-02)
+
+- **Post-CSV diff-only connect.** `SignalCsvPairDiffLogic` + `ApplyCsvPairDiff`: при hot-reload CSV пересекающиеся монеты с теми же ногами не отключаются; connect только для `+added` и `↺remapped`; disconnect только для `−removed`. Лог: `diff +A −R =K ↺M` и `CSV diff-connect`. Снижает subscribe storm после :35 (профиль: ~17% inclusive на `ConnectorCandles+<Subscribe>`).
 
 ### Executor v1.6.16 (2026-07-01)
 

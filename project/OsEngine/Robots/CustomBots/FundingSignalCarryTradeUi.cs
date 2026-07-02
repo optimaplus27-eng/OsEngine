@@ -306,7 +306,7 @@ namespace OsEngine.Robots.Arbitrage
                     _shared.State.ToString(),
                     _shared.PositionsOpened ? "Open" : "Waiting",
                     $"Connected tabs: {_shared.ConnectedTabs.Count}",
-                    $"Version: {FundingSignalBotVersion.Version}",
+                    $"Version: {_bot.ExecutorDisplayVersion}",
                     $"Trades: {_shared.TotalTrades}",
                     $"Success: {_shared.SuccessfulTrades}",
                     _bot.Regime?.ValueString ?? string.Empty,

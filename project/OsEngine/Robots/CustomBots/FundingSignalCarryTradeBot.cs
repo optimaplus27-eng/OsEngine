@@ -1,5 +1,5 @@
 /**
- * FundingSignalCarryTradeBot v1.6.1 — EXECUTOR (reader only).
+ * FundingSignalCarryTradeBot v1.6.17 — EXECUTOR core (reader; production = FundingSignalCarryTradePNLBot).
  *
  * Читает CSV от FundingShortListSignalCarryTradeBot (production scanner).
  * Не сканирует рынки — только Connect → вход → выход → Disconnect.
@@ -124,6 +124,9 @@ namespace OsEngine.Robots.Arbitrage
         internal FundingSignalPositionLifecycle PositionLifecycle { get; private set; }
         internal FundingSignalTradeExecutor Trade { get; private set; }
         internal FundingSignalCarryTradeUi Ui { get; private set; }
+
+        /// <summary>Версия для UI/статуса; наследники (PNL) переопределяют.</summary>
+        internal virtual string ExecutorDisplayVersion => FundingSignalBotVersion.Version;
 
         internal object Sync => _sync;
         internal IReadOnlyList<BotTabScreener> Screeners => _screeners;
@@ -914,9 +917,9 @@ namespace OsEngine.Robots.Arbitrage
             if (wasWaiting)
             {
                 SendBotLog(
-                    "🔄 Новый CSV при ожидании funding — перезагрузка пар (без открытых ног)",
+                    "🔄 Новый CSV при ожидании funding — diff-reload (warm overlap сохраняется)",
                     LogMessageType.System);
-                ResetWaitingCycleBeforeReload();
+                PrepareWaitingCycleForCsvReload();
             }
 
             ApplySignalRecords(records, fingerprint);
@@ -941,12 +944,26 @@ namespace OsEngine.Robots.Arbitrage
 
         private void ApplySignalRecords(IReadOnlyList<SignalCsvRecord> records, string fingerprint)
         {
+            List<CarryTradePair> previousPairs;
+            lock (_sync)
+            {
+                previousPairs = _shared.TradePairs.Where(p => p.IsActive).ToList();
+            }
+
             LoadPairsFromSignals(records);
             if (_shared.TradePairs.Count == 0)
             {
                 SendBotLog("⚠️ CSV получен, но валидные пары не созданы", LogMessageType.System);
                 return;
             }
+
+            List<CarryTradePair> newPairs;
+            lock (_sync)
+            {
+                newPairs = _shared.TradePairs.Where(p => p.IsActive).ToList();
+            }
+
+            SignalCsvPairDiffResult diff = SignalCsvPairDiffLogic.Compute(previousPairs, newPairs);
 
             // Снимок списка для прогрева в простое следующего часа: монеты, пережившие очистку
             // TradePairs, будут держаться «тёплыми» в окне :10–:35, пока нет нового .csv.
@@ -963,14 +980,35 @@ namespace OsEngine.Robots.Arbitrage
             _shared.StaleWaitingFundingSinceUtc = DateTime.MinValue;
             _shared.State = SignalBotState.SignalLoaded;
 
-            Connections.ConnectCoinsForCurrentPairs();
+            if (previousPairs.Count == 0)
+            {
+                Connections.ConnectCoinsForCurrentPairs();
+            }
+            else
+            {
+                Connections.ApplyCsvPairDiff(diff);
+            }
+
             Connections.UpdateReadyStatus();
             Connections.SyncFundingEventSubscriptions();
             _shared.State = SignalBotState.WaitingFunding;
 
-            SendBotLog($"📥 Загружено {_shared.TradePairs.Count} пар из CSV (created_at={_shared.ActiveSignalCreatedAt})", LogMessageType.System);
+            SendBotLog(
+                $"📥 Загружено {_shared.TradePairs.Count} пар из CSV (created_at={_shared.ActiveSignalCreatedAt}); " +
+                $"diff +{diff.Added.Count} −{diff.Removed.Count} ={diff.Unchanged.Count} ↺{diff.Remapped.Count}",
+                LogMessageType.System);
             Ui.UpdatePairsTable();
             Ui.ScheduleConnectionsTableUpdate();
+        }
+
+        private void PrepareWaitingCycleForCsvReload()
+        {
+            PositionLifecycle.UnwireAll();
+            Connections.TrimTabThrottleCaches();
+            lock (_sync)
+            {
+                _shared.StaleWaitingFundingSinceUtc = DateTime.MinValue;
+            }
         }
 
         private void ResetWaitingCycleBeforeReload()

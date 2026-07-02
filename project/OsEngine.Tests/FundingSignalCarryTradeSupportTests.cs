@@ -16,14 +16,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.16", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.17", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.1", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.2", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -326,6 +326,71 @@ public class FundingSignalCarryTradeSupportTests
 
         Assert.True(WarmPairSelectionLogic.IsImminentEntryPriority(now, fundingIn12, fundingIn12, openAtMinutesBeforeFunding: 5));
         Assert.False(WarmPairSelectionLogic.IsImminentEntryPriority(now, now.AddMinutes(20), now.AddMinutes(20), openAtMinutesBeforeFunding: 5));
+    }
+
+    private static CarryTradePair BuildDiffPair(string coin, int longIdx, int shortIdx)
+    {
+        return new CarryTradePair
+        {
+            SecurityName = coin,
+            LongExIdx = longIdx,
+            ShortExIdx = shortIdx,
+            IsActive = true
+        };
+    }
+
+    [Fact]
+    public void SignalCsvPairDiff_KeepsUnchangedOverlap_AndReportsAddedRemoved()
+    {
+        var previous = new[]
+        {
+            BuildDiffPair("SLX", 0, 1),
+            BuildDiffPair("LAB", 2, 0)
+        };
+        var current = new[]
+        {
+            BuildDiffPair("SLX", 0, 1),
+            BuildDiffPair("TAIKO", 1, 3)
+        };
+
+        var diff = SignalCsvPairDiffLogic.Compute(previous, current);
+
+        Assert.Single(diff.Unchanged);
+        Assert.Equal("SLX", diff.Unchanged[0].SecurityName);
+        Assert.Single(diff.Added);
+        Assert.Equal("TAIKO", diff.Added[0].SecurityName);
+        Assert.Single(diff.Removed);
+        Assert.Equal("LAB", diff.Removed[0].SecurityName);
+        Assert.Empty(diff.Remapped);
+    }
+
+    [Fact]
+    public void SignalCsvPairDiff_RemappedWhenLegIndicesChange()
+    {
+        var previous = new[] { BuildDiffPair("LAB", 0, 1) };
+        var current = new[] { BuildDiffPair("LAB", 2, 0) };
+
+        var diff = SignalCsvPairDiffLogic.Compute(previous, current);
+
+        Assert.Empty(diff.Unchanged);
+        Assert.Empty(diff.Added);
+        Assert.Empty(diff.Removed);
+        Assert.Single(diff.Remapped);
+        Assert.Equal(0, diff.Remapped[0].Previous.LongExIdx);
+        Assert.Equal(2, diff.Remapped[0].Current.LongExIdx);
+    }
+
+    [Fact]
+    public void SignalCsvPairDiff_FirstLoadTreatsAllAsAdded()
+    {
+        var current = new[] { BuildDiffPair("SLX", 0, 1), BuildDiffPair("LAB", 2, 0) };
+
+        var diff = SignalCsvPairDiffLogic.Compute(Array.Empty<CarryTradePair>(), current);
+
+        Assert.Equal(2, diff.Added.Count);
+        Assert.Empty(diff.Unchanged);
+        Assert.Empty(diff.Removed);
+        Assert.Empty(diff.Remapped);
     }
 
     [Fact]

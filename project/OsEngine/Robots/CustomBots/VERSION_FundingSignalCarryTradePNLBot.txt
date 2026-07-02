@@ -1,13 +1,13 @@
 Bot: FundingSignalCarryTradePNLBot
-Version: 1.3.1
+Version: 1.3.2
 Role: Executor (наследник FundingSignalCarryTradeBot) — двухфазный выход: PNL_funding gate, затем PNL_trading
 Signal source: C:\FundingArbitrageSignalsBot\data\signals\current.csv
 Pair with: FundingShortListSignalCarryTradeBot (scanner/writer) v1.8.2
-Base bot: FundingSignalCarryTradeBot v1.6.16
+Base bot: FundingSignalCarryTradeBot v1.6.17
 
-Описание: клон FundingSignalCarryTradeBot с другой ТОЛЬКО логикой закрытия позиций.
+Описание: production-executor (PricePNL). Клон FundingSignalCarryTradeBot с другой ТОЛЬКО логикой закрытия позиций.
 Вход в funding-окне, подключения, приоритеты, orphan-sweep, paper-trading, UI, Telegram —
-наследуются без изменений (через наследование класса, без дублирования кода).
+наследуются без дублирования кода (через наследование класса).
 
 Логика выхода (v1.2 — двухфазная):
   1) HOLD: после каждого funding settlement считаем PNL_funding по текущим Ask/Bid и settled-ставкам.
@@ -34,6 +34,7 @@ Post-settlement отчёт (v1.3, Telegram User):
 Чистая логика закрытия (CarryTradeClosePnlLogic) покрыта unit-тестами в OsEngine.Tests.
 
 Changes:
+  v1.3.2 — production executor: наследует core v1.6.17 post-CSV diff-only connect (SignalCsvPairDiffLogic / ApplyCsvPairDiff); warm overlap не переподключается после :35. UI Version: 1.3.2 (core 1.6.17). Профилирование B/C — сценарии PricePNL (лог PricePNLLog_*).
   v1.3.1 — armed-close: fallback askShort=0 → bidShort (TryResolveExitPrices); 🚨 ARMED STUCK после 5 мин без известного PNL_trading; PruneArmedExitDiagnostics + очистка _armedExitDiagnostics в DeleteBot.
   v1.3.0 — post-settlement Telegram-отчёт (settled rate, PNL по стакану); CarryTradeSettlementSnapshotBuilder.
   v1.2.0 — PNL Exit Before Minute Of Hour: дедлайн :50 UTC-часа; armed после дедлайна — немедленно.

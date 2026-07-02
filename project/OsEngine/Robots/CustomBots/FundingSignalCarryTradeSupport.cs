@@ -19,18 +19,19 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.16";
+        public const string Version = "1.6.17";
         public const string BotName = "FundingSignalCarryTradeBot";
     }
 
     /// <summary>
-    /// Версия бота-наследника FundingSignalCarryTradePNLBot (выход по реализованному
-    /// торговому PnL вместо выхода по времени). Логика входа/подключений наследуется от
-    /// FundingSignalCarryTradeBot — здесь версионируется только PnL-вариант закрытия.
+    /// Версия production-executor FundingSignalCarryTradePNLBot.
+    /// Вход, CSV, Connect/diff-only warm — наследуются от FundingSignalCarryTradeBot (core
+    /// <see cref="FundingSignalBotVersion.Version"/>); здесь версионируется релиз PNL-executor'а
+    /// (закрытие, armed, settlement-отчёт) и принятые наследником улучшения core.
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.1";
+        public const string Version = "1.3.2";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -1638,6 +1639,162 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return true;
+        }
+    }
+
+    /// <summary>
+    /// Ключ ног пары для diff при обновлении CSV (одна монета — одна пара после dedup).
+    /// </summary>
+    public sealed class SignalCsvPairLegKey : IEquatable<SignalCsvPairLegKey>
+    {
+        public string Coin { get; }
+        public int LongExIdx { get; }
+        public int ShortExIdx { get; }
+
+        public SignalCsvPairLegKey(string coin, int longExIdx, int shortExIdx)
+        {
+            Coin = coin ?? string.Empty;
+            LongExIdx = longExIdx;
+            ShortExIdx = shortExIdx;
+        }
+
+        public static SignalCsvPairLegKey FromPair(CarryTradePair pair)
+        {
+            return new SignalCsvPairLegKey(pair.SecurityName, pair.LongExIdx, pair.ShortExIdx);
+        }
+
+        public bool Equals(SignalCsvPairLegKey other)
+        {
+            if (other == null)
+            {
+                return false;
+            }
+
+            return LongExIdx == other.LongExIdx
+                && ShortExIdx == other.ShortExIdx
+                && string.Equals(Coin, other.Coin, StringComparison.OrdinalIgnoreCase);
+        }
+
+        public override bool Equals(object obj) => Equals(obj as SignalCsvPairLegKey);
+
+        public override int GetHashCode()
+        {
+            return HashCode.Combine(
+                StringComparer.OrdinalIgnoreCase.GetHashCode(Coin ?? string.Empty),
+                LongExIdx,
+                ShortExIdx);
+        }
+    }
+
+    public sealed class SignalCsvPairRemap
+    {
+        public CarryTradePair Previous { get; }
+        public CarryTradePair Current { get; }
+
+        public SignalCsvPairRemap(CarryTradePair previous, CarryTradePair current)
+        {
+            Previous = previous;
+            Current = current;
+        }
+    }
+
+    public sealed class SignalCsvPairDiffResult
+    {
+        public IReadOnlyList<CarryTradePair> Unchanged { get; }
+        public IReadOnlyList<CarryTradePair> Added { get; }
+        public IReadOnlyList<CarryTradePair> Removed { get; }
+        public IReadOnlyList<SignalCsvPairRemap> Remapped { get; }
+
+        public SignalCsvPairDiffResult(
+            IReadOnlyList<CarryTradePair> unchanged,
+            IReadOnlyList<CarryTradePair> added,
+            IReadOnlyList<CarryTradePair> removed,
+            IReadOnlyList<SignalCsvPairRemap> remapped)
+        {
+            Unchanged = unchanged ?? Array.Empty<CarryTradePair>();
+            Added = added ?? Array.Empty<CarryTradePair>();
+            Removed = removed ?? Array.Empty<CarryTradePair>();
+            Remapped = remapped ?? Array.Empty<SignalCsvPairRemap>();
+        }
+    }
+
+    /// <summary>
+    /// Diff списка пар при hot-reload CSV: пересекающиеся монеты с теми же ногами не трогаем.
+    /// </summary>
+    public static class SignalCsvPairDiffLogic
+    {
+        public static bool HasSameLegMapping(CarryTradePair previous, CarryTradePair current)
+        {
+            if (previous == null || current == null)
+            {
+                return false;
+            }
+
+            return previous.LongExIdx == current.LongExIdx
+                && previous.ShortExIdx == current.ShortExIdx
+                && string.Equals(previous.SecurityName, current.SecurityName, StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static SignalCsvPairDiffResult Compute(
+            IReadOnlyList<CarryTradePair> previousPairs,
+            IReadOnlyList<CarryTradePair> currentPairs)
+        {
+            var previous = IndexActivePairs(previousPairs);
+            var current = IndexActivePairs(currentPairs);
+
+            var unchanged = new List<CarryTradePair>();
+            var added = new List<CarryTradePair>();
+            var removed = new List<CarryTradePair>();
+            var remapped = new List<SignalCsvPairRemap>();
+
+            foreach (var entry in current)
+            {
+                if (!previous.TryGetValue(entry.Key, out var oldPair))
+                {
+                    added.Add(entry.Value);
+                    continue;
+                }
+
+                if (HasSameLegMapping(oldPair, entry.Value))
+                {
+                    unchanged.Add(entry.Value);
+                }
+                else
+                {
+                    remapped.Add(new SignalCsvPairRemap(oldPair, entry.Value));
+                }
+            }
+
+            foreach (var entry in previous)
+            {
+                if (!current.ContainsKey(entry.Key))
+                {
+                    removed.Add(entry.Value);
+                }
+            }
+
+            return new SignalCsvPairDiffResult(unchanged, added, removed, remapped);
+        }
+
+        private static Dictionary<string, CarryTradePair> IndexActivePairs(IReadOnlyList<CarryTradePair> pairs)
+        {
+            var index = new Dictionary<string, CarryTradePair>(StringComparer.OrdinalIgnoreCase);
+            if (pairs == null)
+            {
+                return index;
+            }
+
+            foreach (var pair in pairs)
+            {
+                if (pair == null || !pair.IsActive || string.IsNullOrWhiteSpace(pair.SecurityName))
+                {
+                    continue;
+                }
+
+                index[pair.SecurityName.Trim()] = pair;
+            }
+
+            return index;
         }
     }
 

@@ -78,6 +78,19 @@ schtasks /Delete /TN "OsEngine\SetLeverageNewListings" /F
 | `leverage_state.json` | Processed-symbols state (generated, gitignored). |
 | `logs/` | Daily run logs (generated, gitignored). |
 
+## OsEngine profiling (`Profile-OsEngine.ps1`)
+
+CPU trace для carry-trade. **Production executor:** `FundingSignalCarryTradePNLBot` (лог `PricePNLLog_*`); сценарии B/C снимать при Regime=On на PricePNL.
+
+```powershell
+dotnet tool install -g dotnet-trace
+.\Profile-OsEngine.ps1 -Scenario B -DurationSec 180   # PricePNL entry window
+.\Profile-OsEngine.ps1 -Scenario A -DurationSec 120   # scanner :35 UTC
+.\Profile-OsEngine.ps1 -Scenario C -DurationSec 120   # armed position
+```
+
+Output: `project/OsEngine/bin/Debug/Engine/Log/Profile/`. See `PROFILING_STEP6_README.txt` there.
+
 ## Notes
 
 - Idempotent: re-running is safe; already-set leverage/margin is reported as

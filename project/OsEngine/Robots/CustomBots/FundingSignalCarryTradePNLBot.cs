@@ -8,6 +8,7 @@
  *     или безусловно до «PNL Exit Before Minute Of Hour» UTC-часа (default :50).
  *
  * v1.3: Telegram-отчёт после settlement (settled rate + PNL по стакану).
+ * v1.3.2: наследует core v1.6.17 — post-CSV diff-only connect (warm overlap не переподключается).
  */
 using System;
 using System.Collections.Generic;
@@ -25,6 +26,9 @@ namespace OsEngine.Robots.Arbitrage
     {
         private const string PnlBotName = "FundingSignalCarryTradePNLBot";
         private const int ArmedStuckAfterMinutes = 5;
+
+        internal override string ExecutorDisplayVersion =>
+            $"{FundingSignalPnlBotVersion.Version} (core {FundingSignalBotVersion.Version})";
 
         private StrategyParameterInt _pnlExitBeforeMinuteOfHour;
 
@@ -51,7 +55,8 @@ namespace OsEngine.Robots.Arbitrage
             SendBotLog(
                 $"✅ {FundingSignalPnlBotVersion.BotName} v{FundingSignalPnlBotVersion.Version} инициализирован — " +
                 $"двухфазный выход: PNL_funding gate после settlement, затем PNL_trading>0 " +
-                $"(дедлайн :{_pnlExitBeforeMinuteOfHour.ValueInt:D2} UTC); post-settlement отчёт в Telegram",
+                $"(дедлайн :{_pnlExitBeforeMinuteOfHour.ValueInt:D2} UTC); post-settlement отчёт в Telegram; " +
+                $"CSV/connect: core v{FundingSignalBotVersion.Version} (diff-only warm)",
                 LogMessageType.System);
 
             DeleteEvent += () => _armedExitDiagnostics.Clear();
