@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.23";
+        public const string Version = "1.6.24";
         public const string BotName = "FundingSignalCarryTradeBot";
     }
 
@@ -31,7 +31,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.8";
+        public const string Version = "1.3.9";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 

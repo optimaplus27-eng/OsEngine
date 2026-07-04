@@ -1,8 +1,10 @@
 Bot: FundingSignalCarryTradeBot
-Version: 1.6.23
+Version: 1.6.24
 Role: Executor (CSV reader, carry-trade open/close)
 Signal source: C:\FundingArbitrageSignalsBot\data\signals\current.csv
 Pair with: FundingShortListSignalCarryTradeBot (scanner/writer) v1.8.2
+
+Changes: v1.6.24 — Документация disconnect vs hedge: при потере связи (IsConnected=false / EventsIsOn=false) hedge второй ноги НЕ выполняется — бот переподключает вкладку (EnsureOpenLegTabsConnected, ForceReconnectTab), удерживает open-leg pinned. Hedge (CarryTradeLegHedge) только при фактическом исчезновении позиции из journal (ликвидация/внешнее закрытие). При штатном close offline-ноги — форс CloseAtMarket через ≥3 мин (ORPHAN). Память: _lastLegHedgeAttempt pruned в PruneThrottleMaps (10 мин retention).
 
 Changes: v1.6.23 — Leg Integrity Monitor: постоянный контроль carry-пар. При ликвидации/внешнем закрытии одной ноги — немедленный hedge-close второй (CarryTradeLegHedge). Event-path: PositionClosingSuccesEvent (не CarryTrade*). Poll-path: каждые 5с MonitorLegIntegrity в poll-цикле. Throttle hedge 15с/пара.
 

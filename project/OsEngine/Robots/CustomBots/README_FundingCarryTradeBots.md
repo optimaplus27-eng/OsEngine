@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Базовый `FundingSignalCarryTradeBot` не используется. Оба executor'а читают один `current.csv`; PNL отличается только логикой закрытия (наследование от core).
 
-> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.8.2`, **Executor PNL `v1.3.8`** (core `v1.6.23`).
+> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.8.2`, **Executor PNL `v1.3.9`** (core `v1.6.24`).
 
 ### Разработка и правки кода
 
@@ -575,8 +575,34 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | PNL < min, сделка не открыта | Фильтр executor | Проверить live spread (scanner log `spread=`); Min PNL %; комиссии Ex N% |
 | PNL −10…−50% в логе (до v1.3.9) | Баг масштаба funding ×100 | Обновить до **v1.3.9+**; перезапустить бота |
 | Сироты / незакрытые ноги (до v1.4.0) | OpeningFail без отката, дубли монеты в CSV | Обновить до **v1.4.0+**; закрыть вручную остатки |
-| `Подключение к торговой площадке отсутствует` при close | Биржа disconnect | Цикл не сбрасывается — повтор close на poll |
+| `Подключение к торговой площадке отсутствует` при close | Биржа disconnect | Цикл не сбрасывается — повтор close на poll; форс через ≥3 мин |
+| Hedge при disconnect одной ноги | Ожидание немедленного hedge | **Не выполняется** — см. раздел «Дисконнект одной ноги» ниже |
 | Два scanner | Конфликт записи | Один scanner на один CSV |
+
+---
+
+## Дисконнект одной ноги (монета / биржа)
+
+**Важно:** потеря API-соединения и фактическая потеря позиции обрабатываются по-разному.
+
+| Ситуация | Реакция бота |
+|----------|--------------|
+| **Потеря связи** (`IsConnected=false`, `EventsIsOn=false`) — позиция на бирже ещё жива | Переподключение, удержание вкладки (`open-leg` pinned), **hedge второй ноги не делается** |
+| **Позиция исчезла** (ликвидация, ручное/внешнее закрытие) — в journal нет Open/Closing | **Leg Integrity Monitor** → hedge второй ноги (`CarryTradeLegHedge`) |
+
+Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `IsConnected`. Пока позиция в состоянии Open/Opening/Closing — нога считается живой, даже если вкладка offline.
+
+### Алгоритм при disconnect (poll ~каждые несколько секунд)
+
+1. **Open-leg pinned:** `CollectOpenPositionLegTabs` — обе ноги остаются в `allowed`, тиринг Warm/Cold их не отключает.
+2. **Reconnect:** `EnsureOpenLegTabsConnected` → `EventsIsOn=true`; при `IsConnected=false` → `ForceReconnectTab`.
+3. **Защита от CSV-diff:** `DisconnectPairLegsIfUnused` / `DisconnectCoinsForCurrentPairs` пропускают пары с `PairHasOpenLegs`.
+4. **Leg Integrity (5 с):** hedge только если одна нога пропала из journal, вторая ещё жива → User `🚨 HEDGE`.
+5. **Штатное закрытие пары** при offline-ноге: `ForceReconnectTab` + ожидание до **3 мин** → форс `CloseAtMarket` на **этой же** ноге + User `🛑 ORPHAN` (не hedge противоположной).
+
+**Ручной disconnect** (`ManuallyDisconnectedTabs`): автопереподключение и `ForceReconnectTab` **не выполняются**; hedge — только после подтверждённого закрытия позиции на бирже.
+
+**Дисконнект всей биржи:** тот же алгоритм для всех вкладок screener; hedge на другой бирже — только после исчезновения первой ноги из journal.
 
 ---
 
@@ -598,10 +624,16 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.2** |
-| FundingSignalCarryTradeBot | **1.6.23** |
-| FundingSignalCarryTradePNLBot | **1.3.8** |
+| FundingSignalCarryTradeBot | **1.6.24** |
+| FundingSignalCarryTradePNLBot | **1.3.9** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
+
+### Executor PnL v1.3.9 (2026-07-04) — `FundingSignalCarryTradePNLBot` (production)
+
+- **Документация disconnect vs hedge:** при потере связи одной ноги/биржи бот переподключает вкладку и держит `open-leg` pinned; hedge (`CarryTradeLegHedge`) — только при фактическом исчезновении позиции из journal (ликвидация/внешнее закрытие). При штатном close offline-ноги — форс через ≥3 мин (`ORPHAN`).
+- **Память:** `_lastLegHedgeAttempt` pruned в `PruneThrottleMaps` (retention 10 мин, вызов из OrphanSweep).
+- UI Version: `1.3.9 (core 1.6.24)`.
 
 ### Executor PnL v1.3.8 (2026-07-04) — `FundingSignalCarryTradePNLBot` (production)
 
