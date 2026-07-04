@@ -1,9 +1,9 @@
 Bot: FundingSignalCarryTradePNLBot
-Version: 1.3.6
+Version: 1.3.7
 Role: Executor (наследник FundingSignalCarryTradeBot) — двухфазный выход: PNL_funding gate, затем PNL_trading
 Signal source: C:\FundingArbitrageSignalsBot\data\signals\current.csv
 Pair with: FundingShortListSignalCarryTradeBot (scanner/writer) v1.8.2
-Base bot: FundingSignalCarryTradeBot v1.6.21
+Base bot: FundingSignalCarryTradeBot v1.6.22
 
 Описание: production-executor (PricePNL). Клон FundingSignalCarryTradeBot с другой ТОЛЬКО логикой закрытия позиций.
 Вход в funding-окне, подключения, приоритеты, orphan-sweep, paper-trading, UI, Telegram —
@@ -34,6 +34,7 @@ Post-settlement отчёт (v1.3, Telegram User):
 Чистая логика закрытия (CarryTradeClosePnlLogic) покрыта unit-тестами в OsEngine.Tests.
 
 Changes:
+  v1.3.7 — наследует core v1.6.22: Position Recovery on Startup — подхват open legs из journal после рестарта, защита от ложного OrphanSweep.
   v1.3.6 — наследует core v1.6.21: фикс потери Telegram User-уведомлений (429 rate limit). ServerTelegram: retry+throttle+отключение лишнего polling. SecondaryTelegramNotifier: retry+throttle.
   v1.3.5 — наследует core v1.6.20: критический фикс CSV reload — позиции больше не закрываются OrphanSweep после hot-reload. CarryOverPositionState для Unchanged-пар, blocked remap для пар с позициями, guard в ApplyCsvPairDiff.
   v1.3.4 — наследует core v1.6.19: Paper Positions UI — отдельная вкладка для отображения виртуальных carry-позиций. UI Version: 1.3.4 (core 1.6.19).

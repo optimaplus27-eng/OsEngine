@@ -837,8 +837,17 @@ namespace OsEngine.Robots.Arbitrage
                     Connections.RefreshFundingFromSignalPairs();
                     Ui.UpdateConnectionsTableIfDue();
                     CheckFundingCycle();
-                    PositionLifecycle.SweepOrphans();
                     ProcessSignalFile();
+                    if (PositionLifecycle.HasUnownedCarryLegs())
+                    {
+                        int recovered = PositionLifecycle.RecoverOpenPositionsFromJournal();
+                        if (recovered > 0)
+                        {
+                            SendBotLog($"♻️ Position recovery: восстановлено {recovered} пар из journal", LogMessageType.System);
+                        }
+                    }
+
+                    PositionLifecycle.SweepOrphans();
                     Connections.TrimFundingCaches();
                     LogWatchdogHeartbeat();
                     _lastPollWorkUtc = DateTime.UtcNow;
@@ -1082,7 +1091,6 @@ namespace OsEngine.Robots.Arbitrage
             _shared.PendingConnects.Clear();
             _shared.StaleWaitingFundingSinceUtc = DateTime.MinValue;
 
-            bool hadPositions = _shared.PositionsOpened;
             _shared.State = SignalBotState.SignalLoaded;
 
             if (previousPairs.Count == 0)
@@ -1096,13 +1104,24 @@ namespace OsEngine.Robots.Arbitrage
 
             Connections.UpdateReadyStatus();
             Connections.SyncFundingEventSubscriptions();
-            _shared.State = hadPositions ? SignalBotState.PositionsOpen : SignalBotState.WaitingFunding;
+
+            int recoveredFromJournal = PositionLifecycle.RecoverOpenPositionsFromJournal();
+            bool hasOpenPositions = PositionLifecycle.HasOpenCarryLegs();
+
+            if (recoveredFromJournal > 0)
+            {
+                Connections.EnsureAllOpenLegTabsConnected();
+            }
+
+            _shared.PositionsOpened = hasOpenPositions;
+            _shared.State = hasOpenPositions ? SignalBotState.PositionsOpen : SignalBotState.WaitingFunding;
 
             int totalProtected = carriedOver + blockedRemaps.Count + protectedPairs.Count;
             SendBotLog(
                 $"📥 Загружено {_shared.TradePairs.Count} пар из CSV (created_at={_shared.ActiveSignalCreatedAt}); " +
                 $"diff +{diff.Added.Count} −{diff.Removed.Count} ={diff.Unchanged.Count} ↺{diff.Remapped.Count}" +
-                (totalProtected > 0 ? $" 🛡️{totalProtected}" : ""),
+                (totalProtected > 0 ? $" 🛡️{totalProtected}" : "") +
+                (recoveredFromJournal > 0 ? $" ♻️{recoveredFromJournal}" : ""),
                 LogMessageType.System);
             Ui.UpdatePairsTable();
             Ui.ScheduleConnectionsTableUpdate();

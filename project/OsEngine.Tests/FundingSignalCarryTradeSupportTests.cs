@@ -16,14 +16,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.17", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.22", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.2", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.7", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -1625,16 +1625,71 @@ public class FundingSignalCarryTradeSupportTests
     }
 
     [Fact]
-    public void FullShouldClose_OnlyWhenPnlKnownAndNegative()
+    public void PositionRecovery_TryParseCoinFromComment()
     {
-        Assert.True(CarryTradeFullClosePnlLogic.ShouldClose(-0.0001m, pnlIsKnown: true, out string reason));
-        Assert.Contains("PNL", reason);
+        Assert.True(CarryTradePositionRecoveryLogic.TryParseCoinFromComment(
+            "SLX_20260704_135500905_430", out string slx));
+        Assert.Equal("SLX", slx);
 
-        // PNL ровно 0 — не закрываем (условие строго < 0).
-        Assert.False(CarryTradeFullClosePnlLogic.ShouldClose(0m, pnlIsKnown: true, out _));
-        // PNL положительный — держим.
-        Assert.False(CarryTradeFullClosePnlLogic.ShouldClose(5m, pnlIsKnown: true, out _));
-        // PNL неизвестен — не закрываем, даже если значение отрицательное.
-        Assert.False(CarryTradeFullClosePnlLogic.ShouldClose(-100m, pnlIsKnown: false, out _));
+        Assert.True(CarryTradePositionRecoveryLogic.TryParseCoinFromComment(
+            "10000NEX_20260704_135500905_430", out string nex));
+        Assert.Equal("10000NEX", nex);
+
+        Assert.False(CarryTradePositionRecoveryLogic.TryParseCoinFromComment("CarryTradeOrphanSweep", out _));
+    }
+
+    [Fact]
+    public void PositionRecovery_IsAlreadyOwned_MatchesCommentAndNumbers()
+    {
+        var pair = new CarryTradePair
+        {
+            SecurityName = "SLX",
+            HasOpenPosition = true,
+            UniqueComment = "SLX_20260704_135500905_430",
+            PosLong = 404,
+            PosShort = 405
+        };
+
+        Assert.True(CarryTradePositionRecoveryLogic.IsAlreadyOwned(
+            pair, "SLX_20260704_135500905_430", new[] { 404, 405 }));
+
+        Assert.False(CarryTradePositionRecoveryLogic.IsAlreadyOwned(
+            pair, "SLX_20260704_140000000_999", new[] { 500 }));
+    }
+
+    [Fact]
+    public void PositionRecovery_ApplyRecoveredSnapshot_RestoresPairState()
+    {
+        var pair = new CarryTradePair
+        {
+            SecurityName = "SLX",
+            NextFundingTimeLong = new DateTime(2026, 7, 4, 16, 0, 0, DateTimeKind.Utc),
+            NextFundingTimeShort = new DateTime(2026, 7, 4, 16, 0, 0, DateTimeKind.Utc)
+        };
+
+        var group = new CarryTradePositionRecoveryLogic.RecoveredPairSnapshot
+        {
+            UniqueComment = "SLX_20260704_135500905_430",
+            Coin = "SLX"
+        };
+        group.Legs.Add(new CarryTradePositionRecoveryLogic.RecoveredLegSnapshot
+        {
+            PositionNumber = 405,
+            ScreenerIdx = 3,
+            IsLong = false,
+            EntryPrice = 0.3443m,
+            OpenVolume = 57m,
+            TimeOpen = new DateTime(2026, 7, 4, 13, 55, 1, DateTimeKind.Utc)
+        });
+
+        CarryTradePositionRecoveryLogic.ApplyRecoveredSnapshot(
+            pair, group, new DateTime(2026, 7, 4, 15, 33, 0, DateTimeKind.Utc));
+
+        Assert.True(pair.HasOpenPosition);
+        Assert.Equal(405, pair.PosShort);
+        Assert.Equal(0, pair.PosLong);
+        Assert.Equal("SLX_20260704_135500905_430", pair.UniqueComment);
+        Assert.Equal(57m, pair.OpenVolume);
+        Assert.Equal(new DateTime(2026, 7, 4, 16, 0, 0, DateTimeKind.Utc), pair.TargetFundingUtc);
     }
 }

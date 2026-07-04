@@ -1900,6 +1900,26 @@ namespace OsEngine.Robots.Arbitrage
             }
         }
 
+        public int TryFindScreenerIndex(BotTabSimple tab) => FindScreenerIndex(tab);
+
+        internal void ApplyScreenerNames(CarryTradePair pair)
+        {
+            if (pair == null)
+            {
+                return;
+            }
+
+            if (pair.LongExIdx >= 0 && pair.LongExIdx < _screeners.Count)
+            {
+                pair.LongExName = _screeners[pair.LongExIdx].TabName;
+            }
+
+            if (pair.ShortExIdx >= 0 && pair.ShortExIdx < _screeners.Count)
+            {
+                pair.ShortExName = _screeners[pair.ShortExIdx].TabName;
+            }
+        }
+
         /// <summary>
         /// Форсированное переподключение вкладки открытой ноги (для восстановления закрытия при IsConnected=false).
         /// </summary>

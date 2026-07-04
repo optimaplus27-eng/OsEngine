@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Базовый `FundingSignalCarryTradeBot` не используется. Оба executor'а читают один `current.csv`; PNL отличается только логикой закрытия (наследование от core).
 
-> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.8.2`, **Executor PNL `v1.3.6`** (core `v1.6.21`).
+> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.8.2`, **Executor PNL `v1.3.7`** (core `v1.6.22`).
 
 ### Разработка и правки кода
 
@@ -598,10 +598,16 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.2** |
-| FundingSignalCarryTradeBot | **1.6.21** |
-| FundingSignalCarryTradePNLBot | **1.3.6** |
+| FundingSignalCarryTradeBot | **1.6.22** |
+| FundingSignalCarryTradePNLBot | **1.3.7** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
+
+### Executor PnL v1.3.7 (2026-07-04) — `FundingSignalCarryTradePNLBot` (production)
+
+- **Position Recovery on Startup:** после рестарта OsEngine бот сканирует journal (`PositionsAll`), группирует carry-ноги по `SignalTypeOpen`/`UniqueComment` и восстанавливает `CarryTradePair` (PosLong/PosShort, EntryTime, TargetFundingUtc). OrphanSweep больше не закрывает живые позиции.
+- **Poll-порядок:** `ProcessSignalFile` → recovery → `SweepOrphans`.
+- UI Version: `1.3.7 (core 1.6.22)`.
 
 ### Executor PnL v1.3.6 (2026-07-04) — `FundingSignalCarryTradePNLBot` (production)
 

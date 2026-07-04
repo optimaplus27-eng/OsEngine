@@ -152,6 +152,13 @@ namespace OsEngine.Robots.Arbitrage
             pair.PosShort = posShort;
         }
 
+        private static bool IsRecoverablePositionState(PositionStateType state)
+        {
+            return state == PositionStateType.Open
+                || state == PositionStateType.Opening
+                || state == PositionStateType.Closing;
+        }
+
         public bool HasOpenCarryLegs()
         {
             if (_shared.TradePairs.Any(p => p.HasOpenPosition || p.PosLong > 0 || p.PosShort > 0))
@@ -159,23 +166,21 @@ namespace OsEngine.Robots.Arbitrage
                 return true;
             }
 
-            // Fix C: сканируем ВСЕ вкладки скринеров (а не только подключённые/активные пары),
-            // чтобы «осиротевшая» нога на отключённой вкладке не становилась невидимой и не разблокировала reload.
-            foreach (var tab in EnumerateAllCandidateTabs())
+            return HasAnyRecoverableCarryLegsOnTabs();
+        }
+
+        private bool HasAnyRecoverableCarryLegsOnTabs()
+        {
+            foreach (BotTabSimple tab in EnumerateAllCandidateTabs())
             {
                 if (tab?.PositionsAll == null)
                 {
                     continue;
                 }
 
-                foreach (var pos in tab.PositionsAll)
+                foreach (Position pos in tab.PositionsAll)
                 {
-                    if (pos == null)
-                    {
-                        continue;
-                    }
-
-                    if (pos.State != PositionStateType.Open && pos.State != PositionStateType.Opening)
+                    if (pos == null || !IsRecoverablePositionState(pos.State))
                     {
                         continue;
                     }
@@ -188,6 +193,273 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return false;
+        }
+
+        /// <summary>
+        /// true, если в journal есть carry-ноги, не привязанные к активной паре (после рестарта процесса).
+        /// </summary>
+        public bool HasUnownedCarryLegs()
+        {
+            var ownedComments = new HashSet<string>(StringComparer.Ordinal);
+            var ownedNumbers = new HashSet<int>();
+
+            lock (_bot.Sync)
+            {
+                foreach (CarryTradePair pair in _shared.TradePairs)
+                {
+                    if (!OpenPositionConnectionPolicy.PairHasOpenLegs(pair))
+                    {
+                        continue;
+                    }
+
+                    if (!string.IsNullOrEmpty(pair.UniqueComment))
+                    {
+                        ownedComments.Add(pair.UniqueComment);
+                    }
+
+                    if (pair.PosLong > 0)
+                    {
+                        ownedNumbers.Add(pair.PosLong);
+                    }
+
+                    if (pair.PosShort > 0)
+                    {
+                        ownedNumbers.Add(pair.PosShort);
+                    }
+                }
+            }
+
+            foreach (BotTabSimple tab in EnumerateAllCandidateTabs())
+            {
+                if (tab?.PositionsAll == null)
+                {
+                    continue;
+                }
+
+                foreach (Position pos in tab.PositionsAll)
+                {
+                    if (pos == null || !IsRecoverablePositionState(pos.State))
+                    {
+                        continue;
+                    }
+
+                    if (!CarryTradeSignalComment.IsCarryTradeOpenSignal(pos.SignalTypeOpen))
+                    {
+                        continue;
+                    }
+
+                    if (ownedComments.Contains(pos.SignalTypeOpen) || ownedNumbers.Contains(pos.Number))
+                    {
+                        continue;
+                    }
+
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// После рестарта OsEngine: подхватить открытые carry-ноги из journal и восстановить CarryTradePair,
+        /// чтобы OrphanSweep не закрывал их как сирот.
+        /// </summary>
+        public int RecoverOpenPositionsFromJournal()
+        {
+            if (_shared.IsDisposed)
+            {
+                return 0;
+            }
+
+            List<CarryTradePositionRecoveryLogic.RecoveredPairSnapshot> groups = ScanJournalGroups();
+            if (groups.Count == 0)
+            {
+                return 0;
+            }
+
+            int recovered = 0;
+            var now = DateTime.UtcNow;
+
+            lock (_bot.Sync)
+            {
+                foreach (CarryTradePositionRecoveryLogic.RecoveredPairSnapshot group in groups)
+                {
+                    if (TryRecoverGroup(group, now))
+                    {
+                        recovered++;
+                    }
+                }
+
+                if (_shared.TradePairs.Any(p => OpenPositionConnectionPolicy.PairHasOpenLegs(p)))
+                {
+                    _shared.PositionsOpened = true;
+                }
+            }
+
+            if (recovered > 0)
+            {
+                _connections.EnsureAllOpenLegTabsConnected();
+                WireSignalTabs();
+            }
+
+            return recovered;
+        }
+
+        private List<CarryTradePositionRecoveryLogic.RecoveredPairSnapshot> ScanJournalGroups()
+        {
+            var byComment = new Dictionary<string, CarryTradePositionRecoveryLogic.RecoveredPairSnapshot>(StringComparer.Ordinal);
+            var tabsByComment = new Dictionary<string, HashSet<BotTabSimple>>(StringComparer.Ordinal);
+
+            foreach (BotTabSimple tab in EnumerateAllCandidateTabs())
+            {
+                if (tab?.PositionsAll == null)
+                {
+                    continue;
+                }
+
+                int screenerIdx = _connections.TryFindScreenerIndex(tab);
+
+                foreach (Position pos in tab.PositionsAll)
+                {
+                    if (pos == null || !IsRecoverablePositionState(pos.State))
+                    {
+                        continue;
+                    }
+
+                    if (!CarryTradeSignalComment.IsCarryTradeOpenSignal(pos.SignalTypeOpen))
+                    {
+                        continue;
+                    }
+
+                    if (!byComment.TryGetValue(pos.SignalTypeOpen, out CarryTradePositionRecoveryLogic.RecoveredPairSnapshot group))
+                    {
+                        if (!CarryTradePositionRecoveryLogic.TryParseCoinFromComment(pos.SignalTypeOpen, out string coin))
+                        {
+                            continue;
+                        }
+
+                        group = new CarryTradePositionRecoveryLogic.RecoveredPairSnapshot
+                        {
+                            UniqueComment = pos.SignalTypeOpen,
+                            Coin = coin
+                        };
+                        byComment[pos.SignalTypeOpen] = group;
+                        tabsByComment[pos.SignalTypeOpen] = new HashSet<BotTabSimple>();
+                    }
+
+                    bool isLong = pos.Direction == Side.Buy;
+                    group.Legs.Add(new CarryTradePositionRecoveryLogic.RecoveredLegSnapshot
+                    {
+                        PositionNumber = pos.Number,
+                        ScreenerIdx = screenerIdx,
+                        IsLong = isLong,
+                        EntryPrice = pos.EntryPrice,
+                        OpenVolume = pos.OpenVolume,
+                        TimeOpen = pos.TimeOpen
+                    });
+                    tabsByComment[pos.SignalTypeOpen].Add(tab);
+                }
+            }
+
+            _recoveryTabsByComment = tabsByComment;
+            return byComment.Values.ToList();
+        }
+
+        private Dictionary<string, HashSet<BotTabSimple>> _recoveryTabsByComment
+            = new Dictionary<string, HashSet<BotTabSimple>>(StringComparer.Ordinal);
+
+        private bool TryRecoverGroup(CarryTradePositionRecoveryLogic.RecoveredPairSnapshot group, DateTime nowUtc)
+        {
+            if (group == null || group.Legs.Count == 0)
+            {
+                return false;
+            }
+
+            var numbers = group.Legs.Select(l => l.PositionNumber).ToList();
+
+            CarryTradePair pair = _shared.TradePairs.FirstOrDefault(p =>
+                CarryTradePositionRecoveryLogic.IsAlreadyOwned(p, group.UniqueComment, numbers));
+
+            if (pair != null)
+            {
+                return false;
+            }
+
+            pair = _shared.TradePairs.FirstOrDefault(p =>
+                p.IsActive &&
+                string.Equals(p.SecurityName, group.Coin, StringComparison.OrdinalIgnoreCase));
+
+            bool created = false;
+            if (pair == null)
+            {
+                pair = CreateRecoveryPair(group);
+                _shared.TradePairs.Add(pair);
+                created = true;
+            }
+
+            CarryTradePositionRecoveryLogic.ApplyRecoveredSnapshot(pair, group, nowUtc);
+            _connections.ApplyScreenerNames(pair);
+
+            if (_recoveryTabsByComment.TryGetValue(group.UniqueComment, out HashSet<BotTabSimple> tabs))
+            {
+                foreach (BotTabSimple tab in tabs)
+                {
+                    WireTab(tab);
+                }
+            }
+
+            string legsText = string.Join(", ", group.Legs.Select(l =>
+                $"{(l.IsLong ? "long" : "short")} #{l.PositionNumber}"));
+            _bot.SendBotLog(
+                $"♻️ Recovery: {group.Coin} ← journal ({legsText}, comment={group.UniqueComment})" +
+                (created ? " [pair создана]" : string.Empty),
+                LogMessageType.System);
+
+            return true;
+        }
+
+        private CarryTradePair CreateRecoveryPair(CarryTradePositionRecoveryLogic.RecoveredPairSnapshot group)
+        {
+            int longIdx = -1;
+            int shortIdx = -1;
+
+            foreach (CarryTradePositionRecoveryLogic.RecoveredLegSnapshot leg in group.Legs)
+            {
+                if (leg.ScreenerIdx < 0)
+                {
+                    continue;
+                }
+
+                if (leg.IsLong)
+                {
+                    longIdx = leg.ScreenerIdx;
+                }
+                else
+                {
+                    shortIdx = leg.ScreenerIdx;
+                }
+            }
+
+            if (longIdx < 0)
+            {
+                longIdx = shortIdx >= 0 ? shortIdx : 0;
+            }
+
+            if (shortIdx < 0)
+            {
+                shortIdx = longIdx;
+            }
+
+            var pair = new CarryTradePair
+            {
+                SecurityName = group.Coin,
+                LongExIdx = longIdx,
+                ShortExIdx = shortIdx,
+                IsActive = true
+            };
+
+            _connections.ApplyScreenerNames(pair);
+            return pair;
         }
 
         /// <summary>
@@ -561,7 +833,14 @@ namespace OsEngine.Robots.Arbitrage
 
             foreach (var pos in tab.PositionsAll)
             {
-                if (pos == null || pos.State != PositionStateType.Open)
+                if (pos == null)
+                {
+                    continue;
+                }
+
+                if (pos.State != PositionStateType.Open &&
+                    pos.State != PositionStateType.Opening &&
+                    pos.State != PositionStateType.Closing)
                 {
                     continue;
                 }

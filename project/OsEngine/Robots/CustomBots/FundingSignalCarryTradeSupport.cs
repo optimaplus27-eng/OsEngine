@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.21";
+        public const string Version = "1.6.22";
         public const string BotName = "FundingSignalCarryTradeBot";
     }
 
@@ -31,7 +31,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.6";
+        public const string Version = "1.3.7";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -3251,6 +3251,136 @@ namespace OsEngine.Robots.Arbitrage
     /// Формат: COIN_yyyyMMdd_HHmmssfff_SEQ — момент открытия (до мс) + монотонный счётчик процесса.
     /// Счётчик исключает коллизию даже при одинаковом created_at в CSV или входе в одну мс.
     /// </summary>
+    /// <summary>
+    /// Восстановление carry-позиций из journal OsEngine после рестарта процесса.
+    /// Группирует ноги по SignalTypeOpen и маппит обратно в CarryTradePair.
+    /// </summary>
+    public static class CarryTradePositionRecoveryLogic
+    {
+        public sealed class RecoveredLegSnapshot
+        {
+            public int PositionNumber { get; init; }
+            public int ScreenerIdx { get; init; }
+            public bool IsLong { get; init; }
+            public decimal EntryPrice { get; init; }
+            public decimal OpenVolume { get; init; }
+            public DateTime TimeOpen { get; init; }
+        }
+
+        public sealed class RecoveredPairSnapshot
+        {
+            public string UniqueComment { get; init; } = string.Empty;
+            public string Coin { get; init; } = string.Empty;
+            public List<RecoveredLegSnapshot> Legs { get; } = new List<RecoveredLegSnapshot>();
+        }
+
+        public static bool TryParseCoinFromComment(string comment, out string coin)
+        {
+            coin = string.Empty;
+            if (!CarryTradeSignalComment.IsCarryTradeOpenSignal(comment))
+            {
+                return false;
+            }
+
+            int underscore = comment.IndexOf('_');
+            if (underscore <= 0)
+            {
+                return false;
+            }
+
+            coin = comment.Substring(0, underscore).Trim();
+            return coin.Length > 0;
+        }
+
+        public static bool IsAlreadyOwned(CarryTradePair pair, string uniqueComment, IReadOnlyCollection<int> positionNumbers)
+        {
+            if (pair == null || string.IsNullOrEmpty(uniqueComment))
+            {
+                return false;
+            }
+
+            if (!OpenPositionConnectionPolicy.PairHasOpenLegs(pair))
+            {
+                return false;
+            }
+
+            if (string.Equals(pair.UniqueComment, uniqueComment, StringComparison.Ordinal))
+            {
+                return true;
+            }
+
+            foreach (int number in positionNumbers)
+            {
+                if (number == pair.PosLong || number == pair.PosShort)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        public static void ApplyRecoveredSnapshot(CarryTradePair pair, RecoveredPairSnapshot group, DateTime nowUtc)
+        {
+            if (pair == null || group == null || group.Legs.Count == 0)
+            {
+                return;
+            }
+
+            pair.UniqueComment = group.UniqueComment;
+            pair.HasOpenPosition = true;
+            pair.PosLong = 0;
+            pair.PosShort = 0;
+            pair.EntryPriceLong = 0;
+            pair.EntryPriceShort = 0;
+            pair.OpenVolume = 0;
+            pair.EntryTime = DateTime.MaxValue;
+
+            foreach (RecoveredLegSnapshot leg in group.Legs)
+            {
+                if (leg.IsLong)
+                {
+                    pair.LongExIdx = leg.ScreenerIdx;
+                    pair.PosLong = leg.PositionNumber;
+                    pair.EntryPriceLong = leg.EntryPrice;
+                }
+                else
+                {
+                    pair.ShortExIdx = leg.ScreenerIdx;
+                    pair.PosShort = leg.PositionNumber;
+                    pair.EntryPriceShort = leg.EntryPrice;
+                }
+
+                if (pair.OpenVolume <= 0 && leg.OpenVolume > 0)
+                {
+                    pair.OpenVolume = leg.OpenVolume;
+                }
+
+                if (leg.TimeOpen.Year > 1970 && leg.TimeOpen < pair.EntryTime)
+                {
+                    pair.EntryTime = leg.TimeOpen;
+                }
+            }
+
+            if (pair.EntryTime == DateTime.MaxValue)
+            {
+                pair.EntryTime = nowUtc;
+            }
+
+            if (pair.TargetFundingUtc.Year <= 1970)
+            {
+                pair.TargetFundingUtc = FundingTimingLogic.GetNearestFutureFundingUtc(
+                    nowUtc,
+                    pair.NextFundingTimeLong,
+                    pair.NextFundingTimeShort);
+            }
+
+            pair.IsActive = true;
+            pair.ClosingSinceUtc = DateTime.MinValue;
+            pair.OrphanAlerted = false;
+        }
+    }
+
     public static class CarryTradeUniqueComment
     {
         private static long _sequence;
