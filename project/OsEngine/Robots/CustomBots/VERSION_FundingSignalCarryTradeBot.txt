@@ -1,8 +1,10 @@
 Bot: FundingSignalCarryTradeBot
-Version: 1.6.18
+Version: 1.6.19
 Role: Executor (CSV reader, carry-trade open/close)
 Signal source: C:\FundingArbitrageSignalsBot\data\signals\current.csv
 Pair with: FundingShortListSignalCarryTradeBot (scanner/writer) v1.8.2
+
+Changes: v1.6.19 — Paper Positions UI: отдельная вкладка «Paper Positions» отображает виртуальные carry-позиции (coin, биржи, entry price, volume, duration, target funding). Обновляется автоматически каждый poll-цикл. Ядро OsEngine не затронуто.
 
 Changes: v1.6.18 — (1) CSV reload при открытых позициях: пары с open legs защищены от удаления при diff, reload больше не блокируется флагом CanReloadSignalWithoutOpenLegs. (2) Гибридный прогрев: ready-boost (BothLegsReady) в ранжировании WarmPairSelectionLogic — монеты с готовыми ногами прогреваются первыми. (3) Per-screener cap (Max Tabs Per Exchange, default 6) — не более K вкладок на биржу. (4) Staged connect: RetryPendingConnects подключает не более 4 монет за poll-цикл (backpressure для rate-limit). (5) OverflowException robustness: try-catch в SnapshotScreenerTabs, SyncFundingEventSubscriptions, UnsubscribeAllFundingEvents, StartStartupConnectionEnforcement.
 

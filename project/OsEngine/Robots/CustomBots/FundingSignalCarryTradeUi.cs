@@ -43,6 +43,8 @@ namespace OsEngine.Robots.Arbitrage
         private WindowsFormsHost _host;
         private DataGridView _connectionsGrid;
         private WindowsFormsHost _connectionsHost;
+        private DataGridView _paperPosGrid;
+        private WindowsFormsHost _paperPosHost;
         private bool _suppressConnectionsGridUpdate;
         private bool _connectionsTableUpdateRunning;
         private bool _connectionsTableUpdatePending;
@@ -128,6 +130,138 @@ namespace OsEngine.Robots.Arbitrage
             catch (Exception ex)
             {
                 _bot.SendBotLog($"Ошибка создания таблицы Connect: {ex.Message}", LogMessageType.Error);
+            }
+        }
+
+        public void CreatePaperPositionsTable()
+        {
+            if (!MainWindow.GetDispatcher.CheckAccess())
+            {
+                MainWindow.GetDispatcher.Invoke(CreatePaperPositionsTable);
+                return;
+            }
+
+            try
+            {
+                _paperPosHost = new WindowsFormsHost();
+                _paperPosGrid = DataGridFactory.GetDataGridView(
+                    DataGridViewSelectionMode.FullRowSelect,
+                    DataGridViewAutoSizeRowsMode.AllCellsExceptHeaders);
+                BuildPaperPositionsColumns();
+
+                Button refresh = CreateThemeButton("Обновить", (s, e) => UpdatePaperPositionsTable());
+                _paperPosHost.Child = BuildTabContainer(
+                    _paperPosGrid,
+                    "PAPER POSITIONS",
+                    "Виртуальные позиции (paper-trading): открытые carry-пары и их PNL",
+                    refresh);
+                _bot.ParamGuiSettings.CreateCustomTab("Paper Positions").AddChildren(_paperPosHost);
+            }
+            catch (Exception ex)
+            {
+                _bot.SendBotLog($"Ошибка создания таблицы Paper Positions: {ex.Message}", LogMessageType.Error);
+            }
+        }
+
+        private void BuildPaperPositionsColumns()
+        {
+            _paperPosGrid.Columns.Clear();
+            foreach (var col in new[] { "Coin", "Side", "LongEx", "ShortEx", "EntryLong", "EntryShort", "Volume", "OpenTime", "TargetFunding", "Duration" })
+            {
+                _paperPosGrid.Columns.Add(new DataGridViewColumn
+                {
+                    CellTemplate = new DataGridViewTextBoxCell(),
+                    HeaderText = col,
+                    AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill
+                });
+            }
+        }
+
+        public void UpdatePaperPositionsTable()
+        {
+            DataGridView grid = _paperPosGrid;
+            if (grid == null || _shared.IsDisposed)
+            {
+                return;
+            }
+
+            if (grid.InvokeRequired)
+            {
+                try
+                {
+                    grid.BeginInvoke(new Action(UpdatePaperPositionsTable));
+                }
+                catch
+                {
+                }
+                return;
+            }
+
+            DataGridViewAutoSizeRowsMode prevMode = grid.AutoSizeRowsMode;
+            grid.AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.None;
+            grid.SuspendLayout();
+
+            try
+            {
+                List<CarryTradePair> openPairs;
+                lock (_bot.Sync)
+                {
+                    openPairs = _shared.TradePairs
+                        .Where(p => p != null && p.IsActive && p.HasOpenPosition)
+                        .ToList();
+                }
+
+                if (grid.Columns.Count == 0)
+                {
+                    BuildPaperPositionsColumns();
+                }
+
+                grid.Rows.Clear();
+                DateTime now = DateTime.UtcNow;
+
+                foreach (var p in openPairs)
+                {
+                    TimeSpan duration = p.EntryTime > DateTime.MinValue ? now - p.EntryTime : TimeSpan.Zero;
+                    var row = new DataGridViewRow();
+                    row.CreateCells(grid,
+                        p.SecurityName ?? string.Empty,
+                        "LONG/SHORT",
+                        p.LongExName ?? string.Empty,
+                        p.ShortExName ?? string.Empty,
+                        p.EntryPriceLong.ToString("F6"),
+                        p.EntryPriceShort.ToString("F6"),
+                        p.OpenVolume.ToString("F4"),
+                        p.EntryTime.ToString("HH:mm:ss"),
+                        p.TargetFundingUtc > DateTime.MinValue ? p.TargetFundingUtc.ToString("HH:mm") : "—",
+                        $"{(int)duration.TotalMinutes} мин");
+                    row.DefaultCellStyle.BackColor = OsRowOpen;
+                    row.DefaultCellStyle.ForeColor = OsTextWhite;
+                    grid.Rows.Add(row);
+                }
+
+                var summaryRow = new DataGridViewRow();
+                summaryRow.CreateCells(grid,
+                    $"TOTAL: {openPairs.Count}",
+                    _shared.State.ToString(),
+                    string.Empty,
+                    string.Empty,
+                    string.Empty,
+                    string.Empty,
+                    string.Empty,
+                    string.Empty,
+                    string.Empty,
+                    string.Empty);
+                summaryRow.DefaultCellStyle.BackColor = OsHover;
+                summaryRow.DefaultCellStyle.ForeColor = OsAccent;
+                grid.Rows.Add(summaryRow);
+            }
+            catch
+            {
+            }
+            finally
+            {
+                grid.AutoSizeRowsMode = prevMode;
+                grid.ResumeLayout();
             }
         }
 
@@ -328,6 +462,8 @@ namespace OsEngine.Robots.Arbitrage
                 grid.ResumeLayout();
                 _pairsTableUpdateRunning = false;
             }
+
+            UpdatePaperPositionsTable();
         }
 
         public void ClearUiGridRows()

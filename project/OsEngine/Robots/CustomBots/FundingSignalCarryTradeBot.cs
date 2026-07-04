@@ -200,6 +200,7 @@ namespace OsEngine.Robots.Arbitrage
 
             Ui.CreateServiceTable();
             Ui.CreateConnectionsTable();
+            Ui.CreatePaperPositionsTable();
             LoadStats();
             Connections.SubscribeScreenerTabEvents(count);
             Connections.StartStartupConnectionEnforcement();

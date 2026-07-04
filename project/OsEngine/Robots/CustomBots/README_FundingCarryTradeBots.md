@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Базовый `FundingSignalCarryTradeBot` не используется. Оба executor'а читают один `current.csv`; PNL отличается только логикой закрытия (наследование от core).
 
-> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.8.2`, **Executor PNL `v1.3.3`** (core `v1.6.18`).
+> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.8.2`, **Executor PNL `v1.3.4`** (core `v1.6.19`).
 
 ### Разработка и правки кода
 
@@ -173,7 +173,7 @@ timestamp_utc;exchange;balance_usd
 
 ---
 
-### 2. Executor — `FundingSignalCarryTradeBot` v1.6.18
+### 2. Executor — `FundingSignalCarryTradeBot` v1.6.19
 
 **Роль:** тонкий исполнитель carry-сделок по CSV. Оркестрация в `FundingSignalCarryTradeBot.cs`; Connect — `FundingSignalConnectionManager`; торговля — `FundingSignalTradeExecutor`.
 
@@ -603,7 +603,12 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
 
-### Executor PnL v1.3.3 (2026-07-04) — `FundingSignalCarryTradePNLBot` (production)
+### Executor PnL v1.3.4 (2026-07-04) — `FundingSignalCarryTradePNLBot` (production)
+
+- **Наследует core v1.6.19:** Paper Positions UI — отдельная вкладка для отображения виртуальных carry-позиций (coin, entry, volume, duration, target funding).
+- UI Version: `1.3.4 (core 1.6.19)`.
+
+### Executor PnL v1.3.3 (2026-07-04) — `FundingSignalCarryTradePNLBot`
 
 - **Наследует core v1.6.18:** CSV reload при открытых позициях + гибридный прогрев (ready-boost, per-screener cap, staged connect).
 - UI Version: `1.3.3 (core 1.6.18)`.
@@ -651,6 +656,10 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 - **Логика выхода:** в окне `PNL Exit Max Minutes` (default 50) позиция закрывается при `PNL_trading > 0`; по истечении окна — безусловно. При закрытии по PnL до funding settlement пара помечается `FundingOpenWindowMissed` (без переоткрытия в том же окне).
 - **Формула:** `PNL_trading = (ВыходЛонг−ВходЛонг)·qty + (ВходШорт−ВыходШорт)·qty − Комиссии4Сделки`; выход лонга = bid, выход шорта = ask; qty из `CarryTradePair.OpenVolume`.
 - **Чистая логика** `CarryTradeClosePnlLogic` (CalculateTradePnl / CalculateRoundTripCommissions / ShouldClose) покрыта unit-тестами.
+
+### Executor v1.6.19 (2026-07-04)
+
+- **Paper Positions UI.** Вкладка «Paper Positions»: отображает виртуальные carry-позиции (coin, side, exchanges, entry prices, volume, open time, target funding, duration). Обновляется каждый poll-цикл. Ядро OsEngine не затронуто. Решает проблему 0/0 в стандартном столбце OsEngine (paper-позиции не создают реальных Position на вкладках).
 
 ### Executor v1.6.18 (2026-07-04)
 
