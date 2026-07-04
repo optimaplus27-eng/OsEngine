@@ -3,6 +3,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.IO;
+using System.Net;
 using System.Net.Http;
 using System.Threading;
 using System.Windows;
@@ -81,15 +82,24 @@ namespace OsEngine.Logging
             worker2.Start();
         }
 
+        private const int MaxRetries = 3;
+        private const int MinSendIntervalMs = 1100;
+
+        private DateTime _lastSendTime = DateTime.MinValue;
+
         /// <summary>
-        /// Send message to telegram
-        /// - Отправка сообщения в телеграм
+        /// Send message to telegram with retry on rate-limit (429) and per-message throttle.
         /// </summary>
-        /// <param name="messageText"></param>
         private void SendMessageAsync(string messageText)
         {
             try
             {
+                TimeSpan elapsed = DateTime.UtcNow - _lastSendTime;
+                if (elapsed.TotalMilliseconds < MinSendIntervalMs)
+                {
+                    Thread.Sleep(MinSendIntervalMs - (int)elapsed.TotalMilliseconds);
+                }
+
                 string replyKeyboardJson = $@"
                     {{""keyboard"": 
                     [
@@ -99,29 +109,53 @@ namespace OsEngine.Logging
                     ""resize_keyboard"": true
                     }}";
 
-                if(!ProcessingCommand)
+                if (!ProcessingCommand)
                 {
                     replyKeyboardJson = @"{""keyboard"": [[]]}";
                 }
-            
+
                 messageText = CheckString(messageText);
                 string requestUrl = $"https://api.telegram.org/bot{BotToken}/sendMessage?chat_id={ChatId}" +
                                     $"&text={Uri.EscapeDataString(messageText)}" +
                                     $"&parse_mode=MarkdownV2" +
-                                    $"&reply_markup={Uri.EscapeDataString(replyKeyboardJson)}"; 
+                                    $"&reply_markup={Uri.EscapeDataString(replyKeyboardJson)}";
 
-                HttpResponseMessage response = _httpClient.GetAsync(requestUrl).Result;
-                string responseContent = response.Content.ReadAsStringAsync().Result;
+                for (int attempt = 0; attempt <= MaxRetries; attempt++)
+                {
+                    HttpResponseMessage response = _httpClient.GetAsync(requestUrl).Result;
+                    _lastSendTime = DateTime.UtcNow;
+
+                    if (response.IsSuccessStatusCode)
+                    {
+                        _ = response.Content.ReadAsStringAsync().Result;
+                        return;
+                    }
+
+                    if (response.StatusCode == (HttpStatusCode)429)
+                    {
+                        int retryAfterSec = 5;
+                        if (response.Headers.RetryAfter?.Delta != null)
+                        {
+                            retryAfterSec = (int)response.Headers.RetryAfter.Delta.Value.TotalSeconds + 1;
+                        }
+
+                        Thread.Sleep(retryAfterSec * 1000);
+                        continue;
+                    }
+
+                    _ = response.Content.ReadAsStringAsync().Result;
+                    return;
+                }
             }
             catch
             {
-                //ignore
+                // network failures must not crash the trading process
             }
         }
 
         /// <summary>
-        /// Poll and handle updates (commands)
-        /// - Прием и обработка обновлений (команд)
+        /// Poll and handle updates (commands).
+        /// Skips polling when ProcessingCommand is disabled to reduce API load.
         /// </summary>
         private void PollAndHandleUpdatesAsync()
         {
@@ -132,11 +166,17 @@ namespace OsEngine.Logging
                     return;
                 }
 
+                if (!ProcessingCommand)
+                {
+                    Thread.Sleep(5000);
+                    continue;
+                }
+
                 try
                 {
                     HttpResponseMessage response = _httpClient.GetAsync($"https://api.telegram.org/bot{BotToken}/getUpdates" +
                                                                         $"?offset={_lastUpdateId + 1}" +
-                                                                        $"&timeout=2" +
+                                                                        $"&timeout=10" +
                                                                         $"&allowed_updates=[\"message\"]").Result;
                 
                     string responseContent = response.Content.ReadAsStringAsync().Result;
@@ -157,12 +197,10 @@ namespace OsEngine.Logging
                     
                         _lastUpdateId = updates.result[i].update_id;
                     }
-                    
-                    
                 }
                 catch
                 {
-                    Thread.Sleep(1000);
+                    Thread.Sleep(2000);
                 }
             }
         }
@@ -243,6 +281,11 @@ namespace OsEngine.Logging
                     }
 
                     SendMessageAsync($"{msg.Item1} | {msg.Item2.Message}");
+
+                    if (_messagesQueue.Count > 20)
+                    {
+                        Thread.Sleep(200);
+                    }
                 }
                 catch
                 {

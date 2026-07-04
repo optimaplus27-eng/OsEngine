@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.20";
+        public const string Version = "1.6.21";
         public const string BotName = "FundingSignalCarryTradeBot";
     }
 
@@ -31,7 +31,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.5";
+        public const string Version = "1.3.6";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -279,6 +279,10 @@ namespace OsEngine.Robots.Arbitrage
             }
         }
 
+        private const int SendMaxRetries = 3;
+        private const int SendMinIntervalMs = 1100;
+        private DateTime _lastSendUtc = DateTime.MinValue;
+
         private void SendNow(string text)
         {
             string token = _botToken;
@@ -291,6 +295,12 @@ namespace OsEngine.Robots.Arbitrage
 
             try
             {
+                TimeSpan elapsed = DateTime.UtcNow - _lastSendUtc;
+                if (elapsed.TotalMilliseconds < SendMinIntervalMs)
+                {
+                    Thread.Sleep(SendMinIntervalMs - (int)elapsed.TotalMilliseconds);
+                }
+
                 string url = $"https://api.telegram.org/bot{token}/sendMessage" +
                              $"?chat_id={Uri.EscapeDataString(chat)}" +
                              $"&text={Uri.EscapeDataString(text)}" +
@@ -302,12 +312,35 @@ namespace OsEngine.Robots.Arbitrage
                     url += $"&reply_markup={Uri.EscapeDataString(keyboard)}";
                 }
 
-                HttpResponseMessage response = _httpClient.GetAsync(url).Result;
-                _ = response.Content.ReadAsStringAsync().Result;
+                for (int attempt = 0; attempt <= SendMaxRetries; attempt++)
+                {
+                    HttpResponseMessage response = _httpClient.GetAsync(url).Result;
+                    _lastSendUtc = DateTime.UtcNow;
+
+                    if (response.IsSuccessStatusCode)
+                    {
+                        _ = response.Content.ReadAsStringAsync().Result;
+                        return;
+                    }
+
+                    if ((int)response.StatusCode == 429)
+                    {
+                        int retryAfter = 5;
+                        if (response.Headers.RetryAfter?.Delta != null)
+                        {
+                            retryAfter = (int)response.Headers.RetryAfter.Delta.Value.TotalSeconds + 1;
+                        }
+                        Thread.Sleep(retryAfter * 1000);
+                        continue;
+                    }
+
+                    _ = response.Content.ReadAsStringAsync().Result;
+                    return;
+                }
             }
             catch
             {
-                // Сетевые ошибки второго канала не должны влиять на торговлю — просто пропускаем.
+                // Сетевые ошибки второго канала не должны влиять на торговлю.
             }
         }
 

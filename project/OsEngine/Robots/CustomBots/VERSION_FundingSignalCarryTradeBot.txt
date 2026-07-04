@@ -1,8 +1,10 @@
 Bot: FundingSignalCarryTradeBot
-Version: 1.6.20
+Version: 1.6.21
 Role: Executor (CSV reader, carry-trade open/close)
 Signal source: C:\FundingArbitrageSignalsBot\data\signals\current.csv
 Pair with: FundingShortListSignalCarryTradeBot (scanner/writer) v1.8.2
+
+Changes: v1.6.21 — Telegram reliability: фикс потери User-уведомлений в основной Telegram из-за rate limiting (429). (1) ServerTelegram.SendMessageAsync: retry до 3 раз с уважением Retry-After заголовка + throttle 1.1с между отправками (ранее 429 поглощалась catch без retry). (2) ServerTelegram.PollAndHandleUpdatesAsync: при ProcessingCommand=False polling getUpdates отключён (ранее дёргал API каждые 2с даже при выключенных командах). (3) SecondaryTelegramNotifier.SendNow: аналогичный retry+throttle для дополнительного Telegram-канала. Устраняет конфликт двух getUpdates на одном токене.
 
 Changes: v1.6.20 — Критический фикс: CSV reload больше не уничтожает состояние позиций. (1) CarryOverPositionState: для Unchanged-пар (те же ноги в новом CSV) переносятся HasOpenPosition, PosLong/PosShort, UniqueComment, EntryTime, TargetFundingUtc, TradingExitArmed на свежий объект пары. (2) Blocked remap: если пара с открытой позицией изменила биржу ног (Remapped), remap блокируется — старая пара с позицией остаётся в TradePairs, старые ноги не отключаются. Remap произойдёт автоматически после закрытия. (3) Guard в ApplyCsvPairDiff: DisconnectPairLegsIfUnused пропускает Removed/Remapped пары с open legs. Устраняет ложное закрытие OrphanSweep прибыльных позиций после hot-reload CSV.
 
