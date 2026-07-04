@@ -83,6 +83,7 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterString _maxOpenPriorityScore;
         private StrategyParameterInt _maxWarmCoins;
         private StrategyParameterInt _warmTierMinutes;
+        private StrategyParameterInt _maxTabsPerExchange;
         private StrategyParameterBool _skipTradFiPerps;
         private StrategyParameterString _tradFiCoins;
         private HashSet<string> _tradFiMergedSet;
@@ -154,6 +155,7 @@ namespace OsEngine.Robots.Arbitrage
         internal StrategyParameterString MaxOpenPriorityScore => _maxOpenPriorityScore;
         internal StrategyParameterInt MaxWarmCoins => _maxWarmCoins;
         internal StrategyParameterInt WarmTierMinutes => _warmTierMinutes;
+        internal StrategyParameterInt MaxTabsPerExchange => _maxTabsPerExchange;
 
         public FundingSignalCarryTradeBot(string name, StartProgram startProgram) : base(name, startProgram)
         {
@@ -398,6 +400,7 @@ namespace OsEngine.Robots.Arbitrage
             // берётся по next_funding_*_time (реальные данные биржи); funding_interval из CSV не нужен.
             // 0 = тиринг выключен (поведение как раньше: только кап по количеству).
             _warmTierMinutes = CreateParameter("Warm Tier Minutes (0=off)", 120, 0, 1440, 1, openFilters);
+            _maxTabsPerExchange = CreateParameter("Max Tabs Per Exchange (0=off)", 6, 0, 50, 1, openFilters);
             // TradFi-перпы Binance (акции/товары/pre-market: TSLA, NVDA, XAU, SKHYNIX…) сканер v1.8.1
             // экспортирует наравне с криптой. Они торгуются только в часы соответствующего рынка и
             // встают на halt/выходных — окна торгов и стопы у разных бирж расходятся, риск незакрытой
@@ -894,7 +897,7 @@ namespace OsEngine.Robots.Arbitrage
 
         private void ProcessSignalFile()
         {
-            if (!CanReloadSignalWithoutOpenLegs() || !CanProcessSignalInCurrentState())
+            if (!CanProcessSignalInCurrentState())
             {
                 return;
             }
@@ -911,15 +914,20 @@ namespace OsEngine.Robots.Arbitrage
                 return;
             }
 
+            bool hasOpenLegs = !CanReloadSignalWithoutOpenLegs();
+
             bool wasWaiting = _shared.State == SignalBotState.WaitingFunding ||
                               _shared.State == SignalBotState.SignalLoaded;
 
             if (wasWaiting)
             {
-                SendBotLog(
-                    "🔄 Новый CSV при ожидании funding — diff-reload (warm overlap сохраняется)",
-                    LogMessageType.System);
+                string mode = hasOpenLegs ? "diff-reload (open legs protected)" : "diff-reload (warm overlap сохраняется)";
+                SendBotLog($"🔄 Новый CSV при {_shared.State} — {mode}", LogMessageType.System);
                 PrepareWaitingCycleForCsvReload();
+            }
+            else if (hasOpenLegs)
+            {
+                SendBotLog("🔄 Новый CSV при открытых позициях — reload с защитой open legs", LogMessageType.System);
             }
 
             ApplySignalRecords(records, fingerprint);
@@ -937,9 +945,9 @@ namespace OsEngine.Robots.Arbitrage
                 return true;
             }
 
-            return (_shared.State == SignalBotState.WaitingFunding ||
-                    _shared.State == SignalBotState.SignalLoaded) &&
-                   CanReloadSignalWithoutOpenLegs();
+            return _shared.State == SignalBotState.WaitingFunding ||
+                   _shared.State == SignalBotState.SignalLoaded ||
+                   _shared.State == SignalBotState.PositionsOpen;
         }
 
         private void ApplySignalRecords(IReadOnlyList<SignalCsvRecord> records, string fingerprint)
@@ -965,8 +973,37 @@ namespace OsEngine.Robots.Arbitrage
 
             SignalCsvPairDiffResult diff = SignalCsvPairDiffLogic.Compute(previousPairs, newPairs);
 
-            // Снимок списка для прогрева в простое следующего часа: монеты, пережившие очистку
-            // TradePairs, будут держаться «тёплыми» в окне :10–:35, пока нет нового .csv.
+            var protectedPairs = new List<CarryTradePair>();
+            foreach (var removedPair in diff.Removed)
+            {
+                if (OpenPositionConnectionPolicy.PairHasOpenLegs(removedPair))
+                {
+                    protectedPairs.Add(removedPair);
+                }
+            }
+
+            if (protectedPairs.Count > 0)
+            {
+                lock (_sync)
+                {
+                    foreach (var pair in protectedPairs)
+                    {
+                        if (!_shared.TradePairs.Contains(pair))
+                        {
+                            _shared.TradePairs.Add(pair);
+                        }
+                    }
+                }
+
+                var protectedNames = string.Join(", ", protectedPairs.Select(p => p.SecurityName));
+                SendBotLog(
+                    $"🛡️ CSV reload: {protectedPairs.Count} пар с открытыми позициями защищены от удаления ({protectedNames})",
+                    LogMessageType.System);
+
+                newPairs = _shared.TradePairs.Where(p => p.IsActive).ToList();
+                diff = SignalCsvPairDiffLogic.Compute(previousPairs, newPairs);
+            }
+
             lock (_sync)
             {
                 _shared.WarmCarryoverPairs.Clear();
@@ -978,6 +1015,8 @@ namespace OsEngine.Robots.Arbitrage
             _shared.ManuallyDisconnectedTabs.Clear();
             _shared.PendingConnects.Clear();
             _shared.StaleWaitingFundingSinceUtc = DateTime.MinValue;
+
+            bool hadPositions = _shared.PositionsOpened;
             _shared.State = SignalBotState.SignalLoaded;
 
             if (previousPairs.Count == 0)
@@ -991,11 +1030,12 @@ namespace OsEngine.Robots.Arbitrage
 
             Connections.UpdateReadyStatus();
             Connections.SyncFundingEventSubscriptions();
-            _shared.State = SignalBotState.WaitingFunding;
+            _shared.State = hadPositions ? SignalBotState.PositionsOpen : SignalBotState.WaitingFunding;
 
             SendBotLog(
                 $"📥 Загружено {_shared.TradePairs.Count} пар из CSV (created_at={_shared.ActiveSignalCreatedAt}); " +
-                $"diff +{diff.Added.Count} −{diff.Removed.Count} ={diff.Unchanged.Count} ↺{diff.Remapped.Count}",
+                $"diff +{diff.Added.Count} −{diff.Removed.Count} ={diff.Unchanged.Count} ↺{diff.Remapped.Count}" +
+                (protectedPairs.Count > 0 ? $" 🛡️{protectedPairs.Count}" : ""),
                 LogMessageType.System);
             Ui.UpdatePairsTable();
             Ui.ScheduleConnectionsTableUpdate();

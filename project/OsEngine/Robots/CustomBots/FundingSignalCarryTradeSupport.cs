@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.17";
+        public const string Version = "1.6.18";
         public const string BotName = "FundingSignalCarryTradeBot";
     }
 
@@ -1810,6 +1810,7 @@ namespace OsEngine.Robots.Arbitrage
         public decimal FundingShort { get; set; }
         public bool HasOpenLegs { get; set; }
         public bool IsAlreadyWarm { get; set; }
+        public bool BothLegsReady { get; set; }
     }
 
     /// <summary>
@@ -1889,6 +1890,7 @@ namespace OsEngine.Robots.Arbitrage
                     openAtMinutesBeforeFunding,
                     imminentBufferMinutes))
                 .ThenBy(p => FundingWindowBucket(nowUtc, p.NextFundingTimeLong, p.NextFundingTimeShort))
+                .ThenByDescending(p => p.BothLegsReady)
                 .ThenByDescending(p => p.IsAlreadyWarm)
                 .ThenByDescending(p => Math.Abs(p.FundingShort - p.FundingLong))
                 .ToList();

@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Базовый `FundingSignalCarryTradeBot` не используется. Оба executor'а читают один `current.csv`; PNL отличается только логикой закрытия (наследование от core).
 
-> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.8.2`, **Executor PNL `v1.3.2`** (core `v1.6.17`).
+> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.8.2`, **Executor PNL `v1.3.3`** (core `v1.6.18`).
 
 ### Разработка и правки кода
 
@@ -173,7 +173,7 @@ timestamp_utc;exchange;balance_usd
 
 ---
 
-### 2. Executor — `FundingSignalCarryTradeBot` v1.6.17
+### 2. Executor — `FundingSignalCarryTradeBot` v1.6.18
 
 **Роль:** тонкий исполнитель carry-сделок по CSV. Оркестрация в `FundingSignalCarryTradeBot.cs`; Connect — `FundingSignalConnectionManager`; торговля — `FundingSignalTradeExecutor`.
 
@@ -497,7 +497,7 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 
 **Executor — CSV reload (после :35)**
 
-- [ ] Лог `📥 Загружено N пар` + `diff +A −R =K ↺M` (v1.6.17)
+- [ ] Лог `📥 Загружено N пар` + `diff +A −R =K ↺M` (v1.6.18)
 - [ ] `kept-warm` / `=K` ≥ **80%** монет из предыдущего списка (пересечение списков)
 - [ ] Нет mass `Disconnect` при hot-reload в `WaitingFunding`
 - [ ] `🔌 CSV diff-connect` — операций connect ≈ 2×(A+M), не 2×N
@@ -603,7 +603,12 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
 
-### Executor PnL v1.3.2 (2026-07-02) — `FundingSignalCarryTradePNLBot` (production)
+### Executor PnL v1.3.3 (2026-07-04) — `FundingSignalCarryTradePNLBot` (production)
+
+- **Наследует core v1.6.18:** CSV reload при открытых позициях + гибридный прогрев (ready-boost, per-screener cap, staged connect).
+- UI Version: `1.3.3 (core 1.6.18)`.
+
+### Executor PnL v1.3.2 (2026-07-02) — `FundingSignalCarryTradePNLBot`
 
 - **Наследует core v1.6.17:** post-CSV diff-only connect (`SignalCsvPairDiffLogic`, `ApplyCsvPairDiff`) — warm overlap после :35 не переподключается. Лог: `diff +A −R =K ↺M`, `CSV diff-connect`.
 - UI Version: `1.3.2 (core 1.6.17)`. Профилирование сценариев B/C — при запущенном **PricePNL** (`PricePNLLog_*`).
@@ -646,6 +651,14 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 - **Логика выхода:** в окне `PNL Exit Max Minutes` (default 50) позиция закрывается при `PNL_trading > 0`; по истечении окна — безусловно. При закрытии по PnL до funding settlement пара помечается `FundingOpenWindowMissed` (без переоткрытия в том же окне).
 - **Формула:** `PNL_trading = (ВыходЛонг−ВходЛонг)·qty + (ВходШорт−ВыходШорт)·qty − Комиссии4Сделки`; выход лонга = bid, выход шорта = ask; qty из `CarryTradePair.OpenVolume`.
 - **Чистая логика** `CarryTradeClosePnlLogic` (CalculateTradePnl / CalculateRoundTripCommissions / ShouldClose) покрыта unit-тестами.
+
+### Executor v1.6.18 (2026-07-04)
+
+- **CSV reload при открытых позициях.** `ProcessSignalFile` больше не блокируется `CanReloadSignalWithoutOpenLegs`. Пары с open legs защищены от удаления (`🛡️ protected`): diff пересчитывается без них. State восстанавливается в `PositionsOpen` после reload.
+- **Ready-boost.** `WarmPairRankInput.BothLegsReady` — монеты с готовыми ногами ранжируются выше в `RankForWarmCap` (imminent → bucket → **ready** → warm → spread).
+- **Per-screener cap.** Параметр `Max Tabs Per Exchange (0=off)` (default 6): не более K вкладок с `EventsIsOn` на каждой бирже. Open-leg пары не ограничиваются.
+- **Staged connect.** `RetryPendingConnects` подключает не более 4 монет за poll-цикл (backpressure для REST rate-limit).
+- **OverflowException robustness.** `try-catch` в `SnapshotScreenerTabs`, `SyncFundingEventSubscriptions`, `UnsubscribeAllFundingEvents`, `StartStartupConnectionEnforcement` — предотвращает крэш при повреждённых коллекциях после RAM-leak.
 
 ### Executor v1.6.17 (2026-07-02)
 

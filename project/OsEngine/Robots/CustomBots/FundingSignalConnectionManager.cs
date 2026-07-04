@@ -130,9 +130,16 @@ namespace OsEngine.Robots.Arbitrage
                     return;
                 }
 
-                DisconnectAllCoins();
-                EnforceSelectiveConnection();
-                _bot.Ui.ScheduleConnectionsTableUpdate();
+                try
+                {
+                    DisconnectAllCoins();
+                    EnforceSelectiveConnection();
+                    _bot.Ui.ScheduleConnectionsTableUpdate();
+                }
+                catch (Exception ex) when (ex is OverflowException || ex is InvalidOperationException || ex is ArgumentException)
+                {
+                    _bot.SendBotLog($"⚠️ StartupEnforcement initial: {ex.GetType().Name} — {ex.Message}", LogMessageType.Error);
+                }
             });
 
             _startupEnforceTimer = new System.Threading.Timer(_ =>
@@ -150,8 +157,15 @@ namespace OsEngine.Robots.Arbitrage
                         return;
                     }
 
-                    EnforceSelectiveConnection();
-                    _bot.Ui.ScheduleConnectionsTableUpdate();
+                    try
+                    {
+                        EnforceSelectiveConnection();
+                        _bot.Ui.ScheduleConnectionsTableUpdate();
+                    }
+                    catch (Exception ex) when (ex is OverflowException || ex is InvalidOperationException || ex is ArgumentException)
+                    {
+                        _bot.SendBotLog($"⚠️ StartupEnforcement tick {_startupEnforceTicks}: {ex.GetType().Name} — {ex.Message}", LogMessageType.Error);
+                    }
                 });
 
                 if (_startupEnforceTicks >= 20)
@@ -197,45 +211,71 @@ namespace OsEngine.Robots.Arbitrage
                 return;
             }
 
-            var shouldSubscribe = new HashSet<BotTabSimple>();
-
-            foreach (var tab in GetAllowedSignalTabs())
+            try
             {
-                if (tab != null && tab.EventsIsOn)
+                var shouldSubscribe = new HashSet<BotTabSimple>();
+
+                foreach (var tab in GetAllowedSignalTabs())
                 {
-                    shouldSubscribe.Add(tab);
+                    if (tab != null && tab.EventsIsOn)
+                    {
+                        shouldSubscribe.Add(tab);
+                    }
+                }
+
+                foreach (var tab in _shared.ConnectedTabs)
+                {
+                    if (tab != null && tab.EventsIsOn)
+                    {
+                        shouldSubscribe.Add(tab);
+                    }
+                }
+
+                List<BotTabSimple> currentKeys;
+                try
+                {
+                    currentKeys = _fundingSubscriptions.Keys.ToList();
+                }
+                catch (Exception ex) when (ex is OverflowException || ex is InvalidOperationException)
+                {
+                    currentKeys = new List<BotTabSimple>();
+                }
+
+                foreach (var tab in currentKeys)
+                {
+                    if (!shouldSubscribe.Contains(tab))
+                    {
+                        TryUnsubscribeFundingEvents(tab);
+                    }
+                }
+
+                foreach (var tab in shouldSubscribe)
+                {
+                    int screenerIdx = ResolveScreenerIdx(tab);
+                    if (screenerIdx >= 0)
+                    {
+                        TrySubscribeFundingEvents(tab, screenerIdx);
+                    }
                 }
             }
-
-            foreach (var tab in _shared.ConnectedTabs)
+            catch (OverflowException)
             {
-                if (tab != null && tab.EventsIsOn)
-                {
-                    shouldSubscribe.Add(tab);
-                }
-            }
-
-            foreach (var tab in _fundingSubscriptions.Keys.ToList())
-            {
-                if (!shouldSubscribe.Contains(tab))
-                {
-                    TryUnsubscribeFundingEvents(tab);
-                }
-            }
-
-            foreach (var tab in shouldSubscribe)
-            {
-                int screenerIdx = ResolveScreenerIdx(tab);
-                if (screenerIdx >= 0)
-                {
-                    TrySubscribeFundingEvents(tab, screenerIdx);
-                }
             }
         }
 
         public void UnsubscribeAllFundingEvents()
         {
-            foreach (var tab in _fundingSubscriptions.Keys.ToList())
+            List<BotTabSimple> keys;
+            try
+            {
+                keys = _fundingSubscriptions.Keys.ToList();
+            }
+            catch (Exception ex) when (ex is OverflowException || ex is InvalidOperationException)
+            {
+                keys = new List<BotTabSimple>();
+            }
+
+            foreach (var tab in keys)
             {
                 TryUnsubscribeFundingEvents(tab);
             }
@@ -522,14 +562,14 @@ namespace OsEngine.Robots.Arbitrage
             SignalBotState state;
             List<CarryTradePair> pairs = SnapshotActiveTradePairs(out state);
 
-            // «Мёртвое» окно часа: активных пар нет (позиции закрыты ~:10, нового .csv ещё нет до ~:35)
-            // или бот в Idle/Cooldown. Нагрузки в это время нет — прогреваем монеты из старого списка,
-            // чтобы к новому .csv они уже были подписаны и успевали стать ready к окну входа.
             if (pairs.Count == 0 || state == SignalBotState.Idle || state == SignalBotState.Cooldown)
             {
                 AddIdlePrewarmTabs(allowed);
                 return allowed;
             }
+
+            int perExCap = _bot.MaxTabsPerExchange.ValueInt;
+            int[] screenerTabCount = new int[_screeners.Count];
 
             foreach (var pair in SelectWarmPairs(pairs))
             {
@@ -537,11 +577,30 @@ namespace OsEngine.Robots.Arbitrage
                 string warmReason = pinLegs
                     ? "open-leg"
                     : IsPairWarm(pair) ? "carryover" : "top-N";
+
                 BotTabSimple longTab = GetTabOrFind(pair.LongExIdx, pair.SecurityName);
                 BotTabSimple shortTab = GetTabOrFind(pair.ShortExIdx, pair.SecurityName);
 
-                AllowWarmTab(allowed, longTab, warmReason);
-                AllowWarmTab(allowed, shortTab, warmReason);
+                if (pinLegs || perExCap <= 0)
+                {
+                    AllowWarmTab(allowed, longTab, warmReason);
+                    AllowWarmTab(allowed, shortTab, warmReason);
+                    if (longTab != null) screenerTabCount[pair.LongExIdx]++;
+                    if (shortTab != null) screenerTabCount[pair.ShortExIdx]++;
+                }
+                else
+                {
+                    bool longAllowed = longTab != null && screenerTabCount[pair.LongExIdx] < perExCap;
+                    bool shortAllowed = shortTab != null && screenerTabCount[pair.ShortExIdx] < perExCap;
+
+                    if (longAllowed && shortAllowed)
+                    {
+                        AllowWarmTab(allowed, longTab, warmReason);
+                        AllowWarmTab(allowed, shortTab, warmReason);
+                        screenerTabCount[pair.LongExIdx]++;
+                        screenerTabCount[pair.ShortExIdx]++;
+                    }
+                }
             }
 
             if (OpenPositionConnectionPolicy.RequiresLegPreservation(state, _shared.PositionsOpened))
@@ -549,14 +608,6 @@ namespace OsEngine.Robots.Arbitrage
                 CollectOpenPositionLegTabs(allowed);
             }
 
-            // Без лимита прогрева сохраняем все уже подключённые вкладки (стабильность, без churn).
-            // При активном лимите (Max Warm Coins > 0) этот пере-добавление пропускаем намеренно:
-            // иначе набор «тёплых» монет рос бы неограниченно и лимит не имел бы силы. Тогда вкладки
-            // вне топ-N будут отключены EnforceSelectiveConnection, освобождая пропускную способность
-            // коннекторов для приоритетных монет. Открытые ноги уже защищены выше.
-            // Тиринг по времени (Warm Tier Minutes > 0) тоже требует отключать «остывшие» монеты —
-            // при включённом тиринге липкое пере-добавление подключённых вкладок пропускаем, иначе
-            // Cold-монеты (вышедшие за warm-окно) никогда бы не отключились.
             if (_bot.MaxWarmCoins.ValueInt <= 0 && _bot.WarmTierMinutes.ValueInt <= 0)
             {
                 foreach (var tab in SnapshotConnectedTabs())
@@ -637,7 +688,8 @@ namespace OsEngine.Robots.Arbitrage
                 FundingLong = p.FundingLong,
                 FundingShort = p.FundingShort,
                 HasOpenLegs = OpenPositionConnectionPolicy.RequiresLegPreservationForConnection(p),
-                IsAlreadyWarm = IsPairWarm(p)
+                IsAlreadyWarm = IsPairWarm(p),
+                BothLegsReady = IsLegReady(p.LongExIdx, p.SecurityName) && IsLegReady(p.ShortExIdx, p.SecurityName)
             }).ToList();
 
             var selection = WarmPairSelectionLogic.Select(
@@ -1074,12 +1126,16 @@ namespace OsEngine.Robots.Arbitrage
             _bot.Ui.ScheduleConnectionsTableUpdate();
         }
 
+        private const int StagedConnectBatchSize = 4;
+
         public void RetryPendingConnects()
         {
             if (_shared.PendingConnects.Count == 0)
             {
                 return;
             }
+
+            int connected = 0;
 
             for (int i = _shared.PendingConnects.Count - 1; i >= 0; i--)
             {
@@ -1097,9 +1153,15 @@ namespace OsEngine.Robots.Arbitrage
                     continue;
                 }
 
+                if (connected >= StagedConnectBatchSize)
+                {
+                    break;
+                }
+
                 if (TryConnectCoinOnScreener(pending.ScreenerIdx, pending.BaseCoin))
                 {
                     _shared.PendingConnects.RemoveAt(i);
+                    connected++;
                 }
             }
         }
@@ -1885,7 +1947,7 @@ namespace OsEngine.Robots.Arbitrage
             {
                 return screener.Tabs.ToList();
             }
-            catch (InvalidOperationException)
+            catch (Exception ex) when (ex is InvalidOperationException || ex is OverflowException || ex is ArgumentException)
             {
                 return new List<BotTabSimple>();
             }
