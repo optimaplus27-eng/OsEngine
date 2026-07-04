@@ -1,8 +1,10 @@
 Bot: FundingSignalCarryTradeBot
-Version: 1.6.22
+Version: 1.6.23
 Role: Executor (CSV reader, carry-trade open/close)
 Signal source: C:\FundingArbitrageSignalsBot\data\signals\current.csv
 Pair with: FundingShortListSignalCarryTradeBot (scanner/writer) v1.8.2
+
+Changes: v1.6.23 — Leg Integrity Monitor: постоянный контроль carry-пар. При ликвидации/внешнем закрытии одной ноги — немедленный hedge-close второй (CarryTradeLegHedge). Event-path: PositionClosingSuccesEvent (не CarryTrade*). Poll-path: каждые 5с MonitorLegIntegrity в poll-цикле. Throttle hedge 15с/пара.
 
 Changes: v1.6.22 — Position Recovery on Startup: после рестарта OsEngine подхватывает открытые carry-ноги из journal (PositionsAll) по SignalTypeOpen/UniqueComment и восстанавливает CarryTradePair (HasOpenPosition, PosLong/PosShort, EntryTime, TargetFundingUtc). OrphanSweep больше не закрывает живые позиции как сирот. Poll: ProcessSignalFile → recovery → SweepOrphans. FindOpenPositionsForPair включает Closing.
 

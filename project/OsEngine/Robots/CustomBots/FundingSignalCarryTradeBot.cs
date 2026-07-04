@@ -847,6 +847,7 @@ namespace OsEngine.Robots.Arbitrage
                         }
                     }
 
+                    PositionLifecycle.MonitorLegIntegrity();
                     PositionLifecycle.SweepOrphans();
                     Connections.TrimFundingCaches();
                     LogWatchdogHeartbeat();

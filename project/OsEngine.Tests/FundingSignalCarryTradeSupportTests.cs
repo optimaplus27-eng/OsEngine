@@ -16,14 +16,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.22", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.23", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.7", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.8", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -1691,5 +1691,34 @@ public class FundingSignalCarryTradeSupportTests
         Assert.Equal("SLX_20260704_135500905_430", pair.UniqueComment);
         Assert.Equal(57m, pair.OpenVolume);
         Assert.Equal(new DateTime(2026, 7, 4, 16, 0, 0, DateTimeKind.Utc), pair.TargetFundingUtc);
+    }
+
+    [Fact]
+    public void LegIntegrity_Evaluate_ClosesSurvivorWhenOneLegMissing()
+    {
+        Assert.Equal(
+            CarryTradeLegIntegrityLogic.IntegrityAction.CloseShortSurvivor,
+            CarryTradeLegIntegrityLogic.Evaluate(expectLong: true, expectShort: true, longLive: false, shortLive: true));
+
+        Assert.Equal(
+            CarryTradeLegIntegrityLogic.IntegrityAction.CloseLongSurvivor,
+            CarryTradeLegIntegrityLogic.Evaluate(expectLong: true, expectShort: true, longLive: true, shortLive: false));
+
+        Assert.Equal(
+            CarryTradeLegIntegrityLogic.IntegrityAction.None,
+            CarryTradeLegIntegrityLogic.Evaluate(expectLong: true, expectShort: true, longLive: true, shortLive: true));
+
+        Assert.Equal(
+            CarryTradeLegIntegrityLogic.IntegrityAction.ClearBothGone,
+            CarryTradeLegIntegrityLogic.Evaluate(expectLong: true, expectShort: true, longLive: false, shortLive: false));
+    }
+
+    [Fact]
+    public void LegIntegrity_IsBotInitiatedClose()
+    {
+        Assert.True(CarryTradeLegIntegrityLogic.IsBotInitiatedClose("CarryTradeClose"));
+        Assert.True(CarryTradeLegIntegrityLogic.IsBotInitiatedClose(CarryTradeLegIntegrityLogic.HedgeCloseSignal));
+        Assert.False(CarryTradeLegIntegrityLogic.IsBotInitiatedClose(string.Empty));
+        Assert.False(CarryTradeLegIntegrityLogic.IsBotInitiatedClose("Liquidation"));
     }
 }

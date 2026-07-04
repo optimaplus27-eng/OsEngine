@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.22";
+        public const string Version = "1.6.23";
         public const string BotName = "FundingSignalCarryTradeBot";
     }
 
@@ -31,7 +31,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.7";
+        public const string Version = "1.3.8";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -3243,6 +3243,63 @@ namespace OsEngine.Robots.Arbitrage
             int first = signalTypeOpen.IndexOf('_');
             int second = first >= 0 ? signalTypeOpen.IndexOf('_', first + 1) : -1;
             return first > 0 && second > first + 1;
+        }
+    }
+
+    /// <summary>
+    /// Мониторинг целостности carry-пары: если одна нога исчезла (ликвидация, форс-закрытие биржи,
+    /// ручное закрытие), немедленно закрыть выжившую ногу (hedge).
+    /// </summary>
+    public static class CarryTradeLegIntegrityLogic
+    {
+        public const string HedgeCloseSignal = "CarryTradeLegHedge";
+
+        public enum IntegrityAction
+        {
+            None,
+            CloseLongSurvivor,
+            CloseShortSurvivor,
+            ClearBothGone
+        }
+
+        public static bool IsBotInitiatedClose(string signalTypeClose)
+        {
+            if (string.IsNullOrWhiteSpace(signalTypeClose))
+            {
+                return false;
+            }
+
+            return signalTypeClose.StartsWith("CarryTrade", StringComparison.Ordinal);
+        }
+
+        public static IntegrityAction Evaluate(bool expectLong, bool expectShort, bool longLive, bool shortLive)
+        {
+            if (!expectLong && !expectShort)
+            {
+                return IntegrityAction.None;
+            }
+
+            if (longLive && shortLive)
+            {
+                return IntegrityAction.None;
+            }
+
+            if (!longLive && !shortLive)
+            {
+                return IntegrityAction.ClearBothGone;
+            }
+
+            if (!longLive && shortLive)
+            {
+                return IntegrityAction.CloseShortSurvivor;
+            }
+
+            if (longLive && !shortLive)
+            {
+                return IntegrityAction.CloseLongSurvivor;
+            }
+
+            return IntegrityAction.None;
         }
     }
 

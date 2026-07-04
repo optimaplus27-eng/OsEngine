@@ -25,6 +25,10 @@ namespace OsEngine.Robots.Arbitrage
         // Fix D: периодичность сканера сирот.
         private static readonly TimeSpan OrphanSweepInterval = TimeSpan.FromSeconds(60);
 
+        // Мониторинг целостности ног (ликвидация / внешнее закрытие одной ноги).
+        private static readonly TimeSpan LegIntegrityPollInterval = TimeSpan.FromSeconds(5);
+        private static readonly TimeSpan LegHedgeAttemptThrottle = TimeSpan.FromSeconds(15);
+
         // Срок хранения записей троттл-словарей (ключи по номеру позиции/бирже) — защита от роста за долгую сессию.
         private static readonly TimeSpan ThrottleMapRetention = TimeSpan.FromMinutes(10);
 
@@ -36,6 +40,8 @@ namespace OsEngine.Robots.Arbitrage
         private readonly Dictionary<string, DateTime> _lastForceCloseAttempt = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, DateTime> _lastOrphanSweepClose = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         private DateTime _lastOrphanSweepUtc = DateTime.MinValue;
+        private DateTime _lastLegIntegrityUtc = DateTime.MinValue;
+        private readonly Dictionary<string, DateTime> _lastLegHedgeAttempt = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
 
         public FundingSignalPositionLifecycle(
             FundingSignalCarryTradeBot bot,
@@ -102,6 +108,236 @@ namespace OsEngine.Robots.Arbitrage
         private void OnPositionClosed(Position position)
         {
             SendPositionNotice(position, OsLocalization.Trader.Label408);
+            HandleExternalLegClose(position);
+        }
+
+        /// <summary>
+        /// Постоянный poll-мониторинг: если одна нога пары пропала — hedge-close второй.
+        /// </summary>
+        public void MonitorLegIntegrity()
+        {
+            if (_shared.IsDisposed || _bot.UsePaperTrading.ValueBool)
+            {
+                return;
+            }
+
+            var now = DateTime.UtcNow;
+            if (_lastLegIntegrityUtc != DateTime.MinValue &&
+                (now - _lastLegIntegrityUtc) < LegIntegrityPollInterval)
+            {
+                return;
+            }
+
+            _lastLegIntegrityUtc = now;
+
+            List<CarryTradePair> pairsToCheck;
+            lock (_bot.Sync)
+            {
+                pairsToCheck = _shared.TradePairs
+                    .Where(p => p != null && (OpenPositionConnectionPolicy.PairHasOpenLegs(p) || p.PosLong > 0 || p.PosShort > 0))
+                    .ToList();
+            }
+
+            foreach (CarryTradePair pair in pairsToCheck)
+            {
+                MonitorPairLegIntegrity(pair, "poll", now);
+            }
+        }
+
+        private void HandleExternalLegClose(Position position)
+        {
+            if (_shared.IsDisposed || _bot.UsePaperTrading.ValueBool || position == null)
+            {
+                return;
+            }
+
+            if (!CarryTradeSignalComment.IsCarryTradeOpenSignal(position.SignalTypeOpen))
+            {
+                return;
+            }
+
+            if (CarryTradeLegIntegrityLogic.IsBotInitiatedClose(position.SignalTypeClose))
+            {
+                return;
+            }
+
+            lock (_bot.Sync)
+            {
+                CarryTradePair pair = FindPairForPosition(position);
+                if (pair == null)
+                {
+                    return;
+                }
+
+                string closeHint = string.IsNullOrWhiteSpace(position.SignalTypeClose)
+                    ? "внешнее закрытие"
+                    : position.SignalTypeClose;
+                MonitorPairLegIntegrity(
+                    pair,
+                    $"event #{position.Number} ({closeHint})",
+                    DateTime.UtcNow);
+            }
+        }
+
+        private void MonitorPairLegIntegrity(CarryTradePair pair, string trigger, DateTime nowUtc)
+        {
+            if (pair == null)
+            {
+                return;
+            }
+
+            bool expectLong = pair.PosLong > 0;
+            bool expectShort = pair.PosShort > 0;
+            if (!expectLong && !expectShort && pair.HasOpenPosition)
+            {
+                expectLong = true;
+                expectShort = true;
+            }
+
+            if (!expectLong && !expectShort)
+            {
+                return;
+            }
+
+            bool longLive = IsLegLive(pair, isLong: true);
+            bool shortLive = IsLegLive(pair, isLong: false);
+
+            CarryTradeLegIntegrityLogic.IntegrityAction action =
+                CarryTradeLegIntegrityLogic.Evaluate(expectLong, expectShort, longLive, shortLive);
+
+            if (action == CarryTradeLegIntegrityLogic.IntegrityAction.None)
+            {
+                return;
+            }
+
+            string hedgeKey = pair.SecurityName + "|" + (pair.UniqueComment ?? string.Empty);
+            if (_lastLegHedgeAttempt.TryGetValue(hedgeKey, out DateTime last) &&
+                (nowUtc - last) < LegHedgeAttemptThrottle)
+            {
+                return;
+            }
+
+            _lastLegHedgeAttempt[hedgeKey] = nowUtc;
+
+            switch (action)
+            {
+                case CarryTradeLegIntegrityLogic.IntegrityAction.ClearBothGone:
+                    ClearPairOpenState(pair);
+                    pair.FundingOpenWindowMissed = true;
+                    _bot.SendBotLog(
+                        $"♻️ {pair.SecurityName}: обе ноги отсутствуют ({trigger}) — состояние сброшено",
+                        LogMessageType.System);
+                    _bot.Ui.UpdatePairsTable();
+                    _bot.SavePairsTable();
+                    break;
+
+                case CarryTradeLegIntegrityLogic.IntegrityAction.CloseLongSurvivor:
+                    ExecuteLegHedge(pair, closeLong: true, trigger);
+                    break;
+
+                case CarryTradeLegIntegrityLogic.IntegrityAction.CloseShortSurvivor:
+                    ExecuteLegHedge(pair, closeLong: false, trigger);
+                    break;
+            }
+        }
+
+        private void ExecuteLegHedge(CarryTradePair pair, bool closeLong, string trigger)
+        {
+            _connections.EnsureOpenLegTabsConnected(pair);
+
+            bool anySent = false;
+            string legLabel = closeLong ? "long" : "short";
+
+            foreach (BotTabSimple tab in EnumerateAllCandidateTabs())
+            {
+                if (tab == null)
+                {
+                    continue;
+                }
+
+                WireTab(tab);
+
+                foreach (Position pos in FindLivePositionsForPair(tab, pair))
+                {
+                    bool isLong = pos.Direction == Side.Buy;
+                    if (isLong != closeLong)
+                    {
+                        continue;
+                    }
+
+                    try
+                    {
+                        tab.CloseAtMarket(pos, pos.OpenVolume, CarryTradeLegIntegrityLogic.HedgeCloseSignal);
+                        anySent = true;
+                    }
+                    catch (Exception ex)
+                    {
+                        _bot.SendBotLog(
+                            $"⚠️ HEDGE {pair.SecurityName}: ошибка закрытия {legLabel} #{pos.Number} — {ex.Message}",
+                            LogMessageType.Error);
+                    }
+                }
+            }
+
+            if (closeLong)
+            {
+                pair.PosLong = 0;
+            }
+            else
+            {
+                pair.PosShort = 0;
+            }
+
+            if (!IsLegLive(pair, isLong: true) && !IsLegLive(pair, isLong: false))
+            {
+                ClearPairOpenState(pair);
+            }
+            else
+            {
+                pair.HasOpenPosition = true;
+            }
+
+            pair.FundingOpenWindowMissed = true;
+
+            _bot.SendUserLog(
+                $"🚨 HEDGE {pair.SecurityName}: одна нога потеряна — закрываем {legLabel} " +
+                $"(trigger: {trigger})");
+            _bot.SendBotLog(
+                $"🚨 HEDGE {pair.SecurityName}: hedge {legLabel} ({trigger})" +
+                (anySent ? string.Empty : " — ордер не отправлен, повтор на poll"),
+                LogMessageType.Error);
+
+            _bot.Ui.UpdatePairsTable();
+            _bot.SavePairsTable();
+        }
+
+        private bool IsLegLive(CarryTradePair pair, bool isLong)
+        {
+            Side direction = isLong ? Side.Buy : Side.Sell;
+            int expectedNumber = isLong ? pair.PosLong : pair.PosShort;
+
+            foreach (BotTabSimple tab in EnumerateAllCandidateTabs())
+            {
+                foreach (Position pos in FindLivePositionsForPair(tab, pair))
+                {
+                    if (pos.Direction == direction)
+                    {
+                        return true;
+                    }
+
+                    if (expectedNumber > 0 && pos.Number == expectedNumber)
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        private static List<Position> FindLivePositionsForPair(BotTabSimple tab, CarryTradePair pair)
+        {
+            return FindOpenPositionsForPair(tab, pair);
         }
 
         private void SendPositionNotice(Position position, string headerLabel)
@@ -777,6 +1013,7 @@ namespace OsEngine.Robots.Arbitrage
             PruneOlderThan(_lastForceCloseAttempt, now, ThrottleMapRetention);
             PruneOlderThan(_lastOrphanSweepClose, now, ThrottleMapRetention);
             PruneOlderThan(_lastCloseWarn, now, ThrottleMapRetention);
+            PruneOlderThan(_lastLegHedgeAttempt, now, ThrottleMapRetention);
         }
 
         private static void PruneOlderThan(Dictionary<string, DateTime> map, DateTime now, TimeSpan retention)
