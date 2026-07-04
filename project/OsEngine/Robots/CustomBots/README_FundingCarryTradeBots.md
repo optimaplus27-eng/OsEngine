@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Базовый `FundingSignalCarryTradeBot` не используется. Оба executor'а читают один `current.csv`; PNL отличается только логикой закрытия (наследование от core).
 
-> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.8.2`, **Executor PNL `v1.3.4`** (core `v1.6.19`).
+> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.8.2`, **Executor PNL `v1.3.5`** (core `v1.6.20`).
 
 ### Разработка и правки кода
 
@@ -598,10 +598,18 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.2** |
-| FundingSignalCarryTradeBot | **1.6.17** |
-| FundingSignalCarryTradePNLBot | **1.3.2** |
+| FundingSignalCarryTradeBot | **1.6.20** |
+| FundingSignalCarryTradePNLBot | **1.3.5** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
+
+### Executor PnL v1.3.5 (2026-07-04) — `FundingSignalCarryTradePNLBot` (production)
+
+- **Критический фикс:** CSV hot-reload больше не уничтожает состояние открытых позиций (ранее OrphanSweep закрывал прибыльные HOLD/ARMED позиции через 60 с после прихода нового CSV).
+- **CarryOverPositionState:** для Unchanged-пар переносятся `HasOpenPosition`, `PosLong/PosShort`, `UniqueComment`, `EntryTime`, `TargetFundingUtc`, `TradingExitArmed` со старого объекта на новый.
+- **Blocked remap:** если пара с открытой позицией меняет биржу ног (Remapped) — remap блокируется, старая пара с позицией остаётся в TradePairs. Remap произойдёт автоматически после закрытия.
+- **Guard в `ApplyCsvPairDiff`:** `DisconnectPairLegsIfUnused` пропускает Removed/Remapped пары с `PairHasOpenLegs` или `TradingExitArmed`.
+- UI Version: `1.3.5 (core 1.6.20)`.
 
 ### Executor PnL v1.3.4 (2026-07-04) — `FundingSignalCarryTradePNLBot` (production)
 

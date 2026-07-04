@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.19";
+        public const string Version = "1.6.20";
         public const string BotName = "FundingSignalCarryTradeBot";
     }
 
@@ -31,7 +31,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.2";
+        public const string Version = "1.3.5";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -3461,6 +3461,28 @@ namespace OsEngine.Robots.Arbitrage
             return positionsOpened ||
                    state == SignalBotState.PositionsOpen ||
                    state == SignalBotState.Closing;
+        }
+
+        /// <summary>
+        /// Переносит состояние открытой позиции со старого объекта пары на новый (после CSV reload).
+        /// Без этого OrphanSweep не опознает позиции как "свои" и закроет их.
+        /// </summary>
+        public static void CarryOverPositionState(CarryTradePair source, CarryTradePair target)
+        {
+            if (source == null || target == null) return;
+            if (!PairHasOpenLegs(source) && !source.TradingExitArmed) return;
+
+            target.HasOpenPosition = source.HasOpenPosition;
+            target.PosLong = source.PosLong;
+            target.PosShort = source.PosShort;
+            target.UniqueComment = source.UniqueComment;
+            target.EntryTime = source.EntryTime;
+            target.EntryPriceLong = source.EntryPriceLong;
+            target.EntryPriceShort = source.EntryPriceShort;
+            target.OpenVolume = source.OpenVolume;
+            target.TargetFundingUtc = source.TargetFundingUtc;
+            target.TradingExitArmed = source.TradingExitArmed;
+            target.TradingExitArmedUtc = source.TradingExitArmedUtc;
         }
     }
 

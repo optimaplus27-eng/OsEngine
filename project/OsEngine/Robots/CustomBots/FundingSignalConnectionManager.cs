@@ -938,11 +938,21 @@ namespace OsEngine.Robots.Arbitrage
 
             foreach (CarryTradePair pair in diff.Removed)
             {
+                if (OpenPositionConnectionPolicy.PairHasOpenLegs(pair) || pair.TradingExitArmed)
+                {
+                    continue;
+                }
+
                 DisconnectPairLegsIfUnused(pair, retainPairs);
             }
 
             foreach (SignalCsvPairRemap remap in diff.Remapped)
             {
+                if (OpenPositionConnectionPolicy.PairHasOpenLegs(remap.Previous) || remap.Previous.TradingExitArmed)
+                {
+                    continue;
+                }
+
                 DisconnectPairLegsIfUnused(remap.Previous, retainPairs);
             }
 
@@ -956,6 +966,11 @@ namespace OsEngine.Robots.Arbitrage
 
             foreach (SignalCsvPairRemap remap in diff.Remapped)
             {
+                if (OpenPositionConnectionPolicy.PairHasOpenLegs(remap.Previous) || remap.Previous.TradingExitArmed)
+                {
+                    continue;
+                }
+
                 ConnectCoinOnScreener(remap.Current.LongExIdx, remap.Current.SecurityName);
                 ConnectCoinOnScreener(remap.Current.ShortExIdx, remap.Current.SecurityName);
             }

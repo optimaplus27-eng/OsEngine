@@ -974,6 +974,67 @@ namespace OsEngine.Robots.Arbitrage
 
             SignalCsvPairDiffResult diff = SignalCsvPairDiffLogic.Compute(previousPairs, newPairs);
 
+            var previousIndex = previousPairs
+                .Where(p => !string.IsNullOrWhiteSpace(p.SecurityName))
+                .ToDictionary(p => p.SecurityName.Trim(), p => p, StringComparer.OrdinalIgnoreCase);
+
+            // Часть 1: перенос состояния позиций для Unchanged-пар
+            int carriedOver = 0;
+            foreach (var unchangedPair in diff.Unchanged)
+            {
+                if (previousIndex.TryGetValue(unchangedPair.SecurityName.Trim(), out var oldPair))
+                {
+                    if (OpenPositionConnectionPolicy.PairHasOpenLegs(oldPair) || oldPair.TradingExitArmed)
+                    {
+                        OpenPositionConnectionPolicy.CarryOverPositionState(oldPair, unchangedPair);
+                        carriedOver++;
+                    }
+                }
+            }
+
+            if (carriedOver > 0)
+            {
+                var carriedNames = diff.Unchanged
+                    .Where(p => OpenPositionConnectionPolicy.PairHasOpenLegs(p))
+                    .Select(p => p.SecurityName);
+                SendBotLog(
+                    $"🛡️ CSV reload: перенесено состояние {carriedOver} позиций (Unchanged: {string.Join(", ", carriedNames)})",
+                    LogMessageType.System);
+            }
+
+            // Часть 2: блокировка remap для пар с открытыми позициями
+            var blockedRemaps = new List<SignalCsvPairRemap>();
+            foreach (var remap in diff.Remapped)
+            {
+                if (OpenPositionConnectionPolicy.PairHasOpenLegs(remap.Previous) || remap.Previous.TradingExitArmed)
+                {
+                    blockedRemaps.Add(remap);
+                }
+            }
+
+            if (blockedRemaps.Count > 0)
+            {
+                lock (_sync)
+                {
+                    foreach (var remap in blockedRemaps)
+                    {
+                        _shared.TradePairs.RemoveAll(p =>
+                            string.Equals(p.SecurityName, remap.Previous.SecurityName, StringComparison.OrdinalIgnoreCase)
+                            && !OpenPositionConnectionPolicy.PairHasOpenLegs(p));
+                        if (!_shared.TradePairs.Contains(remap.Previous))
+                        {
+                            _shared.TradePairs.Add(remap.Previous);
+                        }
+                    }
+                }
+
+                var blockedNames = string.Join(", ", blockedRemaps.Select(r => r.Previous.SecurityName));
+                SendBotLog(
+                    $"🛡️ CSV reload: remap заблокирован для {blockedRemaps.Count} пар с позициями ({blockedNames}) — ноги сохранены до закрытия",
+                    LogMessageType.System);
+            }
+
+            // Часть 3 (существующая): защита Removed-пар с open legs
             var protectedPairs = new List<CarryTradePair>();
             foreach (var removedPair in diff.Removed)
             {
@@ -1000,7 +1061,11 @@ namespace OsEngine.Robots.Arbitrage
                 SendBotLog(
                     $"🛡️ CSV reload: {protectedPairs.Count} пар с открытыми позициями защищены от удаления ({protectedNames})",
                     LogMessageType.System);
+            }
 
+            // Пересчёт diff с учётом всех защит
+            if (carriedOver > 0 || blockedRemaps.Count > 0 || protectedPairs.Count > 0)
+            {
                 newPairs = _shared.TradePairs.Where(p => p.IsActive).ToList();
                 diff = SignalCsvPairDiffLogic.Compute(previousPairs, newPairs);
             }
@@ -1033,10 +1098,11 @@ namespace OsEngine.Robots.Arbitrage
             Connections.SyncFundingEventSubscriptions();
             _shared.State = hadPositions ? SignalBotState.PositionsOpen : SignalBotState.WaitingFunding;
 
+            int totalProtected = carriedOver + blockedRemaps.Count + protectedPairs.Count;
             SendBotLog(
                 $"📥 Загружено {_shared.TradePairs.Count} пар из CSV (created_at={_shared.ActiveSignalCreatedAt}); " +
                 $"diff +{diff.Added.Count} −{diff.Removed.Count} ={diff.Unchanged.Count} ↺{diff.Remapped.Count}" +
-                (protectedPairs.Count > 0 ? $" 🛡️{protectedPairs.Count}" : ""),
+                (totalProtected > 0 ? $" 🛡️{totalProtected}" : ""),
                 LogMessageType.System);
             Ui.UpdatePairsTable();
             Ui.ScheduleConnectionsTableUpdate();

@@ -1,8 +1,10 @@
 Bot: FundingSignalCarryTradeBot
-Version: 1.6.19
+Version: 1.6.20
 Role: Executor (CSV reader, carry-trade open/close)
 Signal source: C:\FundingArbitrageSignalsBot\data\signals\current.csv
 Pair with: FundingShortListSignalCarryTradeBot (scanner/writer) v1.8.2
+
+Changes: v1.6.20 — Критический фикс: CSV reload больше не уничтожает состояние позиций. (1) CarryOverPositionState: для Unchanged-пар (те же ноги в новом CSV) переносятся HasOpenPosition, PosLong/PosShort, UniqueComment, EntryTime, TargetFundingUtc, TradingExitArmed на свежий объект пары. (2) Blocked remap: если пара с открытой позицией изменила биржу ног (Remapped), remap блокируется — старая пара с позицией остаётся в TradePairs, старые ноги не отключаются. Remap произойдёт автоматически после закрытия. (3) Guard в ApplyCsvPairDiff: DisconnectPairLegsIfUnused пропускает Removed/Remapped пары с open legs. Устраняет ложное закрытие OrphanSweep прибыльных позиций после hot-reload CSV.
 
 Changes: v1.6.19 — Paper Positions UI: отдельная вкладка «Paper Positions» отображает виртуальные carry-позиции (coin, биржи, entry price, volume, duration, target funding). Обновляется автоматически каждый poll-цикл. Ядро OsEngine не затронуто.
 
