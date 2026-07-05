@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Версии: Scanner `v1.8.3`, **Executor PNL `v1.3.16`** (CarryTradeCore `v1.6.32`).
+> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Версии: Scanner `v1.8.3`, **Executor PNL `v1.3.17`** (CarryTradeCore `v1.6.33`).
 
 ### Разработка и правки кода
 
@@ -767,6 +767,12 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 - **Наследует core v1.6.31:** dead-code cleanup + сохранён fallback time-exit в ядре. Логика двухфазного PNL-выхода без изменений.
 - UI Version: `1.3.15 (core 1.6.31)`.
 
+### Executor v1.6.33 (2026-07-05)
+
+- **Thread-safe `SyncFundingEventSubscriptions`.** Lock `_fundingSubscriptionsSync` на snapshot/subscribe/unsubscribe словаря `_fundingSubscriptions`; `SnapshotFundingSubscriptionKeys()` вместо прямого `Keys.ToList()` без синхронизации. Snapshot `ConnectedTabs` под `lock (_bot.Sync)`.
+- **Крэш PricePNL при `TryLoadTabs`.** `IndexOutOfRangeException` при параллельном startup timer и `OnScreenerNewTabCreated` — устранён. `try/catch` в `OnScreenerNewTabCreated` и startup enforcement.
+- **Память:** только lock-объект и эфемерные `ToList()`-снимки; новых таймеров/словарей/событий не добавлено.
+
 ### Executor v1.6.19 (2026-07-04)
 
 - **Paper Positions UI.** Вкладка «Paper Positions»: отображает виртуальные carry-позиции (coin, side, exchanges, entry prices, volume, open time, target funding, duration). Обновляется каждый poll-цикл. Ядро OsEngine не затронуто. Решает проблему 0/0 в стандартном столбце OsEngine (paper-позиции не создают реальных Position на вкладках).
@@ -777,7 +783,7 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 - **Ready-boost.** `WarmPairRankInput.BothLegsReady` — монеты с готовыми ногами ранжируются выше в `RankForWarmCap` (imminent → bucket → **ready** → warm → spread).
 - **Per-screener cap.** Параметр `Max Tabs Per Exchange (0=off)` (default 6): не более K вкладок с `EventsIsOn` на каждой бирже. Open-leg пары не ограничиваются.
 - **Staged connect.** `RetryPendingConnects` подключает не более 4 монет за poll-цикл (backpressure для REST rate-limit).
-- **OverflowException robustness.** `try-catch` в `SnapshotScreenerTabs`, `SyncFundingEventSubscriptions`, `UnsubscribeAllFundingEvents`, `StartStartupConnectionEnforcement` — предотвращает крэш при повреждённых коллекциях после RAM-leak.
+- **OverflowException / IndexOutOfRangeException robustness.** `try-catch` в `SnapshotScreenerTabs`, `SyncFundingEventSubscriptions`, `UnsubscribeAllFundingEvents`, `StartStartupConnectionEnforcement`, `OnScreenerNewTabCreated` — предотвращает крэш при повреждённых/конкурентных коллекциях. С v1.6.33 funding-словарь защищён lock.
 
 ### Executor v1.6.17 (2026-07-02)
 
