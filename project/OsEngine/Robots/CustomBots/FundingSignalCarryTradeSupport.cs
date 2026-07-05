@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.27";
+        public const string Version = "1.6.31";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -34,19 +34,8 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.12";
+        public const string Version = "1.3.15";
         public const string BotName = "FundingSignalCarryTradePNLBot";
-    }
-
-    /// <summary>
-    /// Версия бота-наследника FundingSignalCarryTradeFullBot (выход по полному PnL с учётом
-    /// фактически полученного фандинга: закрытие при PNL &lt; 0, без выхода по времени и без
-    /// выхода по PNL_trading&gt;0). Логика входа/подключений наследуется от FundingSignalCarryTradeBot.
-    /// </summary>
-    public static class FundingSignalFullBotVersion
-    {
-        public const string Version = "1.0.0";
-        public const string BotName = "FundingSignalCarryTradeFullBot";
     }
 
     /// <summary>
@@ -2518,7 +2507,7 @@ namespace OsEngine.Robots.Arbitrage
 
         /// <summary>
         /// PNL_funding = ПолученныйФандинг − Комиссии4Сделки.
-        /// Комиссии оцениваются по Ask лонг + Bid шорт (как в FullBot).
+        /// Комиссии оцениваются по Ask лонг + Bid шорт (round-trip estimate).
         /// </summary>
         public static decimal CalculateFundingPnl(
             decimal entryPriceLong,
@@ -2536,7 +2525,7 @@ namespace OsEngine.Robots.Arbitrage
                 askLong, qtyLong, fundingRateLong,
                 bidShort, qtyShort, fundingRateShort);
 
-            decimal fees = CarryTradeFullClosePnlLogic.CalculateRoundTripCommissions(
+            decimal fees = CalculateRoundTripCommissions(
                 entryPriceLong, askLong, qtyLong, commissionLongFraction,
                 bidShort, entryPriceShort, qtyShort, commissionShortFraction);
 
@@ -2717,106 +2706,6 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return true;
-        }
-    }
-
-    /// <summary>
-    /// Логика закрытия позиций для FundingSignalCarryTradeFullBot: расчёт полного PnL с учётом
-    /// фактически полученного фандинга (по живой ставке обеих бирж) и решение о закрытии
-    /// (PNL &lt; 0). В отличие от CarryTradeClosePnlLogic здесь НЕТ выхода по времени и НЕТ выхода
-    /// по PNL_trading&gt;0: позиция держится, пока PNL ≥ 0, и закрывается при первом PNL &lt; 0.
-    /// Чистая логика без UI/коннекторов — покрывается unit-тестами.
-    ///
-    /// Формула (все цены/комиссии в валюте котировки; ставки фандинга — доли, 0.0005 = 0.05%):
-    ///   PNL = ПолученныйФандинг
-    ///         − (АскЛонг − ВходЛонг)·qtyЛонг
-    ///         − (ВходШорт − БидШорт)·qtyШорт
-    ///         − Комиссии4Сделки
-    ///   Комиссии4Сделки = (ВходЛонг + АскЛонг)·qtyЛонг·feeЛонг + (БидШорт + ВходШорт)·qtyШорт·feeШорт
-    ///   ПолученныйФандинг = АскЛонг·qtyЛонг·rateЛонг − БидШорт·qtyШорт·rateШорт
-    /// где АскЛонг — текущий ask на бирже Лонг, БидШорт — текущий bid на бирже Шорт.
-    /// </summary>
-    public static class CarryTradeFullClosePnlLogic
-    {
-        /// <summary>
-        /// Полученный фандинг = АскЛонг·qtyЛонг·rateЛонг − БидШорт·qtyШорт·rateШорт.
-        /// Ставки задаются долей (0.0005 = 0.05%).
-        /// </summary>
-        public static decimal CalculateReceivedFunding(
-            decimal askLong,
-            decimal qtyLong,
-            decimal fundingRateLong,
-            decimal bidShort,
-            decimal qtyShort,
-            decimal fundingRateShort)
-        {
-            return askLong * qtyLong * fundingRateLong -
-                   bidShort * qtyShort * fundingRateShort;
-        }
-
-        /// <summary>
-        /// Комиссии за 4 сделки (открытие+закрытие обеих ног):
-        /// (ВходЛонг + АскЛонг)·qtyЛонг·feeЛонг + (БидШорт + ВходШорт)·qtyШорт·feeШорт.
-        /// </summary>
-        public static decimal CalculateRoundTripCommissions(
-            decimal entryPriceLong,
-            decimal askLong,
-            decimal qtyLong,
-            decimal commissionLongFraction,
-            decimal bidShort,
-            decimal entryPriceShort,
-            decimal qtyShort,
-            decimal commissionShortFraction)
-        {
-            return (entryPriceLong + askLong) * qtyLong * commissionLongFraction +
-                   (bidShort + entryPriceShort) * qtyShort * commissionShortFraction;
-        }
-
-        /// <summary>
-        /// Полный PNL:
-        ///   ПолученныйФандинг − (АскЛонг − ВходЛонг)·qtyЛонг − (ВходШорт − БидШорт)·qtyШорт − Комиссии4Сделки.
-        /// </summary>
-        public static decimal CalculatePnl(
-            decimal entryPriceLong,
-            decimal askLong,
-            decimal qtyLong,
-            decimal commissionLongFraction,
-            decimal fundingRateLong,
-            decimal entryPriceShort,
-            decimal bidShort,
-            decimal qtyShort,
-            decimal commissionShortFraction,
-            decimal fundingRateShort)
-        {
-            decimal receivedFunding = CalculateReceivedFunding(
-                askLong, qtyLong, fundingRateLong,
-                bidShort, qtyShort, fundingRateShort);
-
-            decimal longPriceTerm = (askLong - entryPriceLong) * qtyLong;
-            decimal shortPriceTerm = (entryPriceShort - bidShort) * qtyShort;
-
-            decimal fees = CalculateRoundTripCommissions(
-                entryPriceLong, askLong, qtyLong, commissionLongFraction,
-                bidShort, entryPriceShort, qtyShort, commissionShortFraction);
-
-            return receivedFunding - longPriceTerm - shortPriceTerm - fees;
-        }
-
-        /// <summary>
-        /// Решение о закрытии: закрыть, только если PNL рассчитан и PNL &lt; 0.
-        /// Никакого выхода по времени или по PNL&gt;0 — позиция держится, пока PNL ≥ 0.
-        /// </summary>
-        public static bool ShouldClose(decimal pnl, bool pnlIsKnown, out string reason)
-        {
-            reason = string.Empty;
-
-            if (pnlIsKnown && pnl < 0m)
-            {
-                reason = $"PNL={pnl:F4} USDT < 0";
-                return true;
-            }
-
-            return false;
         }
     }
 

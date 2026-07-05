@@ -1,8 +1,16 @@
 Bot: FundingSignalCarryTradeBot
-Version: 1.6.27
-Role: Executor (CSV reader, carry-trade open/close)
+Version: 1.6.31
+Role: CarryTradeCore — CSV reader, carry-trade open/lifecycle; [Bot] FundingSignalCarryTradeBot; fallback time-exit; PNL override закрытия
 Signal source: C:\FundingArbitrageSignalsBot\data\signals\current.csv
-Pair with: FundingShortListSignalCarryTradeBot (scanner/writer) v1.8.2
+Pair with: FundingShortListSignalCarryTradeBot (scanner/writer) v1.8.3
+
+Changes: v1.6.31 — Релиз: удалён мёртвый код (FundingSignalCarryTradeFullBot, CarryTradeFullClosePnlLogic, FundingSignalFullBotVersion); fallback time-exit в ядре сохранён (Exit After Hour, ShouldCloseExit). CalculateRoundTripCommissions — в CarryTradeClosePnlLogic. Память: без новых коллекций/таймеров/событий; восстановлен только существующий параметр Exit After Hour.
+
+Changes: v1.6.30 — Восстановлен fallback time-exit в ядре: Exit After Hour (min), ShouldCloseOpenPair → FundingTimingLogic.ShouldCloseExit. FullBot/CarryTradeFullClosePnlLogic по-прежнему удалены. PNL-наследник переопределяет закрытие.
+
+Changes: v1.6.29 — Ядро FundingSignalCarryTradeBot сохранено как concrete [Bot] (не abstract). ShouldCloseOpenPair virtual → false в ядре; PNL override. Time-exit/FullBot по-прежнему удалены.
+
+Changes: v1.6.28 — Удалён мёртвый код: time-exit (Exit After Hour, ShouldCloseExit), FundingSignalCarryTradeFullBot и CarryTradeFullClosePnlLogic.
 
 Changes: v1.6.27 — Лог: core-слой переименован в CarryTradeCore (FundingSignalBotVersion.LogName). Устраняет путаницу «второй бот» при старте PNL-наследника. OsEngine [Bot]/GetNameStrategyType без изменений. Память: const string, без новых коллекций.
 

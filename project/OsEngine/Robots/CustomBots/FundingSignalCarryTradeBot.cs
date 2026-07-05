@@ -1,8 +1,6 @@
 /**
- * FundingSignalCarryTradeBot v1.6.17 — EXECUTOR core (reader; production = FundingSignalCarryTradePNLBot).
- *
- * Читает CSV от FundingShortListSignalCarryTradeBot (production scanner).
- * Не сканирует рынки — только Connect → вход → выход → Disconnect.
+ * FundingSignalCarryTradeBot — CarryTradeCore: оркестрация CSV/connect/open/lifecycle.
+ * Fallback time-exit (Exit After Hour) в базе; production-закрытие — override в PNL-наследнике.
  *
  * Архитектура v1.3.0:
  * - FundingSignalCarryTradeBot — оркестрация, параметры, lifecycle
@@ -1543,18 +1541,18 @@ namespace OsEngine.Robots.Arbitrage
         }
 
         /// <summary>
-        /// Решение о закрытии открытой пары. Базовая реализация — выход по времени:
-        /// N минут после фактического funding settlement (Exit After Hour). Боты-наследники
-        /// (например FundingSignalCarryTradePNLBot) переопределяют логику выхода.
-        /// </summary>
-        /// <param name="reason">Причина закрытия для лога (заполняется только при возврате true).</param>
-        /// <summary>
         /// Хук перед проверкой закрытия открытых пар (наследники — prune runtime-словарей).
         /// </summary>
         protected virtual void OnBeforeClosePairsCheck(DateTime nowUtc)
         {
         }
 
+        /// <summary>
+        /// Решение о закрытии открытой пары. Базовая реализация — выход по времени:
+        /// N минут после фактического funding settlement (Exit After Hour). Боты-наследники
+        /// (например FundingSignalCarryTradePNLBot) переопределяют логику выхода.
+        /// </summary>
+        /// <param name="reason">Причина закрытия для лога (заполняется только при возврате true).</param>
         protected virtual bool ShouldCloseOpenPair(CarryTradePair pair, DateTime now, out string reason)
         {
             reason = string.Empty;

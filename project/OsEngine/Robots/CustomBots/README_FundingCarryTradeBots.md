@@ -5,14 +5,14 @@
 | Роль | Бот | Задача |
 |------|-----|--------|
 | **Scanner (writer)** | `FundingShortListSignalCarryTradeBot` | Сканирует рынки → пишет `current.csv` |
-| **Executor (reader)** | `FundingSignalCarryTradeBot` | Читает CSV → открывает/закрывает carry-сделки (выход по времени) |
-| **Executor (reader), PnL-выход** | `FundingSignalCarryTradePNLBot` | Двухфазный выход + **post-settlement отчёт** в Telegram (v1.3) |
+| **Executor (reader)** | `FundingSignalCarryTradePNLBot` | Production: двухфазный PNL-выход + post-settlement отчёт |
+| **Core** | `FundingSignalCarryTradeBot` / **CarryTradeCore** | CSV, connect, open, lifecycle; `[Bot]` сохранён, закрытие — override в PNL |
 
 Один бот **не торгует**, другой **не сканирует**. Связь — только через CSV-файл.
 
-> **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Базовый `FundingSignalCarryTradeBot` не используется. Оба executor'а читают один `current.csv`; PNL отличается только логикой закрытия (наследование от core).
+> **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.8.3`, **Executor PNL `v1.3.12`** (CarryTradeCore `v1.6.27`).
+> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Версии: Scanner `v1.8.3`, **Executor PNL `v1.3.15`** (CarryTradeCore `v1.6.31`).
 
 ### Разработка и правки кода
 
@@ -627,10 +627,16 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.3** |
-| FundingSignalCarryTradeBot | **1.6.27** |
-| FundingSignalCarryTradePNLBot | **1.3.12** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.28** |
+| FundingSignalCarryTradePNLBot | **1.3.13** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
+
+### Executor PnL v1.3.13 (2026-07-05) — `FundingSignalCarryTradePNLBot` (production)
+
+- **Удалён мёртвый код:** time-exit (`Exit After Hour`, `ShouldCloseExit`), `FundingSignalCarryTradeFullBot`, `CarryTradeFullClosePnlLogic`.
+- **Ядро сохранено:** `FundingSignalCarryTradeBot` — concrete `[Bot]`, PNL наследует; `ShouldCloseOpenPair` в ядре — no-op (false), логика закрытия только в PNL.
+- UI Version: `1.3.13 (CarryTradeCore 1.6.28)`.
 
 ### Executor PnL v1.3.12 (2026-07-05) — `FundingSignalCarryTradePNLBot` (production)
 
@@ -738,6 +744,17 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 - **Логика выхода:** в окне `PNL Exit Max Minutes` (default 50) позиция закрывается при `PNL_trading > 0`; по истечении окна — безусловно. При закрытии по PnL до funding settlement пара помечается `FundingOpenWindowMissed` (без переоткрытия в том же окне).
 - **Формула:** `PNL_trading = (ВыходЛонг−ВходЛонг)·qty + (ВходШорт−ВыходШорт)·qty − Комиссии4Сделки`; выход лонга = bid, выход шорта = ask; qty из `CarryTradePair.OpenVolume`.
 - **Чистая логика** `CarryTradeClosePnlLogic` (CalculateTradePnl / CalculateRoundTripCommissions / ShouldClose) покрыта unit-тестами.
+
+### Executor v1.6.31 (2026-07-05) — `FundingSignalCarryTradeBot` / CarryTradeCore
+
+- **Dead-code cleanup:** удалены `FundingSignalCarryTradeFullBot` (не был в production), `CarryTradeFullClosePnlLogic`, `FundingSignalFullBotVersion`. Формула `CalculateRoundTripCommissions` перенесена в `CarryTradeClosePnlLogic` (используется PNL-executor).
+- **Fallback time-exit сохранён в ядре:** параметр `Exit After Hour (min)`, `ShouldCloseOpenPair` → `FundingTimingLogic.ShouldCloseExit`. Production (`FundingSignalCarryTradePNLBot`) переопределяет закрытие — поведение PNL не меняется.
+- **Память:** без новых коллекций, таймеров, event-подписок; восстановлен только существующий `StrategyParameterInt`; удаление FullBot-логики уменьшает кодовую базу.
+
+### Executor PnL v1.3.15 (2026-07-05) — `FundingSignalCarryTradePNLBot` (production)
+
+- **Наследует core v1.6.31:** dead-code cleanup + сохранён fallback time-exit в ядре. Логика двухфазного PNL-выхода без изменений.
+- UI Version: `1.3.15 (core 1.6.31)`.
 
 ### Executor v1.6.19 (2026-07-04)
 

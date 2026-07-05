@@ -16,14 +16,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.23", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.31", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.8", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.15", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -1436,7 +1436,7 @@ public class FundingSignalCarryTradeSupportTests
     }
 
     [Fact]
-    public void FundingPnl_UsesAskLongAndBidShortCommissionsLikeFullBot()
+    public void FundingPnl_UsesAskLongAndBidShortRoundTripCommissions()
     {
         // snapshot = −1.5 (см. выше)
         // fees = (100+100)·1·0.001 + (100+100)·1·0.001 = 0.4
@@ -1663,66 +1663,6 @@ public class FundingSignalCarryTradeSupportTests
         string message = CarryTradeOpenSnapshotBuilder.FormatTelegramMessage(snapshot);
         Assert.Contains("отчёт после funding settlement", message);
         Assert.Contains("settlement:", message);
-    }
-
-    // ── FundingSignalCarryTradeFullBot: закрытие по полному PNL < 0 ──────────────────────
-
-    [Fact]
-    public void FullBotVersion_IsSet()
-    {
-        Assert.Equal("1.0.0", FundingSignalFullBotVersion.Version);
-        Assert.Equal("FundingSignalCarryTradeFullBot", FundingSignalFullBotVersion.BotName);
-    }
-
-    [Fact]
-    public void FullPnl_ReceivedFunding_MatchesLiteralFormula()
-    {
-        // АскЛонг·qty·rateЛонг − БидШорт·qty·rateШорт
-        // = 100·1·0.01 − 100·1·0.005 = 1 − 0.5 = 0.5
-        decimal funding = CarryTradeFullClosePnlLogic.CalculateReceivedFunding(
-            askLong: 100m, qtyLong: 1m, fundingRateLong: 0.01m,
-            bidShort: 100m, qtyShort: 1m, fundingRateShort: 0.005m);
-
-        Assert.Equal(0.5m, funding);
-    }
-
-    [Fact]
-    public void FullPnl_RoundTripCommissions_MatchFormula()
-    {
-        // (ВходЛонг+АскЛонг)·qty·feeЛонг + (БидШорт+ВходШорт)·qty·feeШорт
-        // = (100+110)·2·0.001 + (95+100)·2·0.001 = 0.42 + 0.39 = 0.81
-        decimal fees = CarryTradeFullClosePnlLogic.CalculateRoundTripCommissions(
-            entryPriceLong: 100m, askLong: 110m, qtyLong: 2m, commissionLongFraction: 0.001m,
-            bidShort: 95m, entryPriceShort: 100m, qtyShort: 2m, commissionShortFraction: 0.001m);
-
-        Assert.Equal(0.81m, fees);
-    }
-
-    [Fact]
-    public void FullPnl_AdverseMove_IsNegative()
-    {
-        // Цена против позиции + комиссии → PNL < 0.
-        // Received = 101·0.001 − 99·0.001 = 0.101 − 0.099 = 0.002
-        // longTerm = (101−100)·1 = 1; shortTerm = (100−99)·1 = 1
-        // fees = (100+101)·0.001 + (99+100)·0.001 = 0.201 + 0.199 = 0.4
-        // PNL = 0.002 − 1 − 1 − 0.4 = −2.398
-        decimal pnl = CarryTradeFullClosePnlLogic.CalculatePnl(
-            entryPriceLong: 100m, askLong: 101m, qtyLong: 1m, commissionLongFraction: 0.001m, fundingRateLong: 0.001m,
-            entryPriceShort: 100m, bidShort: 99m, qtyShort: 1m, commissionShortFraction: 0.001m, fundingRateShort: 0.001m);
-
-        Assert.Equal(-2.398m, pnl);
-    }
-
-    [Fact]
-    public void FullPnl_FundingExceedsCosts_IsNonNegative()
-    {
-        // Без движения цены и комиссий, фандинг в нашу пользу (rateLong > rateShort) → PNL ≥ 0.
-        // Received = 100·0.01 − 100·0.001 = 1 − 0.1 = 0.9
-        decimal pnl = CarryTradeFullClosePnlLogic.CalculatePnl(
-            entryPriceLong: 100m, askLong: 100m, qtyLong: 1m, commissionLongFraction: 0m, fundingRateLong: 0.01m,
-            entryPriceShort: 100m, bidShort: 100m, qtyShort: 1m, commissionShortFraction: 0m, fundingRateShort: 0.001m);
-
-        Assert.Equal(0.9m, pnl);
     }
 
     [Fact]
