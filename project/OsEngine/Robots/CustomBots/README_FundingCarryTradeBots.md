@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.4`, **Executor PNL `v1.3.18`** (CarryTradeCore `v1.6.34`). MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.4`, **Executor PNL `v1.3.19`** (CarryTradeCore `v1.6.35`). MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -179,7 +179,7 @@ timestamp_utc;exchange;balance_usd
 
 | # | Этап | Что происходит |
 |---|------|----------------|
-| 1 | Мониторинг | `FileSystemWatcher` + poll — **только при Regime=On** |
+| 1 | Мониторинг | `FileSystemWatcher` + poll — **при Regime=On**; poll без CSV — **при Regime=OnlyClose** (только закрытие) |
 | 2 | Загрузка | Парсит CSV → создаёт `CarryTradePair` |
 | 3 | Connect | Включает `EventsIsOn` **только** для монет из CSV (остальные Disconnect) |
 | 4 | Вход | Точное **NextFundingTime** (OsEngine) + settlement в ближайший час + окно **Open At … – Max Minutes Before Funding** + Min PNL % + **Open Filters** |
@@ -435,7 +435,7 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 
 | Параметр | Значение | Вкладка |
 |----------|----------|---------|
-| **Regime** | `On` | Settings |
+| **Regime** | `On` / `OnlyClose` / `Off` | Settings |
 | **Signals Path** | `C:\FundingArbitrageSignalsBot\data\signals\current.csv` | Settings |
 | Max Minutes Before Funding | `60` | Settings |
 | Open At Minutes Before Funding | `5` | Settings |
@@ -614,7 +614,7 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | Механизм | Назначение |
 |----------|------------|
 | `CancellationTokenSource` | Отмена CoinGlass/REST при DeleteBot, новом цикле или **Regime Off** (scanner) |
-| `ApplyRegimeMonitoring` | Scanner: Regime Off → `StopPolling` + cancel CTS; Executor: Regime Off → отписка `CandleFinishedEvent` |
+| `ApplyRegimeMonitoring` | Scanner: Regime Off → `StopPolling` + cancel CTS; Executor: Off → отписка свечей; **OnlyClose** → poll без CSV/входов, только закрытие open legs |
 | `_fetchGeneration` | Отменённый async-цикл не сбрасывает флаг in-progress нового цикла |
 | `JsonDocument` / `HttpResponseMessage` | `using` в `FundingRestFetcher` — без утечки на каждый запрос |
 | Playwright | `DisposeAsync` на DOM handles, `browser`/`playwright` в `finally` |
@@ -627,8 +627,8 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.4** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.28** |
-| FundingSignalCarryTradePNLBot | **1.3.13** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.35** |
+| FundingSignalCarryTradePNLBot | **1.3.19** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
 
@@ -766,6 +766,17 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 
 - **Наследует core v1.6.31:** dead-code cleanup + сохранён fallback time-exit в ядре. Логика двухфазного PNL-выхода без изменений.
 - UI Version: `1.3.15 (core 1.6.31)`.
+
+### Executor v1.6.35 (2026-07-05) — `FundingSignalCarryTradeBot` / CarryTradeCore
+
+- **Regime OnlyClose:** новый режим — новые позиции не открываются, poll-цикл продолжает закрытие открытых (PNL/time-exit, leg integrity, orphan sweep, recovery из journal). CSV и прогрев новых монет отключены; подключены только вкладки с open legs.
+- `CarryTradeRegimeLogic` — Off / On / OnlyClose; unit-тесты.
+- **Память:** `_activeRegime` (одна строка); без новых таймеров/коллекций/подписок.
+
+### Executor PnL v1.3.19 (2026-07-05) — `FundingSignalCarryTradePNLBot` (production)
+
+- **Наследует core v1.6.35:** Regime OnlyClose.
+- UI Version: `1.3.19 (core 1.6.35)`.
 
 ### Executor v1.6.34 (2026-07-05) — `FundingSignalCarryTradeBot` / CarryTradeCore + OKX connector
 

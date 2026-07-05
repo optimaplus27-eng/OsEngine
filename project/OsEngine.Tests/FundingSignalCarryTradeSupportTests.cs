@@ -16,14 +16,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.34", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.35", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.18", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.19", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -1543,6 +1543,29 @@ public class FundingSignalCarryTradeSupportTests
 
         Assert.True(CarryTradeClosePnlLogic.ShouldLogArmedStuck(since, now, stuckAfterMinutes: 5, lastLoggedUtc: DateTime.MinValue));
         Assert.False(CarryTradeClosePnlLogic.ShouldLogArmedStuck(since, now, stuckAfterMinutes: 5, lastLoggedUtc: lastLog));
+    }
+
+    [Fact]
+    public void CarryTradeRegimeLogic_OnlyClose_MonitoringWithoutOpens()
+    {
+        Assert.True(CarryTradeRegimeLogic.IsMonitoringActive(CarryTradeRegimeLogic.OnlyClose));
+        Assert.True(CarryTradeRegimeLogic.IsOnlyClose(CarryTradeRegimeLogic.OnlyClose));
+        Assert.False(CarryTradeRegimeLogic.CanOpenPositions(CarryTradeRegimeLogic.OnlyClose));
+    }
+
+    [Fact]
+    public void CarryTradeRegimeLogic_On_AllowsMonitoringAndOpens()
+    {
+        Assert.True(CarryTradeRegimeLogic.IsMonitoringActive(CarryTradeRegimeLogic.On));
+        Assert.False(CarryTradeRegimeLogic.IsOnlyClose(CarryTradeRegimeLogic.On));
+        Assert.True(CarryTradeRegimeLogic.CanOpenPositions(CarryTradeRegimeLogic.On));
+    }
+
+    [Fact]
+    public void CarryTradeRegimeLogic_Off_DisablesAll()
+    {
+        Assert.False(CarryTradeRegimeLogic.IsMonitoringActive(CarryTradeRegimeLogic.Off));
+        Assert.False(CarryTradeRegimeLogic.CanOpenPositions(CarryTradeRegimeLogic.Off));
     }
 
     [Fact]

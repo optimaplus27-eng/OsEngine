@@ -206,7 +206,7 @@ namespace OsEngine.Robots.Arbitrage
 
         public void SyncFundingEventSubscriptions()
         {
-            if (_shared.IsDisposed || _bot.Regime.ValueString != "On")
+            if (_shared.IsDisposed || !CarryTradeRegimeLogic.IsMonitoringActive(_bot.Regime.ValueString))
             {
                 UnsubscribeAllFundingEvents();
                 return;
@@ -358,7 +358,7 @@ namespace OsEngine.Robots.Arbitrage
 
         private void OnConnectorFundingChanged(BotTabSimple tab, int screenerIdx)
         {
-            if (_shared.IsDisposed || _bot.Regime.ValueString != "On" || tab == null || !tab.EventsIsOn || tab.Connector == null)
+            if (_shared.IsDisposed || !CarryTradeRegimeLogic.IsMonitoringActive(_bot.Regime.ValueString) || tab == null || !tab.EventsIsOn || tab.Connector == null)
             {
                 return;
             }
@@ -577,6 +577,13 @@ namespace OsEngine.Robots.Arbitrage
         {
             var allowed = new HashSet<BotTabSimple>();
             _tabWarmReasons.Clear();
+
+            if (CarryTradeRegimeLogic.IsOnlyClose(_bot.Regime.ValueString))
+            {
+                CollectOpenPositionLegTabs(allowed);
+                return allowed;
+            }
+
             SignalBotState state;
             List<CarryTradePair> pairs = SnapshotActiveTradePairs(out state);
 
@@ -646,7 +653,7 @@ namespace OsEngine.Robots.Arbitrage
         // Включаем только при Regime=On и без открытых позиций.
         private void AddIdlePrewarmTabs(HashSet<BotTabSimple> allowed)
         {
-            if (!string.Equals(_bot.Regime.ValueString, "On", StringComparison.OrdinalIgnoreCase))
+            if (!_bot.CanOpenNewPositions)
             {
                 return;
             }

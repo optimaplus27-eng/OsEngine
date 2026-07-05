@@ -109,6 +109,7 @@ namespace OsEngine.Robots.Arbitrage
         private readonly TelegramFanoutNotifier _secondTgFanout = new TelegramFanoutNotifier();
 
         private bool _signalMonitoringActive;
+        private string _activeRegime = CarryTradeRegimeLogic.Off;
         private bool _candleEventsSubscribed;
         private string _lastWindowDiagSignature = string.Empty;
         private DateTime _lastWatchdogUtc = DateTime.MinValue;
@@ -142,6 +143,12 @@ namespace OsEngine.Robots.Arbitrage
         internal IReadOnlyList<StrategyParameterString> SymbolExamples => _symbolExamples;
         internal IReadOnlyList<StrategyParameterDecimal> CommissionPercents => _commissionPercents;
         internal StrategyParameterString Regime => _regime;
+
+        internal bool IsRegimeMonitoringActive =>
+            CarryTradeRegimeLogic.IsMonitoringActive(_regime.ValueString);
+
+        internal bool CanOpenNewPositions =>
+            CarryTradeRegimeLogic.CanOpenPositions(_regime.ValueString);
         internal StrategyParameterString SignalsPath => _signalsPath;
         internal StrategyParameterDecimal MinPnlPercent => _minPnlPercent;
         internal StrategyParameterString VolumeType => _volumeType;
@@ -355,7 +362,7 @@ namespace OsEngine.Robots.Arbitrage
             const string tab = "Settings";
 
             _screenerCount = CreateParameter("Screener Count", 4, 2, MaxScreeners, 1, tab);
-            _regime = CreateParameter("Regime", "Off", new[] { "Off", "On" }, tab);
+            _regime = CreateParameter("Regime", "Off", CarryTradeRegimeLogic.All, tab);
             _signalsPath = CreateParameter("Signals Path", @"C:\FundingArbitrageSignalsBot\data\signals\current.csv", tab);
             _signalPollIntervalSec = CreateParameter("Signal Poll Interval (sec)", 10, 5, 120, 5, tab);
             _minPnlPercent = CreateParameter("Min PNL % (after fees)", 0.02m, 0.01m, 5m, 0.01m, tab);
@@ -716,29 +723,57 @@ namespace OsEngine.Robots.Arbitrage
                 return;
             }
 
-            bool shouldRun = _regime.ValueString == "On";
-            if (shouldRun == _signalMonitoringActive)
+            string regime = _regime.ValueString ?? CarryTradeRegimeLogic.Off;
+            if (string.Equals(regime, _activeRegime, StringComparison.OrdinalIgnoreCase))
             {
                 return;
             }
 
-            if (shouldRun)
-            {
-                StartSignalMonitoring();
-                SubscribeCandleEventsIfNeeded();
-                Connections.SyncFundingEventSubscriptions();
-                SendBotLog("▶️ Regime On — мониторинг CSV запущен", LogMessageType.System);
-            }
-            else
+            string previous = _activeRegime;
+            _activeRegime = regime;
+
+            if (!CarryTradeRegimeLogic.IsMonitoringActive(regime))
             {
                 StopSignalMonitoring();
                 UnsubscribeCandleEventsIfNeeded();
                 Connections.UnsubscribeAllFundingEvents();
                 ReleaseMonitoringResources();
+                _signalMonitoringActive = false;
                 SendBotLog("⏸️ Regime Off — мониторинг CSV остановлен", LogMessageType.System);
+                return;
             }
 
-            _signalMonitoringActive = shouldRun;
+            _signalMonitoringActive = true;
+            SubscribeCandleEventsIfNeeded();
+            Connections.SyncFundingEventSubscriptions();
+
+            if (CarryTradeRegimeLogic.IsOnlyClose(regime))
+            {
+                if (!CarryTradeRegimeLogic.IsMonitoringActive(previous))
+                {
+                    StartCloseOnlyMonitoring();
+                }
+                else
+                {
+                    StopSignalFileWatcher();
+                    SendBotLog(
+                        "🔒 Regime OnlyClose — новые позиции не открываем, только закрытие открытых",
+                        LogMessageType.System);
+                }
+
+                return;
+            }
+
+            if (CarryTradeRegimeLogic.IsOnlyClose(previous))
+            {
+                StartSignalMonitoring(resetConnections: !PositionLifecycle.HasOpenCarryLegs());
+                SendBotLog("▶️ Regime On — мониторинг CSV запущен (из OnlyClose)", LogMessageType.System);
+            }
+            else
+            {
+                StartSignalMonitoring(resetConnections: true);
+                SendBotLog("▶️ Regime On — мониторинг CSV запущен", LogMessageType.System);
+            }
         }
 
         private void ReleaseMonitoringResources()
@@ -751,9 +786,34 @@ namespace OsEngine.Robots.Arbitrage
 
         #region Signal Monitoring
 
-        private void StartSignalMonitoring()
+        private void StartSignalMonitoring(bool resetConnections = true)
         {
             StopSignalMonitoring();
+
+            StartSignalFileWatcher();
+            EnsurePollTimerStarted();
+
+            if (resetConnections)
+            {
+                Connections.DisconnectAllCoins();
+                _shared.State = SignalBotState.Idle;
+            }
+
+            RefreshTradFiCoinsFromBinance();
+        }
+
+        private void StartCloseOnlyMonitoring()
+        {
+            StopSignalMonitoring();
+            EnsurePollTimerStarted();
+            SendBotLog(
+                "🔒 Regime OnlyClose — poll-цикл для закрытия позиций (без CSV и без новых входов)",
+                LogMessageType.System);
+        }
+
+        private void StartSignalFileWatcher()
+        {
+            StopSignalFileWatcher();
 
             string path = _signalsPath.ValueString;
             string dir = Path.GetDirectoryName(path);
@@ -769,16 +829,35 @@ namespace OsEngine.Robots.Arbitrage
                 _signalWatcher.Created += SignalWatcher_OnChanged;
                 _signalWatcher.EnableRaisingEvents = true;
             }
+        }
 
+        private void StopSignalFileWatcher()
+        {
+            if (_signalWatcher == null)
+            {
+                return;
+            }
+
+            _signalWatcher.EnableRaisingEvents = false;
+            _signalWatcher.Changed -= SignalWatcher_OnChanged;
+            _signalWatcher.Created -= SignalWatcher_OnChanged;
+            _signalWatcher.Dispose();
+            _signalWatcher = null;
+        }
+
+        private void EnsurePollTimerStarted()
+        {
             lock (_pollTimerLock)
             {
-                _pollTimer = new System.Threading.Timer(_ => OnPollTick(), null, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(_signalPollIntervalSec.ValueInt));
+                _pollTimer?.Dispose();
+                _pollTimer = new System.Threading.Timer(
+                    _ => OnPollTick(),
+                    null,
+                    TimeSpan.FromSeconds(2),
+                    TimeSpan.FromSeconds(_signalPollIntervalSec.ValueInt));
             }
-            _lastPollWorkUtc = DateTime.UtcNow;
 
-            Connections.DisconnectAllCoins();
-            _shared.State = SignalBotState.Idle;
-            RefreshTradFiCoinsFromBinance();
+            _lastPollWorkUtc = DateTime.UtcNow;
         }
 
         // Heartbeat живёт всё время работы бота, независимо от poll-таймера и режима мониторинга.
@@ -795,10 +874,15 @@ namespace OsEngine.Robots.Arbitrage
             {
                 Connections.MaybeScheduledScreenerRefresh();
 
-                if (_regime.ValueString != "On")
+                if (!IsRegimeMonitoringActive)
                 {
                     SendBotLog("💤 Heartbeat: бот жив, Regime=Off (торговля выключена)", LogMessageType.System);
                     return;
+                }
+
+                if (CarryTradeRegimeLogic.IsOnlyClose(_regime.ValueString))
+                {
+                    SendBotLog("💤 Heartbeat: бот жив, Regime=OnlyClose (только закрытие)", LogMessageType.System);
                 }
 
                 MaybeRecoverStuckPoll(DateTime.UtcNow, "heartbeat");
@@ -814,7 +898,7 @@ namespace OsEngine.Robots.Arbitrage
         // (рыночные данные), чтобы восстановление сработало даже при сбое планировщика таймеров.
         private void MaybeRecoverStuckPoll(DateTime now, string source)
         {
-            if (_shared.IsDisposed || !_signalMonitoringActive || _regime.ValueString != "On")
+            if (_shared.IsDisposed || !_signalMonitoringActive || !IsRegimeMonitoringActive)
             {
                 return;
             }
@@ -891,19 +975,12 @@ namespace OsEngine.Robots.Arbitrage
                 }
             }
 
-            if (_signalWatcher != null)
-            {
-                _signalWatcher.EnableRaisingEvents = false;
-                _signalWatcher.Changed -= SignalWatcher_OnChanged;
-                _signalWatcher.Created -= SignalWatcher_OnChanged;
-                _signalWatcher.Dispose();
-                _signalWatcher = null;
-            }
+            StopSignalFileWatcher();
         }
 
         private void OnPollTick()
         {
-            if (_shared.IsDisposed || _regime.ValueString != "On")
+            if (_shared.IsDisposed || !IsRegimeMonitoringActive)
             {
                 return;
             }
@@ -999,6 +1076,11 @@ namespace OsEngine.Robots.Arbitrage
 
         private void ProcessSignalFile()
         {
+            if (!CanOpenNewPositions)
+            {
+                return;
+            }
+
             if (!CanProcessSignalInCurrentState())
             {
                 return;
@@ -1425,6 +1507,11 @@ namespace OsEngine.Robots.Arbitrage
 
         private void TryOpenPairsInFundingWindow(DateTime now)
         {
+            if (!CanOpenNewPositions)
+            {
+                return;
+            }
+
             var inWindowCoins = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var openedCoins = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var skippedReasons = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);

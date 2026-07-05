@@ -1,47 +1,9 @@
 Bot: FundingSignalCarryTradeBot
-Version: 1.6.34
+Version: 1.6.35
 Role: CarryTradeCore — CSV reader, carry-trade open/lifecycle; [Bot] FundingSignalCarryTradeBot; fallback time-exit; PNL override закрытия
 Signal source: C:\FundingArbitrageSignalsBot\data\signals\current.csv
-Pair with: FundingShortListSignalCarryTradeBot (scanner/writer) v1.8.3
+Pair with: FundingShortListSignalCarryTradeBot (scanner/writer) v1.8.4
+
+Changes: v1.6.35 — Regime OnlyClose: новые позиции не открываются, poll-цикл закрывает открытые (PNL/time-exit, leg integrity, orphan sweep, recovery). CSV/прогрев новых монет отключены; Connect только open legs. CarryTradeRegimeLogic (Off/On/OnlyClose). Память: _activeRegime (string), без новых таймеров/коллекций/подписок.
 
 Changes: v1.6.34 — Проброс текста ошибки биржи при OpeningFail: OKX SendOrderSwap → order.Comment → PositionSpecification («Причина отказа биржи») + ❌ в лог executor (FundingSignalPositionLifecycle). Устраняет ложный «Максимальный объём: 0» без контекста (OKX account mode 51010). Память: строки на пути ошибки, без новых коллекций/таймеров.
-
-Changes: v1.6.33 — thread-safety SyncFundingEventSubscriptions: lock _fundingSubscriptionsSync для snapshot/subscribe/unsubscribe funding-словаря; SnapshotFundingSubscriptionKeys; ConnectedTabs snapshot под lock (_bot.Sync); IndexOutOfRangeException в startup enforcement и OnScreenerNewTabCreated. Устраняет крэш PricePNL при TryLoadTabs / NewTabCreateEvent.
-
-Changes: v1.6.32 — Telegram UI как у сканера: вкладки «Telegram (осн.)» и «Telegram (доп.)» с до 3 доп. получателей (chat id + уровень Off/User/User+Error/All); TelegramFanoutNotifier для основного и доп. токена. Память: фиксированные списки параметров (3 слота), fanout Dispose в DeleteBot; общий класс с сканером, без новых таймеров в боте.
-
-Changes: v1.6.31 — Релиз: удалён мёртвый код (FundingSignalCarryTradeFullBot, CarryTradeFullClosePnlLogic, FundingSignalFullBotVersion); fallback time-exit в ядре сохранён (Exit After Hour, ShouldCloseExit). CalculateRoundTripCommissions — в CarryTradeClosePnlLogic. Память: без новых коллекций/таймеров/событий; восстановлен только существующий параметр Exit After Hour.
-
-Changes: v1.6.30 — Восстановлен fallback time-exit в ядре: Exit After Hour (min), ShouldCloseOpenPair → FundingTimingLogic.ShouldCloseExit. FullBot/CarryTradeFullClosePnlLogic по-прежнему удалены. PNL-наследник переопределяет закрытие.
-
-Changes: v1.6.29 — Ядро FundingSignalCarryTradeBot сохранено как concrete [Bot] (не abstract). ShouldCloseOpenPair virtual → false в ядре; PNL override. Time-exit/FullBot по-прежнему удалены.
-
-Changes: v1.6.28 — Удалён мёртвый код: time-exit (Exit After Hour, ShouldCloseExit), FundingSignalCarryTradeFullBot и CarryTradeFullClosePnlLogic.
-
-Changes: v1.6.27 — Лог: core-слой переименован в CarryTradeCore (FundingSignalBotVersion.LogName). Устраняет путаницу «второй бот» при старте PNL-наследника. OsEngine [Bot]/GetNameStrategyType без изменений. Память: const string, без новых коллекций.
-
-Changes: v1.6.26 — CarryTradeVolumeValidator: pre-check объёма обеих ног (long + short) в TryBuildOpenCandidate и ExecuteOpenPositions. Ранее проверялась только short — LAB/MIRA открывали одну ногу при «Максимальный объём: 0» на противоположной (OKX long). LegAcceptsVolumeOnTab заменяет ShortLegAcceptsVolume. Память: без новых коллекций.
-
-Changes: v1.6.25 — Leg Integrity: не hedge-ить выжившую ногу при штатном close (CarryTradeClose/Rollback) или ClosingSinceUtc. ShouldSuppressSurvivorHedge по journal (Done/Closing с CarryTrade*). Устраняет ложный HEDGE при закрытии пары по :50 / PNL (VANRY). Память: BuildLegJournalSnapshot — stack-only снимок, без новых коллекций/таймеров.
-
-Changes: v1.6.24 — Документация disconnect vs hedge: при потере связи (IsConnected=false / EventsIsOn=false) hedge второй ноги НЕ выполняется — бот переподключает вкладку (EnsureOpenLegTabsConnected, ForceReconnectTab), удерживает open-leg pinned. Hedge (CarryTradeLegHedge) только при фактическом исчезновении позиции из journal (ликвидация/внешнее закрытие). При штатном close offline-ноги — форс CloseAtMarket через ≥3 мин (ORPHAN). Память: _lastLegHedgeAttempt pruned в PruneThrottleMaps (10 мин retention).
-
-Changes: v1.6.23 — Leg Integrity Monitor: постоянный контроль carry-пар. При ликвидации/внешнем закрытии одной ноги — немедленный hedge-close второй (CarryTradeLegHedge). Event-path: PositionClosingSuccesEvent (не CarryTrade*). Poll-path: каждые 5с MonitorLegIntegrity в poll-цикле. Throttle hedge 15с/пара.
-
-Changes: v1.6.22 — Position Recovery on Startup: после рестарта OsEngine подхватывает открытые carry-ноги из journal (PositionsAll) по SignalTypeOpen/UniqueComment и восстанавливает CarryTradePair (HasOpenPosition, PosLong/PosShort, EntryTime, TargetFundingUtc). OrphanSweep больше не закрывает живые позиции как сирот. Poll: ProcessSignalFile → recovery → SweepOrphans. FindOpenPositionsForPair включает Closing.
-
-Changes: v1.6.21 — Telegram reliability: фикс потери User-уведомлений в основной Telegram из-за rate limiting (429). (1) ServerTelegram.SendMessageAsync: retry до 3 раз с уважением Retry-After заголовка + throttle 1.1с между отправками (ранее 429 поглощалась catch без retry). (2) ServerTelegram.PollAndHandleUpdatesAsync: при ProcessingCommand=False polling getUpdates отключён (ранее дёргал API каждые 2с даже при выключенных командах). (3) SecondaryTelegramNotifier.SendNow: аналогичный retry+throttle для дополнительного Telegram-канала. Устраняет конфликт двух getUpdates на одном токене.
-
-Changes: v1.6.20 — Критический фикс: CSV reload больше не уничтожает состояние позиций. (1) CarryOverPositionState: для Unchanged-пар (те же ноги в новом CSV) переносятся HasOpenPosition, PosLong/PosShort, UniqueComment, EntryTime, TargetFundingUtc, TradingExitArmed на свежий объект пары. (2) Blocked remap: если пара с открытой позицией изменила биржу ног (Remapped), remap блокируется — старая пара с позицией остаётся в TradePairs, старые ноги не отключаются. Remap произойдёт автоматически после закрытия. (3) Guard в ApplyCsvPairDiff: DisconnectPairLegsIfUnused пропускает Removed/Remapped пары с open legs. Устраняет ложное закрытие OrphanSweep прибыльных позиций после hot-reload CSV.
-
-Changes: v1.6.19 — Paper Positions UI: отдельная вкладка «Paper Positions» отображает виртуальные carry-позиции (coin, биржи, entry price, volume, duration, target funding). Обновляется автоматически каждый poll-цикл. Ядро OsEngine не затронуто.
-
-Changes: v1.6.18 — (1) CSV reload при открытых позициях: пары с open legs защищены от удаления при diff, reload больше не блокируется флагом CanReloadSignalWithoutOpenLegs. (2) Гибридный прогрев: ready-boost (BothLegsReady) в ранжировании WarmPairSelectionLogic — монеты с готовыми ногами прогреваются первыми. (3) Per-screener cap (Max Tabs Per Exchange, default 6) — не более K вкладок на биржу. (4) Staged connect: RetryPendingConnects подключает не более 4 монет за poll-цикл (backpressure для rate-limit). (5) OverflowException robustness: try-catch в SnapshotScreenerTabs, SyncFundingEventSubscriptions, UnsubscribeAllFundingEvents, StartStartupConnectionEnforcement.
-
-Changes: v1.6.17 — post-CSV diff-only connect: пересекающиеся монеты с теми же ногами (long/short idx) не отключаются и не переподключаются (SignalCsvPairDiffLogic, ApplyCsvPairDiff). При hot-reload CSV в WaitingFunding — PrepareWaitingCycleForCsvReload без mass-disconnect; disconnect только removed/remapped ног. Снижает subscribe storm после :35 (~17% inclusive в профиле). Unit-тесты SignalCsvPairDiff_*.
-
-Changes: v1.6.16 — диагностика и warm-ранжирование без изменения базового выхода по времени. (1) Enable Debug Logs: WARM START/READY по ногам, 📐 PNL CHECK перед входом, улучшенный 🎯 ARMED в наследнике. (2) WarmPairSelectionLogic: ранжирование Max Warm Coins — imminent in-window (Open At + 10 мин) → ближайший funding bucket → carryover → spread; armed/открытые ноги не уходят в Cold (RequiresLegPreservationForConnection). (3) Память: PruneWarmDiagnostics для _warmLegDiagnostics/_coinTradeReadyLogged; хук OnBeforeClosePairsCheck для наследников.
-
-Changes: v1.6.15 — аддитивная подготовка под бота-наследника FundingSignalCarryTradePNLBot (выход по PnL). Поведение базового бота НЕ изменено: (1) условие закрытия открытой пары вынесено в protected virtual ShouldCloseOpenPair(pair, now, out reason) — базовая реализация прежняя (выход по времени Exit After Hour); (2) в CarryTradePair добавлено поле OpenVolume (qty при входе), проставляется в TradeExecutor.ExecuteOpenPositions — нужно наследнику для расчёта PNL_trading, в т.ч. в paper-режиме. Утечек не вносит (нет новых событий/таймеров/коллекций).
-
-Changes: v1.6.14 — фикс шторма осиротевших ног (анализ логов v134 30.06: LAB long на Bybit открывался, short на OKX отвергался «Максимальный объём: 0», откат → повторный вход каждые 10 с → десятки сирот). (1) CarryTradeReentryGuard: после OpeningFail монета блокируется на cooldown 60 с; после 2 фейлов в одном settlement окно пропускается (FundingOpenWindowMissed). Счётчики привязаны к settlement, сбрасываются на новом окне. (2) CarryTradeVolumeValidator: pre-check объёма короткой ноги до выставления ордеров (округление до 0 / ниже MinTradeAmount в контрактах или валюте контракта) — длинная нога не открывается, если короткую биржа заведомо отвергнет. (3) OnPositionOpeningFail регистрирует фейл в guard и пишет счётчик фейлов в лог.

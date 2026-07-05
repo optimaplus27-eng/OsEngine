@@ -1,12 +1,12 @@
 Bot: FundingSignalCarryTradePNLBot
-Version: 1.3.18
+Version: 1.3.19
 Role: Executor (наследник FundingSignalCarryTradeBot) — двухфазный выход: PNL_funding gate, затем PNL_trading
 Signal source: C:\FundingArbitrageSignalsBot\data\signals\current.csv
-Pair with: FundingShortListSignalCarryTradeBot (scanner/writer) v1.8.3
-Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.34
+Pair with: FundingShortListSignalCarryTradeBot (scanner/writer) v1.8.4
+Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.35
 
+Changes: v1.3.19 — наследует core v1.6.35: Regime OnlyClose (только закрытие открытых позиций, без новых входов).
 Changes: v1.3.18 — наследует core v1.6.34: текст ошибки биржи (OKX account mode и др.) в лог OpeningFail вместо только «Максимальный объём: 0».
-Changes: v1.3.17 — наследует core v1.6.33: фикс IndexOutOfRangeException в SyncFundingEventSubscriptions (lock funding-словаря, snapshot ConnectedTabs, catch в OnScreenerNewTabCreated). Устраняет крэш при TryLoadTabs screener.
 
 Описание: production-executor (PricePNL). Клон FundingSignalCarryTradeBot с другой ТОЛЬКО логикой закрытия позиций.
 Вход в funding-окне, подключения, приоритеты, orphan-sweep, paper-trading, UI, Telegram —
@@ -32,27 +32,7 @@ Post-settlement отчёт (v1.3, Telegram User):
 
 Параметры:
   PNL Exit Before Minute Of Hour (Settings) — дедлайн armed-выхода в UTC-часе, default 50 (:50).
+  Regime: Off / On / OnlyClose — OnlyClose закрывает открытые позиции без новых входов.
   Остальные параметры — наследуются от FundingSignalCarryTradeBot.
 
 Чистая логика закрытия (CarryTradeClosePnlLogic) покрыта unit-тестами в OsEngine.Tests.
-
-Changes:
-  v1.3.16 — наследует core v1.6.32: Telegram (осн./доп.) UI с fanout до 3 доп. получателей на каждый токен.
-  v1.3.15 — наследует core v1.6.31: dead-code cleanup (FullBot удалён); fallback time-exit в ядре сохранён. Память: без изменений.
-  v1.3.13 — наследует core v1.6.28: удалены time-exit и FullBot; единственный production executor.
-  v1.3.12 — наследует core v1.6.27: в логах core-слой — CarryTradeCore (не FundingSignalCarryTradeBot); UI Version: 1.3.12 (CarryTradeCore 1.6.27).
-  v1.3.11 — наследует core v1.6.26: CarryTradeVolumeValidator pre-check обеих ног (long + short) до открытия — устраняет частичное открытие при «Максимальный объём: 0» на long (LAB OKX).
-  v1.3.10 — наследует core v1.6.25: Leg Integrity — suppress hedge при штатном CarryTradeClose/Rollback и ClosingSinceUtc.
-  v1.3.9 — наследует core v1.6.24: документирован алгоритм disconnect одной ноги/биржи (reconnect+pinned, hedge только при потере позиции в journal).
-  v1.3.8 — наследует core v1.6.23: Leg Integrity Monitor — hedge-close второй ноги при ликвидации/внешнем закрытии первой.
-  v1.3.7 — наследует core v1.6.22: Position Recovery on Startup — подхват open legs из journal после рестарта, защита от ложного OrphanSweep.
-  v1.3.6 — наследует core v1.6.21: фикс потери Telegram User-уведомлений (429 rate limit). ServerTelegram: retry+throttle+отключение лишнего polling. SecondaryTelegramNotifier: retry+throttle.
-  v1.3.5 — наследует core v1.6.20: критический фикс CSV reload — позиции больше не закрываются OrphanSweep после hot-reload. CarryOverPositionState для Unchanged-пар, blocked remap для пар с позициями, guard в ApplyCsvPairDiff.
-  v1.3.4 — наследует core v1.6.19: Paper Positions UI — отдельная вкладка для отображения виртуальных carry-позиций. UI Version: 1.3.4 (core 1.6.19).
-  v1.3.3 — наследует core v1.6.18: CSV reload при открытых позициях (protected open legs); гибридный прогрев (ready-boost + per-screener cap + staged connect). UI Version: 1.3.3 (core 1.6.18).
-  v1.3.2 — production executor: наследует core v1.6.17 post-CSV diff-only connect (SignalCsvPairDiffLogic / ApplyCsvPairDiff); warm overlap не переподключается после :35. UI Version: 1.3.2 (core 1.6.17). Профилирование B/C — сценарии PricePNL (лог PricePNLLog_*).
-  v1.3.1 — armed-close: fallback askShort=0 → bidShort (TryResolveExitPrices); 🚨 ARMED STUCK после 5 мин без известного PNL_trading; PruneArmedExitDiagnostics + очистка _armedExitDiagnostics в DeleteBot.
-  v1.3.0 — post-settlement Telegram-отчёт (settled rate, PNL по стакану); CarryTradeSettlementSnapshotBuilder.
-  v1.2.0 — PNL Exit Before Minute Of Hour: дедлайн :50 UTC-часа; armed после дедлайна — немедленно.
-  v1.1.0 — двухфазный выход: PNL_funding gate, armed-режим.
-  v1.0.0 — первый релиз.

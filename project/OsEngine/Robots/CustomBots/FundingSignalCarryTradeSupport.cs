@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.34";
+        public const string Version = "1.6.35";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -34,7 +34,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.18";
+        public const string Version = "1.3.19";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -3870,6 +3870,28 @@ namespace OsEngine.Robots.Arbitrage
             FundingLong, FundingShort, EstimatedPnl,
             IsActive, HasOpenPosition, EntryPriceLong, EntryPriceShort,
             EntryTime.Ticks, PosLong, PosShort, NextFundingTimeLong.Ticks, NextFundingTimeShort.Ticks, UniqueComment, OpenVolume);
+    }
+
+    /// <summary>
+    /// Режимы Regime executor'а: Off / On / OnlyClose (только закрытие открытых позиций).
+    /// </summary>
+    public static class CarryTradeRegimeLogic
+    {
+        public const string Off = "Off";
+        public const string On = "On";
+        public const string OnlyClose = "OnlyClose";
+
+        public static readonly string[] All = { Off, On, OnlyClose };
+
+        public static bool IsMonitoringActive(string regime) =>
+            string.Equals(regime, On, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(regime, OnlyClose, StringComparison.OrdinalIgnoreCase);
+
+        public static bool IsOnlyClose(string regime) =>
+            string.Equals(regime, OnlyClose, StringComparison.OrdinalIgnoreCase);
+
+        public static bool CanOpenPositions(string regime) =>
+            string.Equals(regime, On, StringComparison.OrdinalIgnoreCase);
     }
 
   public static class OpenPositionConnectionPolicy
