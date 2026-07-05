@@ -16,14 +16,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.35", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.36", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.19", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.20", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -1566,6 +1566,30 @@ public class FundingSignalCarryTradeSupportTests
     {
         Assert.False(CarryTradeRegimeLogic.IsMonitoringActive(CarryTradeRegimeLogic.Off));
         Assert.False(CarryTradeRegimeLogic.CanOpenPositions(CarryTradeRegimeLogic.Off));
+    }
+
+    [Fact]
+    public void CarryTradeJournalLegTabPolicy_MatchesPairLeg_ByCommentAndNumbers()
+    {
+        var pair = new CarryTradePair
+        {
+            UniqueComment = "HOT_20260704_abc",
+            PosLong = 430,
+            PosShort = 431
+        };
+
+        Assert.True(CarryTradeJournalLegTabPolicy.MatchesPairLeg("HOT_20260704_abc", 999, pair));
+        Assert.True(CarryTradeJournalLegTabPolicy.MatchesPairLeg("OTHER_x_y", 430, pair));
+        Assert.False(CarryTradeJournalLegTabPolicy.MatchesPairLeg("GLM_x_y", 100, pair));
+        Assert.False(CarryTradeJournalLegTabPolicy.MatchesPairLeg("HOT_20260704_abc", 100, null));
+    }
+
+    [Fact]
+    public void CarryTradeJournalLegTabPolicy_IsCarryTradeOpenComment()
+    {
+        Assert.True(CarryTradeJournalLegTabPolicy.IsCarryTradeOpenComment("HOT_20260704_abc"));
+        Assert.False(CarryTradeJournalLegTabPolicy.IsCarryTradeOpenComment("Manual"));
+        Assert.False(CarryTradeJournalLegTabPolicy.IsCarryTradeOpenComment(null));
     }
 
     [Fact]

@@ -1,10 +1,11 @@
 Bot: FundingSignalCarryTradePNLBot
-Version: 1.3.19
+Version: 1.3.20
 Role: Executor (наследник FundingSignalCarryTradeBot) — двухфазный выход: PNL_funding gate, затем PNL_trading
 Signal source: C:\FundingArbitrageSignalsBot\data\signals\current.csv
 Pair with: FundingShortListSignalCarryTradeBot (scanner/writer) v1.8.4
-Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.35
+Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.36
 
+Changes: v1.3.20 — наследует core v1.6.36: journal-pin защита от «сирот» (открытые carry-ноги на отключённых вкладках снова подключаются для закрытия).
 Changes: v1.3.19 — наследует core v1.6.35: Regime OnlyClose (только закрытие открытых позиций, без новых входов).
 Changes: v1.3.18 — наследует core v1.6.34: текст ошибки биржи (OKX account mode и др.) в лог OpeningFail вместо только «Максимальный объём: 0».
 

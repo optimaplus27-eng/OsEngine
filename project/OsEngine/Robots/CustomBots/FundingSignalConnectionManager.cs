@@ -25,6 +25,7 @@ namespace OsEngine.Robots.Arbitrage
         private static readonly TimeSpan FundingEventThrottle = TimeSpan.FromSeconds(2);
         private static readonly TimeSpan FundingPinLogThrottle = TimeSpan.FromMinutes(5);
         private static readonly TimeSpan ScreenerLoadingLogThrottle = TimeSpan.FromMinutes(1);
+        private static readonly TimeSpan JournalPinAuditInterval = TimeSpan.FromMinutes(5);
 
         private readonly FundingSignalCarryTradeBot _bot;
         private readonly FundingSignalBotSharedState _shared;
@@ -42,6 +43,7 @@ namespace OsEngine.Robots.Arbitrage
             new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<int, DateTime> _lastScreenerLoadingLog = new Dictionary<int, DateTime>();
         private readonly Dictionary<BotTabSimple, string> _tabWarmReasons = new Dictionary<BotTabSimple, string>();
+        private DateTime _lastJournalPinAuditUtc = DateTime.MinValue;
         private readonly Dictionary<string, WarmLegDiagnosticState> _warmLegDiagnostics =
             new Dictionary<string, WarmLegDiagnosticState>(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> _coinTradeReadyLogged =
@@ -407,6 +409,52 @@ namespace OsEngine.Robots.Arbitrage
             return -1;
         }
 
+        private static bool IsJournalOpenCarryLeg(Position pos)
+        {
+            return pos != null
+                && (pos.State == PositionStateType.Open
+                    || pos.State == PositionStateType.Opening
+                    || pos.State == PositionStateType.Closing)
+                && CarryTradeJournalLegTabPolicy.IsCarryTradeOpenComment(pos.SignalTypeOpen);
+        }
+
+        private static bool TabHasOpenCarryLegs(BotTabSimple tab)
+        {
+            if (tab?.PositionsAll == null)
+            {
+                return false;
+            }
+
+            foreach (Position pos in tab.PositionsAll)
+            {
+                if (IsJournalOpenCarryLeg(pos))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static int CountOpenCarryLegsOnTab(BotTabSimple tab)
+        {
+            if (tab?.PositionsAll == null)
+            {
+                return 0;
+            }
+
+            int count = 0;
+            foreach (Position pos in tab.PositionsAll)
+            {
+                if (IsJournalOpenCarryLeg(pos))
+                {
+                    count++;
+                }
+            }
+
+            return count;
+        }
+
         public void DisconnectAllCoins()
         {
             UnsubscribeAllFundingEvents();
@@ -420,7 +468,7 @@ namespace OsEngine.Robots.Arbitrage
             {
                 foreach (var tab in SnapshotScreenerTabs(screener))
                 {
-                    if (tab != null && tab.EventsIsOn)
+                    if (tab != null && tab.EventsIsOn && !TabHasOpenCarryLegs(tab))
                     {
                         tab.EventsIsOn = false;
                     }
@@ -444,15 +492,74 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             bool changed = false;
-            var tabs = new[]
+            var tabs = new HashSet<BotTabSimple>
             {
                 GetTabOrFind(pair.LongExIdx, pair.SecurityName),
                 GetTabOrFind(pair.ShortExIdx, pair.SecurityName)
             };
 
+            foreach (BotTabSimple tab in EnumerateAllScreenerTabs())
+            {
+                if (tab?.PositionsAll == null)
+                {
+                    continue;
+                }
+
+                foreach (Position pos in tab.PositionsAll)
+                {
+                    if (IsJournalOpenCarryLeg(pos)
+                        && CarryTradeJournalLegTabPolicy.MatchesPairLeg(pos.SignalTypeOpen, pos.Number, pair))
+                    {
+                        tabs.Add(tab);
+                        break;
+                    }
+                }
+            }
+
             foreach (var tab in tabs)
             {
                 if (tab == null || _shared.ManuallyDisconnectedTabs.Contains(tab))
+                {
+                    continue;
+                }
+
+                if (!tab.EventsIsOn)
+                {
+                    tab.EventsIsOn = true;
+                    changed = true;
+                }
+
+                lock (_bot.Sync)
+                {
+                    if (!_shared.ConnectedTabs.Contains(tab))
+                    {
+                        _shared.ConnectedTabs.Add(tab);
+                    }
+                }
+            }
+
+            if (changed)
+            {
+                RebuildTabCaches();
+            }
+        }
+
+        /// <summary>
+        /// Подключает все вкладки скринеров, на которых в journal есть открытые carry-ноги.
+        /// Вызывается до EnforceSelectiveConnection, чтобы сироты не оставались с EventsIsOn=false.
+        /// </summary>
+        public void EnsureJournalLegTabsConnected()
+        {
+            bool changed = false;
+
+            foreach (BotTabSimple tab in EnumerateAllScreenerTabs())
+            {
+                if (tab == null || _shared.ManuallyDisconnectedTabs.Contains(tab))
+                {
+                    continue;
+                }
+
+                if (!TabHasOpenCarryLegs(tab))
                 {
                     continue;
                 }
@@ -502,6 +609,11 @@ namespace OsEngine.Robots.Arbitrage
                     }
 
                     bool shouldConnect = allowed.Contains(tab) && !_shared.ManuallyDisconnectedTabs.Contains(tab);
+                    if (!shouldConnect && TabHasOpenCarryLegs(tab))
+                    {
+                        shouldConnect = true;
+                    }
+
                     bool wasOn = tab.EventsIsOn;
                     if (wasOn != shouldConnect)
                     {
@@ -581,6 +693,7 @@ namespace OsEngine.Robots.Arbitrage
             if (CarryTradeRegimeLogic.IsOnlyClose(_bot.Regime.ValueString))
             {
                 CollectOpenPositionLegTabs(allowed);
+                PinJournalOpenLegTabs(allowed);
                 return allowed;
             }
 
@@ -590,6 +703,7 @@ namespace OsEngine.Robots.Arbitrage
             if (pairs.Count == 0 || state == SignalBotState.Idle || state == SignalBotState.Cooldown)
             {
                 AddIdlePrewarmTabs(allowed);
+                PinJournalOpenLegTabs(allowed);
                 return allowed;
             }
 
@@ -644,6 +758,7 @@ namespace OsEngine.Robots.Arbitrage
                 }
             }
 
+            PinJournalOpenLegTabs(allowed);
             return allowed;
         }
 
@@ -858,7 +973,79 @@ namespace OsEngine.Robots.Arbitrage
                 var shortTab = GetTabOrFind(pair.ShortExIdx, pair.SecurityName);
                 AllowWarmTab(target, longTab, "open-leg");
                 AllowWarmTab(target, shortTab, "open-leg");
+
+                foreach (BotTabSimple tab in EnumerateAllScreenerTabs())
+                {
+                    if (tab?.PositionsAll == null)
+                    {
+                        continue;
+                    }
+
+                    foreach (Position pos in tab.PositionsAll)
+                    {
+                        if (IsJournalOpenCarryLeg(pos)
+                            && CarryTradeJournalLegTabPolicy.MatchesPairLeg(pos.SignalTypeOpen, pos.Number, pair))
+                        {
+                            AllowWarmTab(target, tab, "open-leg-journal");
+                            break;
+                        }
+                    }
+                }
             }
+        }
+
+        private void PinJournalOpenLegTabs(HashSet<BotTabSimple> allowed)
+        {
+            foreach (BotTabSimple tab in EnumerateAllScreenerTabs())
+            {
+                if (TabHasOpenCarryLegs(tab))
+                {
+                    AllowWarmTab(allowed, tab, "journal-pin");
+                }
+            }
+        }
+
+        /// <summary>
+        /// Периодический аудит: вкладки с открытыми carry-ногами не должны оставаться отключёнными.
+        /// </summary>
+        public void AuditDisabledJournalLegTabs()
+        {
+            var now = DateTime.UtcNow;
+            if (_lastJournalPinAuditUtc != DateTime.MinValue && (now - _lastJournalPinAuditUtc) < JournalPinAuditInterval)
+            {
+                return;
+            }
+
+            _lastJournalPinAuditUtc = now;
+            var disabled = new List<string>();
+
+            foreach (BotTabSimple tab in EnumerateAllScreenerTabs())
+            {
+                if (tab == null || tab.EventsIsOn)
+                {
+                    continue;
+                }
+
+                int legs = CountOpenCarryLegsOnTab(tab);
+                if (legs <= 0)
+                {
+                    continue;
+                }
+
+                string security = tab.Connector?.SecurityName ?? "?";
+                disabled.Add($"{security}({legs})");
+            }
+
+            if (disabled.Count == 0)
+            {
+                return;
+            }
+
+            _bot.SendBotLog(
+                $"🛡️ Journal-pin: {disabled.Count} вкладок с открытыми carry-ногами были EventsIsOn=false " +
+                $"({string.Join(", ", disabled.Take(8))}) — принудительное подключение",
+                LogMessageType.System);
+            EnsureJournalLegTabsConnected();
         }
 
         internal IReadOnlyList<CarryTradePair> GetActiveTradePairsSnapshot() => SnapshotActiveTradePairs();
@@ -1085,6 +1272,11 @@ namespace OsEngine.Robots.Arbitrage
 
             BotTabSimple tab = GetTabOrFind(screenerIdx, coin);
             if (tab == null || !tab.EventsIsOn)
+            {
+                return;
+            }
+
+            if (TabHasOpenCarryLegs(tab))
             {
                 return;
             }

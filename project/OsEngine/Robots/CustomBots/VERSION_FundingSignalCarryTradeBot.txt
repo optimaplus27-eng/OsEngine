@@ -1,8 +1,10 @@
 Bot: FundingSignalCarryTradeBot
-Version: 1.6.35
+Version: 1.6.36
 Role: CarryTradeCore — CSV reader, carry-trade open/lifecycle; [Bot] FundingSignalCarryTradeBot; fallback time-exit; PNL override закрытия
 Signal source: C:\FundingArbitrageSignalsBot\data\signals\current.csv
 Pair with: FundingShortListSignalCarryTradeBot (scanner/writer) v1.8.4
+
+Changes: v1.6.36 — Journal-pin: вкладки с открытыми carry-ногами в journal всегда остаются EventsIsOn=true (EnsureJournalLegTabsConnected до EnforceSelectiveConnection, PinJournalOpenLegTabs в GetAllowedSignalTabs, защита Disconnect/CSV-diff). EnsureOpenLegTabsConnected ищет фактические вкладки позиций, не только GetTabOrFind. AuditDisabledJournalLegTabs — периодический аудит сирот. CarryTradeJournalLegTabPolicy. Память: _lastJournalPinAuditUtc; без новых таймеров/коллекций/подписок.
 
 Changes: v1.6.35 — Regime OnlyClose: новые позиции не открываются, poll-цикл закрывает открытые (PNL/time-exit, leg integrity, orphan sweep, recovery). CSV/прогрев новых монет отключены; Connect только open legs. CarryTradeRegimeLogic (Off/On/OnlyClose). Память: _activeRegime (string), без новых таймеров/коллекций/подписок.
 

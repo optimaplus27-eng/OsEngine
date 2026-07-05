@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.35";
+        public const string Version = "1.6.36";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -34,7 +34,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.19";
+        public const string Version = "1.3.20";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -3894,7 +3894,31 @@ namespace OsEngine.Robots.Arbitrage
             string.Equals(regime, On, StringComparison.OrdinalIgnoreCase);
     }
 
-  public static class OpenPositionConnectionPolicy
+    /// <summary>
+    /// Вкладки с открытыми carry-ногами в journal нельзя отключать (EventsIsOn=false):
+    /// иначе бот теряет управление позицией («сироты»), даже если GetTabOrFind указывает на другую вкладку.
+    /// </summary>
+    public static class CarryTradeJournalLegTabPolicy
+    {
+        public static bool IsCarryTradeOpenComment(string signalTypeOpen)
+        {
+            return CarryTradeSignalComment.IsCarryTradeOpenSignal(signalTypeOpen);
+        }
+
+        public static bool MatchesPairLeg(string signalTypeOpen, int positionNumber, CarryTradePair pair)
+        {
+            if (pair == null)
+            {
+                return false;
+            }
+
+            return string.Equals(signalTypeOpen, pair.UniqueComment, StringComparison.Ordinal)
+                || (pair.PosLong > 0 && positionNumber == pair.PosLong)
+                || (pair.PosShort > 0 && positionNumber == pair.PosShort);
+        }
+    }
+
+    public static class OpenPositionConnectionPolicy
     {
         public static bool PairHasOpenLegs(CarryTradePair pair)
         {

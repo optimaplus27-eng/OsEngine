@@ -1000,13 +1000,15 @@ namespace OsEngine.Robots.Arbitrage
 
                 try
                 {
+                    Connections.EnsureJournalLegTabsConnected();
                     Connections.EnforceSelectiveConnection();
+                    Connections.AuditDisabledJournalLegTabs();
                     Connections.RetryPendingConnects();
                     Connections.RefreshFundingFromSignalPairs();
                     Ui.UpdateConnectionsTableIfDue();
                     CheckFundingCycle();
                     ProcessSignalFile();
-                    if (PositionLifecycle.HasUnownedCarryLegs())
+                    if (PositionLifecycle.HasUnownedCarryLegs() || PositionLifecycle.HasOpenCarryLegs())
                     {
                         int recovered = PositionLifecycle.RecoverOpenPositionsFromJournal();
                         if (recovered > 0)
