@@ -154,7 +154,7 @@ namespace OsEngine.Robots.Arbitrage
 
             SendLog($"✅ FundingShortListSignalCarryTradeBot v{ShortListScannerVersion.Version} инициализирован", LogMessageType.System);
             SendLog($"📁 CSV Output: {_signalsOutputPath.ValueString}", LogMessageType.System);
-            SendLog("🔗 Executor: FundingSignalCarryTradeBot (Signals Path = тот же файл)", LogMessageType.System);
+            SendLog($"🔗 Executor core: {FundingSignalBotVersion.LogName} (Signals Path = тот же файл)", LogMessageType.System);
             SendLog("📡 Shortlist: CoinGlass FrArbitrage → REST funding → CSV", LogMessageType.System);
             SendLog("ℹ️ Screener не используется для сканирования — только Exchange Id / комиссии", LogMessageType.System);
             SendLog("ℹ️ Экспорт: все пары без PnL-фильтров — Top Signals To Export ограничивает CSV", LogMessageType.System);

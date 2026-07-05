@@ -215,7 +215,7 @@ namespace OsEngine.Robots.Arbitrage
 
             DeleteEvent += DeleteBot;
 
-            SendBotLog($"✅ {FundingSignalBotVersion.BotName} v{FundingSignalBotVersion.Version} инициализирован", LogMessageType.System);
+            SendBotLog($"✅ {FundingSignalBotVersion.LogName} v{FundingSignalBotVersion.Version} инициализирован", LogMessageType.System);
             SendBotLog($"📁 Signals Path: {_signalsPath.ValueString}", LogMessageType.System);
             SendBotLog("🔌 Старт: все монеты Disconnect — Connect только по сигналу из CSV", LogMessageType.System);
             SendBotLog($"⏱️ Вход за {_openAtMinutesBeforeFunding.ValueInt}–{_maxMinutesBeforeFunding.ValueInt} мин до funding (точное NextFundingTime обязательно), выход через {_exitAfterHourMinutes.ValueInt} мин после settlement", LogMessageType.System);
@@ -269,7 +269,7 @@ namespace OsEngine.Robots.Arbitrage
                 var sb = new System.Text.StringBuilder();
                 sb.AppendLine($"=== {DateTime.Now:dd.MM.yyyy HH:mm:ss} (UTC {DateTime.UtcNow:HH:mm:ss}) ===");
                 sb.AppendLine($"Источник: {source}");
-                sb.AppendLine($"Бот: {FundingSignalBotVersion.BotName} v{FundingSignalBotVersion.Version}");
+                sb.AppendLine($"Бот: {FundingSignalBotVersion.LogName} v{FundingSignalBotVersion.Version}");
 
                 Exception current = ex;
                 int depth = 0;
@@ -1995,7 +1995,7 @@ namespace OsEngine.Robots.Arbitrage
             Connections.ClearSessionCoinExclusions();
 
             SaveStats();
-            SendBotLog("🛑 FundingSignalCarryTradeBot остановлен", LogMessageType.System);
+            SendBotLog($"🛑 {FundingSignalBotVersion.LogName} остановлен", LogMessageType.System);
             _secondaryTelegram.Dispose();
         }
 

@@ -1,8 +1,10 @@
 Bot: FundingSignalCarryTradeBot
-Version: 1.6.26
+Version: 1.6.27
 Role: Executor (CSV reader, carry-trade open/close)
 Signal source: C:\FundingArbitrageSignalsBot\data\signals\current.csv
 Pair with: FundingShortListSignalCarryTradeBot (scanner/writer) v1.8.2
+
+Changes: v1.6.27 — Лог: core-слой переименован в CarryTradeCore (FundingSignalBotVersion.LogName). Устраняет путаницу «второй бот» при старте PNL-наследника. OsEngine [Bot]/GetNameStrategyType без изменений. Память: const string, без новых коллекций.
 
 Changes: v1.6.26 — CarryTradeVolumeValidator: pre-check объёма обеих ног (long + short) в TryBuildOpenCandidate и ExecuteOpenPositions. Ранее проверялась только short — LAB/MIRA открывали одну ногу при «Максимальный объём: 0» на противоположной (OKX long). LegAcceptsVolumeOnTab заменяет ShortLegAcceptsVolume. Память: без новых коллекций.
 

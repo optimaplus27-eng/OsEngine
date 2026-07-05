@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Базовый `FundingSignalCarryTradeBot` не используется. Оба executor'а читают один `current.csv`; PNL отличается только логикой закрытия (наследование от core).
 
-> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.8.2`, **Executor PNL `v1.3.11`** (core `v1.6.26`).
+> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.8.2`, **Executor PNL `v1.3.12`** (CarryTradeCore `v1.6.27`).
 
 ### Разработка и правки кода
 
@@ -624,10 +624,16 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.2** |
-| FundingSignalCarryTradeBot | **1.6.26** |
-| FundingSignalCarryTradePNLBot | **1.3.11** |
+| FundingSignalCarryTradeBot | **1.6.27** |
+| FundingSignalCarryTradePNLBot | **1.3.12** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
+
+### Executor PnL v1.3.12 (2026-07-05) — `FundingSignalCarryTradePNLBot` (production)
+
+- **Лог CarryTradeCore:** core-слой в логах переименован из `FundingSignalCarryTradeBot` в **`CarryTradeCore`** (`FundingSignalBotVersion.LogName`) — устраняет впечатление «запустились два бота» при инициализации PNL-наследника. Класс/`[Bot]`/`GetNameStrategyType` без изменений.
+- **Память:** const string, без новых коллекций/таймеров.
+- UI Version: `1.3.12 (CarryTradeCore 1.6.27)`.
 
 ### Executor PnL v1.3.11 (2026-07-05) — `FundingSignalCarryTradePNLBot` (production)
 

@@ -28,7 +28,7 @@ namespace OsEngine.Robots.Arbitrage
         private const int ArmedStuckAfterMinutes = 5;
 
         internal override string ExecutorDisplayVersion =>
-            $"{FundingSignalPnlBotVersion.Version} (core {FundingSignalBotVersion.Version})";
+            $"{FundingSignalPnlBotVersion.Version} ({FundingSignalBotVersion.LogName} {FundingSignalBotVersion.Version})";
 
         private StrategyParameterInt _pnlExitBeforeMinuteOfHour;
 
@@ -56,7 +56,7 @@ namespace OsEngine.Robots.Arbitrage
                 $"✅ {FundingSignalPnlBotVersion.BotName} v{FundingSignalPnlBotVersion.Version} инициализирован — " +
                 $"двухфазный выход: PNL_funding gate после settlement, затем PNL_trading>0 " +
                 $"(дедлайн :{_pnlExitBeforeMinuteOfHour.ValueInt:D2} UTC); post-settlement отчёт в Telegram; " +
-                $"CSV/connect: core v{FundingSignalBotVersion.Version} (diff-only warm)",
+                $"CSV/connect: {FundingSignalBotVersion.LogName} v{FundingSignalBotVersion.Version} (diff-only warm)",
                 LogMessageType.System);
 
             DeleteEvent += () => _armedExitDiagnostics.Clear();

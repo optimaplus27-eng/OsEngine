@@ -19,8 +19,11 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.26";
+        public const string Version = "1.6.27";
+        /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
+        /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
+        public const string LogName = "CarryTradeCore";
     }
 
     /// <summary>
@@ -31,7 +34,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.11";
+        public const string Version = "1.3.12";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
