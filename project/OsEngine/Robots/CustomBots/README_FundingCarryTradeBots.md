@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Базовый `FundingSignalCarryTradeBot` не используется. Оба executor'а читают один `current.csv`; PNL отличается только логикой закрытия (наследование от core).
 
-> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.8.2`, **Executor PNL `v1.3.12`** (CarryTradeCore `v1.6.27`).
+> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.8.3`, **Executor PNL `v1.3.12`** (CarryTradeCore `v1.6.27`).
 
 ### Разработка и правки кода
 
@@ -407,6 +407,9 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | **Regime** | `On` | Settings |
 | **Signals Output Path** | `C:\FundingArbitrageSignalsBot\data\signals\current.csv` | Settings |
 | Scan At Hour Minute | `35` | Scan |
+| Catch-up Scan Enabled | `true` | Scan |
+| Catch-up Open At Minutes Before Funding | `5` | Scan (как у executor) |
+| Catch-up Warm Lead Minutes | `15` | Scan (openAt+10 buffer на Connect/warm) |
 | Shortlist Size (top by PNL, 0 = all) | `30` *(топ-30 по PNL; `0` = весь список)* | Scan |
 | API Request Delay (ms) | `500` | Advanced |
 | Top Signals To Export (0 = all) | `0` *(все пары)* | Export |
@@ -623,7 +626,7 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 
 | Компонент | Версия |
 |-----------|--------|
-| FundingShortListSignalCarryTradeBot | **1.8.2** |
+| FundingShortListSignalCarryTradeBot | **1.8.3** |
 | FundingSignalCarryTradeBot | **1.6.27** |
 | FundingSignalCarryTradePNLBot | **1.3.12** |
 | FundingSignalsService | 1.2.0 |
@@ -825,6 +828,12 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
   - `TaskScheduler.UnobservedTaskException` — ловит необработанные исключения «забытых» Task (и помечает их обработанными, чтобы они не валили процесс).
   - Запись **синхронно прямо на диск** в `Engine\Log\FatalErrors_<дата>.txt` (полный тип/сообщение/стек + все inner-исключения), т.к. штатная очередь логов OsEngine при гибели процесса может не успеть сброситься.
   - Обработчики ставятся **один раз на процесс** (idempotent, `Interlocked`), несколько экземпляров бота их не дублируют; они статические и не держат ссылку на экземпляр (без утечек).
+
+### Scanner v1.8.3 (2026-07-05)
+
+- **Catch-up CSV export:** если основной скан (`Scan At Hour Minute`, default :35) пропущен (ре-старт OsEngine), scanner повторно экспортирует `current.csv`, **только если** до ближайшего funding settlement остаётся ≥ `Catch-up Open At + Catch-up Warm Lead` мин (default 5+15=20). Primary grace :35–:39 без ограничения окна.
+- **Восстановление `lastScan` из `created_at` CSV** — не дублирует экспорт, если файл уже актуален для текущего часа.
+- **`ShortListScanScheduleLogic`** — unit-тесты. Память: без новых коллекций.
 
 ### Scanner v1.8.2 (2026-07-01)
 

@@ -48,6 +48,11 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterString _regime;
         private StrategyParameterString _signalsOutputPath;
         private StrategyParameterInt _scanAtHourMinute;
+        private StrategyParameterBool _catchUpScanEnabled;
+        private StrategyParameterInt _primaryScanGraceMinutes;
+        private StrategyParameterInt _catchUpOpenAtMinutes;
+        private StrategyParameterInt _catchUpMaxMinutesBeforeFunding;
+        private StrategyParameterInt _catchUpWarmLeadMinutes;
         private StrategyParameterInt _scanUniverseSize;
         private StrategyParameterInt _shortlistSize;
         private StrategyParameterInt _scanFundingWindowHours;
@@ -93,6 +98,8 @@ namespace OsEngine.Robots.Arbitrage
         private readonly object _pollSync = new object();
         private ShortListScannerState _state = ShortListScannerState.Idle;
         private DateTime _lastScanUtc = DateTime.MinValue;
+        private DateTime _lastCatchUpBlockLogUtc = DateTime.MinValue;
+        private bool _pendingCatchUpScan;
         private string _lastExportFingerprint = string.Empty;
         private string _lastCoinGlassSource = string.Empty;
         private string _lastCoinGlassError = string.Empty;
@@ -160,7 +167,14 @@ namespace OsEngine.Robots.Arbitrage
             SendLog("ℹ️ Экспорт: все пары без PnL-фильтров — Top Signals To Export ограничивает CSV", LogMessageType.System);
             SendLog("🎭 Playwright .NET: Chromium auto-install при первом запросе CoinGlass (всегда включено)", LogMessageType.System);
             SendLog($"⏱️ Скан по расписанию: :{_scanAtHourMinute.ValueInt:D2} UTC каждый час", LogMessageType.System);
+            SendLog(
+                $"⏱️ Catch-up: {(_catchUpScanEnabled.ValueBool ? "On" : "Off")}, " +
+                $"grace :{_scanAtHourMinute.ValueInt:D2}–:{Math.Min(59, _scanAtHourMinute.ValueInt + _primaryScanGraceMinutes.ValueInt):D2}, " +
+                $"окно openAt+warm={_catchUpOpenAtMinutes.ValueInt}+{_catchUpWarmLeadMinutes.ValueInt} мин до funding",
+                LogMessageType.System);
             SendLog($"💰 Balance Report: слепок :{_balanceSnapshotAtMinute.ValueInt:D2} UTC, CSV: {_balanceSnapshotsPath.ValueString}", LogMessageType.System);
+
+            TryRestoreLastScanFromCsv();
         }
 
         private void InitializeParameters()
@@ -180,6 +194,29 @@ namespace OsEngine.Robots.Arbitrage
                 @"C:\FundingArbitrageSignalsBot\data\signals\current.csv",
                 tab);
             _scanAtHourMinute = CreateParameter("Scan At Hour Minute", 35, 0, 59, 1, scan);
+            _catchUpScanEnabled = CreateParameter("Catch-up Scan Enabled", true, scan);
+            _primaryScanGraceMinutes = CreateParameter("Primary Scan Grace Minutes", 4, 0, 15, 1, scan);
+            _catchUpOpenAtMinutes = CreateParameter(
+                "Catch-up Open At Minutes Before Funding",
+                5,
+                1,
+                60,
+                1,
+                scan);
+            _catchUpMaxMinutesBeforeFunding = CreateParameter(
+                "Catch-up Max Minutes Before Funding",
+                60,
+                1,
+                120,
+                1,
+                scan);
+            _catchUpWarmLeadMinutes = CreateParameter(
+                "Catch-up Warm Lead Minutes",
+                15,
+                0,
+                60,
+                1,
+                scan);
             _scanUniverseSize = CreateParameter("Scan Universe Size (CoinGlass scrape, 0 = all)", 0, 0, 1000, 10, scan);
             _shortlistSize = CreateParameter("Shortlist Size (top by spread, 0 = all)", 30, 0, 500, 1, scan);
             _scanFundingWindowHours = CreateParameter("Scan Funding Window (hours)", 8, 1, 24, 1, scan);
@@ -552,10 +589,97 @@ namespace OsEngine.Robots.Arbitrage
 
         private bool IsScanDue()
         {
-            return FundingTimingLogic.IsScheduledHourMinuteReached(
-                DateTime.UtcNow,
+            DateTime nowUtc = DateTime.UtcNow;
+            TrySyncLastScanFromCsv(nowUtc);
+
+            bool shouldStart = ShortListScanScheduleLogic.TryResolveScanStart(
+                nowUtc,
                 _scanAtHourMinute.ValueInt,
-                _lastScanUtc);
+                _lastScanUtc,
+                GetCsvCreatedAtUtc(),
+                _catchUpScanEnabled.ValueBool,
+                _primaryScanGraceMinutes.ValueInt,
+                _catchUpOpenAtMinutes.ValueInt,
+                _catchUpMaxMinutesBeforeFunding.ValueInt,
+                _catchUpWarmLeadMinutes.ValueInt,
+                out bool isCatchUp,
+                out string blockReason);
+
+            if (!shouldStart)
+            {
+                MaybeLogCatchUpBlocked(nowUtc, blockReason);
+                _pendingCatchUpScan = false;
+                return false;
+            }
+
+            _pendingCatchUpScan = isCatchUp;
+            return true;
+        }
+
+        private DateTime GetCsvCreatedAtUtc()
+        {
+            try
+            {
+                return SignalCsvParser.GetLatestCreatedAtUtc(_signalsOutputPath.ValueString);
+            }
+            catch
+            {
+                return DateTime.MinValue;
+            }
+        }
+
+        private void TryRestoreLastScanFromCsv()
+        {
+            DateTime nowUtc = DateTime.UtcNow;
+            DateTime csvCreated = GetCsvCreatedAtUtc();
+            if (FundingTimingLogic.CsvCreatedAtCoversScheduledHour(
+                    nowUtc,
+                    csvCreated,
+                    _scanAtHourMinute.ValueInt))
+            {
+                _lastScanUtc = csvCreated;
+                SendLog(
+                    $"♻️ Восстановлен lastScan из CSV (created_at={csvCreated:HH:mm:ss} UTC)",
+                    LogMessageType.System);
+            }
+        }
+
+        private void TrySyncLastScanFromCsv(DateTime nowUtc)
+        {
+            DateTime csvCreated = GetCsvCreatedAtUtc();
+            if (!FundingTimingLogic.CsvCreatedAtCoversScheduledHour(
+                    nowUtc,
+                    csvCreated,
+                    _scanAtHourMinute.ValueInt))
+            {
+                return;
+            }
+
+            if (_lastScanUtc < csvCreated)
+            {
+                _lastScanUtc = csvCreated;
+            }
+        }
+
+        private void MaybeLogCatchUpBlocked(DateTime nowUtc, string blockReason)
+        {
+            if (string.IsNullOrEmpty(blockReason)
+                || blockReason == "CSV уже актуален для этого часа"
+                || nowUtc.Minute < _scanAtHourMinute.ValueInt)
+            {
+                return;
+            }
+
+            if (_lastCatchUpBlockLogUtc.Year == nowUtc.Year
+                && _lastCatchUpBlockLogUtc.Month == nowUtc.Month
+                && _lastCatchUpBlockLogUtc.Day == nowUtc.Day
+                && _lastCatchUpBlockLogUtc.Hour == nowUtc.Hour)
+            {
+                return;
+            }
+
+            _lastCatchUpBlockLogUtc = nowUtc;
+            SendLog($"⏭️ Catch-up скан пропущен — {blockReason}", LogMessageType.System);
         }
 
         /// <summary>
@@ -675,7 +799,17 @@ namespace OsEngine.Robots.Arbitrage
             _scanCts?.Dispose();
             _scanCts = new CancellationTokenSource();
             var scanToken = _scanCts.Token;
-            SendLog("📡 Запрос shortlist из CoinGlass FrArbitrage...", LogMessageType.System);
+            if (_pendingCatchUpScan)
+            {
+                double minsToFunding = FundingTimingLogic.MinutesToNextUtcHourSettlement(DateTime.UtcNow);
+                SendLog(
+                    $"📡 Catch-up скан (пропущен :{_scanAtHourMinute.ValueInt:D2}, до funding {minsToFunding:F0} мин) — CoinGlass FrArbitrage...",
+                    LogMessageType.System);
+            }
+            else
+            {
+                SendLog("📡 Запрос shortlist из CoinGlass FrArbitrage...", LogMessageType.System);
+            }
 
             Task.Run(() => FetchCoinGlassAndFundingAsync(scanToken, fetchGeneration), scanToken);
         }
@@ -926,6 +1060,7 @@ namespace OsEngine.Robots.Arbitrage
             _lastScanUtc = DateTime.UtcNow;
             _scanFetchStartedUtc = DateTime.MinValue;
             _state = ShortListScannerState.Cooldown;
+            _pendingCatchUpScan = false;
             SendLog($"✅ Цикл shortlist-сканера завершён. Следующий скан в :{_scanAtHourMinute.ValueInt:D2} UTC", LogMessageType.System);
         }
 
@@ -1493,7 +1628,7 @@ namespace OsEngine.Robots.Arbitrage
 
     public static class ShortListScannerVersion
     {
-        public const string Version = "1.8.2";
+        public const string Version = "1.8.3";
         public const string BotName = "FundingShortListSignalCarryTradeBot";
     }
 

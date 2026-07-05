@@ -118,6 +118,107 @@ public class FundingSignalCarryTradeSupportTests
     }
 
     [Fact]
+    public void ShouldAllowCatchUpScan_RequiresOpenAtPlusWarmLead()
+    {
+        Assert.True(FundingTimingLogic.ShouldAllowCatchUpScan(20, 5, 60, 15));
+        Assert.False(FundingTimingLogic.ShouldAllowCatchUpScan(19, 5, 60, 15));
+        Assert.False(FundingTimingLogic.ShouldAllowCatchUpScan(61, 5, 60, 15));
+        Assert.False(FundingTimingLogic.ShouldAllowCatchUpScan(0, 5, 60, 15));
+    }
+
+    [Fact]
+    public void CsvCreatedAtCoversScheduledHour_SameHourAfterScheduled()
+    {
+        var now = new DateTime(2026, 7, 5, 8, 45, 0, DateTimeKind.Utc);
+        var created = new DateTime(2026, 7, 5, 8, 36, 0, DateTimeKind.Utc);
+        Assert.True(FundingTimingLogic.CsvCreatedAtCoversScheduledHour(now, created, 35));
+        Assert.False(FundingTimingLogic.CsvCreatedAtCoversScheduledHour(now, created.AddHours(-1), 35));
+    }
+
+    [Fact]
+    public void ShortListScanScheduleLogic_CatchUpAfterMissedPrimary()
+    {
+        var now = new DateTime(2026, 7, 5, 8, 40, 0, DateTimeKind.Utc);
+        bool ok = ShortListScanScheduleLogic.TryResolveScanStart(
+            now,
+            scheduledMinute: 35,
+            lastCompletedUtc: DateTime.MinValue,
+            csvCreatedAtUtc: DateTime.MinValue,
+            catchUpEnabled: true,
+            primaryGraceMinutes: 4,
+            openAtMinutesBeforeFunding: 5,
+            maxMinutesBeforeFunding: 60,
+            warmLeadMinutes: 15,
+            out bool isCatchUp,
+            out string blockReason);
+        Assert.True(ok);
+        Assert.True(isCatchUp);
+        Assert.Empty(blockReason);
+    }
+
+    [Fact]
+    public void ShortListScanScheduleLogic_SkipsCatchUpWhenWindowTooSmall()
+    {
+        var now = new DateTime(2026, 7, 5, 8, 56, 0, DateTimeKind.Utc);
+        bool ok = ShortListScanScheduleLogic.TryResolveScanStart(
+            now,
+            scheduledMinute: 35,
+            lastCompletedUtc: DateTime.MinValue,
+            csvCreatedAtUtc: DateTime.MinValue,
+            catchUpEnabled: true,
+            primaryGraceMinutes: 4,
+            openAtMinutesBeforeFunding: 5,
+            maxMinutesBeforeFunding: 60,
+            warmLeadMinutes: 15,
+            out bool isCatchUp,
+            out string blockReason);
+        Assert.False(ok);
+        Assert.False(isCatchUp);
+        Assert.Contains("openAt+warm", blockReason);
+    }
+
+    [Fact]
+    public void ShortListScanScheduleLogic_PrimaryWithinGrace()
+    {
+        var now = new DateTime(2026, 7, 5, 8, 37, 0, DateTimeKind.Utc);
+        bool ok = ShortListScanScheduleLogic.TryResolveScanStart(
+            now,
+            scheduledMinute: 35,
+            lastCompletedUtc: DateTime.MinValue,
+            csvCreatedAtUtc: DateTime.MinValue,
+            catchUpEnabled: true,
+            primaryGraceMinutes: 4,
+            openAtMinutesBeforeFunding: 5,
+            maxMinutesBeforeFunding: 60,
+            warmLeadMinutes: 15,
+            out bool isCatchUp,
+            out _);
+        Assert.True(ok);
+        Assert.False(isCatchUp);
+    }
+
+    [Fact]
+    public void ShortListScanScheduleLogic_SkipsWhenCsvAlreadyFresh()
+    {
+        var now = new DateTime(2026, 7, 5, 8, 50, 0, DateTimeKind.Utc);
+        var csvCreated = new DateTime(2026, 7, 5, 8, 36, 30, DateTimeKind.Utc);
+        bool ok = ShortListScanScheduleLogic.TryResolveScanStart(
+            now,
+            scheduledMinute: 35,
+            lastCompletedUtc: DateTime.MinValue,
+            csvCreatedAtUtc: csvCreated,
+            catchUpEnabled: true,
+            primaryGraceMinutes: 4,
+            openAtMinutesBeforeFunding: 5,
+            maxMinutesBeforeFunding: 60,
+            warmLeadMinutes: 15,
+            out _,
+            out string blockReason);
+        Assert.False(ok);
+        Assert.Contains("CSV", blockReason);
+    }
+
+    [Fact]
     public void ShouldOpenBeforeFunding_WithinWindow()
     {
         Assert.True(FundingTimingLogic.ShouldOpenBeforeFunding(5, 60, 5, false));

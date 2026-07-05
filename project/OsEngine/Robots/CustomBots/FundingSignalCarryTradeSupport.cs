@@ -1181,6 +1181,29 @@ namespace OsEngine.Robots.Arbitrage
             return sb.ToString();
         }
 
+        /// <summary>Максимальный created_at среди строк CSV (UTC). MinValue — файла нет или created_at пуст.</summary>
+        public static DateTime GetLatestCreatedAtUtc(string path)
+        {
+            var records = ParseFile(path);
+            DateTime latest = DateTime.MinValue;
+
+            foreach (SignalCsvRecord record in records)
+            {
+                if (!record.CreatedAt.HasValue)
+                {
+                    continue;
+                }
+
+                DateTime created = record.CreatedAt.Value.ToUniversalTime();
+                if (created > latest)
+                {
+                    latest = created;
+                }
+            }
+
+            return latest;
+        }
+
         private static Dictionary<string, int> BuildColumnIndex(IReadOnlyList<string> header)
         {
             var map = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
@@ -1419,6 +1442,98 @@ namespace OsEngine.Robots.Arbitrage
                 || lastCompletedUtc.Hour != nowUtc.Hour;
         }
 
+        /// <summary>
+        /// Основной скан пропущен: текущая минута ≥ scheduledMinute, а успешного скана в этом UTC-часе не было.
+        /// </summary>
+        public static bool WasScheduledScanMissedThisHour(
+            DateTime nowUtc,
+            int scheduledMinute,
+            DateTime lastCompletedUtc)
+        {
+            return IsScheduledHourMinuteReached(nowUtc, scheduledMinute, lastCompletedUtc);
+        }
+
+        /// <summary>
+        /// Окно основного скана: scheduledMinute … scheduledMinute+grace (напр. :35–:39).
+        /// </summary>
+        public static bool IsPrimaryScanWindow(DateTime nowUtc, int scheduledMinute, int graceMinutesAfterScheduled = 4)
+        {
+            if (graceMinutesAfterScheduled < 0)
+            {
+                graceMinutesAfterScheduled = 0;
+            }
+
+            return nowUtc.Minute >= scheduledMinute
+                && nowUtc.Minute <= scheduledMinute + graceMinutesAfterScheduled;
+        }
+
+        /// <summary>
+        /// Минуты до ближайшего settlement на границе UTC-часа (:00). Прокси для catch-up до загрузки funding-времён.
+        /// </summary>
+        public static double MinutesToNextUtcHourSettlement(DateTime nowUtc)
+        {
+            var nextHour = new DateTime(
+                nowUtc.Year,
+                nowUtc.Month,
+                nowUtc.Day,
+                nowUtc.Hour,
+                0,
+                0,
+                DateTimeKind.Utc).AddHours(1);
+
+            return (nextHour - nowUtc).TotalMinutes;
+        }
+
+        /// <summary>
+        /// Catch-up: после CSV executor'у нужно openAt + warmLead минут до funding settlement
+        /// (прогрев/Connect перед окном входа ShouldOpenBeforeFunding).
+        /// </summary>
+        public static bool ShouldAllowCatchUpScan(
+            double minutesToNearestFunding,
+            int openAtMinutesBeforeFunding,
+            int maxMinutesBeforeFunding,
+            int warmLeadMinutes)
+        {
+            if (minutesToNearestFunding <= 0 || minutesToNearestFunding > maxMinutesBeforeFunding)
+            {
+                return false;
+            }
+
+            if (openAtMinutesBeforeFunding <= 0 || warmLeadMinutes < 0)
+            {
+                return false;
+            }
+
+            return minutesToNearestFunding >= openAtMinutesBeforeFunding + warmLeadMinutes;
+        }
+
+        /// <summary>
+        /// CSV уже покрывает текущий час (created_at ≥ scheduledMinute в том же UTC-часе).
+        /// </summary>
+        public static bool CsvCreatedAtCoversScheduledHour(
+            DateTime nowUtc,
+            DateTime csvCreatedAtUtc,
+            int scheduledMinute)
+        {
+            if (csvCreatedAtUtc == DateTime.MinValue || csvCreatedAtUtc.Year <= 1970)
+            {
+                return false;
+            }
+
+            csvCreatedAtUtc = csvCreatedAtUtc.ToUniversalTime();
+            nowUtc = nowUtc.ToUniversalTime();
+
+            if (csvCreatedAtUtc.Year != nowUtc.Year
+                || csvCreatedAtUtc.Month != nowUtc.Month
+                || csvCreatedAtUtc.Day != nowUtc.Day
+                || csvCreatedAtUtc.Hour != nowUtc.Hour)
+            {
+                return false;
+            }
+
+            return csvCreatedAtUtc.Minute >= scheduledMinute;
+        }
+
         public static double MinutesToNearestFunding(DateTime nowUtc, DateTime longFundingUtc, DateTime shortFundingUtc)
         {
             double minMinutes = double.MaxValue;
@@ -1616,6 +1731,67 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return nowUtc >= GetExitDeadlineUtc(targetFundingUtc, exitAfterMinutes);
+        }
+    }
+
+    /// <summary>
+    /// Расписание shortlist-сканера: основной скан (:35) и catch-up после пропуска (ре-старт OsEngine).
+    /// </summary>
+    public static class ShortListScanScheduleLogic
+    {
+        public static bool TryResolveScanStart(
+            DateTime nowUtc,
+            int scheduledMinute,
+            DateTime lastCompletedUtc,
+            DateTime csvCreatedAtUtc,
+            bool catchUpEnabled,
+            int primaryGraceMinutes,
+            int openAtMinutesBeforeFunding,
+            int maxMinutesBeforeFunding,
+            int warmLeadMinutes,
+            out bool isCatchUp,
+            out string blockReason)
+        {
+            isCatchUp = false;
+            blockReason = string.Empty;
+
+            if (!FundingTimingLogic.WasScheduledScanMissedThisHour(nowUtc, scheduledMinute, lastCompletedUtc))
+            {
+                return false;
+            }
+
+            if (FundingTimingLogic.CsvCreatedAtCoversScheduledHour(nowUtc, csvCreatedAtUtc, scheduledMinute))
+            {
+                blockReason = "CSV уже актуален для этого часа";
+                return false;
+            }
+
+            if (FundingTimingLogic.IsPrimaryScanWindow(nowUtc, scheduledMinute, primaryGraceMinutes))
+            {
+                return true;
+            }
+
+            if (!catchUpEnabled)
+            {
+                blockReason = "catch-up выключен";
+                return false;
+            }
+
+            double minsToFunding = FundingTimingLogic.MinutesToNextUtcHourSettlement(nowUtc);
+            if (!FundingTimingLogic.ShouldAllowCatchUpScan(
+                    minsToFunding,
+                    openAtMinutesBeforeFunding,
+                    maxMinutesBeforeFunding,
+                    warmLeadMinutes))
+            {
+                blockReason =
+                    $"до funding {minsToFunding:F0} мин < openAt+warm " +
+                    $"({openAtMinutesBeforeFunding}+{warmLeadMinutes})";
+                return false;
+            }
+
+            isCatchUp = true;
+            return true;
         }
     }
 
