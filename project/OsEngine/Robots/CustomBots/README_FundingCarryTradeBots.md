@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Версии: Scanner `v1.8.4`, **Executor PNL `v1.3.18`** (CarryTradeCore `v1.6.34`).
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.4`, **Executor PNL `v1.3.18`** (CarryTradeCore `v1.6.34`). MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 

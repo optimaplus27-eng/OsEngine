@@ -92,7 +92,7 @@ namespace OsEngine.MCP
                 Save();
             }
         }
-        private static bool _isEnabled = false;
+        private static bool _isEnabled = true;
 
         public static bool IsFullLogEnabled
         {
@@ -149,6 +149,15 @@ namespace OsEngine.MCP
         #region Save / Load
 
         private static bool _isLoad;
+
+        /// <summary>
+        /// Перечитать Engine\McpSettings.txt (например, перед стартом MCP host).
+        /// </summary>
+        public static void Reload()
+        {
+            _isLoad = false;
+            Load();
+        }
 
         public static void Save()
         {

@@ -346,6 +346,8 @@ namespace OsEngine
         {
             try
             {
+                McpSettings.Reload();
+
                 int port = McpSettings.Port;
                 string apiKey = McpSettings.ApiKey;
 

@@ -6,7 +6,7 @@
 |--------|------|
 | **ManagerBot `v1.0.3`** | `ManagerBot.cs`, `ManagerBotSupport.cs` |
 
-> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Вся логика в `CustomBots`, ядро не модифицируется.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). MCP health: `server_management_get_health`. Вся логика в `CustomBots`, ядро не модифицируется.
 
 ---
 

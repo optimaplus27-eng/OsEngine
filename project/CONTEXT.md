@@ -12,7 +12,7 @@
 | **Сборка** | `dotnet build OsEngine.sln` |
 | **Исполняемый файл** | `OsEngine/bin/Debug/OsEngine.exe` |
 | **Стартер** | `OsEngine/bin/Debug/osEngineStarter.exe` |
-| **MCP** | `http://localhost:6500/api/v1/mcp` (по умолчанию выключено) |
+| **MCP** | `http://localhost:6500/api/v1/mcp` (включено по умолчанию, `Engine/McpSettings.txt`) |
 | **SSE** | `http://localhost:6500/api/v1/events` |
 | **Тестовый стенд** | `Tests/McpTestStand/OsEngine.McpApi.TestStand/` |
 

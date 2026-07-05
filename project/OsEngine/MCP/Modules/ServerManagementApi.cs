@@ -73,6 +73,10 @@ namespace OsEngine.MCP.Modules
                         response.Result = GetConnectorPermissions(request.Params);
                         break;
 
+                    case "server_management_get_health":
+                        response.Result = GetServerHealth();
+                        break;
+
                     default:
                         response.Error = new McpJsonRpcError
                         {
@@ -151,6 +155,17 @@ namespace OsEngine.MCP.Modules
                 },
                 new McpTool
                 {
+                    Name = "server_management_get_health",
+                    Description = "Get live health snapshot for all deployed exchange connectors (status, portfolios, open positions)",
+                    InputSchema = new
+                    {
+                        type = "object",
+                        properties = new { },
+                        required = new string[0]
+                    }
+                },
+                new McpTool
+                {
                     Name = "server_management_get_connector_permissions",
                     Description = "Get OsEngine IServerPermission for a connector type (data feed timeframes, trade permissions, order lifetime, leverage, etc.)",
                     InputSchema = new
@@ -198,6 +213,12 @@ namespace OsEngine.MCP.Modules
             }
 
             return result;
+        }
+
+        private static object GetServerHealth()
+        {
+            ServerHealthSnapshot snapshot = ServerHealthCollector.Collect();
+            return ServerHealthCollector.ToApiPayload(snapshot);
         }
 
         private static List<string> GetTradeConnectors()

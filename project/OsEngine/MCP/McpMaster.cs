@@ -57,6 +57,8 @@ namespace OsEngine.MCP
         private readonly OsDataApi _osDataApi;
         private readonly McpProtocolApi _protocolApi;
 
+        private string _lastServerHealthFingerprint = string.Empty;
+
         private readonly Func<McpTerminalStatus> _getTerminalStatus;
         private readonly Action<string> _launchTerminal;
         private readonly Action _stopTerminal;
@@ -186,9 +188,11 @@ namespace OsEngine.MCP
 
             _listenerTask = Task.Run(() => ListenLoop(_cts.Token));
             Task.Run(() => HeartbeatLoop(_cts.Token));
+            Task.Run(() => ServerHealthMonitorLoop(_cts.Token));
 
             Log.ProcessMessage($"MCP API started on port {_port}", LogMessageType.System);
 
+            PublishServerHealthSnapshot(force: true);
             SendEvent("terminal.launched", GetTerminalStatusSafe());
         }
 
@@ -200,6 +204,7 @@ namespace OsEngine.MCP
                 _listener?.Stop();
                 _listener?.Close();
                 _listener = null;
+                _lastServerHealthFingerprint = string.Empty;
 
                 lock (_sseClientsLocker)
                 {
@@ -388,6 +393,40 @@ namespace OsEngine.MCP
                     }
                 }
             }
+        }
+
+        private async Task ServerHealthMonitorLoop(CancellationToken token)
+        {
+            while (!token.IsCancellationRequested)
+            {
+                try
+                {
+                    await Task.Delay(30000, token);
+                    PublishServerHealthSnapshot(force: false);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+                catch (Exception error)
+                {
+                    Log.ProcessMessage($"Server health monitor failed: {error}", LogMessageType.Error);
+                }
+            }
+        }
+
+        private void PublishServerHealthSnapshot(bool force)
+        {
+            ServerHealthSnapshot snapshot = ServerHealthCollector.Collect();
+            object payload = ServerHealthCollector.ToApiPayload(snapshot);
+
+            if (!force && string.Equals(snapshot.Fingerprint, _lastServerHealthFingerprint, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            _lastServerHealthFingerprint = snapshot.Fingerprint ?? string.Empty;
+            SendEvent("server_health.status", payload);
         }
 
         private async Task HeartbeatLoop(CancellationToken token)
@@ -715,6 +754,7 @@ namespace OsEngine.MCP
                     case "server_management_get_trade_connectors":
                     case "server_management_get_data_connectors":
                     case "server_management_get_connector_permissions":
+                    case "server_management_get_health":
                         response = _serverManagementApi.Handle(request);
                         break;
 

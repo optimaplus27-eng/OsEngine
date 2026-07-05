@@ -2,6 +2,8 @@
 
 > Этот файл — справочник по MCP API для AI-агентов. Здесь описано, как вызывать существующие инструменты, как обрабатывать ответы и события, и какие правила действуют при работе с MCP.
 
+> **OsEngine 2.0.1.8:** MCP включён по умолчанию (`McpSettings.IsEnabled = true`). Добавлен `server_management_get_health` (live-статус всех бирж) и SSE `server_health.status` (автопроверка каждые 30 с при изменении). Скрипт: `scripts/Invoke-ServerHealthCheck.ps1`.
+
 ---
 
 ## 1. Введение
@@ -161,6 +163,7 @@ JSON-RPC endpoint принимает только методы MCP-проток�
 | `mcp_settings_get` | Настройки хоста MCP |
 | `mcp_settings_set` | Изменить настройки хоста MCP |
 | `server_management_get_list` | Список развёрнутых биржевых коннекторов (имя, тип, статус) |
+| `server_management_get_health` | Live health-снимок всех бирж: статус Connect/Disconnect, число портфелей, баланс, открытые позиции |
 | `server_management_activate` | Активация сервера указанного типа: загрузка сохранённых экземпляров и создание основного |
 | `server_management_get_trade_connectors` | Список типов коннекторов, доступных для торговли |
 | `server_management_get_data_connectors` | Полный список типов коннекторов, доступных для загрузки рыночных данных |
@@ -694,6 +697,7 @@ data: {"event":"terminal.mode_changed","timestamp":"2026-06-21T08:15:33","payloa
 | `terminal.mode_changed` | При открытии режима (Tester, Optimizer, OsData, OsTrader, Converter) |
 | `prime_settings.changed` | При изменении настроек `PrimeSettingsMaster` |
 | `server_instance.status_changed` | При изменении статуса подключения экземпляра сервера (Connect / Disconnect) |
+| `server_health.status` | Автоматический health-снимок всех бирж (каждые 30 с при изменении статуса; сразу при старте MCP) |
 | `server_instance.security.updated` | При обновлении списка бумаг экземпляра сервера |
 | `server_instance.portfolio.updated` | При обновлении списка портфелей экземпляра сервера |
 | `server_instance.log` | При новой записи в журнале экземпляра сервера |
@@ -768,7 +772,7 @@ Tests/McpTestStand/OsEngine.McpApi.TestStand/
 | Logs | `log_get_emergency_log`, `log_get_mcp_log` |
 | Settings | `prime_settings_get`, `prime_settings_set` |
 | Config | `mcp_settings_get`, `mcp_settings_set` |
-| Server Management | `server_management_get_list`, `server_management_activate`, `server_management_get_trade_connectors`, `server_management_get_data_connectors`, `server_management_get_connector_permissions` |
+| Server Management | `server_management_get_list`, `server_management_get_health`, `server_management_activate`, `server_management_get_trade_connectors`, `server_management_get_data_connectors`, `server_management_get_connector_permissions` |
 | Server Instance | `server_instance_get_params`, `server_instance_set_params`, `server_instance_create`, `server_instance_delete`, `server_instance_connect`, `server_instance_disconnect`, `server_instance_get_status`, `server_instance_get_securities`, `server_instance_get_portfolios`, `server_instance_get_log` |
 | Wiki Robots | `wiki_robots_list`, `wiki_robot_info` |
 | Wiki Indicators | `wiki_indicators_list`, `wiki_indicator_info` |
