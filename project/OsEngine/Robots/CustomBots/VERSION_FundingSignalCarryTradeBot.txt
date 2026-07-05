@@ -1,8 +1,10 @@
 Bot: FundingSignalCarryTradeBot
-Version: 1.6.25
+Version: 1.6.26
 Role: Executor (CSV reader, carry-trade open/close)
 Signal source: C:\FundingArbitrageSignalsBot\data\signals\current.csv
 Pair with: FundingShortListSignalCarryTradeBot (scanner/writer) v1.8.2
+
+Changes: v1.6.26 — CarryTradeVolumeValidator: pre-check объёма обеих ног (long + short) в TryBuildOpenCandidate и ExecuteOpenPositions. Ранее проверялась только short — LAB/MIRA открывали одну ногу при «Максимальный объём: 0» на противоположной (OKX long). LegAcceptsVolumeOnTab заменяет ShortLegAcceptsVolume. Память: без новых коллекций.
 
 Changes: v1.6.25 — Leg Integrity: не hedge-ить выжившую ногу при штатном close (CarryTradeClose/Rollback) или ClosingSinceUtc. ShouldSuppressSurvivorHedge по journal (Done/Closing с CarryTrade*). Устраняет ложный HEDGE при закрытии пары по :50 / PNL (VANRY). Память: BuildLegJournalSnapshot — stack-only снимок, без новых коллекций/таймеров.
 

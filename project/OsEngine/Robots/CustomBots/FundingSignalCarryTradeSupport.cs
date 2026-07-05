@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.25";
+        public const string Version = "1.6.26";
         public const string BotName = "FundingSignalCarryTradeBot";
     }
 
@@ -31,7 +31,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.10";
+        public const string Version = "1.3.11";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -3587,9 +3587,9 @@ namespace OsEngine.Robots.Arbitrage
     }
 
     /// <summary>
-    /// Pre-check объёма короткой ноги до выставления ордеров: если объём округляется до 0 или ниже
+    /// Pre-check объёма каждой ноги до выставления ордеров: если объём округляется до 0 или ниже
     /// минимального лота биржи, ордер всё равно будет отвергнут («Максимальный объём: 0») — лучше
-    /// не открывать длинную ногу вовсе. Логика чистая — тестируется.
+    /// не открывать пару вовсе. Логика чистая — тестируется.
     /// </summary>
     public static class CarryTradeVolumeValidator
     {

@@ -371,9 +371,16 @@ namespace OsEngine.Robots.Arbitrage
                 return false;
             }
 
-            // Pre-check короткой ноги: если объём округляется до 0 / ниже минимального лота биржи —
-            // биржа отвергнет SellAtLimit («Максимальный объём: 0»), оставив осиротевшую long-ногу.
-            if (!ShortLegAcceptsVolume(pair, tShort, volume, bidShort, out string shortVolReason))
+            // Pre-check обеих ног: если объём округляется до 0 / ниже минимального лота биржи —
+            // ордер будет отвергнут («Максимальный объём: 0») и останется осиротевшая противоположная нога.
+            if (!LegAcceptsVolumeOnTab(tLong, volume, askLong, out string longVolReason))
+            {
+                LogOpenSkip(pair.SecurityName, $"long {pair.LongExName}: {longVolReason}");
+                skipReason = "long volume";
+                return false;
+            }
+
+            if (!LegAcceptsVolumeOnTab(tShort, volume, bidShort, out string shortVolReason))
             {
                 LogOpenSkip(pair.SecurityName, $"short {pair.ShortExName}: {shortVolReason}");
                 skipReason = "short volume";
@@ -515,6 +522,18 @@ namespace OsEngine.Robots.Arbitrage
                         continue;
                     }
 
+                    if (!LegAcceptsVolumeOnTab(tLong, volume, askLong, out string longVolReason))
+                    {
+                        LogOpenSkip(pair.SecurityName, $"long {pair.LongExName}: {longVolReason}");
+                        continue;
+                    }
+
+                    if (!LegAcceptsVolumeOnTab(tShort, volume, bidShort, out string shortVolReason))
+                    {
+                        LogOpenSkip(pair.SecurityName, $"short {pair.ShortExName}: {shortVolReason}");
+                        continue;
+                    }
+
                     pair.EntryPriceLong = askLong;
                     pair.EntryPriceShort = bidShort;
                     pair.OpenVolume = volume;
@@ -611,25 +630,22 @@ namespace OsEngine.Robots.Arbitrage
             }
         }
 
-        private bool ShortLegAcceptsVolume(
-            CarryTradePair pair,
-            BotTabSimple tShort,
+        private bool LegAcceptsVolumeOnTab(
+            BotTabSimple tab,
             decimal volume,
-            decimal bidShort,
+            decimal price,
             out string reason)
         {
             reason = string.Empty;
 
-            // В paper/эмуляторе ордера не уходят на биржу — pre-check не нужен.
-            if (_bot.UsePaperTrading.ValueBool || tShort == null || (tShort.EmulatorIsOn))
+            if (_bot.UsePaperTrading.ValueBool || tab == null || tab.EmulatorIsOn)
             {
                 return true;
             }
 
-            var security = tShort.Security;
+            var security = tab.Security;
             if (security == null)
             {
-                // Без метаданных бумаги не можем проверить — не блокируем (ready-проверка уже прошла).
                 return true;
             }
 
@@ -639,7 +655,7 @@ namespace OsEngine.Robots.Arbitrage
                 security.DecimalsVolume,
                 security.MinTradeAmount,
                 minInContractCurrency,
-                bidShort,
+                price,
                 out reason);
         }
 
