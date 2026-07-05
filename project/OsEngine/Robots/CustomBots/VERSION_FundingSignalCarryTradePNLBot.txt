@@ -1,39 +1,12 @@
 Bot: FundingSignalCarryTradePNLBot
-Version: 1.3.20
+Version: 1.3.22
 Role: Executor (наследник FundingSignalCarryTradeBot) — двухфазный выход: PNL_funding gate, затем PNL_trading
 Signal source: C:\FundingArbitrageSignalsBot\data\signals\current.csv
 Pair with: FundingShortListSignalCarryTradeBot (scanner/writer) v1.8.4
-Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.36
+Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.38
 
-Changes: v1.3.20 — наследует core v1.6.36: journal-pin защита от «сирот» (открытые carry-ноги на отключённых вкладках снова подключаются для закрытия).
-Changes: v1.3.19 — наследует core v1.6.35: Regime OnlyClose (только закрытие открытых позиций, без новых входов).
-Changes: v1.3.18 — наследует core v1.6.34: текст ошибки биржи (OKX account mode и др.) в лог OpeningFail вместо только «Максимальный объём: 0».
+Changes: v1.3.22 — наследует core v1.6.38: сопоставление open legs по SignalTypeOpen (comment), Coin Connect PairCoin/Leg/Comment.
+Changes: v1.3.21 — наследует core v1.6.37: карта Row# + refresh grid.
+Changes: v1.3.20 — наследует core v1.6.36: journal-pin.
 
 Описание: production-executor (PricePNL). Клон FundingSignalCarryTradeBot с другой ТОЛЬКО логикой закрытия позиций.
-Вход в funding-окне, подключения, приоритеты, orphan-sweep, paper-trading, UI, Telegram —
-наследуются без дублирования кода (через наследование класса).
-
-Логика выхода (v1.2 — двухфазная):
-  1) HOLD: после каждого funding settlement считаем PNL_funding по текущим Ask/Bid и settled-ставкам.
-     Если PNL_funding ≥ 0 — держим позицию (может пережить несколько часов/settlement'ов).
-  2) ARMED: если PNL_funding < 0 — включается armed-режим; закрытие при PNL_trading > 0
-     или безусловно при достижении «PNL Exit Before Minute Of Hour» UTC-часа (default :50).
-  - armed после :50 — немедленное закрытие;
-  - при закрытии пара помечается FundingOpenWindowMissed.
-
-Post-settlement отчёт (v1.3, Telegram User):
-  - после каждого settlement — отчёт как при открытии, но с settled rate (tab.Funding PreviousValue/CurrentValue)
-  - funding USDT по settled rate × notional; PNL открытие/закрытие по ценам входа и текущему стакану
-  - только FundingSignalCarryTradePNLBot
-
-Формулы:
-  ПолученныйФандинг = AskЛонг·qty·rateЛонг·(−1) + BidШорт·qty·rateШорт·(−1)
-  PNL_funding = ПолученныйФандинг − Комиссии4Сделки
-  PNL_trading = (BidЛонг − ВходЛонг)·qty + (ВходШорт − AskШорт)·qty − Комиссии4Сделки
-
-Параметры:
-  PNL Exit Before Minute Of Hour (Settings) — дедлайн armed-выхода в UTC-часе, default 50 (:50).
-  Regime: Off / On / OnlyClose — OnlyClose закрывает открытые позиции без новых входов.
-  Остальные параметры — наследуются от FundingSignalCarryTradeBot.
-
-Чистая логика закрытия (CarryTradeClosePnlLogic) покрыта unit-тестами в OsEngine.Tests.

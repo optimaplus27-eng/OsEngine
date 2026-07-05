@@ -57,8 +57,13 @@ namespace OsEngine.Robots.Arbitrage
         {
             public BotTabSimple Tab;
             public string ExchangeName;
+            public int ScreenerRow;
             public string Symbol;
             public string Coin;
+            public string PairCoin;
+            public int OpenLegCount;
+            public string OpenLegDetail;
+            public string OpenComment;
             public bool InSignal;
             public bool EventsIsOn;
         }
@@ -708,7 +713,7 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             _connectionsGrid.Columns.Clear();
-            foreach (string col in new[] { "Exchange", "Symbol", "Coin", "Signal", "Connect" })
+            foreach (string col in new[] { "Exchange", "Row#", "Connector", "PairCoin", "Leg", "Comment", "Signal", "Connect" })
             {
                 if (col == "Connect")
                 {
@@ -784,6 +789,29 @@ namespace OsEngine.Robots.Arbitrage
                 StringComparer.OrdinalIgnoreCase);
             var allowed = _connections.GetAllowedSignalTabs();
             var rows = new List<ConnectionsTableRowSnapshot>();
+            var tabsWithLegRows = new HashSet<BotTabSimple>();
+
+            foreach (JournalLegBinding binding in _connections.SnapshotJournalLegBindings())
+            {
+                tabsWithLegRows.Add(binding.Tab);
+                bool inSignal = signalCoins.Contains(binding.PairCoin) && allowed.Contains(binding.Tab);
+                rows.Add(new ConnectionsTableRowSnapshot
+                {
+                    Tab = binding.Tab,
+                    ExchangeName = binding.ScreenerName,
+                    ScreenerRow = binding.Row,
+                    Symbol = binding.ConnectorSymbol,
+                    Coin = binding.PairCoin,
+                    PairCoin = binding.PairCoin,
+                    OpenLegCount = 1,
+                    OpenLegDetail = CarryTradeJournalLegTabPolicy.FormatLegBinding(
+                        binding.UniqueComment,
+                        binding.PositionNumber),
+                    OpenComment = binding.UniqueComment,
+                    InSignal = inSignal,
+                    EventsIsOn = binding.Tab.EventsIsOn
+                });
+            }
 
             for (int i = 0; i < _bot.Screeners.Count; i++)
             {
@@ -799,7 +827,14 @@ namespace OsEngine.Robots.Arbitrage
                         tab.Connector.SecurityName,
                         _bot.SuffixesToStrip.ValueString);
                     bool inSignal = signalCoins.Contains(coin) && allowed.Contains(tab);
-                    if (!ShouldShowInConnectTable(inSignal, tab.EventsIsOn))
+                    int openLegCount = _connections.GetOpenCarryLegCount(tab);
+                    bool hasOpenLeg = openLegCount > 0;
+                    if (hasOpenLeg && tabsWithLegRows.Contains(tab))
+                    {
+                        continue;
+                    }
+
+                    if (!ShouldShowInConnectTable(inSignal, tab.EventsIsOn) && !hasOpenLeg)
                     {
                         continue;
                     }
@@ -808,8 +843,15 @@ namespace OsEngine.Robots.Arbitrage
                     {
                         Tab = tab,
                         ExchangeName = exchangeName,
+                        ScreenerRow = _connections.FindTabRowIndex(i, tab),
                         Symbol = tab.Connector.SecurityName,
                         Coin = coin,
+                        PairCoin = hasOpenLeg ? _connections.DescribeOpenLegCoins(tab) : coin,
+                        OpenLegCount = openLegCount,
+                        OpenLegDetail = hasOpenLeg
+                            ? _connections.DescribeOpenLegCoins(tab)
+                            : string.Empty,
+                        OpenComment = hasOpenLeg ? _connections.DescribeOpenLegComments(tab) : string.Empty,
                         InSignal = inSignal,
                         EventsIsOn = tab.EventsIsOn
                     });
@@ -850,16 +892,19 @@ namespace OsEngine.Robots.Arbitrage
 
         private void AddConnectionsTableRow(int connectColumnIndex, ConnectionsTableRowSnapshot snapshot)
         {
-            if (_connectionsGrid.Columns.Count < 5)
+            if (_connectionsGrid.Columns.Count < 8)
             {
                 return;
             }
 
             int rowIndex = _connectionsGrid.Rows.Add(
                 snapshot.ExchangeName,
+                snapshot.ScreenerRow >= 0 ? snapshot.ScreenerRow.ToString() : "?",
                 snapshot.Symbol,
-                snapshot.Coin,
-                snapshot.InSignal ? "CSV" : "",
+                snapshot.PairCoin ?? snapshot.Coin,
+                snapshot.OpenLegDetail,
+                snapshot.OpenComment,
+                snapshot.InSignal ? "CSV" : (snapshot.OpenLegCount > 0 ? "OPEN" : string.Empty),
                 snapshot.EventsIsOn);
 
             if (rowIndex < 0 || rowIndex >= _connectionsGrid.Rows.Count)

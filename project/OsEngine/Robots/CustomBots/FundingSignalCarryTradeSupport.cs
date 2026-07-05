@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.36";
+        public const string Version = "1.6.38";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -34,7 +34,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.20";
+        public const string Version = "1.3.22";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -3905,6 +3905,37 @@ namespace OsEngine.Robots.Arbitrage
             return CarryTradeSignalComment.IsCarryTradeOpenSignal(signalTypeOpen);
         }
 
+        /// <summary>
+        /// Монета арбитражной пары из комментария открытия (COIN_yyyyMMdd_HHmmssfff_SEQ).
+        /// </summary>
+        public static bool TryParsePairCoin(string signalTypeOpen, out string coin)
+        {
+            return CarryTradePositionRecoveryLogic.TryParseCoinFromComment(signalTypeOpen, out coin);
+        }
+
+        public static bool MatchesUniqueComment(string signalTypeOpen, string uniqueComment)
+        {
+            return !string.IsNullOrEmpty(uniqueComment)
+                && string.Equals(signalTypeOpen, uniqueComment, StringComparison.Ordinal);
+        }
+
+        public static bool MatchesPairCoin(string pairCoin, string signalTypeOpen)
+        {
+            if (string.IsNullOrWhiteSpace(pairCoin)
+                || !TryParsePairCoin(signalTypeOpen, out string commentCoin))
+            {
+                return false;
+            }
+
+            return string.Equals(pairCoin, commentCoin, StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static string FormatLegBinding(string signalTypeOpen, int positionNumber)
+        {
+            string coin = TryParsePairCoin(signalTypeOpen, out string parsed) ? parsed : "?";
+            return $"{coin}#{positionNumber}";
+        }
+
         public static bool MatchesPairLeg(string signalTypeOpen, int positionNumber, CarryTradePair pair)
         {
             if (pair == null)
@@ -3912,8 +3943,17 @@ namespace OsEngine.Robots.Arbitrage
                 return false;
             }
 
-            return string.Equals(signalTypeOpen, pair.UniqueComment, StringComparison.Ordinal)
-                || (pair.PosLong > 0 && positionNumber == pair.PosLong)
+            if (MatchesUniqueComment(signalTypeOpen, pair.UniqueComment))
+            {
+                return true;
+            }
+
+            if (MatchesPairCoin(pair.SecurityName, signalTypeOpen))
+            {
+                return true;
+            }
+
+            return (pair.PosLong > 0 && positionNumber == pair.PosLong)
                 || (pair.PosShort > 0 && positionNumber == pair.PosShort);
         }
     }

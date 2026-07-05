@@ -1002,6 +1002,8 @@ namespace OsEngine.Robots.Arbitrage
                 {
                     Connections.EnsureJournalLegTabsConnected();
                     Connections.EnforceSelectiveConnection();
+                    Connections.RefreshJournalLegScreenerGrids(force: false);
+                    Connections.LogJournalLegTabMap();
                     Connections.AuditDisabledJournalLegTabs();
                     Connections.RetryPendingConnects();
                     Connections.RefreshFundingFromSignalPairs();

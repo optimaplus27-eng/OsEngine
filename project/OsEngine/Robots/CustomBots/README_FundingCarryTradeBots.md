@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.4`, **Executor PNL `v1.3.20`** (CarryTradeCore `v1.6.36`). MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.4`, **Executor PNL `v1.3.22`** (CarryTradeCore `v1.6.38`). MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -627,8 +627,8 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.4** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.36** |
-| FundingSignalCarryTradePNLBot | **1.3.20** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.38** |
+| FundingSignalCarryTradePNLBot | **1.3.22** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
 
@@ -766,6 +766,30 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 
 - **Наследует core v1.6.31:** dead-code cleanup + сохранён fallback time-exit в ядре. Логика двухфазного PNL-выхода без изменений.
 - UI Version: `1.3.15 (core 1.6.31)`.
+
+### Executor v1.6.38 (2026-07-05) — comment-based leg binding
+
+- **Сопоставление вкладка↔монета↔позиция по `SignalTypeOpen`:** `TryParsePairCoin`, `MatchesPairCoin`, `SnapshotJournalLegBindings` — монета пары из комментария `COIN_yyyyMMdd_…`, не из connector.
+- **Coin Connect:** одна строка на каждую open-ногу — PairCoin, Leg (`HOT#430`), Comment, Row#.
+- **Log:** `📍 Open carry legs by comment: … HOT pos#430 comment=HOT_… connector=GLMUSDT.P`.
+- **Память:** `SnapshotJournalLegBindings` — эфемерный `List` на вызов; без новых таймеров/накопительных словарей.
+
+### Executor PnL v1.3.22 (2026-07-05) — `FundingSignalCarryTradePNLBot` (production)
+
+- **Наследует core v1.6.38:** comment-based leg binding в Coin Connect и логах.
+- UI Version: `1.3.22 (core 1.6.38)`.
+
+### Executor v1.6.37 (2026-07-05) — `FundingSignalCarryTradeBot` / CarryTradeCore
+
+- **Позиции на строке скринера, не на символе:** carry-ноги привязаны к `Tabs[row#]`; после reload скринера connector строки может отличаться от монеты в позиции (HOT на `#362`, в grid — GLMUSDT). `RefreshJournalLegScreenerGrids` обновляет колонку «Поз.»; `LogJournalLegTabMap` пишет карту `PricePNLtab0#362 GLMUSDT→HOT`.
+- **Coin Connect UI:** колонки Row#, Legs, LegCoins — вкладки с open legs видны даже вне CSV.
+- **WireTab** на journal-leg вкладках при pin.
+- **Память:** `_lastJournalMapLogUtc`, `_lastJournalGridRefreshUtc` (DateTime); без новых коллекций/таймеров.
+
+### Executor PnL v1.3.21 (2026-07-05) — `FundingSignalCarryTradePNLBot` (production)
+
+- **Наследует core v1.6.37:** карта open legs + refresh grid скринера.
+- UI Version: `1.3.21 (core 1.6.37)`.
 
 ### Executor v1.6.36 (2026-07-05) — `FundingSignalCarryTradeBot` / CarryTradeCore
 

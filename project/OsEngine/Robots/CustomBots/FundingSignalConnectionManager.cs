@@ -15,6 +15,18 @@ using OsEngine.Robots.Arbitrage.FundingSignals;
 
 namespace OsEngine.Robots.Arbitrage
 {
+    internal readonly struct JournalLegBinding
+    {
+        public int ScreenerIdx { get; init; }
+        public int Row { get; init; }
+        public string ScreenerName { get; init; }
+        public string ConnectorSymbol { get; init; }
+        public string PairCoin { get; init; }
+        public string UniqueComment { get; init; }
+        public int PositionNumber { get; init; }
+        public BotTabSimple Tab { get; init; }
+    }
+
     /// <summary>
     /// Connect/Disconnect, кэши вкладок и funding, ready-status, session exclusions.
     /// </summary>
@@ -44,6 +56,9 @@ namespace OsEngine.Robots.Arbitrage
         private readonly Dictionary<int, DateTime> _lastScreenerLoadingLog = new Dictionary<int, DateTime>();
         private readonly Dictionary<BotTabSimple, string> _tabWarmReasons = new Dictionary<BotTabSimple, string>();
         private DateTime _lastJournalPinAuditUtc = DateTime.MinValue;
+        private DateTime _lastJournalMapLogUtc = DateTime.MinValue;
+        private DateTime _lastJournalGridRefreshUtc = DateTime.MinValue;
+        private static readonly TimeSpan JournalGridRefreshInterval = TimeSpan.FromSeconds(30);
         private readonly Dictionary<string, WarmLegDiagnosticState> _warmLegDiagnostics =
             new Dictionary<string, WarmLegDiagnosticState>(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> _coinTradeReadyLogged =
@@ -455,6 +470,135 @@ namespace OsEngine.Robots.Arbitrage
             return count;
         }
 
+        internal bool HasOpenCarryLegs(BotTabSimple tab) => TabHasOpenCarryLegs(tab);
+
+        internal int GetOpenCarryLegCount(BotTabSimple tab) => CountOpenCarryLegsOnTab(tab);
+
+        internal int FindTabRowIndex(int screenerIdx, BotTabSimple tab)
+        {
+            if (screenerIdx < 0 || screenerIdx >= _screeners.Count || tab == null)
+            {
+                return -1;
+            }
+
+            List<BotTabSimple> tabs = SnapshotScreenerTabs(screenerIdx);
+            for (int i = 0; i < tabs.Count; i++)
+            {
+                if (ReferenceEquals(tabs[i], tab))
+                {
+                    return i;
+                }
+            }
+
+            return -1;
+        }
+
+        internal string DescribeOpenLegCoins(BotTabSimple tab)
+        {
+            return DescribeOpenLegsFromComments(tab, includeComments: false);
+        }
+
+        internal string DescribeOpenLegComments(BotTabSimple tab)
+        {
+            return DescribeOpenLegsFromComments(tab, includeComments: true);
+        }
+
+        internal List<JournalLegBinding> SnapshotJournalLegBindings()
+        {
+            var bindings = new List<JournalLegBinding>();
+
+            for (int i = 0; i < _screeners.Count; i++)
+            {
+                string screenerName = _screeners[i].TabName;
+                foreach (BotTabSimple tab in SnapshotScreenerTabs(i))
+                {
+                    if (tab?.PositionsAll == null)
+                    {
+                        continue;
+                    }
+
+                    int row = FindTabRowIndex(i, tab);
+                    string connector = tab.Connector?.SecurityName ?? "?";
+
+                    foreach (Position pos in tab.PositionsAll)
+                    {
+                        if (!IsJournalOpenCarryLeg(pos)
+                            || !CarryTradeJournalLegTabPolicy.TryParsePairCoin(pos.SignalTypeOpen, out string pairCoin))
+                        {
+                            continue;
+                        }
+
+                        bindings.Add(new JournalLegBinding
+                        {
+                            ScreenerIdx = i,
+                            Row = row,
+                            ScreenerName = screenerName,
+                            ConnectorSymbol = connector,
+                            PairCoin = pairCoin,
+                            UniqueComment = pos.SignalTypeOpen,
+                            PositionNumber = pos.Number,
+                            Tab = tab
+                        });
+                    }
+                }
+            }
+
+            return bindings;
+        }
+
+        private static string DescribeOpenLegsFromComments(BotTabSimple tab, bool includeComments)
+        {
+            if (tab?.PositionsAll == null)
+            {
+                return string.Empty;
+            }
+
+            var parts = new List<string>();
+            foreach (Position pos in tab.PositionsAll)
+            {
+                if (!IsJournalOpenCarryLeg(pos))
+                {
+                    continue;
+                }
+
+                if (!CarryTradeJournalLegTabPolicy.TryParsePairCoin(pos.SignalTypeOpen, out string pairCoin))
+                {
+                    continue;
+                }
+
+                string part = CarryTradeJournalLegTabPolicy.FormatLegBinding(pos.SignalTypeOpen, pos.Number);
+                if (includeComments && !string.IsNullOrEmpty(pos.SignalTypeOpen))
+                {
+                    part += $" ({pos.SignalTypeOpen})";
+                }
+
+                parts.Add(part);
+            }
+
+            return parts.Count == 0
+                ? string.Empty
+                : string.Join("; ", parts);
+        }
+
+        private void CollectTabsForArbitragePair(CarryTradePair pair, HashSet<BotTabSimple> target)
+        {
+            if (pair == null || target == null)
+            {
+                return;
+            }
+
+            foreach (JournalLegBinding binding in SnapshotJournalLegBindings())
+            {
+                if (CarryTradeJournalLegTabPolicy.MatchesPairLeg(
+                        binding.UniqueComment,
+                        binding.PositionNumber,
+                        pair))
+                {
+                    target.Add(binding.Tab);
+                }
+            }
+        }
+
         public void DisconnectAllCoins()
         {
             UnsubscribeAllFundingEvents();
@@ -498,23 +642,7 @@ namespace OsEngine.Robots.Arbitrage
                 GetTabOrFind(pair.ShortExIdx, pair.SecurityName)
             };
 
-            foreach (BotTabSimple tab in EnumerateAllScreenerTabs())
-            {
-                if (tab?.PositionsAll == null)
-                {
-                    continue;
-                }
-
-                foreach (Position pos in tab.PositionsAll)
-                {
-                    if (IsJournalOpenCarryLeg(pos)
-                        && CarryTradeJournalLegTabPolicy.MatchesPairLeg(pos.SignalTypeOpen, pos.Number, pair))
-                    {
-                        tabs.Add(tab);
-                        break;
-                    }
-                }
-            }
+            CollectTabsForArbitragePair(pair, tabs);
 
             foreach (var tab in tabs)
             {
@@ -577,12 +705,104 @@ namespace OsEngine.Robots.Arbitrage
                         _shared.ConnectedTabs.Add(tab);
                     }
                 }
+
+                _bot.PositionLifecycle?.WireTab(tab);
             }
 
             if (changed)
             {
                 RebuildTabCaches();
             }
+
+            RefreshJournalLegScreenerGrids(force: false);
+        }
+
+        /// <summary>
+        /// Обновляет колонку «Поз.» в grid скринера для вкладок с открытыми carry-ногами.
+        /// Позиции привязаны к номеру строки (Tabs[i]), а не к текущему символу в другой строке.
+        /// </summary>
+        public void RefreshJournalLegScreenerGrids(bool force)
+        {
+            var now = DateTime.UtcNow;
+            if (!force
+                && _lastJournalGridRefreshUtc != DateTime.MinValue
+                && (now - _lastJournalGridRefreshUtc) < JournalGridRefreshInterval)
+            {
+                return;
+            }
+
+            _lastJournalGridRefreshUtc = now;
+
+            MainWindow.GetDispatcher.BeginInvoke(() =>
+            {
+                if (_shared.IsDisposed)
+                {
+                    return;
+                }
+
+                try
+                {
+                    for (int i = 0; i < _screeners.Count; i++)
+                    {
+                        BotTabScreener screener = _screeners[i];
+                        if (screener?.SecuritiesDataGrid == null)
+                        {
+                            continue;
+                        }
+
+                        foreach (BotTabSimple tab in SnapshotScreenerTabs(i))
+                        {
+                            if (TabHasOpenCarryLegs(tab))
+                            {
+                                BotTabScreener.PaintLastBidAsk(tab, screener.SecuritiesDataGrid);
+                            }
+                        }
+                    }
+                }
+                catch (Exception ex) when (ex is InvalidOperationException || ex is IndexOutOfRangeException)
+                {
+                    if (_bot.EnableDebugLogs.ValueBool)
+                    {
+                        _bot.SendBotLog($"⚠️ Journal grid refresh: {ex.Message}", LogMessageType.System);
+                    }
+                }
+            });
+        }
+
+        /// <summary>
+        /// Карта: на какой строке скринера лежат открытые carry-ноги (connector может отличаться от монеты в позиции).
+        /// </summary>
+        public void LogJournalLegTabMap()
+        {
+            var now = DateTime.UtcNow;
+            if (_lastJournalMapLogUtc != DateTime.MinValue && (now - _lastJournalMapLogUtc) < JournalPinAuditInterval)
+            {
+                return;
+            }
+
+            var parts = new List<string>();
+            int totalLegs = 0;
+
+            foreach (JournalLegBinding binding in SnapshotJournalLegBindings())
+            {
+                totalLegs++;
+                parts.Add(
+                    $"{binding.ScreenerName}#{binding.Row} " +
+                    $"{binding.PairCoin} pos#{binding.PositionNumber} " +
+                    $"comment={binding.UniqueComment} connector={binding.ConnectorSymbol}");
+            }
+
+            if (parts.Count == 0)
+            {
+                return;
+            }
+
+            _lastJournalMapLogUtc = now;
+            _bot.SendBotLog(
+                $"📍 Open carry legs by comment: {totalLegs} ног — " +
+                $"строка # = row в screener grid ({string.Join("; ", parts.Take(8))}" +
+                (parts.Count > 8 ? "…" : string.Empty) + ")",
+                LogMessageType.System);
         }
 
         public void EnsureAllOpenLegTabsConnected()
@@ -974,22 +1194,11 @@ namespace OsEngine.Robots.Arbitrage
                 AllowWarmTab(target, longTab, "open-leg");
                 AllowWarmTab(target, shortTab, "open-leg");
 
-                foreach (BotTabSimple tab in EnumerateAllScreenerTabs())
+                var commentTabs = new HashSet<BotTabSimple>();
+                CollectTabsForArbitragePair(pair, commentTabs);
+                foreach (BotTabSimple tab in commentTabs)
                 {
-                    if (tab?.PositionsAll == null)
-                    {
-                        continue;
-                    }
-
-                    foreach (Position pos in tab.PositionsAll)
-                    {
-                        if (IsJournalOpenCarryLeg(pos)
-                            && CarryTradeJournalLegTabPolicy.MatchesPairLeg(pos.SignalTypeOpen, pos.Number, pair))
-                        {
-                            AllowWarmTab(target, tab, "open-leg-journal");
-                            break;
-                        }
-                    }
+                    AllowWarmTab(target, tab, "open-leg-comment");
                 }
             }
         }

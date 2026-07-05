@@ -16,14 +16,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.36", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.38", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.20", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.22", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -1566,6 +1566,25 @@ public class FundingSignalCarryTradeSupportTests
     {
         Assert.False(CarryTradeRegimeLogic.IsMonitoringActive(CarryTradeRegimeLogic.Off));
         Assert.False(CarryTradeRegimeLogic.CanOpenPositions(CarryTradeRegimeLogic.Off));
+    }
+
+    [Fact]
+    public void CarryTradeJournalLegTabPolicy_MatchesPairCoin_FromComment()
+    {
+        const string comment = "HOT_20260704_120000000_1";
+
+        Assert.True(CarryTradeJournalLegTabPolicy.TryParsePairCoin(comment, out string coin));
+        Assert.Equal("HOT", coin);
+        Assert.True(CarryTradeJournalLegTabPolicy.MatchesPairCoin("HOT", comment));
+        Assert.True(CarryTradeJournalLegTabPolicy.MatchesPairCoin("hot", comment));
+        Assert.False(CarryTradeJournalLegTabPolicy.MatchesPairCoin("GLM", comment));
+    }
+
+    [Fact]
+    public void CarryTradeJournalLegTabPolicy_FormatLegBinding()
+    {
+        string binding = CarryTradeJournalLegTabPolicy.FormatLegBinding("MIRA_20260704_120000000_2", 450);
+        Assert.Equal("MIRA#450", binding);
     }
 
     [Fact]
