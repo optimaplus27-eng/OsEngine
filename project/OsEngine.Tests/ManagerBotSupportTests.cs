@@ -8,7 +8,7 @@ public class ManagerBotSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.0.2", ManagerBotVersion.Version);
+        Assert.Equal("1.0.3", ManagerBotVersion.Version);
         Assert.Equal("ManagerBot", ManagerBotVersion.BotName);
     }
 
@@ -219,15 +219,16 @@ public class ManagerBotSupportTests
     }
 
     [Fact]
-    public void RebootServer_MissingStopBat_ReturnsFailure()
+    public void RebootServerGraceful_WithoutShutdownCallback_ReturnsFailure()
     {
         var executor = new ManagerScriptExecutor(new ManagerBotPaths(
             @"C:\nonexistent\stop.bat",
-            @"C:\nonexistent\restart.bat"));
+            @"C:\nonexistent\restart.bat",
+            @"C:\nonexistent\start.bat"));
 
-        ManagerScriptResult result = executor.RebootServer(60);
+        ManagerScriptResult result = executor.RebootServerGraceful(null, 60);
 
         Assert.False(result.Success);
-        Assert.Contains("не найден", result.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Graceful shutdown", result.Message, StringComparison.OrdinalIgnoreCase);
     }
 }

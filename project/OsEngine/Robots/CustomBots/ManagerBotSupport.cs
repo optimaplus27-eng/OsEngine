@@ -14,7 +14,7 @@ namespace OsEngine.Robots.Management
 {
     public static class ManagerBotVersion
     {
-        public const string Version = "1.0.2";
+        public const string Version = "1.0.3";
         public const string BotName = "ManagerBot";
         public const string LogName = "ManagerBot";
     }
@@ -214,7 +214,7 @@ namespace OsEngine.Robots.Management
             ManagerBotAction.RestartOsEngine =>
                 "Штатно завершить OsEngine; после выхода процесса — пауза и запуск OsEngine.exe -robotslight.",
             ManagerBotAction.RebootServer =>
-                "Остановить OsEngine и перезагрузить Windows-сервер с задержкой.",
+                "Штатно завершить OsEngine (с сохранением), затем перезагрузить Windows после выхода процесса.",
             ManagerBotAction.ShowStatus =>
                 "Сводка: процесс OsEngine, память, CPU, диск, аптайм сервера.",
             _ => string.Empty
@@ -233,7 +233,7 @@ namespace OsEngine.Robots.Management
         {
             ManagerBotAction.StopOsEngine => "⏳ Останавливаю OsEngine…",
             ManagerBotAction.RestartOsEngine => "⏳ Перезапускаю OsEngine…",
-            ManagerBotAction.RebootServer => "⏳ Останавливаю OsEngine и планирую перезагрузку сервера…",
+            ManagerBotAction.RebootServer => "⏳ Планирую перезагрузку сервера и штатное завершение OsEngine…",
             ManagerBotAction.ShowStatus => "⏳ Собираю статус OsEngine и сервера…",
             _ => string.Empty
         };
@@ -721,45 +721,68 @@ namespace OsEngine.Robots.Management
 
         public ManagerScriptResult RestartOsEngine() => RunBatch(Paths.RestartBatPath);
 
-        public ManagerScriptResult RebootServer(int delaySeconds)
+        public ManagerScriptResult RebootServerGraceful(Action requestGracefulShutdown, int delaySeconds)
         {
-            int delay = Math.Clamp(delaySeconds, 15, 600);
-            string stopPath = Paths.StopBatPath;
-
-            if (!File.Exists(stopPath))
+            if (requestGracefulShutdown == null)
             {
-                return ManagerScriptResult.Fail($"Файл не найден: {stopPath}");
+                return ManagerScriptResult.Fail("Graceful shutdown недоступен.");
+            }
+
+            int delay = Math.Clamp(delaySeconds, 15, 600);
+            ManagerScriptResult launch = LaunchDetachedShutdownAfterProcessExit(delay);
+            if (!launch.Success)
+            {
+                return launch;
             }
 
             try
             {
-                // Отдельный cmd-процесс: stop OsEngine, затем shutdown.
-                // ManagerBot живёт внутри OsEngine — синхронный stop убил бы бота до shutdown.
-                string arguments =
-                    $"/c \"call \\\"{stopPath}\\\" & shutdown /r /t {delay.ToString(CultureInfo.InvariantCulture)} /c \\\"ManagerBot: перезагрузка сервера\\\"\"";
-
-                var startInfo = new ProcessStartInfo
-                {
-                    FileName = "cmd.exe",
-                    Arguments = arguments,
-                    UseShellExecute = false,
-                    CreateNoWindow = true
-                };
-
-                using Process process = Process.Start(startInfo);
-                if (process == null)
-                {
-                    return ManagerScriptResult.Fail("Не удалось запустить сценарий перезагрузки.");
-                }
-
-                return ManagerScriptResult.Ok(
-                    $"OsEngine будет остановлен, перезагрузка сервера через {delay} сек.");
+                requestGracefulShutdown();
             }
             catch (Exception ex)
             {
-                return ManagerScriptResult.Fail($"Ошибка перезагрузки: {ex.Message}");
+                return ManagerScriptResult.Fail($"Ошибка штатного завершения: {ex.Message}");
             }
+
+            return ManagerScriptResult.Ok(
+                $"OsEngine завершается штатно; перезагрузка сервера через ~{delay} сек после выхода процесса…");
         }
+
+        private static ManagerScriptResult LaunchDetachedShutdownAfterProcessExit(int delayAfterExitSec)
+        {
+            int delay = Math.Clamp(delayAfterExitSec, 15, 600);
+            string logPath = Path.Combine(Path.GetTempPath(), "ManagerBot-reboot.log");
+            string logPathEsc = EscapePowerShellSingleQuoted(logPath);
+
+            string command =
+                $"$log = '{logPathEsc}'; " +
+                "try { " +
+                "$deadline = (Get-Date).AddMinutes(3); " +
+                "while ((Get-Process -Name OsEngine -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 2 }; " +
+                "if (Get-Process -Name OsEngine -ErrorAction SilentlyContinue) { " +
+                "Stop-Process -Name OsEngine -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 2 }; " +
+                $"$p = Start-Process -FilePath 'shutdown.exe' -ArgumentList '/r','/t','{delay.ToString(CultureInfo.InvariantCulture)}','/c','ManagerBot: перезагрузка сервера' -Wait -PassThru -WindowStyle Hidden; " +
+                "if ($p.ExitCode -ne 0) { \"shutdown exit $($p.ExitCode)\" | Out-File -FilePath $log -Encoding utf8; exit $p.ExitCode }; " +
+                "\"OK\" | Out-File -FilePath $log -Encoding utf8 " +
+                "} catch { $_ | Out-File -FilePath $log -Encoding utf8; exit 1 }";
+
+            var startInfo = new ProcessStartInfo
+            {
+                FileName = "powershell.exe",
+                Arguments = $"-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command \"{command}\"",
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+
+            if (Process.Start(startInfo) == null)
+            {
+                return ManagerScriptResult.Fail("Не удалось запустить watcher перезагрузки сервера.");
+            }
+
+            return ManagerScriptResult.Ok("Watcher перезагрузки сервера запущен.");
+        }
+
+        public ManagerScriptResult RebootServer(int delaySeconds) => RebootServerGraceful(null, delaySeconds);
     }
 
     public sealed class ManagerScriptResult

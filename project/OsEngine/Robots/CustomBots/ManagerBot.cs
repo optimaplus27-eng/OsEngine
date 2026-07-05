@@ -317,7 +317,11 @@ namespace OsEngine.Robots.CustomBots
                         break;
 
                     case ManagerBotAction.RebootServer:
-                        DeliverResult(_scriptExecutor.RebootServer(_rebootDelaySec.ValueInt), fromTelegram);
+                        DeliverResult(
+                            _scriptExecutor.RebootServerGraceful(
+                                RequestGracefulOsEngineShutdown,
+                                _rebootDelaySec.ValueInt),
+                            fromTelegram);
                         break;
 
                     case ManagerBotAction.ShowStatus:

@@ -1,9 +1,11 @@
 Bot: ManagerBot
-Version: 1.0.2
+Version: 1.0.3
 Role: Управление платформой OsEngine и Windows-сервером (не торгует). Команды из Telegram и UI: стоп/рестарт OsEngine, перезагрузка сервера, статус.
+
+Changes: v1.0.3 — СЕРВЕР: как РЕ-СТАРТ — сначала MainWindow.Close (сохранение), PowerShell-watcher ждёт выход OsEngine.exe, затем shutdown /r /t (Reboot Delay Sec). Без taskkill/stop.bat. Лог ошибок shutdown: %TEMP%\\ManagerBot-reboot.log. Память: detached powershell без WaitForExit; callback проверяется до watcher; утечек не добавлено (DeleteBot/Dispose без изменений).
 
 Changes: v1.0.2 — РЕ-СТАРТ: PowerShell-watcher ждёт выход OsEngine.exe (poll 2 сек, max 3 мин), пауза Restart Start Delay Sec, прямой Start-Process OsEngine.exe -robotslight. Исправлен race v1.0.1 (start.bat пропускал старт пока процесс ещё жив). start_osengine_robots_light.bat: if errorlevel 1. Память: detached powershell, без WaitForExit.
 
 Changes: v1.0.1 — РЕ-СТАРТ/СТОП: штатное завершение через MainWindow.Close (сохранение данных) вместо синхронного restart.bat/taskkill. Рестарт: detached cmd + timeout + start_osengine_robots_light.bat (Restart Start Delay Sec). Параметр Start OsEngine Light Bat. Память: detached Process.Start без WaitForExit; без новых таймеров/коллекций.
 
-Changes: v1.0.0 — первый релиз ManagerBot. Telegram (доп.) с reply-клавиатурой СТОП/РЕ-СТАРТ/СЕРВЕР/СТАТУС; UI-вкладка «Управление» с ToolTip; bat stop/restart; reboot через detached cmd (stop + shutdown); статус RAM/CPU/диск/uptime; whitelist chat id (Security); доп. получатели Telegram (осн./доп.). Память: fanout/secondary Dispose в DeleteBot; guard _isDisposed в worker; фиксированные списки параметров (3 слота whitelist/recipients); без таймеров/polling кроме SecondaryTelegramNotifier.
+Changes: v1.0.0 — первый релиз ManagerBot. Telegram (доп.) с reply-клавиатурой СТОП/РЕ-СТАРТ/СЕРВЕР/СТАТУС; UI-вкладка «Управление» с ToolTip; bat stop/restart; reboot через detached cmd (stop + shutdown); статус RAM/CPU/диск/uptime; whitelist chat id (Security); доп. получатели Telegram (осн./доп.). Память: fanout/secondary Dispose в DeleteBot; guard _isDisposed в worker; фиксированные списки параметров (3 слота whitelist/recipients); без tаймеров/polling кроме SecondaryTelegramNotifier.
