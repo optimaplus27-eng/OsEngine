@@ -809,6 +809,11 @@ namespace OsEngine.Entity
                 }
                 
                 openOrder.TimeCancel = newOrder.TimeCancel;
+
+                if (!string.IsNullOrWhiteSpace(newOrder.Comment))
+                {
+                    openOrder.Comment = newOrder.Comment;
+                }
   
                 if (openOrder.MyTrades == null ||
                     openOrder.MyTrades.Count == 0)
@@ -1472,6 +1477,15 @@ namespace OsEngine.Entity
                     result += OsLocalization.Trader.Label403 + ": " + OpenVolume + "\n";
                 }
 
+                if (State == PositionStateType.OpeningFail)
+                {
+                    string failReason = TryGetOpeningFailOrderComment();
+                    if (!string.IsNullOrWhiteSpace(failReason))
+                    {
+                        result += "Причина отказа биржи: " + failReason + "\n";
+                    }
+                }
+
                 if (string.IsNullOrEmpty(SignalTypeOpen) == false)
                 {
                     result += OsLocalization.Trader.Label405 + ": " + SignalTypeOpen + "\n";
@@ -1485,6 +1499,30 @@ namespace OsEngine.Entity
 
                 return result;
             }
+        }
+
+        private string TryGetOpeningFailOrderComment()
+        {
+            if (_openOrders == null)
+            {
+                return string.Empty;
+            }
+
+            for (int i = 0; i < _openOrders.Count; i++)
+            {
+                Order order = _openOrders[i];
+                if (order == null || order.State != OrderStateType.Fail)
+                {
+                    continue;
+                }
+
+                if (!string.IsNullOrWhiteSpace(order.Comment))
+                {
+                    return order.Comment.Trim();
+                }
+            }
+
+            return string.Empty;
         }
 
         #endregion

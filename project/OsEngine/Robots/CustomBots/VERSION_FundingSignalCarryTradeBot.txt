@@ -1,8 +1,10 @@
 Bot: FundingSignalCarryTradeBot
-Version: 1.6.33
+Version: 1.6.34
 Role: CarryTradeCore — CSV reader, carry-trade open/lifecycle; [Bot] FundingSignalCarryTradeBot; fallback time-exit; PNL override закрытия
 Signal source: C:\FundingArbitrageSignalsBot\data\signals\current.csv
 Pair with: FundingShortListSignalCarryTradeBot (scanner/writer) v1.8.3
+
+Changes: v1.6.34 — Проброс текста ошибки биржи при OpeningFail: OKX SendOrderSwap → order.Comment → PositionSpecification («Причина отказа биржи») + ❌ в лог executor (FundingSignalPositionLifecycle). Устраняет ложный «Максимальный объём: 0» без контекста (OKX account mode 51010). Память: строки на пути ошибки, без новых коллекций/таймеров.
 
 Changes: v1.6.33 — thread-safety SyncFundingEventSubscriptions: lock _fundingSubscriptionsSync для snapshot/subscribe/unsubscribe funding-словаря; SnapshotFundingSubscriptionKeys; ConnectedTabs snapshot под lock (_bot.Sync); IndexOutOfRangeException в startup enforcement и OnScreenerNewTabCreated. Устраняет крэш PricePNL при TryLoadTabs / NewTabCreateEvent.
 

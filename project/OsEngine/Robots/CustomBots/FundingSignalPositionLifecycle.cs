@@ -1202,6 +1202,14 @@ namespace OsEngine.Robots.Arbitrage
                 // пропуск окна. Иначе пара «без ног» снова открывается на следующем poll (шторм сирот).
                 CarryTradeReentryGuard.RegisterFail(pair, DateTime.UtcNow);
 
+                string exchangeReason = TryGetOpeningFailReason(position);
+                if (!string.IsNullOrWhiteSpace(exchangeReason))
+                {
+                    _bot.SendBotLog(
+                        $"❌ {pair.SecurityName}: отказ биржи ({position.SecurityName}): {exchangeReason}",
+                        LogMessageType.Error);
+                }
+
                 _bot.SendBotLog(
                     $"↩️ {pair.SecurityName}: OpeningFail #{position.Number} — откат противоположной ноги " +
                     $"(фейлов {pair.OpenFailCount}/{CarryTradeReentryGuard.MaxFailsPerSettlement}" +
@@ -1210,6 +1218,30 @@ namespace OsEngine.Robots.Arbitrage
                 _bot.Ui.UpdatePairsTable();
                 _bot.SavePairsTable();
             }
+        }
+
+        private static string TryGetOpeningFailReason(Position position)
+        {
+            if (position?.OpenOrders == null)
+            {
+                return string.Empty;
+            }
+
+            for (int i = 0; i < position.OpenOrders.Count; i++)
+            {
+                Order order = position.OpenOrders[i];
+                if (order == null || order.State != OrderStateType.Fail)
+                {
+                    continue;
+                }
+
+                if (!string.IsNullOrWhiteSpace(order.Comment))
+                {
+                    return order.Comment.Trim();
+                }
+            }
+
+            return string.Empty;
         }
 
         private CarryTradePair FindPairForPosition(Position position)

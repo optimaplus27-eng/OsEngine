@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Версии: Scanner `v1.8.3`, **Executor PNL `v1.3.17`** (CarryTradeCore `v1.6.33`).
+> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Версии: Scanner `v1.8.3`, **Executor PNL `v1.3.18`** (CarryTradeCore `v1.6.34`).
 
 ### Разработка и правки кода
 
@@ -766,6 +766,18 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 
 - **Наследует core v1.6.31:** dead-code cleanup + сохранён fallback time-exit в ядре. Логика двухфазного PNL-выхода без изменений.
 - UI Version: `1.3.15 (core 1.6.31)`.
+
+### Executor v1.6.34 (2026-07-05) — `FundingSignalCarryTradeBot` / CarryTradeCore + OKX connector
+
+- **Проброс текста ошибки биржи при OpeningFail.** OKX `SendOrderSwap`/`SendOrderSpot` записывает `sMsg` в `order.Comment`; `Position.SetOrder` сохраняет comment в journal; `PositionSpecification` добавляет строку **«Причина отказа биржи: …»** (вместо только «Максимальный объём: 0»).
+- **Лог executor:** `FundingSignalPositionLifecycle` пишет `❌ {coin}: отказ биржи ({instrument}): {reason}` (`LogMessageType.Error`) — видно в PricePNLLog и Telegram.
+- **Инцидент OKX 51010** (`You can't complete this request under your current account mode`) теперь диагностируется сразу, без поиска в `OKXServerLog`.
+- **Память:** строки на пути ошибки ордера; без новых коллекций, таймеров, event-подписок.
+
+### Executor PnL v1.3.18 (2026-07-05) — `FundingSignalCarryTradePNLBot` (production)
+
+- **Наследует core v1.6.34:** проброс ошибки биржи в OpeningFail-лог.
+- UI Version: `1.3.18 (core 1.6.34)`.
 
 ### Executor v1.6.33 (2026-07-05)
 

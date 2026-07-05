@@ -3174,19 +3174,22 @@ namespace OsEngine.Market.Servers.OKX
                 {
                     if (message.code.Equals("1"))
                     {
-                        CreateOrderFail(order);
-                        SendLogMessage($"SendOrderSpot - {message.data[0].sMsg}", LogMessageType.Error);
+                        string failReason = TryExtractOrderErrorMessage(message, contentStr);
+                        CreateOrderFail(order, failReason);
+                        SendLogMessage($"SendOrderSpot - {failReason}", LogMessageType.Error);
                     }
                 }
                 else
                 {
+                    string failReason = TryExtractOrderErrorMessage(null, contentStr) ?? $"HTTP {(int)res.StatusCode}";
                     SendLogMessage($"Spot Order Fail. Status: {res.StatusCode} || {contentStr}", LogMessageType.Error);
-                    CreateOrderFail(order);
+                    CreateOrderFail(order, failReason);
                 }
             }
             catch (Exception ex)
             {
                 SendLogMessage($"SendOrderSpot - {ex.Message}", LogMessageType.Error);
+                CreateOrderFail(order, ex.Message);
             }
         }
 
@@ -3238,19 +3241,22 @@ namespace OsEngine.Market.Servers.OKX
 
                     if (message.code.Equals("1"))
                     {
-                        CreateOrderFail(order);
-                        SendLogMessage($"SendOrderSwap - {message.data[0].sMsg}", LogMessageType.Error);
+                        string failReason = TryExtractOrderErrorMessage(message, contentStr);
+                        CreateOrderFail(order, failReason);
+                        SendLogMessage($"SendOrderSwap - {failReason}", LogMessageType.Error);
                     }
                 }
                 else
                 {
+                    string failReason = TryExtractOrderErrorMessage(null, contentStr) ?? $"HTTP {(int)res.StatusCode}";
                     SendLogMessage($"Swap Order Fail. Status: {res.StatusCode} || {contentStr}", LogMessageType.Error);
-                    CreateOrderFail(order);
+                    CreateOrderFail(order, failReason);
                 }
             }
             catch (Exception ex)
             {
                 SendLogMessage($"SendOrderSwap - {ex.Message}", LogMessageType.Error);
+                CreateOrderFail(order, ex.Message);
             }
         }
 
@@ -3271,9 +3277,55 @@ namespace OsEngine.Market.Servers.OKX
             return minVolume;
         }
 
-        private void CreateOrderFail(Order order)
+        private static string TryExtractOrderErrorMessage(
+            ResponseRestMessage<List<RestMessageSendOrder>> message,
+            string rawContent)
+        {
+            if (message?.data != null && message.data.Count > 0 && !string.IsNullOrWhiteSpace(message.data[0].sMsg))
+            {
+                return message.data[0].sMsg.Trim();
+            }
+
+            if (!string.IsNullOrWhiteSpace(message?.msg))
+            {
+                return message.msg.Trim();
+            }
+
+            if (string.IsNullOrWhiteSpace(rawContent))
+            {
+                return "order rejected";
+            }
+
+            try
+            {
+                ResponseRestMessage<List<RestMessageSendOrder>> parsed =
+                    JsonConvert.DeserializeAnonymousType(rawContent, new ResponseRestMessage<List<RestMessageSendOrder>>());
+                if (parsed?.data != null && parsed.data.Count > 0 && !string.IsNullOrWhiteSpace(parsed.data[0].sMsg))
+                {
+                    return parsed.data[0].sMsg.Trim();
+                }
+
+                if (!string.IsNullOrWhiteSpace(parsed?.msg))
+                {
+                    return parsed.msg.Trim();
+                }
+            }
+            catch
+            {
+                // ignore parse errors — fallback below
+            }
+
+            return rawContent.Length <= 200 ? rawContent.Trim() : rawContent.Substring(0, 200).Trim() + "...";
+        }
+
+        private void CreateOrderFail(Order order, string failReason = null)
         {
             order.State = OrderStateType.Fail;
+
+            if (!string.IsNullOrWhiteSpace(failReason))
+            {
+                order.Comment = failReason.Trim();
+            }
 
             if (MyOrderEvent != null)
             {
