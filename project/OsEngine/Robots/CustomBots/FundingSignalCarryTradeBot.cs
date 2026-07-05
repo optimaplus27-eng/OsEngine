@@ -99,6 +99,15 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterString _secondTgLevel;
         private readonly SecondaryTelegramNotifier _secondaryTelegram = new SecondaryTelegramNotifier();
 
+        // Дополнительные получатели оповещений (рассылка копий на другие chat id).
+        private const int ExtraRecipientSlots = 3;
+        private readonly List<StrategyParameterString> _mainTgExtraChatIds = new List<StrategyParameterString>();
+        private readonly List<StrategyParameterString> _mainTgExtraLevels = new List<StrategyParameterString>();
+        private readonly List<StrategyParameterString> _secondTgExtraChatIds = new List<StrategyParameterString>();
+        private readonly List<StrategyParameterString> _secondTgExtraLevels = new List<StrategyParameterString>();
+        private readonly TelegramFanoutNotifier _mainTgFanout = new TelegramFanoutNotifier();
+        private readonly TelegramFanoutNotifier _secondTgFanout = new TelegramFanoutNotifier();
+
         private bool _signalMonitoringActive;
         private bool _candleEventsSubscribed;
         private string _lastWindowDiagSignature = string.Empty;
@@ -223,6 +232,7 @@ namespace OsEngine.Robots.Arbitrage
         {
             SendNewLogMessage(msg, t);
             MirrorToSecondaryTelegram(msg, t);
+            DeliverToExtraRecipients(msg, t);
         }
 
         // Перехватчики ставятся один раз на процесс (несколько экземпляров бота не дублируют их).
@@ -317,6 +327,7 @@ namespace OsEngine.Robots.Arbitrage
         {
             SendNewLogMessage(msg, LogMessageType.User);
             MirrorToSecondaryTelegram(msg, LogMessageType.User);
+            DeliverToExtraRecipients(msg, LogMessageType.User);
         }
 
         internal void SavePairsTable()
@@ -416,6 +427,31 @@ namespace OsEngine.Robots.Arbitrage
                 SecondaryTelegramLevels.UserError,
                 SecondaryTelegramLevels.All3,
                 telegramTab);
+
+            // Доп. получатели на токене ДОПОЛНИТЕЛЬНОГО бота (другие chat id + свой фильтр типов).
+            for (int i = 1; i <= ExtraRecipientSlots; i++)
+            {
+                _secondTgExtraChatIds.Add(CreateParameter(
+                    $"Доп. получатель {i} Chat Id", string.Empty, telegramTab));
+                _secondTgExtraLevels.Add(CreateParameter(
+                    $"Доп. получатель {i} уровень",
+                    SecondaryTelegramLevels.Off,
+                    SecondaryTelegramLevels.WithOff,
+                    telegramTab));
+            }
+
+            // Доп. получатели на токене ОСНОВНОГО бота OsEngine (другие chat id + свой фильтр типов).
+            const string mainTelegramTab = "Telegram (осн.)";
+            for (int i = 1; i <= ExtraRecipientSlots; i++)
+            {
+                _mainTgExtraChatIds.Add(CreateParameter(
+                    $"Осн. получатель {i} Chat Id", string.Empty, mainTelegramTab));
+                _mainTgExtraLevels.Add(CreateParameter(
+                    $"Осн. получатель {i} уровень",
+                    SecondaryTelegramLevels.Off,
+                    SecondaryTelegramLevels.WithOff,
+                    mainTelegramTab));
+            }
         }
 
         private void ConfigureSecondaryTelegram()
@@ -429,6 +465,63 @@ namespace OsEngine.Robots.Arbitrage
                 _secondTgEnabled.ValueBool,
                 _secondTgBotToken.ValueString,
                 _secondTgChatId.ValueString);
+            ConfigureExtraTelegramRecipients();
+        }
+
+        /// <summary>
+        /// Настроить рассылку копий оповещений на дополнительные chat id:
+        /// — основной бот OsEngine (переиспользуется его токен из Engine\telegramSet.txt);
+        /// — дополнительный бот (токен из вкладки «Telegram (доп.)»).
+        /// У каждого получателя свой фильтр типов (User / User+Error / Все / Off).
+        /// </summary>
+        private void ConfigureExtraTelegramRecipients()
+        {
+            if (_mainTgExtraChatIds.Count == 0)
+            {
+                return;
+            }
+
+            string mainToken = string.Empty;
+            try
+            {
+                mainToken = OsEngine.Logging.ServerTelegram.GetServer()?.BotToken ?? string.Empty;
+            }
+            catch
+            {
+                mainToken = string.Empty;
+            }
+
+            _mainTgFanout.Configure(mainToken, BuildExtraRecipients(_mainTgExtraChatIds, _mainTgExtraLevels));
+
+            string secondToken = _secondTgEnabled != null && _secondTgEnabled.ValueBool
+                ? _secondTgBotToken.ValueString
+                : string.Empty;
+            _secondTgFanout.Configure(secondToken, BuildExtraRecipients(_secondTgExtraChatIds, _secondTgExtraLevels));
+        }
+
+        private static List<TelegramExtraRecipient> BuildExtraRecipients(
+            List<StrategyParameterString> chatIds,
+            List<StrategyParameterString> levels)
+        {
+            var list = new List<TelegramExtraRecipient>();
+            for (int i = 0; i < chatIds.Count; i++)
+            {
+                string chatId = chatIds[i]?.ValueString;
+                string level = i < levels.Count ? levels[i]?.ValueString : null;
+                var recipient = new TelegramExtraRecipient(chatId, level);
+                if (recipient.IsActive)
+                {
+                    list.Add(recipient);
+                }
+            }
+
+            return list;
+        }
+
+        private void DeliverToExtraRecipients(string msg, LogMessageType type)
+        {
+            _mainTgFanout.Send(msg, type);
+            _secondTgFanout.Send(msg, type);
         }
 
         private void MirrorToSecondaryTelegram(string msg, LogMessageType type)
@@ -1995,6 +2088,8 @@ namespace OsEngine.Robots.Arbitrage
             SaveStats();
             SendBotLog($"🛑 {FundingSignalBotVersion.LogName} остановлен", LogMessageType.System);
             _secondaryTelegram.Dispose();
+            _mainTgFanout.Dispose();
+            _secondTgFanout.Dispose();
         }
 
         public override string GetNameStrategyType() => FundingSignalBotVersion.BotName;

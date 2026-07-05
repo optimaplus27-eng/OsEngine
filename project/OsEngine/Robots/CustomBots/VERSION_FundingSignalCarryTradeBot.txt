@@ -1,8 +1,10 @@
 Bot: FundingSignalCarryTradeBot
-Version: 1.6.31
+Version: 1.6.32
 Role: CarryTradeCore — CSV reader, carry-trade open/lifecycle; [Bot] FundingSignalCarryTradeBot; fallback time-exit; PNL override закрытия
 Signal source: C:\FundingArbitrageSignalsBot\data\signals\current.csv
 Pair with: FundingShortListSignalCarryTradeBot (scanner/writer) v1.8.3
+
+Changes: v1.6.32 — Telegram UI как у сканера: вкладки «Telegram (осн.)» и «Telegram (доп.)» с до 3 доп. получателей (chat id + уровень Off/User/User+Error/All); TelegramFanoutNotifier для основного и доп. токена. Память: фиксированные списки параметров (3 слота), fanout Dispose в DeleteBot; общий класс с сканером, без новых таймеров в боте.
 
 Changes: v1.6.31 — Релиз: удалён мёртвый код (FundingSignalCarryTradeFullBot, CarryTradeFullClosePnlLogic, FundingSignalFullBotVersion); fallback time-exit в ядре сохранён (Exit After Hour, ShouldCloseExit). CalculateRoundTripCommissions — в CarryTradeClosePnlLogic. Память: без новых коллекций/таймеров/событий; восстановлен только существующий параметр Exit After Hour.
 

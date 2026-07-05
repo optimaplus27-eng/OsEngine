@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Версии: Scanner `v1.8.3`, **Executor PNL `v1.3.15`** (CarryTradeCore `v1.6.31`).
+> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Версии: Scanner `v1.8.3`, **Executor PNL `v1.3.16`** (CarryTradeCore `v1.6.32`).
 
 ### Разработка и правки кода
 
@@ -744,6 +744,17 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 - **Логика выхода:** в окне `PNL Exit Max Minutes` (default 50) позиция закрывается при `PNL_trading > 0`; по истечении окна — безусловно. При закрытии по PnL до funding settlement пара помечается `FundingOpenWindowMissed` (без переоткрытия в том же окне).
 - **Формула:** `PNL_trading = (ВыходЛонг−ВходЛонг)·qty + (ВходШорт−ВыходШорт)·qty − Комиссии4Сделки`; выход лонга = bid, выход шорта = ask; qty из `CarryTradePair.OpenVolume`.
 - **Чистая логика** `CarryTradeClosePnlLogic` (CalculateTradePnl / CalculateRoundTripCommissions / ShouldClose) покрыта unit-тестами.
+
+### Executor v1.6.32 (2026-07-05) — `FundingSignalCarryTradeBot` / CarryTradeCore
+
+- **Telegram UI как у сканера:** вкладки **«Telegram (осн.)»** и **«Telegram (доп.)»** с до 3 дополнительных получателей (chat id + уровень `Off` / `User` / `User+Error` / `User+System+Error`).
+- **Fanout:** `TelegramFanoutNotifier` рассылает копии из `SendBotLog` / `SendUserLog` на доп. chat id основного токена OsEngine и доп. бота.
+- **Память:** фиксированные списки параметров (3 слота × 2 вкладки); `Dispose` fanout в `DeleteBot`; общий класс с сканером, без новых таймеров в executor.
+
+### Executor PnL v1.3.16 (2026-07-05) — `FundingSignalCarryTradePNLBot` (production)
+
+- **Наследует core v1.6.32:** Telegram fanout UI. Post-settlement отчёты и сделки дублируются на доп. получателей по фильтру уровня.
+- UI Version: `1.3.16 (core 1.6.32)`.
 
 ### Executor v1.6.31 (2026-07-05) — `FundingSignalCarryTradeBot` / CarryTradeCore
 
