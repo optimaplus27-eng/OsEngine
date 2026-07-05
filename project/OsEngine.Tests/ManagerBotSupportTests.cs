@@ -8,7 +8,7 @@ public class ManagerBotSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.0.1", ManagerBotVersion.Version);
+        Assert.Equal("1.0.2", ManagerBotVersion.Version);
         Assert.Equal("ManagerBot", ManagerBotVersion.BotName);
     }
 
@@ -194,7 +194,18 @@ public class ManagerBotSupportTests
     }
 
     [Fact]
-    public void RestartGraceful_MissingStartBat_ReturnsFailure()
+    public void Paths_ResolveOsEngineExe_FromRestartDirectory()
+    {
+        var paths = new ManagerBotPaths(
+            @"C:\bots\stop.bat",
+            @"C:\bots\restart_osengine_robots_light.bat",
+            @"C:\bots\start_osengine_robots_light.bat");
+
+        Assert.Equal(@"C:\bots\OsEngine.exe", paths.ResolveOsEngineExePath());
+    }
+
+    [Fact]
+    public void RestartGraceful_MissingExeAndBat_ReturnsFailure()
     {
         var executor = new ManagerScriptExecutor(new ManagerBotPaths(
             @"C:\nonexistent\stop.bat",
@@ -204,7 +215,7 @@ public class ManagerBotSupportTests
         ManagerScriptResult result = executor.RestartOsEngineGraceful(() => { }, 15);
 
         Assert.False(result.Success);
-        Assert.Contains("не найден", result.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("OsEngine.exe", result.Message, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

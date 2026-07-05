@@ -99,7 +99,7 @@ namespace OsEngine.Robots.CustomBots
             _restartBatPath = CreateParameter("Restart OsEngine Bat", ManagerBotPaths.DefaultRestartBat, pathsTab);
             _startLightBatPath = CreateParameter("Start OsEngine Light Bat", ManagerBotPaths.DefaultStartLightBat, pathsTab);
             _rebootDelaySec = CreateParameter("Reboot Delay Sec", 60, 15, 600, 5, settingsTab);
-            _restartStartDelaySec = CreateParameter("Restart Start Delay Sec", 15, 10, 120, 5, settingsTab);
+            _restartStartDelaySec = CreateParameter("Restart Start Delay Sec", 15, 3, 120, 5, settingsTab);
 
             _secondTgEnabled = CreateParameter("Доп. Telegram вкл.", false, telegramTab);
             _secondTgBotToken = CreateParameter("Доп. Telegram Bot Token", string.Empty, telegramTab);

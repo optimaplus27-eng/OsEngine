@@ -4,7 +4,7 @@
 
 | Версия | Файл |
 |--------|------|
-| **ManagerBot `v1.0.1`** | `ManagerBot.cs`, `ManagerBotSupport.cs` |
+| **ManagerBot `v1.0.2`** | `ManagerBot.cs`, `ManagerBotSupport.cs` |
 
 > **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Вся логика в `CustomBots`, ядро не модифицируется.
 
@@ -15,7 +15,7 @@
 | Кнопка / Telegram | Действие | По умолчанию |
 |-------------------|----------|--------------|
 | **СТОП** | Штатное завершение OsEngine | `MainWindow.Close()` (~5–12 сек сохранение) |
-| **РЕ-СТАРТ** | Штатное завершение + отложенный старт | `start_osengine_robots_light.bat` через **Restart Start Delay Sec** (default 15) |
+| **РЕ-СТАРТ** | Штатное завершение + повторный запуск | PowerShell-watcher: ждёт выход `OsEngine.exe`, пауза **Restart Start Delay Sec**, `OsEngine.exe -robotslight` |
 | **СЕРВЕР** | Stop OsEngine + перезагрузка Windows | `Reboot Delay Sec` (60 с) |
 | **СТАТУС** | Сводка OsEngine + RAM/CPU/диск/uptime | — |
 
@@ -30,7 +30,7 @@ Telegram-клавиатура: `⏹ СТОП` | `🔄 РЕ-СТАРТ` / `🖥 �
 3. Вкладка **Telegram (доп.)**: токен и chat id отдельного бота-менеджера.
 4. Вкладка **Security**: `Whitelist chat id вкл.` (рекомендуется **On**) + доп. chat id при необходимости.
 5. Вкладка **Scripts**: пути к bat-файлам; **Start OsEngine Light Bat** — скрипт повторного запуска после рестарта.
-6. **Restart Start Delay Sec** (Settings) — пауза перед стартом после штатного закрытия (default 15 сек).
+6. **Restart Start Delay Sec** (Settings) — пауза **после выхода процесса** OsEngine перед стартом (default 15 сек).
 7. UI: вкладка **«Управление»** — те же команды с подсказками (ToolTip).
 
 ### Whitelist chat id
@@ -69,6 +69,7 @@ dotnet test project/OsEngine.Tests/OsEngine.Tests.csproj --filter "FullyQualifie
 - `DeleteBot`: отписка от событий, `Dispose` UI, `SecondaryTelegramNotifier`, `TelegramFanoutNotifier` (осн./доп.).
 - Worker-потоки команд — `IsBackground`, без бесконечных таймеров в боте.
 - `SecondaryTelegramNotifier` — единственный long-poll поток Telegram.
+- **v1.0.2:** рестарт — PowerShell-watcher ждёт завершения `OsEngine.exe`, затем `Start-Process` (не зависит от бага `ERRORLEVEL` в start.bat). Утечек не добавлено.
 - **v1.0.1:** рестарт — detached `cmd.exe` (fire-and-forget, без `WaitForExit`); стоп/рестарт не держат дочерние процессы OsEngine. Утечек не добавлено.
 
 ---
@@ -76,5 +77,5 @@ dotnet test project/OsEngine.Tests/OsEngine.Tests.csproj --filter "FullyQualifie
 ## Важно
 
 - **СЕРВЕР** требует прав администратора для `shutdown /r`.
-- **СТОП / РЕ-СТАРТ** через Telegram вызывают штатное закрытие OsEngine (с сохранением). ManagerBot завершится вместе с процессом; **РЕ-СТАРТ** поднимает новый экземпляр через detached `cmd` после задержки.
+- **СТОП / РЕ-СТАРТ** через Telegram вызывают штатное закрытие OsEngine (с сохранением). **РЕ-СТАРТ** поднимает новый экземпляр после выхода процесса (PowerShell-watcher, до 3 мин ожидания).
 - **СЕРВЕР** по-прежнему использует `taskkill` в stop.bat перед перезагрузкой Windows.

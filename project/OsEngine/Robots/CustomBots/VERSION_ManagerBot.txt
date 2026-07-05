@@ -1,6 +1,8 @@
 Bot: ManagerBot
-Version: 1.0.1
+Version: 1.0.2
 Role: Управление платформой OsEngine и Windows-сервером (не торгует). Команды из Telegram и UI: стоп/рестарт OsEngine, перезагрузка сервера, статус.
+
+Changes: v1.0.2 — РЕ-СТАРТ: PowerShell-watcher ждёт выход OsEngine.exe (poll 2 сек, max 3 мин), пауза Restart Start Delay Sec, прямой Start-Process OsEngine.exe -robotslight. Исправлен race v1.0.1 (start.bat пропускал старт пока процесс ещё жив). start_osengine_robots_light.bat: if errorlevel 1. Память: detached powershell, без WaitForExit.
 
 Changes: v1.0.1 — РЕ-СТАРТ/СТОП: штатное завершение через MainWindow.Close (сохранение данных) вместо синхронного restart.bat/taskkill. Рестарт: detached cmd + timeout + start_osengine_robots_light.bat (Restart Start Delay Sec). Параметр Start OsEngine Light Bat. Память: detached Process.Start без WaitForExit; без новых таймеров/коллекций.
 

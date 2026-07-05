@@ -14,7 +14,7 @@ namespace OsEngine.Robots.Management
 {
     public static class ManagerBotVersion
     {
-        public const string Version = "1.0.1";
+        public const string Version = "1.0.2";
         public const string BotName = "ManagerBot";
         public const string LogName = "ManagerBot";
     }
@@ -72,6 +72,19 @@ namespace OsEngine.Robots.Management
             }
 
             return configured.Length > 0 ? configured : DefaultStartLightBat;
+        }
+
+        public string ResolveOsEngineExePath()
+        {
+            string restartDir = Path.GetDirectoryName(RestartBatPath);
+            if (!string.IsNullOrWhiteSpace(restartDir))
+            {
+                return Path.Combine(restartDir, "OsEngine.exe");
+            }
+
+            return Path.Combine(
+                Path.GetDirectoryName(DefaultStartLightBat) ?? Environment.CurrentDirectory,
+                "OsEngine.exe");
         }
 
         public static string NormalizePath(string path, string fallback)
@@ -199,7 +212,7 @@ namespace OsEngine.Robots.Management
             ManagerBotAction.StopOsEngine =>
                 "Штатно завершить OsEngine (MainWindow.Close, сохранение данных).",
             ManagerBotAction.RestartOsEngine =>
-                "Штатно завершить OsEngine и запустить снова через Restart Start Delay Sec (start_osengine_robots_light.bat).",
+                "Штатно завершить OsEngine; после выхода процесса — пауза и запуск OsEngine.exe -robotslight.",
             ManagerBotAction.RebootServer =>
                 "Остановить OsEngine и перезагрузить Windows-сервер с задержкой.",
             ManagerBotAction.ShowStatus =>
@@ -622,14 +635,15 @@ namespace OsEngine.Robots.Management
 
         public ManagerScriptResult RestartOsEngineGraceful(Action requestGracefulShutdown, int startDelaySec)
         {
+            string exePath = Paths.ResolveOsEngineExePath();
             string startPath = Paths.ResolveStartLightBatPath();
-            if (!File.Exists(startPath))
+            if (!File.Exists(exePath) && !File.Exists(startPath))
             {
-                return ManagerScriptResult.Fail($"Файл не найден: {startPath}");
+                return ManagerScriptResult.Fail($"Не найден OsEngine.exe: {exePath}");
             }
 
-            int delay = Math.Clamp(startDelaySec, 10, 120);
-            ManagerScriptResult launch = LaunchDetachedStartAfterDelay(startPath, delay);
+            int delay = Math.Clamp(startDelaySec, 3, 120);
+            ManagerScriptResult launch = LaunchDetachedStartAfterProcessExit(exePath, startPath, delay);
             if (!launch.Success)
             {
                 return launch;
@@ -650,35 +664,57 @@ namespace OsEngine.Robots.Management
             }
 
             return ManagerScriptResult.Ok(
-                $"Штатное завершение OsEngine, повторный запуск через ~{delay} сек…");
+                $"Штатное завершение OsEngine; повторный запуск после выхода процесса (+{delay} сек).");
         }
 
-        private static ManagerScriptResult LaunchDetachedStartAfterDelay(string startBatPath, int delaySeconds)
+        private static ManagerScriptResult LaunchDetachedStartAfterProcessExit(
+            string exePath,
+            string startBatPath,
+            int delayAfterExitSec)
         {
-            string path = (startBatPath ?? string.Empty).Trim();
-            string workDir = Path.GetDirectoryName(path) ?? Environment.CurrentDirectory;
-            string fileName = Path.GetFileName(path);
+            string exe = (exePath ?? string.Empty).Trim();
+            string bat = (startBatPath ?? string.Empty).Trim();
+            string workDir = !string.IsNullOrWhiteSpace(exe)
+                ? Path.GetDirectoryName(exe) ?? Environment.CurrentDirectory
+                : Path.GetDirectoryName(bat) ?? Environment.CurrentDirectory;
 
-            string arguments =
-                "/c start \"\" /MIN cmd /c \"" +
-                $"cd /d \\\"{workDir}\\\" && " +
-                $"timeout /t {delaySeconds.ToString(CultureInfo.InvariantCulture)} /nobreak >nul && " +
-                $"call \\\"{fileName}\\\"\"";
+            bool useExe = File.Exists(exe);
+            if (!useExe && !File.Exists(bat))
+            {
+                return ManagerScriptResult.Fail($"Не найден OsEngine.exe: {exe}");
+            }
+
+            int delay = Math.Clamp(delayAfterExitSec, 3, 120);
+            string workDirEsc = EscapePowerShellSingleQuoted(workDir);
+            string launchCommand = useExe
+                ? $"Start-Process -FilePath '{EscapePowerShellSingleQuoted(exe)}' -ArgumentList '-robotslight' -WorkingDirectory '{workDirEsc}'"
+                : $"Start-Process -FilePath 'cmd.exe' -ArgumentList '/c','call','{EscapePowerShellSingleQuoted(bat)}' -WorkingDirectory '{workDirEsc}' -WindowStyle Hidden";
+
+            string command =
+                "$deadline = (Get-Date).AddMinutes(3); " +
+                "while ((Get-Process -Name OsEngine -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 2 }; " +
+                $"Start-Sleep -Seconds {delay.ToString(CultureInfo.InvariantCulture)}; " +
+                launchCommand;
 
             var startInfo = new ProcessStartInfo
             {
-                FileName = "cmd.exe",
-                Arguments = arguments,
+                FileName = "powershell.exe",
+                Arguments = $"-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command \"{command}\"",
                 UseShellExecute = false,
                 CreateNoWindow = true
             };
 
             if (Process.Start(startInfo) == null)
             {
-                return ManagerScriptResult.Fail("Не удалось запустить отложенный старт OsEngine.");
+                return ManagerScriptResult.Fail("Не удалось запустить watcher повторного старта OsEngine.");
             }
 
-            return ManagerScriptResult.Ok("Отложенный старт OsEngine запланирован.");
+            return ManagerScriptResult.Ok("Watcher повторного старта OsEngine запущен.");
+        }
+
+        private static string EscapePowerShellSingleQuoted(string value)
+        {
+            return (value ?? string.Empty).Replace("'", "''");
         }
 
         public ManagerScriptResult StopOsEngine() => RunBatch(Paths.StopBatPath);
