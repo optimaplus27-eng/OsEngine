@@ -14,7 +14,7 @@ namespace OsEngine.Robots.Management
 {
     public static class ManagerBotVersion
     {
-        public const string Version = "1.0.0";
+        public const string Version = "1.0.1";
         public const string BotName = "ManagerBot";
         public const string LogName = "ManagerBot";
     }
@@ -41,14 +41,38 @@ namespace OsEngine.Robots.Management
         public const string DefaultRestartBat =
             @"C:\OsEngine-master\project\OsEngine\bin\Debug\restart_osengine_robots_light.bat";
 
-        public ManagerBotPaths(string stopBatPath, string restartBatPath)
+        public const string DefaultStartLightBat =
+            @"C:\OsEngine-master\project\OsEngine\bin\Debug\start_osengine_robots_light.bat";
+
+        public const string DefaultStartLightBatFileName = "start_osengine_robots_light.bat";
+
+        public ManagerBotPaths(string stopBatPath, string restartBatPath, string startLightBatPath = null)
         {
             StopBatPath = NormalizePath(stopBatPath, DefaultStopBat);
             RestartBatPath = NormalizePath(restartBatPath, DefaultRestartBat);
+            StartLightBatPath = NormalizePath(startLightBatPath, DefaultStartLightBat);
         }
 
         public string StopBatPath { get; }
         public string RestartBatPath { get; }
+        public string StartLightBatPath { get; }
+
+        public string ResolveStartLightBatPath()
+        {
+            string configured = (StartLightBatPath ?? string.Empty).Trim();
+            if (configured.Length > 0 && File.Exists(configured))
+            {
+                return configured;
+            }
+
+            string restartDir = Path.GetDirectoryName(RestartBatPath);
+            if (!string.IsNullOrWhiteSpace(restartDir))
+            {
+                return Path.Combine(restartDir, DefaultStartLightBatFileName);
+            }
+
+            return configured.Length > 0 ? configured : DefaultStartLightBat;
+        }
 
         public static string NormalizePath(string path, string fallback)
         {
@@ -173,9 +197,9 @@ namespace OsEngine.Robots.Management
         public static string GetTooltip(ManagerBotAction action) => action switch
         {
             ManagerBotAction.StopOsEngine =>
-                "Остановить OsEngine (stop_osengine_robots.bat). Торговые роботы будут остановлены.",
+                "Штатно завершить OsEngine (MainWindow.Close, сохранение данных).",
             ManagerBotAction.RestartOsEngine =>
-                "Перезапустить OsEngine (restart_osengine_robots_light.bat): стоп + лёгкий старт.",
+                "Штатно завершить OsEngine и запустить снова через Restart Start Delay Sec (start_osengine_robots_light.bat).",
             ManagerBotAction.RebootServer =>
                 "Остановить OsEngine и перезагрузить Windows-сервер с задержкой.",
             ManagerBotAction.ShowStatus =>
@@ -576,6 +600,85 @@ namespace OsEngine.Robots.Management
             {
                 return ManagerScriptResult.Fail($"Ошибка запуска {path}: {ex.Message}");
             }
+        }
+
+        public ManagerScriptResult StopOsEngineGraceful(Action requestGracefulShutdown)
+        {
+            if (requestGracefulShutdown == null)
+            {
+                return ManagerScriptResult.Fail("Graceful shutdown недоступен.");
+            }
+
+            try
+            {
+                requestGracefulShutdown();
+                return ManagerScriptResult.Ok("Запрос на штатное завершение OsEngine (сохранение данных)…");
+            }
+            catch (Exception ex)
+            {
+                return ManagerScriptResult.Fail($"Ошибка штатного завершения: {ex.Message}");
+            }
+        }
+
+        public ManagerScriptResult RestartOsEngineGraceful(Action requestGracefulShutdown, int startDelaySec)
+        {
+            string startPath = Paths.ResolveStartLightBatPath();
+            if (!File.Exists(startPath))
+            {
+                return ManagerScriptResult.Fail($"Файл не найден: {startPath}");
+            }
+
+            int delay = Math.Clamp(startDelaySec, 10, 120);
+            ManagerScriptResult launch = LaunchDetachedStartAfterDelay(startPath, delay);
+            if (!launch.Success)
+            {
+                return launch;
+            }
+
+            if (requestGracefulShutdown == null)
+            {
+                return ManagerScriptResult.Fail("Graceful shutdown недоступен.");
+            }
+
+            try
+            {
+                requestGracefulShutdown();
+            }
+            catch (Exception ex)
+            {
+                return ManagerScriptResult.Fail($"Ошибка штатного завершения: {ex.Message}");
+            }
+
+            return ManagerScriptResult.Ok(
+                $"Штатное завершение OsEngine, повторный запуск через ~{delay} сек…");
+        }
+
+        private static ManagerScriptResult LaunchDetachedStartAfterDelay(string startBatPath, int delaySeconds)
+        {
+            string path = (startBatPath ?? string.Empty).Trim();
+            string workDir = Path.GetDirectoryName(path) ?? Environment.CurrentDirectory;
+            string fileName = Path.GetFileName(path);
+
+            string arguments =
+                "/c start \"\" /MIN cmd /c \"" +
+                $"cd /d \\\"{workDir}\\\" && " +
+                $"timeout /t {delaySeconds.ToString(CultureInfo.InvariantCulture)} /nobreak >nul && " +
+                $"call \\\"{fileName}\\\"\"";
+
+            var startInfo = new ProcessStartInfo
+            {
+                FileName = "cmd.exe",
+                Arguments = arguments,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+
+            if (Process.Start(startInfo) == null)
+            {
+                return ManagerScriptResult.Fail("Не удалось запустить отложенный старт OsEngine.");
+            }
+
+            return ManagerScriptResult.Ok("Отложенный старт OsEngine запланирован.");
         }
 
         public ManagerScriptResult StopOsEngine() => RunBatch(Paths.StopBatPath);

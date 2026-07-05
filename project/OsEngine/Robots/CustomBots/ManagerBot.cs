@@ -27,7 +27,9 @@ namespace OsEngine.Robots.CustomBots
         private StrategyParameterString _regime;
         private StrategyParameterString _stopBatPath;
         private StrategyParameterString _restartBatPath;
+        private StrategyParameterString _startLightBatPath;
         private StrategyParameterInt _rebootDelaySec;
+        private StrategyParameterInt _restartStartDelaySec;
 
         private StrategyParameterBool _secondTgEnabled;
         private StrategyParameterString _secondTgBotToken;
@@ -95,7 +97,9 @@ namespace OsEngine.Robots.CustomBots
             _regime = CreateParameter("Regime", "Off", new[] { "Off", "On" }, settingsTab);
             _stopBatPath = CreateParameter("Stop OsEngine Bat", ManagerBotPaths.DefaultStopBat, pathsTab);
             _restartBatPath = CreateParameter("Restart OsEngine Bat", ManagerBotPaths.DefaultRestartBat, pathsTab);
+            _startLightBatPath = CreateParameter("Start OsEngine Light Bat", ManagerBotPaths.DefaultStartLightBat, pathsTab);
             _rebootDelaySec = CreateParameter("Reboot Delay Sec", 60, 15, 600, 5, settingsTab);
+            _restartStartDelaySec = CreateParameter("Restart Start Delay Sec", 15, 10, 120, 5, settingsTab);
 
             _secondTgEnabled = CreateParameter("Доп. Telegram вкл.", false, telegramTab);
             _secondTgBotToken = CreateParameter("Доп. Telegram Bot Token", string.Empty, telegramTab);
@@ -142,7 +146,19 @@ namespace OsEngine.Robots.CustomBots
         {
             _scriptExecutor = new ManagerScriptExecutor(new ManagerBotPaths(
                 _stopBatPath?.ValueString,
-                _restartBatPath?.ValueString));
+                _restartBatPath?.ValueString,
+                _startLightBatPath?.ValueString));
+        }
+
+        private void RequestGracefulOsEngineShutdown()
+        {
+            if (!MainWindow.GetDispatcher.CheckAccess())
+            {
+                MainWindow.GetDispatcher.Invoke(RequestGracefulOsEngineShutdown);
+                return;
+            }
+
+            System.Windows.Application.Current?.MainWindow?.Close();
         }
 
         private void ConfigureSecondaryTelegram()
@@ -289,11 +305,15 @@ namespace OsEngine.Robots.CustomBots
                 switch (action)
                 {
                     case ManagerBotAction.StopOsEngine:
-                        DeliverResult(_scriptExecutor.StopOsEngine(), fromTelegram);
+                        DeliverResult(_scriptExecutor.StopOsEngineGraceful(RequestGracefulOsEngineShutdown), fromTelegram);
                         break;
 
                     case ManagerBotAction.RestartOsEngine:
-                        DeliverResult(_scriptExecutor.RestartOsEngine(), fromTelegram);
+                        DeliverResult(
+                            _scriptExecutor.RestartOsEngineGraceful(
+                                RequestGracefulOsEngineShutdown,
+                                _restartStartDelaySec.ValueInt),
+                            fromTelegram);
                         break;
 
                     case ManagerBotAction.RebootServer:
