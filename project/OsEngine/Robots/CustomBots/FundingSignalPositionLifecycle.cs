@@ -210,6 +210,17 @@ namespace OsEngine.Robots.Arbitrage
                 return;
             }
 
+            if (action == CarryTradeLegIntegrityLogic.IntegrityAction.CloseLongSurvivor ||
+                action == CarryTradeLegIntegrityLogic.IntegrityAction.CloseShortSurvivor)
+            {
+                bool closeInProgress = pair.ClosingSinceUtc != DateTime.MinValue;
+                CarryTradeLegIntegrityLogic.PairLegJournalSnapshot journal = BuildLegJournalSnapshot(pair);
+                if (CarryTradeLegIntegrityLogic.ShouldSuppressSurvivorHedge(action, closeInProgress, journal))
+                {
+                    return;
+                }
+            }
+
             string hedgeKey = pair.SecurityName + "|" + (pair.UniqueComment ?? string.Empty);
             if (_lastLegHedgeAttempt.TryGetValue(hedgeKey, out DateTime last) &&
                 (nowUtc - last) < LegHedgeAttemptThrottle)
@@ -333,6 +344,62 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return false;
+        }
+
+        private CarryTradeLegIntegrityLogic.PairLegJournalSnapshot BuildLegJournalSnapshot(CarryTradePair pair)
+        {
+            var snapshot = new CarryTradeLegIntegrityLogic.PairLegJournalSnapshot();
+
+            foreach (BotTabSimple tab in EnumerateAllCandidateTabs())
+            {
+                if (tab?.PositionsAll == null)
+                {
+                    continue;
+                }
+
+                foreach (Position pos in tab.PositionsAll)
+                {
+                    if (pos == null || !MatchesPairPosition(pos, pair))
+                    {
+                        continue;
+                    }
+
+                    bool isLong = pos.Direction == Side.Buy;
+                    bool botClose = CarryTradeLegIntegrityLogic.IsBotInitiatedClose(pos.SignalTypeClose);
+
+                    if (pos.State == PositionStateType.Closing && botClose)
+                    {
+                        if (isLong)
+                        {
+                            snapshot.LongClosingBotInitiated = true;
+                        }
+                        else
+                        {
+                            snapshot.ShortClosingBotInitiated = true;
+                        }
+                    }
+                    else if (pos.State == PositionStateType.Done && botClose)
+                    {
+                        if (isLong)
+                        {
+                            snapshot.LongDoneBotClosed = true;
+                        }
+                        else
+                        {
+                            snapshot.ShortDoneBotClosed = true;
+                        }
+                    }
+                }
+            }
+
+            return snapshot;
+        }
+
+        private static bool MatchesPairPosition(Position pos, CarryTradePair pair)
+        {
+            return string.Equals(pos.SignalTypeOpen, pair.UniqueComment, StringComparison.Ordinal) ||
+                   (pair.PosLong > 0 && pos.Number == pair.PosLong) ||
+                   (pair.PosShort > 0 && pos.Number == pair.PosShort);
         }
 
         private static List<Position> FindLivePositionsForPair(BotTabSimple tab, CarryTradePair pair)
@@ -1082,10 +1149,7 @@ namespace OsEngine.Robots.Arbitrage
                     continue;
                 }
 
-                bool match =
-                    string.Equals(pos.SignalTypeOpen, pair.UniqueComment, StringComparison.Ordinal) ||
-                    (pair.PosLong > 0 && pos.Number == pair.PosLong) ||
-                    (pair.PosShort > 0 && pos.Number == pair.PosShort);
+                bool match = MatchesPairPosition(pos, pair);
 
                 if (match)
                 {

@@ -1721,4 +1721,51 @@ public class FundingSignalCarryTradeSupportTests
         Assert.False(CarryTradeLegIntegrityLogic.IsBotInitiatedClose(string.Empty));
         Assert.False(CarryTradeLegIntegrityLogic.IsBotInitiatedClose("Liquidation"));
     }
+
+    [Fact]
+    public void LegIntegrity_ShouldSuppressSurvivorHedge_DuringBotClose()
+    {
+        var journal = new CarryTradeLegIntegrityLogic.PairLegJournalSnapshot
+        {
+            LongDoneBotClosed = true
+        };
+
+        Assert.True(CarryTradeLegIntegrityLogic.ShouldSuppressSurvivorHedge(
+            CarryTradeLegIntegrityLogic.IntegrityAction.CloseShortSurvivor,
+            pairCloseInProgress: false,
+            journal));
+
+        Assert.False(CarryTradeLegIntegrityLogic.ShouldSuppressSurvivorHedge(
+            CarryTradeLegIntegrityLogic.IntegrityAction.CloseShortSurvivor,
+            pairCloseInProgress: false,
+            new CarryTradeLegIntegrityLogic.PairLegJournalSnapshot()));
+
+        Assert.True(CarryTradeLegIntegrityLogic.ShouldSuppressSurvivorHedge(
+            CarryTradeLegIntegrityLogic.IntegrityAction.CloseLongSurvivor,
+            pairCloseInProgress: true,
+            new CarryTradeLegIntegrityLogic.PairLegJournalSnapshot()));
+
+        journal = new CarryTradeLegIntegrityLogic.PairLegJournalSnapshot
+        {
+            LongClosingBotInitiated = true
+        };
+        Assert.True(CarryTradeLegIntegrityLogic.ShouldSuppressSurvivorHedge(
+            CarryTradeLegIntegrityLogic.IntegrityAction.CloseLongSurvivor,
+            pairCloseInProgress: false,
+            journal));
+
+        journal = new CarryTradeLegIntegrityLogic.PairLegJournalSnapshot
+        {
+            ShortClosingBotInitiated = true
+        };
+        Assert.True(CarryTradeLegIntegrityLogic.ShouldSuppressSurvivorHedge(
+            CarryTradeLegIntegrityLogic.IntegrityAction.CloseShortSurvivor,
+            pairCloseInProgress: false,
+            journal));
+
+        Assert.False(CarryTradeLegIntegrityLogic.ShouldSuppressSurvivorHedge(
+            CarryTradeLegIntegrityLogic.IntegrityAction.ClearBothGone,
+            pairCloseInProgress: true,
+            journal));
+    }
 }

@@ -1,8 +1,10 @@
 Bot: FundingSignalCarryTradeBot
-Version: 1.6.24
+Version: 1.6.25
 Role: Executor (CSV reader, carry-trade open/close)
 Signal source: C:\FundingArbitrageSignalsBot\data\signals\current.csv
 Pair with: FundingShortListSignalCarryTradeBot (scanner/writer) v1.8.2
+
+Changes: v1.6.25 — Leg Integrity: не hedge-ить выжившую ногу при штатном close (CarryTradeClose/Rollback) или ClosingSinceUtc. ShouldSuppressSurvivorHedge по journal (Done/Closing с CarryTrade*). Устраняет ложный HEDGE при закрытии пары по :50 / PNL (VANRY). Память: BuildLegJournalSnapshot — stack-only снимок, без новых коллекций/таймеров.
 
 Changes: v1.6.24 — Документация disconnect vs hedge: при потере связи (IsConnected=false / EventsIsOn=false) hedge второй ноги НЕ выполняется — бот переподключает вкладку (EnsureOpenLegTabsConnected, ForceReconnectTab), удерживает open-leg pinned. Hedge (CarryTradeLegHedge) только при фактическом исчезновении позиции из journal (ликвидация/внешнее закрытие). При штатном close offline-ноги — форс CloseAtMarket через ≥3 мин (ORPHAN). Память: _lastLegHedgeAttempt pruned в PruneThrottleMaps (10 мин retention).
 

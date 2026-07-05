@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.24";
+        public const string Version = "1.6.25";
         public const string BotName = "FundingSignalCarryTradeBot";
     }
 
@@ -31,7 +31,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.9";
+        public const string Version = "1.3.10";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -3300,6 +3300,50 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return IntegrityAction.None;
+        }
+
+        /// <summary>
+        /// Снимок journal по ногам пары — для отличия штатного close/rollback от ликвидации.
+        /// </summary>
+        public sealed class PairLegJournalSnapshot
+        {
+            public bool LongDoneBotClosed { get; set; }
+            public bool ShortDoneBotClosed { get; set; }
+            public bool LongClosingBotInitiated { get; set; }
+            public bool ShortClosingBotInitiated { get; set; }
+        }
+
+        /// <summary>
+        /// Не hedge-ить выжившую ногу, если пропавшая закрыта ботом (CarryTradeClose/Rollback)
+        /// или пара уже в штатном закрытии (TryClosePair / ClosingSinceUtc).
+        /// </summary>
+        public static bool ShouldSuppressSurvivorHedge(
+            IntegrityAction action,
+            bool pairCloseInProgress,
+            PairLegJournalSnapshot journal)
+        {
+            if (journal == null)
+            {
+                return false;
+            }
+
+            if (action != IntegrityAction.CloseLongSurvivor &&
+                action != IntegrityAction.CloseShortSurvivor)
+            {
+                return false;
+            }
+
+            if (pairCloseInProgress)
+            {
+                return true;
+            }
+
+            if (action == IntegrityAction.CloseShortSurvivor)
+            {
+                return journal.LongDoneBotClosed || journal.ShortClosingBotInitiated;
+            }
+
+            return journal.ShortDoneBotClosed || journal.LongClosingBotInitiated;
         }
     }
 

@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Базовый `FundingSignalCarryTradeBot` не используется. Оба executor'а читают один `current.csv`; PNL отличается только логикой закрытия (наследование от core).
 
-> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.8.2`, **Executor PNL `v1.3.9`** (core `v1.6.24`).
+> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Перенесено с базы `net9.0` (2.0.1.4): кастомные боты в `Robots/CustomBots`, реапплай BitGet-guard (Unified Account / ошибка 40085) в ядре. Версии ботов: Scanner `v1.8.2`, **Executor PNL `v1.3.10`** (core `v1.6.25`).
 
 ### Разработка и правки кода
 
@@ -597,7 +597,7 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 1. **Open-leg pinned:** `CollectOpenPositionLegTabs` — обе ноги остаются в `allowed`, тиринг Warm/Cold их не отключает.
 2. **Reconnect:** `EnsureOpenLegTabsConnected` → `EventsIsOn=true`; при `IsConnected=false` → `ForceReconnectTab`.
 3. **Защита от CSV-diff:** `DisconnectPairLegsIfUnused` / `DisconnectCoinsForCurrentPairs` пропускают пары с `PairHasOpenLegs`.
-4. **Leg Integrity (5 с):** hedge только если одна нога пропала из journal, вторая ещё жива → User `🚨 HEDGE`.
+4. **Leg Integrity (5 с):** hedge только если одна нога пропала из journal **и** это не штатное закрытие бота (`CarryTradeClose`/`Rollback`, `ClosingSinceUtc`) → User `🚨 HEDGE`.
 5. **Штатное закрытие пары** при offline-ноге: `ForceReconnectTab` + ожидание до **3 мин** → форс `CloseAtMarket` на **этой же** ноге + User `🛑 ORPHAN` (не hedge противоположной).
 
 **Ручной disconnect** (`ManuallyDisconnectedTabs`): автопереподключение и `ForceReconnectTab` **не выполняются**; hedge — только после подтверждённого закрытия позиции на бирже.
@@ -624,10 +624,16 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.2** |
-| FundingSignalCarryTradeBot | **1.6.24** |
-| FundingSignalCarryTradePNLBot | **1.3.9** |
+| FundingSignalCarryTradeBot | **1.6.25** |
+| FundingSignalCarryTradePNLBot | **1.3.10** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
+
+### Executor PnL v1.3.10 (2026-07-05) — `FundingSignalCarryTradePNLBot` (production)
+
+- **Leg Integrity fix:** poll-path не hedge-ит выжившую ногу при штатном закрытии пары (`CarryTradeClose`, `CarryTradeRollback`) или пока `ClosingSinceUtc` активен. `ShouldSuppressSurvivorHedge` по journal (Done/Closing с `CarryTrade*`).
+- **Память:** `BuildLegJournalSnapshot` — stack-only, без новых коллекций/таймеров; `_lastLegHedgeAttempt` pruned в `PruneThrottleMaps`.
+- UI Version: `1.3.10 (core 1.6.25)`.
 
 ### Executor PnL v1.3.9 (2026-07-04) — `FundingSignalCarryTradePNLBot` (production)
 
