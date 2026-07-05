@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Версии: Scanner `v1.8.3`, **Executor PNL `v1.3.18`** (CarryTradeCore `v1.6.34`).
+> **Платформа:** OsEngine `2.0.1.7` (`net10.0-windows`). Версии: Scanner `v1.8.4`, **Executor PNL `v1.3.18`** (CarryTradeCore `v1.6.34`).
 
 ### Разработка и правки кода
 
@@ -626,7 +626,7 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 
 | Компонент | Версия |
 |-----------|--------|
-| FundingShortListSignalCarryTradeBot | **1.8.3** |
+| FundingShortListSignalCarryTradeBot | **1.8.4** |
 | FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.28** |
 | FundingSignalCarryTradePNLBot | **1.3.13** |
 | FundingSignalsService | 1.2.0 |
@@ -875,6 +875,12 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
   - Запись **синхронно прямо на диск** в `Engine\Log\FatalErrors_<дата>.txt` (полный тип/сообщение/стек + все inner-исключения), т.к. штатная очередь логов OsEngine при гибели процесса может не успеть сброситься.
   - Обработчики ставятся **один раз на процесс** (idempotent, `Interlocked`), несколько экземпляров бота их не дублируют; они статические и не держат ссылку на экземпляр (без утечек).
 
+### Scanner v1.8.4 (2026-07-05)
+
+- **Telegram «📋 Показать позиции»:** 5-я кнопка в reply-клавиатуре доп. бота (отдельная строка). Live-отчёт по подключённым биржам и открытым позициям — данные напрямую из `ServerMaster.GetServers()` → `Portfolio.GetPositionOnBoard()` (как вкладка «Портфель» OsEngine), **не из журнала бота**. Фильтр нулевых строк — как в `ServerMasterPortfoliosPainter`. Учитывается `Excluded Exchanges` (Balance Report).
+- Реализация: `PortfolioPositionsCollector`, `PortfolioPositionsReportBuilder` в `BalanceReportSupport.cs`; обработчик `command5` → `SendPositionsReportAsync()`.
+- **Память:** снимок создаётся on-demand в `Task.Run`, без статических коллекций/таймеров/подписок; после отправки отчёта snapshot GC-собирается.
+
 ### Scanner v1.8.3 (2026-07-05)
 
 - **Catch-up CSV export:** если основной скан (`Scan At Hour Minute`, default :35) пропущен (ре-старт OsEngine), scanner повторно экспортирует `current.csv`, **только если** до ближайшего funding settlement остаётся ≥ `Catch-up Open At + Catch-up Warm Lead` мин (default 5+15=20). Primary grace :35–:39 без ограничения окна.
@@ -1025,6 +1031,7 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
   - `/command2` — Отчёт подробно → `CurrentDetailed`
   - `/command3` — Сводка кратко → `OverviewBrief`
   - `/command4` — Сводка подробно → `OverviewDetailed`
+  - `/command5` — Показать позиции → live-отчёт по биржам/позициям (v1.8.4)
 - Приём команд — отдельный фоновый поток `getUpdates` (long-poll). Принимаются и слэш-команды, и нажатия кнопок (по тексту). Команда запускает `SendBalanceReportAsync(kind)`.
 - Команды работают **только на дополнительном боте** (ядро `ServerTelegram` OsEngine не модифицируется). Нельзя использовать тот же токен, что и у основного бота OsEngine — будет конфликт `getUpdates` (409).
 - Реализация в `SecondaryTelegramNotifier` (`FundingSignalCarryTradeSupport.cs`): `ConfigureCommands`, `CommandReceived`, `setMyCommands`, reply-клавиатура.

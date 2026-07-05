@@ -291,7 +291,8 @@ namespace OsEngine.Robots.Arbitrage
             new TelegramMenuCommand("command1", "📄 Отчёт кратко"),
             new TelegramMenuCommand("command2", "📊 Отчёт подробно"),
             new TelegramMenuCommand("command3", "🗓 Сводка кратко"),
-            new TelegramMenuCommand("command4", "📈 Сводка подробно")
+            new TelegramMenuCommand("command4", "📈 Сводка подробно"),
+            new TelegramMenuCommand("command5", "📋 Показать позиции")
         };
 
         private void ConfigureSecondaryTelegram()
@@ -381,6 +382,14 @@ namespace OsEngine.Robots.Arbitrage
                 "command4" => BalanceReportKind.OverviewDetailed,
                 _ => null
             };
+
+            if (string.Equals(command, "command5", StringComparison.OrdinalIgnoreCase))
+            {
+                _secondaryTelegram.Send("⏳ Показать позиции: готовлю отчёт…");
+                SendLog("📲 Telegram-команда /command5 → positions", LogMessageType.System);
+                SendPositionsReportAsync();
+                return;
+            }
 
             if (kind == null)
             {
@@ -1224,6 +1233,27 @@ namespace OsEngine.Robots.Arbitrage
                 .Where(x => !string.IsNullOrEmpty(x));
         }
 
+        private void SendPositionsReportAsync()
+        {
+            Task.Run(() =>
+            {
+                try
+                {
+                    PortfolioPositionsSnapshot snapshot =
+                        PortfolioPositionsCollector.CollectLive(ParseExcludedExchanges());
+                    string report = PortfolioPositionsReportBuilder.Build(snapshot);
+                    SendReportToTelegram(report);
+                    SendLog(
+                        $"📨 Positions report ({snapshot.Rows.Count} портфелей) отправлен в Telegram",
+                        LogMessageType.System);
+                }
+                catch (Exception ex)
+                {
+                    SendLog($"⚠️ Positions report error: {ex.Message}", LogMessageType.Error);
+                }
+            });
+        }
+
         private void SendBalanceReportAsync(BalanceReportKind kind, bool autoTriggered)
         {
             Task.Run(() =>
@@ -1628,7 +1658,7 @@ namespace OsEngine.Robots.Arbitrage
 
     public static class ShortListScannerVersion
     {
-        public const string Version = "1.8.3";
+        public const string Version = "1.8.4";
         public const string BotName = "FundingShortListSignalCarryTradeBot";
     }
 

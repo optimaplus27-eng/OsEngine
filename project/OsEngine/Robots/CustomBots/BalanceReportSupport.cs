@@ -698,4 +698,250 @@ namespace OsEngine.Robots.Arbitrage
             }
         }
     }
+
+    /// <summary>
+    /// Снимок позиций на board-портфелях подключённых бирж (live, как вкладка «Портфель»).
+    /// </summary>
+    public sealed class PortfolioPositionsSnapshot
+    {
+        public DateTime TimestampUtc { get; set; } = DateTime.UtcNow;
+
+        public List<PortfolioPositionsRow> Rows { get; } = new List<PortfolioPositionsRow>();
+    }
+
+    public sealed class PortfolioPositionsRow
+    {
+        public string ServerName { get; set; } = string.Empty;
+
+        public string PortfolioNumber { get; set; } = string.Empty;
+
+        public decimal ValueBegin { get; set; }
+
+        public decimal ValueCurrent { get; set; }
+
+        public decimal ValueBlocked { get; set; }
+
+        public decimal UnrealizedPnl { get; set; }
+
+        public List<PositionOnBoard> Positions { get; } = new List<PositionOnBoard>();
+    }
+
+    /// <summary>
+    /// Сбор позиций напрямую из ServerMaster / IServer.Portfolios (не из journal бота).
+    /// Логика видимости строк — как в ServerMasterPortfoliosPainter.PaintPortfolio.
+    /// </summary>
+    public static class PortfolioPositionsCollector
+    {
+        public static PortfolioPositionsSnapshot CollectLive(IEnumerable<string> excludedExchanges = null)
+        {
+            var excluded = BuildExclusionSet(excludedExchanges);
+            var snapshot = new PortfolioPositionsSnapshot
+            {
+                TimestampUtc = DateTime.UtcNow
+            };
+
+            List<IServer> servers = ServerMaster.GetServers();
+            if (servers == null || servers.Count == 0)
+            {
+                return snapshot;
+            }
+
+            foreach (IServer server in servers)
+            {
+                if (server == null || server.ServerStatus != ServerConnectStatus.Connect)
+                {
+                    continue;
+                }
+
+                string exchangeName = BalanceSnapshotCollector.GetExchangeName(server);
+                if (excluded.Contains(exchangeName))
+                {
+                    continue;
+                }
+
+                List<Portfolio> portfolios = server.Portfolios;
+                if (portfolios == null)
+                {
+                    continue;
+                }
+
+                foreach (Portfolio portfolio in portfolios)
+                {
+                    if (portfolio == null || string.Equals(portfolio.Number, "FinamVirtual", StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+
+                    if (!ShouldIncludePortfolio(portfolio))
+                    {
+                        continue;
+                    }
+
+                    var row = new PortfolioPositionsRow
+                    {
+                        ServerName = !string.IsNullOrWhiteSpace(portfolio.ServerUniqueName)
+                            ? portfolio.ServerUniqueName.Trim()
+                            : exchangeName,
+                        PortfolioNumber = portfolio.Number ?? string.Empty,
+                        ValueBegin = portfolio.ValueBegin,
+                        ValueCurrent = portfolio.ValueCurrent,
+                        ValueBlocked = portfolio.ValueBlocked,
+                        UnrealizedPnl = portfolio.UnrealizedPnl
+                    };
+
+                    List<PositionOnBoard> positions = portfolio.GetPositionOnBoard();
+                    if (positions != null)
+                    {
+                        foreach (PositionOnBoard pos in positions)
+                        {
+                            if (pos != null && IsPositionVisible(pos))
+                            {
+                                row.Positions.Add(pos);
+                            }
+                        }
+                    }
+
+                    snapshot.Rows.Add(row);
+                }
+            }
+
+            snapshot.Rows.Sort((a, b) =>
+                string.Compare(a.ServerName, b.ServerName, StringComparison.OrdinalIgnoreCase));
+
+            return snapshot;
+        }
+
+        public static bool ShouldIncludePortfolio(Portfolio portfolio)
+        {
+            if (portfolio == null)
+            {
+                return false;
+            }
+
+            if (portfolio.ValueBegin != 0m || portfolio.ValueCurrent != 0m || portfolio.ValueBlocked != 0m)
+            {
+                return true;
+            }
+
+            List<PositionOnBoard> positions = portfolio.GetPositionOnBoard();
+            if (positions == null)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < positions.Count; i++)
+            {
+                if (positions[i] != null && IsPositionVisible(positions[i]))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        public static bool IsPositionVisible(PositionOnBoard position)
+        {
+            if (position == null)
+            {
+                return false;
+            }
+
+            return position.ValueBegin != 0m
+                || position.ValueCurrent != 0m
+                || position.ValueBlocked != 0m;
+        }
+
+        private static HashSet<string> BuildExclusionSet(IEnumerable<string> excludedExchanges)
+        {
+            var excluded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (excludedExchanges == null)
+            {
+                return excluded;
+            }
+
+            foreach (string item in excludedExchanges)
+            {
+                if (!string.IsNullOrWhiteSpace(item))
+                {
+                    excluded.Add(item.Trim());
+                }
+            }
+
+            return excluded;
+        }
+    }
+
+    public static class PortfolioPositionsReportBuilder
+    {
+        private const string Separator = "━━━━━━━━━━━━━━━━━━━━━";
+
+        public static string Build(PortfolioPositionsSnapshot snapshot)
+        {
+            if (snapshot == null)
+            {
+                return "⚠️ Нет данных портфеля.";
+            }
+
+            var sb = new StringBuilder();
+            sb.AppendLine("📋 ПОЗИЦИИ НА БИРЖАХ");
+            sb.AppendLine($"🕐 {FormatTimestamp(snapshot.TimestampUtc)} UTC");
+            sb.AppendLine(Separator);
+
+            if (snapshot.Rows.Count == 0)
+            {
+                sb.AppendLine("⚠️ Нет подключённых бирж или портфели пусты.");
+                return sb.ToString().TrimEnd();
+            }
+
+            foreach (PortfolioPositionsRow row in snapshot.Rows)
+            {
+                sb.AppendLine($"🏦 {row.ServerName} · {row.PortfolioNumber}");
+                sb.AppendLine(
+                    $"   Сейчас: {FormatDecimal(row.ValueCurrent)} | " +
+                    $"Блок: {FormatDecimal(row.ValueBlocked)} | " +
+                    $"uPnL: {FormatSignedDecimal(row.UnrealizedPnl)}");
+
+                if (row.Positions.Count == 0)
+                {
+                    sb.AppendLine("   (нет открытых позиций)");
+                    sb.AppendLine();
+                    continue;
+                }
+
+                foreach (PositionOnBoard pos in row.Positions
+                             .OrderBy(p => p.SecurityNameCode, StringComparer.OrdinalIgnoreCase))
+                {
+                    sb.AppendLine(
+                        $"   · {pos.SecurityNameCode}  vol {FormatDecimal(pos.ValueCurrent)}  " +
+                        $"uPnL {FormatSignedDecimal(pos.UnrealizedPnl)}");
+                }
+
+                sb.AppendLine();
+            }
+
+            return sb.ToString().TrimEnd();
+        }
+
+        private static string FormatTimestamp(DateTime utc) =>
+            utc.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+
+        private static string FormatDecimal(decimal value) =>
+            value.ToString("0.########", CultureInfo.InvariantCulture);
+
+        private static string FormatSignedDecimal(decimal value)
+        {
+            if (value > 0m)
+            {
+                return "+" + FormatDecimal(value);
+            }
+
+            if (value < 0m)
+            {
+                return FormatDecimal(value);
+            }
+
+            return "0";
+        }
+    }
 }
