@@ -1,9 +1,11 @@
 Bot: FundingSignalCarryTradePNLBot
-Version: 1.3.16
+Version: 1.3.17
 Role: Executor (наследник FundingSignalCarryTradeBot) — двухфазный выход: PNL_funding gate, затем PNL_trading
 Signal source: C:\FundingArbitrageSignalsBot\data\signals\current.csv
 Pair with: FundingShortListSignalCarryTradeBot (scanner/writer) v1.8.3
-Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.32
+Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.33
+
+Changes: v1.3.17 — наследует core v1.6.33: фикс IndexOutOfRangeException в SyncFundingEventSubscriptions (lock funding-словаря, snapshot ConnectedTabs, catch в OnScreenerNewTabCreated). Устраняет крэш при TryLoadTabs screener.
 
 Описание: production-executor (PricePNL). Клон FundingSignalCarryTradeBot с другой ТОЛЬКО логикой закрытия позиций.
 Вход в funding-окне, подключения, приоритеты, orphan-sweep, paper-trading, UI, Telegram —

@@ -1,8 +1,10 @@
 Bot: FundingSignalCarryTradeBot
-Version: 1.6.32
+Version: 1.6.33
 Role: CarryTradeCore — CSV reader, carry-trade open/lifecycle; [Bot] FundingSignalCarryTradeBot; fallback time-exit; PNL override закрытия
 Signal source: C:\FundingArbitrageSignalsBot\data\signals\current.csv
 Pair with: FundingShortListSignalCarryTradeBot (scanner/writer) v1.8.3
+
+Changes: v1.6.33 — thread-safety SyncFundingEventSubscriptions: lock _fundingSubscriptionsSync для snapshot/subscribe/unsubscribe funding-словаря; SnapshotFundingSubscriptionKeys; ConnectedTabs snapshot под lock (_bot.Sync); IndexOutOfRangeException в startup enforcement и OnScreenerNewTabCreated. Устраняет крэш PricePNL при TryLoadTabs / NewTabCreateEvent.
 
 Changes: v1.6.32 — Telegram UI как у сканера: вкладки «Telegram (осн.)» и «Telegram (доп.)» с до 3 доп. получателей (chat id + уровень Off/User/User+Error/All); TelegramFanoutNotifier для основного и доп. токена. Память: фиксированные списки параметров (3 слота), fanout Dispose в DeleteBot; общий класс с сканером, без новых таймеров в боте.
 

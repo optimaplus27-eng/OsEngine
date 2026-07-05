@@ -31,6 +31,7 @@ namespace OsEngine.Robots.Arbitrage
         private readonly List<BotTabScreener> _screeners;
         private readonly Dictionary<BotTabSimple, FundingTabSubscription> _fundingSubscriptions =
             new Dictionary<BotTabSimple, FundingTabSubscription>();
+        private readonly object _fundingSubscriptionsSync = new object();
         private System.Threading.Timer _startupEnforceTimer;
         private int _startupEnforceTicks;
         private DateTime _lastScreenerRefreshUtc = DateTime.MinValue;
@@ -136,7 +137,7 @@ namespace OsEngine.Robots.Arbitrage
                     EnforceSelectiveConnection();
                     _bot.Ui.ScheduleConnectionsTableUpdate();
                 }
-                catch (Exception ex) when (ex is OverflowException || ex is InvalidOperationException || ex is ArgumentException)
+                catch (Exception ex) when (ex is OverflowException || ex is InvalidOperationException || ex is IndexOutOfRangeException)
                 {
                     _bot.SendBotLog($"⚠️ StartupEnforcement initial: {ex.GetType().Name} — {ex.Message}", LogMessageType.Error);
                 }
@@ -162,7 +163,7 @@ namespace OsEngine.Robots.Arbitrage
                         EnforceSelectiveConnection();
                         _bot.Ui.ScheduleConnectionsTableUpdate();
                     }
-                    catch (Exception ex) when (ex is OverflowException || ex is InvalidOperationException || ex is ArgumentException)
+                    catch (Exception ex) when (ex is OverflowException || ex is InvalidOperationException || ex is ArgumentException || ex is IndexOutOfRangeException)
                     {
                         _bot.SendBotLog($"⚠️ StartupEnforcement tick {_startupEnforceTicks}: {ex.GetType().Name} — {ex.Message}", LogMessageType.Error);
                     }
@@ -223,7 +224,13 @@ namespace OsEngine.Robots.Arbitrage
                     }
                 }
 
-                foreach (var tab in _shared.ConnectedTabs)
+                List<BotTabSimple> connectedSnapshot;
+                lock (_bot.Sync)
+                {
+                    connectedSnapshot = _shared.ConnectedTabs.ToList();
+                }
+
+                foreach (var tab in connectedSnapshot)
                 {
                     if (tab != null && tab.EventsIsOn)
                     {
@@ -231,15 +238,7 @@ namespace OsEngine.Robots.Arbitrage
                     }
                 }
 
-                List<BotTabSimple> currentKeys;
-                try
-                {
-                    currentKeys = _fundingSubscriptions.Keys.ToList();
-                }
-                catch (Exception ex) when (ex is OverflowException || ex is InvalidOperationException)
-                {
-                    currentKeys = new List<BotTabSimple>();
-                }
+                List<BotTabSimple> currentKeys = SnapshotFundingSubscriptionKeys();
 
                 foreach (var tab in currentKeys)
                 {
@@ -261,19 +260,32 @@ namespace OsEngine.Robots.Arbitrage
             catch (OverflowException)
             {
             }
+            catch (IndexOutOfRangeException)
+            {
+            }
+            catch (InvalidOperationException)
+            {
+            }
+        }
+
+        private List<BotTabSimple> SnapshotFundingSubscriptionKeys()
+        {
+            lock (_fundingSubscriptionsSync)
+            {
+                try
+                {
+                    return _fundingSubscriptions.Keys.ToList();
+                }
+                catch (Exception ex) when (ex is OverflowException || ex is InvalidOperationException || ex is IndexOutOfRangeException)
+                {
+                    return new List<BotTabSimple>();
+                }
+            }
         }
 
         public void UnsubscribeAllFundingEvents()
         {
-            List<BotTabSimple> keys;
-            try
-            {
-                keys = _fundingSubscriptions.Keys.ToList();
-            }
-            catch (Exception ex) when (ex is OverflowException || ex is InvalidOperationException)
-            {
-                keys = new List<BotTabSimple>();
-            }
+            List<BotTabSimple> keys = SnapshotFundingSubscriptionKeys();
 
             foreach (var tab in keys)
             {
@@ -290,26 +302,29 @@ namespace OsEngine.Robots.Arbitrage
                 return;
             }
 
-            if (_fundingSubscriptions.TryGetValue(tab, out FundingTabSubscription existing) &&
-                ReferenceEquals(existing.Connector, tab.Connector))
+            lock (_fundingSubscriptionsSync)
             {
-                return;
-            }
+                if (_fundingSubscriptions.TryGetValue(tab, out FundingTabSubscription existing) &&
+                    ReferenceEquals(existing.Connector, tab.Connector))
+                {
+                    return;
+                }
 
-            if (existing != null)
-            {
-                DetachFundingSubscription(existing);
-                _fundingSubscriptions.Remove(tab);
-                _shared.LastFundingEventByTab.Remove(tab);
-            }
+                if (existing != null)
+                {
+                    DetachFundingSubscription(existing);
+                    _fundingSubscriptions.Remove(tab);
+                    _shared.LastFundingEventByTab.Remove(tab);
+                }
 
-            var subscription = new FundingTabSubscription
-            {
-                Connector = tab.Connector,
-                Handler = _ => OnConnectorFundingChanged(tab, screenerIdx)
-            };
-            _fundingSubscriptions[tab] = subscription;
-            subscription.Connector.FundingChangedEvent += subscription.Handler;
+                var subscription = new FundingTabSubscription
+                {
+                    Connector = tab.Connector,
+                    Handler = _ => OnConnectorFundingChanged(tab, screenerIdx)
+                };
+                _fundingSubscriptions[tab] = subscription;
+                subscription.Connector.FundingChangedEvent += subscription.Handler;
+            }
         }
 
         private void TryUnsubscribeFundingEvents(BotTabSimple tab)
@@ -319,10 +334,13 @@ namespace OsEngine.Robots.Arbitrage
                 return;
             }
 
-            if (_fundingSubscriptions.TryGetValue(tab, out FundingTabSubscription subscription))
+            lock (_fundingSubscriptionsSync)
             {
-                DetachFundingSubscription(subscription);
-                _fundingSubscriptions.Remove(tab);
+                if (_fundingSubscriptions.TryGetValue(tab, out FundingTabSubscription subscription))
+                {
+                    DetachFundingSubscription(subscription);
+                    _fundingSubscriptions.Remove(tab);
+                }
             }
 
             _shared.LastFundingEventByTab.Remove(tab);
@@ -2056,7 +2074,15 @@ namespace OsEngine.Robots.Arbitrage
 
             tab.EventsIsOn = ShouldTabBeConnectedForSignal(tab);
             _bot.PositionLifecycle?.WireTab(tab);
-            SyncFundingEventSubscriptions();
+            try
+            {
+                SyncFundingEventSubscriptions();
+            }
+            catch (Exception ex) when (ex is OverflowException || ex is InvalidOperationException || ex is IndexOutOfRangeException)
+            {
+                _bot.SendBotLog($"⚠️ OnScreenerNewTabCreated SyncFunding: {ex.GetType().Name} — {ex.Message}", LogMessageType.Error);
+            }
+
             _bot.Ui.ScheduleConnectionsTableUpdate();
         }
 
