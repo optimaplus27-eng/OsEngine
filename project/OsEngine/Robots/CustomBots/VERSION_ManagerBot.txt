@@ -2,6 +2,6 @@ Bot: ManagerBot
 Version: 1.0.1
 Role: Управление платформой OsEngine и Windows-сервером (не торгует). Команды из Telegram и UI: стоп/рестарт OsEngine, перезагрузка сервера, статус.
 
-Changes: v1.0.1 — РЕ-СТАРТ/СТОП: штатное завершение через MainWindow.Close (сохранение данных) вместо синхронного restart.bat/taskkill. Рестарт: detached cmd + timeout + start_osengine_robots_light.bat (Restart Start Delay Sec). Параметр Start OsEngine Light Bat.
+Changes: v1.0.1 — РЕ-СТАРТ/СТОП: штатное завершение через MainWindow.Close (сохранение данных) вместо синхронного restart.bat/taskkill. Рестарт: detached cmd + timeout + start_osengine_robots_light.bat (Restart Start Delay Sec). Параметр Start OsEngine Light Bat. Память: detached Process.Start без WaitForExit; без новых таймеров/коллекций.
 
 Changes: v1.0.0 — первый релиз ManagerBot. Telegram (доп.) с reply-клавиатурой СТОП/РЕ-СТАРТ/СЕРВЕР/СТАТУС; UI-вкладка «Управление» с ToolTip; bat stop/restart; reboot через detached cmd (stop + shutdown); статус RAM/CPU/диск/uptime; whitelist chat id (Security); доп. получатели Telegram (осн./доп.). Память: fanout/secondary Dispose в DeleteBot; guard _isDisposed в worker; фиксированные списки параметров (3 слота whitelist/recipients); без таймеров/polling кроме SecondaryTelegramNotifier.

@@ -69,6 +69,7 @@ dotnet test project/OsEngine.Tests/OsEngine.Tests.csproj --filter "FullyQualifie
 - `DeleteBot`: отписка от событий, `Dispose` UI, `SecondaryTelegramNotifier`, `TelegramFanoutNotifier` (осн./доп.).
 - Worker-потоки команд — `IsBackground`, без бесконечных таймеров в боте.
 - `SecondaryTelegramNotifier` — единственный long-poll поток Telegram.
+- **v1.0.1:** рестарт — detached `cmd.exe` (fire-and-forget, без `WaitForExit`); стоп/рестарт не держат дочерние процессы OsEngine. Утечек не добавлено.
 
 ---
 
