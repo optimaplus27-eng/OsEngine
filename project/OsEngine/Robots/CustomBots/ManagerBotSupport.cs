@@ -1,0 +1,640 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using OsEngine.Logging;
+using OsEngine.Robots.Arbitrage;
+
+namespace OsEngine.Robots.Management
+{
+    public static class ManagerBotVersion
+    {
+        public const string Version = "1.0.0";
+        public const string BotName = "ManagerBot";
+        public const string LogName = "ManagerBot";
+    }
+
+    /// <summary>
+    /// Идентификаторы команд ManagerBot (Telegram / UI).
+    /// </summary>
+    public static class ManagerBotCommandIds
+    {
+        public const string Stop = "mgr_stop";
+        public const string Restart = "mgr_restart";
+        public const string ServerReboot = "mgr_server";
+        public const string Status = "mgr_status";
+    }
+
+    /// <summary>
+    /// Пути к bat-скриптам управления OsEngine (настраиваются в UI бота).
+    /// </summary>
+    public sealed class ManagerBotPaths
+    {
+        public const string DefaultStopBat =
+            @"C:\OsEngine-master\project\OsEngine\bin\Debug\stop_osengine_robots.bat";
+
+        public const string DefaultRestartBat =
+            @"C:\OsEngine-master\project\OsEngine\bin\Debug\restart_osengine_robots_light.bat";
+
+        public ManagerBotPaths(string stopBatPath, string restartBatPath)
+        {
+            StopBatPath = NormalizePath(stopBatPath, DefaultStopBat);
+            RestartBatPath = NormalizePath(restartBatPath, DefaultRestartBat);
+        }
+
+        public string StopBatPath { get; }
+        public string RestartBatPath { get; }
+
+        public static string NormalizePath(string path, string fallback)
+        {
+            string value = (path ?? string.Empty).Trim();
+            return value.Length > 0 ? value : fallback;
+        }
+    }
+
+    /// <summary>
+    /// Whitelist chat id для приёма опасных Telegram-команд ManagerBot.
+    /// </summary>
+    public static class ManagerTelegramChatWhitelist
+    {
+        public static IReadOnlyList<string> Build(string primaryChatId, IEnumerable<string> extraChatIds)
+        {
+            var set = new HashSet<string>(StringComparer.Ordinal);
+
+            AddChatId(set, primaryChatId);
+            if (extraChatIds != null)
+            {
+                foreach (string chatId in extraChatIds)
+                {
+                    AddChatId(set, chatId);
+                }
+            }
+
+            return set.ToList();
+        }
+
+        public static bool IsAuthorized(string chatId, IReadOnlyCollection<string> whitelist)
+        {
+            if (whitelist == null || whitelist.Count == 0)
+            {
+                return false;
+            }
+
+            string normalized = NormalizeChatId(chatId);
+            if (normalized.Length == 0)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < whitelist.Count; i++)
+            {
+                if (string.Equals(normalized, NormalizeChatId(whitelist.ElementAt(i)), StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        public static bool IsAuthorized(long chatId, IReadOnlyCollection<string> whitelist)
+        {
+            return IsAuthorized(chatId.ToString(CultureInfo.InvariantCulture), whitelist);
+        }
+
+        private static void AddChatId(HashSet<string> set, string chatId)
+        {
+            string normalized = NormalizeChatId(chatId);
+            if (normalized.Length > 0)
+            {
+                set.Add(normalized);
+            }
+        }
+
+        public static string NormalizeChatId(string chatId) => (chatId ?? string.Empty).Trim();
+    }
+
+    /// <summary>
+    /// Меню Telegram для ManagerBot: кнопки СТОП / РЕ-СТАРТ / СЕРВЕР / СТАТУС.
+    /// </summary>
+    public static class ManagerTelegramMenuFactory
+    {
+        public static TelegramMenuCommand[] Create()
+        {
+            return new[]
+            {
+                new TelegramMenuCommand(ManagerBotCommandIds.Stop, "⏹ СТОП"),
+                new TelegramMenuCommand(ManagerBotCommandIds.Restart, "🔄 РЕ-СТАРТ"),
+                new TelegramMenuCommand(ManagerBotCommandIds.ServerReboot, "🖥 СЕРВЕР"),
+                new TelegramMenuCommand(ManagerBotCommandIds.Status, "📊 СТАТУС")
+            };
+        }
+    }
+
+    /// <summary>
+    /// Маршрутизация входящих Telegram-команд.
+    /// </summary>
+    public static class ManagerCommandRouter
+    {
+        public static bool TryResolve(string command, out ManagerBotAction action)
+        {
+            action = command switch
+            {
+                ManagerBotCommandIds.Stop => ManagerBotAction.StopOsEngine,
+                ManagerBotCommandIds.Restart => ManagerBotAction.RestartOsEngine,
+                ManagerBotCommandIds.ServerReboot => ManagerBotAction.RebootServer,
+                ManagerBotCommandIds.Status => ManagerBotAction.ShowStatus,
+                _ => ManagerBotAction.None
+            };
+
+            return action != ManagerBotAction.None;
+        }
+    }
+
+    public enum ManagerBotAction
+    {
+        None = 0,
+        StopOsEngine,
+        RestartOsEngine,
+        RebootServer,
+        ShowStatus
+    }
+
+    /// <summary>
+    /// Подсказки для кнопок UI OsEngine.
+    /// </summary>
+    public static class ManagerBotUiHints
+    {
+        public static string GetTooltip(ManagerBotAction action) => action switch
+        {
+            ManagerBotAction.StopOsEngine =>
+                "Остановить OsEngine (stop_osengine_robots.bat). Торговые роботы будут остановлены.",
+            ManagerBotAction.RestartOsEngine =>
+                "Перезапустить OsEngine (restart_osengine_robots_light.bat): стоп + лёгкий старт.",
+            ManagerBotAction.RebootServer =>
+                "Остановить OsEngine и перезагрузить Windows-сервер с задержкой.",
+            ManagerBotAction.ShowStatus =>
+                "Сводка: процесс OsEngine, память, CPU, диск, аптайм сервера.",
+            _ => string.Empty
+        };
+
+        public static string GetButtonCaption(ManagerBotAction action) => action switch
+        {
+            ManagerBotAction.StopOsEngine => "СТОП",
+            ManagerBotAction.RestartOsEngine => "РЕ-СТАРТ",
+            ManagerBotAction.RebootServer => "СЕРВЕР",
+            ManagerBotAction.ShowStatus => "СТАТУС",
+            _ => string.Empty
+        };
+
+        public static string GetAckMessage(ManagerBotAction action) => action switch
+        {
+            ManagerBotAction.StopOsEngine => "⏳ Останавливаю OsEngine…",
+            ManagerBotAction.RestartOsEngine => "⏳ Перезапускаю OsEngine…",
+            ManagerBotAction.RebootServer => "⏳ Останавливаю OsEngine и планирую перезагрузку сервера…",
+            ManagerBotAction.ShowStatus => "⏳ Собираю статус OsEngine и сервера…",
+            _ => string.Empty
+        };
+    }
+
+    /// <summary>
+    /// Снимок состояния OsEngine и Windows-сервера.
+    /// </summary>
+    public sealed class ManagerStatusSnapshot
+    {
+        public DateTime CollectedAtLocal { get; init; } = DateTime.Now;
+        public string MachineName { get; init; } = Environment.MachineName;
+        public string OsVersion { get; init; } = Environment.OSVersion.VersionString;
+        public TimeSpan SystemUptime { get; init; }
+        public int ProcessorCount { get; init; } = Environment.ProcessorCount;
+
+        public bool OsEngineRunning { get; init; }
+        public int OsEngineProcessCount { get; init; }
+        public long OsEngineWorkingSetMb { get; init; }
+        public long OsEnginePrivateMb { get; init; }
+        public DateTime? OsEngineStartTimeLocal { get; init; }
+
+        public long TotalPhysicalMb { get; init; }
+        public long AvailablePhysicalMb { get; init; }
+        public decimal TotalCpuPercent { get; init; }
+        public decimal OsEngineCpuPercent { get; init; }
+
+        public long DriveTotalGb { get; init; }
+        public long DriveFreeGb { get; init; }
+        public string DriveName { get; init; } = string.Empty;
+
+        public string CurrentProcessName { get; init; } = "OsEngine";
+        public int CurrentProcessId { get; init; }
+        public long CurrentWorkingSetMb { get; init; }
+    }
+
+    /// <summary>
+    /// Сбор метрик Windows / OsEngine для команды «СТАТУС».
+    /// </summary>
+    public static class ManagerStatusCollector
+    {
+        private const string OsEngineProcessName = "OsEngine";
+
+        public static ManagerStatusSnapshot Collect()
+        {
+            Process current = Process.GetCurrentProcess();
+            Process[] osEngineProcesses = Process.GetProcessesByName(OsEngineProcessName);
+
+            long totalPhysicalMb = 0;
+            long availablePhysicalMb = 0;
+            TryReadPhysicalMemory(out totalPhysicalMb, out availablePhysicalMb);
+
+            decimal totalCpu = 0m;
+            decimal osEngineCpu = 0m;
+            TryReadCpu(out totalCpu, out osEngineCpu);
+
+            DriveInfo drive = ResolveDrive();
+            long driveTotalGb = 0;
+            long driveFreeGb = 0;
+            string driveName = string.Empty;
+            if (drive != null && drive.IsReady)
+            {
+                driveName = drive.Name;
+                driveTotalGb = drive.TotalSize / (1024L * 1024L * 1024L);
+                driveFreeGb = drive.AvailableFreeSpace / (1024L * 1024L * 1024L);
+            }
+
+            Process primaryOsEngine = osEngineProcesses.Length > 0 ? osEngineProcesses[0] : null;
+            long osEngineWorkingSetMb = 0;
+            long osEnginePrivateMb = 0;
+            DateTime? osEngineStart = null;
+
+            if (primaryOsEngine != null)
+            {
+                try
+                {
+                    osEngineWorkingSetMb = primaryOsEngine.WorkingSet64 / (1024L * 1024L);
+                    osEnginePrivateMb = primaryOsEngine.PrivateMemorySize64 / (1024L * 1024L);
+                    osEngineStart = primaryOsEngine.StartTime;
+                }
+                catch
+                {
+                    // Процесс мог завершиться между GetProcessesByName и чтением свойств.
+                }
+            }
+
+            foreach (Process process in osEngineProcesses)
+            {
+                if (!ReferenceEquals(process, primaryOsEngine))
+                {
+                    process.Dispose();
+                }
+            }
+
+            return new ManagerStatusSnapshot
+            {
+                CollectedAtLocal = DateTime.Now,
+                MachineName = Environment.MachineName,
+                OsVersion = Environment.OSVersion.VersionString,
+                SystemUptime = TimeSpan.FromMilliseconds(Environment.TickCount64),
+                ProcessorCount = Environment.ProcessorCount,
+                OsEngineRunning = osEngineProcesses.Length > 0,
+                OsEngineProcessCount = osEngineProcesses.Length,
+                OsEngineWorkingSetMb = osEngineWorkingSetMb,
+                OsEnginePrivateMb = osEnginePrivateMb,
+                OsEngineStartTimeLocal = osEngineStart,
+                TotalPhysicalMb = totalPhysicalMb,
+                AvailablePhysicalMb = availablePhysicalMb,
+                TotalCpuPercent = totalCpu,
+                OsEngineCpuPercent = osEngineCpu,
+                DriveName = driveName,
+                DriveTotalGb = driveTotalGb,
+                DriveFreeGb = driveFreeGb,
+                CurrentProcessName = current.ProcessName,
+                CurrentProcessId = current.Id,
+                CurrentWorkingSetMb = current.WorkingSet64 / (1024L * 1024L)
+            };
+        }
+
+        private static long ConvertMb(ulong bytes) => (long)(bytes / (1024UL * 1024UL));
+
+        private static void TryReadPhysicalMemory(out long totalMb, out long availableMb)
+        {
+            totalMb = 0;
+            availableMb = 0;
+
+            if (!OperatingSystem.IsWindows())
+            {
+                return;
+            }
+
+            try
+            {
+                var status = new MemoryStatusEx { dwLength = (uint)Marshal.SizeOf<MemoryStatusEx>() };
+                if (GlobalMemoryStatusEx(ref status))
+                {
+                    totalMb = ConvertMb(status.ullTotalPhys);
+                    availableMb = ConvertMb(status.ullAvailPhys);
+                }
+            }
+            catch
+            {
+                // ignore
+            }
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
+        private struct MemoryStatusEx
+        {
+            public uint dwLength;
+            public uint dwMemoryLoad;
+            public ulong ullTotalPhys;
+            public ulong ullAvailPhys;
+            public ulong ullTotalPageFile;
+            public ulong ullAvailPageFile;
+            public ulong ullTotalVirtual;
+            public ulong ullAvailVirtual;
+            public ulong ullAvailExtendedVirtual;
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GlobalMemoryStatusEx(ref MemoryStatusEx lpBuffer);
+
+        private static DriveInfo ResolveDrive()
+        {
+            try
+            {
+                string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+                if (!string.IsNullOrWhiteSpace(baseDir))
+                {
+                    return new DriveInfo(Path.GetPathRoot(baseDir) ?? "C:\\");
+                }
+            }
+            catch
+            {
+                // ignore
+            }
+
+            return DriveInfo.GetDrives().FirstOrDefault(d => d.IsReady && d.DriveType == DriveType.Fixed);
+        }
+
+        private static void TryReadCpu(out decimal totalCpu, out decimal osEngineCpu)
+        {
+            totalCpu = 0m;
+            osEngineCpu = 0m;
+
+            if (!OperatingSystem.IsWindows())
+            {
+                return;
+            }
+
+            try
+            {
+                Type counterType = Type.GetType(
+                    "System.Diagnostics.PerformanceCounter, System.Diagnostics.PerformanceCounter",
+                    throwOnError: false);
+                if (counterType == null)
+                {
+                    return;
+                }
+
+                IDisposable totalCounter = CreatePerformanceCounter(counterType, "Processor", "% Processor Time", "_Total");
+                IDisposable processCounter = CreatePerformanceCounter(counterType, "Process", "% Processor Time", OsEngineProcessName);
+                if (totalCounter == null || processCounter == null)
+                {
+                    totalCounter?.Dispose();
+                    processCounter?.Dispose();
+                    return;
+                }
+
+                InvokePerformanceCounterNextValue(totalCounter);
+                InvokePerformanceCounterNextValue(processCounter);
+                Thread.Sleep(120);
+                totalCpu = Math.Round((decimal)InvokePerformanceCounterNextValue(totalCounter), 1);
+                osEngineCpu = Math.Round((decimal)InvokePerformanceCounterNextValue(processCounter) / Environment.ProcessorCount, 1);
+
+                totalCounter.Dispose();
+                processCounter.Dispose();
+            }
+            catch
+            {
+                // PerformanceCounter может быть недоступен в тестовом окружении.
+            }
+        }
+
+        private static IDisposable CreatePerformanceCounter(Type counterType, string category, string counter, string instance)
+        {
+            return Activator.CreateInstance(counterType, category, counter, instance) as IDisposable;
+        }
+
+        private static float InvokePerformanceCounterNextValue(IDisposable counter)
+        {
+            return (float)counter.GetType().GetMethod("NextValue")!.Invoke(counter, null)!;
+        }
+    }
+
+    /// <summary>
+    /// Форматирование сводки статуса для Telegram / лога.
+    /// </summary>
+    public static class ManagerStatusFormatter
+    {
+        public static string Format(ManagerStatusSnapshot snapshot)
+        {
+            if (snapshot == null)
+            {
+                return "⚠️ Статус недоступен.";
+            }
+
+            var sb = new StringBuilder();
+            sb.AppendLine("📊 Статус OsEngine и сервера");
+            sb.AppendLine($"🕒 {snapshot.CollectedAtLocal:yyyy-MM-dd HH:mm:ss} (local)");
+            sb.AppendLine($"🖥 {snapshot.MachineName} | CPU cores: {snapshot.ProcessorCount}");
+            sb.AppendLine($"⏱ Uptime: {FormatDuration(snapshot.SystemUptime)}");
+            sb.AppendLine();
+
+            sb.AppendLine("OsEngine:");
+            if (snapshot.OsEngineRunning)
+            {
+                sb.AppendLine($"  ✅ Запущен ({snapshot.OsEngineProcessCount} proc.)");
+                sb.AppendLine($"  RAM WS/Private: {snapshot.OsEngineWorkingSetMb} / {snapshot.OsEnginePrivateMb} MB");
+                if (snapshot.OsEngineStartTimeLocal.HasValue)
+                {
+                    sb.AppendLine($"  Start: {snapshot.OsEngineStartTimeLocal:yyyy-MM-dd HH:mm:ss}");
+                }
+
+                if (snapshot.OsEngineCpuPercent > 0m)
+                {
+                    sb.AppendLine($"  CPU: {snapshot.OsEngineCpuPercent:0.#}%");
+                }
+            }
+            else
+            {
+                sb.AppendLine("  ❌ Не запущен");
+            }
+
+            sb.AppendLine();
+            sb.AppendLine("Сервер:");
+            if (snapshot.TotalPhysicalMb > 0)
+            {
+                long usedMb = Math.Max(0, snapshot.TotalPhysicalMb - snapshot.AvailablePhysicalMb);
+                decimal usedPct = Math.Round(usedMb * 100m / snapshot.TotalPhysicalMb, 1);
+                sb.AppendLine($"  RAM: {usedMb}/{snapshot.TotalPhysicalMb} MB ({usedPct:0.#}%)");
+            }
+
+            if (snapshot.TotalCpuPercent > 0m)
+            {
+                sb.AppendLine($"  CPU total: {snapshot.TotalCpuPercent:0.#}%");
+            }
+
+            if (!string.IsNullOrEmpty(snapshot.DriveName))
+            {
+                long usedGb = Math.Max(0, snapshot.DriveTotalGb - snapshot.DriveFreeGb);
+                sb.AppendLine($"  Disk {snapshot.DriveName}: free {snapshot.DriveFreeGb} GB / {snapshot.DriveTotalGb} GB (used {usedGb} GB)");
+            }
+
+            sb.AppendLine();
+            sb.AppendLine("ManagerBot (текущий процесс):");
+            sb.AppendLine($"  PID {snapshot.CurrentProcessId}, RAM {snapshot.CurrentWorkingSetMb} MB");
+
+            return sb.ToString().TrimEnd();
+        }
+
+        public static string FormatDuration(TimeSpan value)
+        {
+            if (value.TotalDays >= 1)
+            {
+                return $"{(int)value.TotalDays}d {value.Hours:D2}:{value.Minutes:D2}:{value.Seconds:D2}";
+            }
+
+            return $"{value.Hours:D2}:{value.Minutes:D2}:{value.Seconds:D2}";
+        }
+    }
+
+    /// <summary>
+    /// Запуск bat-скриптов и перезагрузка Windows.
+    /// </summary>
+    public sealed class ManagerScriptExecutor
+    {
+        public ManagerScriptExecutor(ManagerBotPaths paths)
+        {
+            Paths = paths ?? throw new ArgumentNullException(nameof(paths));
+        }
+
+        public ManagerBotPaths Paths { get; }
+
+        public ManagerScriptResult RunBatch(string batPath)
+        {
+            string path = (batPath ?? string.Empty).Trim();
+            if (path.Length == 0)
+            {
+                return ManagerScriptResult.Fail("Путь к bat-файлу не задан.");
+            }
+
+            if (!File.Exists(path))
+            {
+                return ManagerScriptResult.Fail($"Файл не найден: {path}");
+            }
+
+            try
+            {
+                string workDir = Path.GetDirectoryName(path) ?? Environment.CurrentDirectory;
+                var startInfo = new ProcessStartInfo
+                {
+                    FileName = "cmd.exe",
+                    Arguments = $"/c \"{path}\"",
+                    WorkingDirectory = workDir,
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                };
+
+                using Process process = Process.Start(startInfo);
+                if (process == null)
+                {
+                    return ManagerScriptResult.Fail($"Не удалось запустить: {path}");
+                }
+
+                if (!process.WaitForExit(120_000))
+                {
+                    try
+                    {
+                        process.Kill();
+                    }
+                    catch
+                    {
+                        // ignore
+                    }
+
+                    return ManagerScriptResult.Fail($"Таймаут выполнения: {path}");
+                }
+
+                return process.ExitCode == 0
+                    ? ManagerScriptResult.Ok($"Выполнено: {Path.GetFileName(path)} (exit 0)")
+                    : ManagerScriptResult.Fail($"Завершено с кодом {process.ExitCode}: {Path.GetFileName(path)}");
+            }
+            catch (Exception ex)
+            {
+                return ManagerScriptResult.Fail($"Ошибка запуска {path}: {ex.Message}");
+            }
+        }
+
+        public ManagerScriptResult StopOsEngine() => RunBatch(Paths.StopBatPath);
+
+        public ManagerScriptResult RestartOsEngine() => RunBatch(Paths.RestartBatPath);
+
+        public ManagerScriptResult RebootServer(int delaySeconds)
+        {
+            int delay = Math.Clamp(delaySeconds, 15, 600);
+            string stopPath = Paths.StopBatPath;
+
+            if (!File.Exists(stopPath))
+            {
+                return ManagerScriptResult.Fail($"Файл не найден: {stopPath}");
+            }
+
+            try
+            {
+                // Отдельный cmd-процесс: stop OsEngine, затем shutdown.
+                // ManagerBot живёт внутри OsEngine — синхронный stop убил бы бота до shutdown.
+                string arguments =
+                    $"/c \"call \\\"{stopPath}\\\" & shutdown /r /t {delay.ToString(CultureInfo.InvariantCulture)} /c \\\"ManagerBot: перезагрузка сервера\\\"\"";
+
+                var startInfo = new ProcessStartInfo
+                {
+                    FileName = "cmd.exe",
+                    Arguments = arguments,
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                };
+
+                using Process process = Process.Start(startInfo);
+                if (process == null)
+                {
+                    return ManagerScriptResult.Fail("Не удалось запустить сценарий перезагрузки.");
+                }
+
+                return ManagerScriptResult.Ok(
+                    $"OsEngine будет остановлен, перезагрузка сервера через {delay} сек.");
+            }
+            catch (Exception ex)
+            {
+                return ManagerScriptResult.Fail($"Ошибка перезагрузки: {ex.Message}");
+            }
+        }
+    }
+
+    public sealed class ManagerScriptResult
+    {
+        private ManagerScriptResult(bool success, string message)
+        {
+            Success = success;
+            Message = message ?? string.Empty;
+        }
+
+        public bool Success { get; }
+        public string Message { get; }
+
+        public static ManagerScriptResult Ok(string message) => new ManagerScriptResult(true, message);
+        public static ManagerScriptResult Fail(string message) => new ManagerScriptResult(false, message);
+    }
+}

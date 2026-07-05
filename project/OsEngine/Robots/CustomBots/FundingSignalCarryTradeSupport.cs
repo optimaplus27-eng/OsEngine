@@ -168,10 +168,18 @@ namespace OsEngine.Robots.Arbitrage
         private volatile string _registeredForToken = string.Empty;
         private long _lastUpdateId;
 
+        private volatile bool _authorizeFilterEnabled;
+        private HashSet<string> _authorizedChatIds = new HashSet<string>(StringComparer.Ordinal);
+
         /// <summary>
         /// Срабатывает при получении команды из второго Telegram-бота (имя команды без «/»).
         /// </summary>
         public event Action<string> CommandReceived;
+
+        /// <summary>
+        /// Срабатывает, если команда отклонена whitelist chat id (command, chatId).
+        /// </summary>
+        public event Action<string, string> UnauthorizedCommandReceived;
 
         public SecondaryTelegramNotifier()
         {
@@ -209,6 +217,45 @@ namespace OsEngine.Robots.Arbitrage
             {
                 EnsurePollWorker();
             }
+        }
+
+        /// <summary>
+        /// Ограничить приём команд списком chat id. Если enabled=false — фильтр отключён (как раньше).
+        /// Пустой whitelist при enabled=true блокирует все команды.
+        /// </summary>
+        public void ConfigureAuthorizedChatIds(IReadOnlyList<string> chatIds, bool enabled)
+        {
+            _authorizeFilterEnabled = enabled;
+
+            if (!enabled)
+            {
+                return;
+            }
+
+            var set = new HashSet<string>(StringComparer.Ordinal);
+            if (chatIds != null)
+            {
+                for (int i = 0; i < chatIds.Count; i++)
+                {
+                    string chatId = (chatIds[i] ?? string.Empty).Trim();
+                    if (chatId.Length > 0)
+                    {
+                        set.Add(chatId);
+                    }
+                }
+            }
+
+            _authorizedChatIds = set;
+        }
+
+        private bool IsChatAuthorized(long chatId)
+        {
+            if (!_authorizeFilterEnabled)
+            {
+                return true;
+            }
+
+            return _authorizedChatIds.Contains(chatId.ToString(CultureInfo.InvariantCulture));
         }
 
         public void Send(string text)
@@ -400,7 +447,15 @@ namespace OsEngine.Robots.Arbitrage
                         ResultTelegram update = updates.result[i];
                         if (update.message?.text != null)
                         {
-                            DispatchCommand(update.message.text);
+                            long chatId = update.message.chat?.id ?? 0;
+                            if (IsChatAuthorized(chatId))
+                            {
+                                DispatchCommand(update.message.text);
+                            }
+                            else if (_authorizeFilterEnabled)
+                            {
+                                TryNotifyUnauthorized(update.message.text, chatId);
+                            }
                         }
 
                         _lastUpdateId = update.update_id;
@@ -450,6 +505,50 @@ namespace OsEngine.Robots.Arbitrage
                     catch
                     {
                         // обработчик команды не должен ронять поток опроса
+                    }
+
+                    return;
+                }
+            }
+        }
+
+        private void TryNotifyUnauthorized(string rawText, long chatId)
+        {
+            if (string.IsNullOrWhiteSpace(rawText))
+            {
+                return;
+            }
+
+            TelegramMenuCommand[] commands = _menuCommands;
+            string text = rawText.Trim();
+            string asCommand = text;
+
+            if (asCommand.StartsWith("/", StringComparison.Ordinal))
+            {
+                asCommand = asCommand.Substring(1);
+            }
+
+            int at = asCommand.IndexOf('@');
+            if (at > 0)
+            {
+                asCommand = asCommand.Substring(0, at);
+            }
+
+            for (int i = 0; i < commands.Length; i++)
+            {
+                TelegramMenuCommand command = commands[i];
+                bool matchesCommand = string.Equals(asCommand, command.Command, StringComparison.OrdinalIgnoreCase);
+                bool matchesLabel = string.Equals(text, command.Description, StringComparison.OrdinalIgnoreCase);
+
+                if (matchesCommand || matchesLabel)
+                {
+                    try
+                    {
+                        UnauthorizedCommandReceived?.Invoke(command.Command, chatId.ToString(CultureInfo.InvariantCulture));
+                    }
+                    catch
+                    {
+                        // ignore
                     }
 
                     return;
