@@ -1007,6 +1007,7 @@ namespace OsEngine.Robots.Arbitrage
                     Connections.RefreshFundingFromSignalPairs();
                     Ui.UpdateConnectionsTableIfDue();
                     CheckFundingCycle();
+                    Trade.MonitorOpeningInProgress();
                     ProcessSignalFile();
                     if (PositionLifecycle.HasUnownedCarryLegs() || PositionLifecycle.HasOpenCarryLegs())
                     {
@@ -1644,10 +1645,21 @@ namespace OsEngine.Robots.Arbitrage
                         skippedReasons[pair.SecurityName] = openSkipReason;
                     }
 
-                    if (logAttempt)
+                    bool openingPending = string.Equals(
+                        openSkipReason,
+                        "ожидание подтверждения ног",
+                        StringComparison.Ordinal);
+
+                    if (logAttempt && !openingPending)
                     {
                         SendBotLog(
                             $"⚠️ {pair.SecurityName}: вход не выполнен — повтор на следующем poll (пока в окне)",
+                            LogMessageType.System);
+                    }
+                    else if (logAttempt && openingPending)
+                    {
+                        SendBotLog(
+                            $"⏳ {pair.SecurityName}: открытие в процессе — ждём State=Open обеих ног",
                             LogMessageType.System);
                     }
                 }

@@ -573,9 +573,9 @@ namespace OsEngine.Robots.Arbitrage
                 return;
             }
 
-            pair.HasOpenPosition = true;
             pair.PosLong = posLong;
             pair.PosShort = posShort;
+            CarryTradeOpeningInProgressLogic.MarkOpeningStarted(pair, DateTime.UtcNow);
         }
 
         private static bool IsRecoverablePositionState(PositionStateType state)
@@ -1440,9 +1440,7 @@ namespace OsEngine.Robots.Arbitrage
 
         private static void ClearPairOpenState(CarryTradePair pair)
         {
-            pair.HasOpenPosition = false;
-            pair.PosLong = 0;
-            pair.PosShort = 0;
+            CarryTradeOpeningInProgressLogic.ClearOpeningState(pair);
         }
 
         private IEnumerable<BotTabSimple> EnumerateSignalTabs()

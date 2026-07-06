@@ -16,14 +16,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.47", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.48", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.31", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.32", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -1941,6 +1941,63 @@ public class FundingSignalCarryTradeSupportTests
         string message = CarryTradeOpenSnapshotBuilder.FormatTelegramMessage(snapshot);
         Assert.Contains("отчёт после funding settlement", message);
         Assert.Contains("settlement:", message);
+    }
+
+    [Fact]
+    public void OpeningInProgress_BlocksNewEntry_UntilConfirmed()
+    {
+        var pair = new CarryTradePair
+        {
+            SecurityName = "SLX",
+            PosLong = 461,
+            PosShort = 462,
+            OpenInProgressUtc = DateTime.UtcNow
+        };
+
+        Assert.True(CarryTradeOpeningInProgressLogic.IsOpeningInProgress(pair));
+        Assert.True(CarryTradeOpeningInProgressLogic.BlocksNewEntry(pair));
+        Assert.False(pair.HasOpenPosition);
+
+        CarryTradeOpeningInProgressLogic.ConfirmOpen(pair);
+
+        Assert.False(CarryTradeOpeningInProgressLogic.IsOpeningInProgress(pair));
+        Assert.True(pair.HasOpenPosition);
+        Assert.Equal(DateTime.MinValue, pair.OpenInProgressUtc);
+    }
+
+    [Fact]
+    public void OpeningInProgress_TimedOut_After120Seconds()
+    {
+        var pair = new CarryTradePair
+        {
+            SecurityName = "SLX",
+            PosLong = 461,
+            OpenInProgressUtc = new DateTime(2026, 7, 6, 10, 0, 0, DateTimeKind.Utc)
+        };
+
+        var now = pair.OpenInProgressUtc.Add(CarryTradeOpeningInProgressLogic.OpeningTimeout);
+        Assert.False(CarryTradeOpeningInProgressLogic.IsTimedOut(pair, now.AddSeconds(-1)));
+        Assert.True(CarryTradeOpeningInProgressLogic.IsTimedOut(pair, now));
+    }
+
+    [Fact]
+    public void OpeningInProgress_ClearOpeningState_ResetsLegNumbers()
+    {
+        var pair = new CarryTradePair
+        {
+            SecurityName = "SLX",
+            HasOpenPosition = true,
+            PosLong = 461,
+            PosShort = 462,
+            OpenInProgressUtc = DateTime.UtcNow
+        };
+
+        CarryTradeOpeningInProgressLogic.ClearOpeningState(pair);
+
+        Assert.Equal(0, pair.PosLong);
+        Assert.Equal(0, pair.PosShort);
+        Assert.False(pair.HasOpenPosition);
+        Assert.Equal(DateTime.MinValue, pair.OpenInProgressUtc);
     }
 
     [Fact]

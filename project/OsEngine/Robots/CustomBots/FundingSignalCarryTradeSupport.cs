@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.47";
+        public const string Version = "1.6.48";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -34,7 +34,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.31";
+        public const string Version = "1.3.32";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -3776,6 +3776,72 @@ namespace OsEngine.Robots.Arbitrage
     }
 
     /// <summary>
+    /// In-flight открытие: PosLong/PosShort зарегистрированы, HasOpenPosition — только после confirm.
+    /// </summary>
+    public static class CarryTradeOpeningInProgressLogic
+    {
+        public static readonly TimeSpan OpeningTimeout = TimeSpan.FromSeconds(120);
+
+        public static bool IsOpeningInProgress(CarryTradePair pair)
+        {
+            return pair != null
+                && pair.OpenInProgressUtc != DateTime.MinValue
+                && !pair.HasOpenPosition;
+        }
+
+        public static bool BlocksNewEntry(CarryTradePair pair)
+        {
+            if (pair == null)
+            {
+                return false;
+            }
+
+            return pair.HasOpenPosition || IsOpeningInProgress(pair);
+        }
+
+        public static bool IsTimedOut(CarryTradePair pair, DateTime nowUtc)
+        {
+            return IsOpeningInProgress(pair)
+                && (nowUtc - pair.OpenInProgressUtc) >= OpeningTimeout;
+        }
+
+        public static void MarkOpeningStarted(CarryTradePair pair, DateTime nowUtc)
+        {
+            if (pair == null)
+            {
+                return;
+            }
+
+            pair.OpenInProgressUtc = nowUtc;
+            pair.HasOpenPosition = false;
+        }
+
+        public static void ConfirmOpen(CarryTradePair pair)
+        {
+            if (pair == null)
+            {
+                return;
+            }
+
+            pair.HasOpenPosition = true;
+            pair.OpenInProgressUtc = DateTime.MinValue;
+        }
+
+        public static void ClearOpeningState(CarryTradePair pair)
+        {
+            if (pair == null)
+            {
+                return;
+            }
+
+            pair.OpenInProgressUtc = DateTime.MinValue;
+            pair.HasOpenPosition = false;
+            pair.PosLong = 0;
+            pair.PosShort = 0;
+        }
+    }
+
+    /// <summary>
     /// Recovery-пары живут отдельно от CSV и не участвуют в funding-open.
     /// </summary>
     public static class CarryTradeRecoveryOpenPolicy
@@ -4253,6 +4319,9 @@ namespace OsEngine.Robots.Arbitrage
 
         public string UniqueComment { get; set; } = string.Empty;
 
+        // Runtime-only: in-flight open до State=Open обеих ног (не в SaveStr).
+        public DateTime OpenInProgressUtc { get; set; }
+
         // Runtime-only: journal-recovery без CSV-строки; не участвует в funding-open.
         public bool IsRecoveryOnly { get; set; }
         public int OpenPriorityScore { get; set; }
@@ -4434,6 +4503,7 @@ namespace OsEngine.Robots.Arbitrage
             target.TargetFundingUtc = source.TargetFundingUtc;
             target.TradingExitArmed = source.TradingExitArmed;
             target.TradingExitArmedUtc = source.TradingExitArmedUtc;
+            target.OpenInProgressUtc = source.OpenInProgressUtc;
         }
     }
 

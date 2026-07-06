@@ -72,9 +72,11 @@ namespace OsEngine.Robots.Arbitrage
                 _connections.RebuildTabCaches();
                 _lifecycle.WireSignalTabs();
 
-                if (OpenPositionConnectionPolicy.PairHasOpenLegs(targetPair))
+                if (CarryTradeOpeningInProgressLogic.BlocksNewEntry(targetPair))
                 {
-                    skipReason = "уже открыта";
+                    skipReason = CarryTradeOpeningInProgressLogic.IsOpeningInProgress(targetPair)
+                        ? "открытие в процессе"
+                        : "уже открыта";
                     return false;
                 }
 
@@ -132,22 +134,153 @@ namespace OsEngine.Robots.Arbitrage
                     LogMessageType.System);
 
                 ExecuteOpenPositions(pairsToTrade);
-                if (!OpenPositionConnectionPolicy.PairHasOpenLegs(targetPair))
+
+                if (_bot.UsePaperTrading.ValueBool)
                 {
-                    skipReason = "ордера не исполнены (см. «открытие пропущено»)";
+                    return OpenPositionConnectionPolicy.PairHasOpenLegs(targetPair);
+                }
+
+                if (TryConfirmRegisteredOpen(targetPair, out _))
+                {
+                    return true;
+                }
+
+                if (CarryTradeOpeningInProgressLogic.IsOpeningInProgress(targetPair))
+                {
+                    skipReason = "ожидание подтверждения ног";
                     return false;
                 }
 
-                if (!_bot.UsePaperTrading.ValueBool &&
-                    !AreRegisteredLegsConfirmedOpen(targetPair, out string confirmReason))
+                AreRegisteredLegsConfirmedOpen(targetPair, out string confirmReason);
+                skipReason = string.IsNullOrEmpty(confirmReason)
+                    ? "ордера не исполнены (см. «открытие пропущено»)"
+                    : confirmReason;
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Poll: подтвердить in-flight open или откатить по таймауту (120 с).
+        /// </summary>
+        public void MonitorOpeningInProgress()
+        {
+            if (_shared.IsDisposed || _bot.UsePaperTrading.ValueBool)
+            {
+                return;
+            }
+
+            DateTime now = DateTime.UtcNow;
+            List<CarryTradePair> pending;
+            lock (_bot.Sync)
+            {
+                pending = _shared.TradePairs
+                    .Where(CarryTradeOpeningInProgressLogic.IsOpeningInProgress)
+                    .ToList();
+            }
+
+            foreach (CarryTradePair pair in pending)
+            {
+                lock (_bot.Sync)
                 {
-                    skipReason = string.IsNullOrEmpty(confirmReason)
-                        ? "ордера не подтверждены (Opening/OpeningFail)"
-                        : confirmReason;
-                    return false;
+                    if (!CarryTradeOpeningInProgressLogic.IsOpeningInProgress(pair))
+                    {
+                        continue;
+                    }
+
+                    if (TryConfirmRegisteredOpen(pair, out _))
+                    {
+                        _bot.SendBotLog(
+                            $"✅ {pair.SecurityName}: ноги подтверждены (State=Open)",
+                            LogMessageType.System);
+                        _bot.Ui.UpdatePairsTable();
+                        _bot.SavePairsTable();
+                        continue;
+                    }
+
+                    if (!CarryTradeOpeningInProgressLogic.IsTimedOut(pair, now))
+                    {
+                        continue;
+                    }
+
+                    RollbackOpeningPair(pair);
+                    CarryTradeReentryGuard.RegisterFail(pair, now);
+                    CarryTradeOpeningInProgressLogic.ClearOpeningState(pair);
+                    _bot.SendBotLog(
+                        $"↩️ {pair.SecurityName}: таймаут открытия ({CarryTradeOpeningInProgressLogic.OpeningTimeout.TotalSeconds:F0}s) — откат ног",
+                        LogMessageType.System);
+                    _bot.Ui.UpdatePairsTable();
+                    _bot.SavePairsTable();
+                }
+            }
+        }
+
+        public bool TryConfirmRegisteredOpen(CarryTradePair pair, out string reason)
+        {
+            if (!AreRegisteredLegsConfirmedOpen(pair, out reason))
+            {
+                return false;
+            }
+
+            CarryTradeOpeningInProgressLogic.ConfirmOpen(pair);
+            return true;
+        }
+
+        private void RollbackOpeningPair(CarryTradePair pair)
+        {
+            if (pair == null)
+            {
+                return;
+            }
+
+            if (pair.PosLong > 0)
+            {
+                TryRollbackRegisteredLeg(pair, isLong: true);
+            }
+
+            if (pair.PosShort > 0)
+            {
+                TryRollbackRegisteredLeg(pair, isLong: false);
+            }
+        }
+
+        private void TryRollbackRegisteredLeg(CarryTradePair pair, bool isLong)
+        {
+            int posNumber = isLong ? pair.PosLong : pair.PosShort;
+            if (posNumber <= 0)
+            {
+                return;
+            }
+
+            BotTabSimple tab = _connections.ResolveLegTab(pair, isLong);
+            if (tab?.PositionsAll == null)
+            {
+                return;
+            }
+
+            foreach (Position pos in CarryTradeJournalSnapshot.SnapshotPositions(tab.PositionsAll))
+            {
+                if (pos == null || pos.Number != posNumber)
+                {
+                    continue;
                 }
 
-                return true;
+                if (pos.State == PositionStateType.Done)
+                {
+                    return;
+                }
+
+                try
+                {
+                    tab.CloseAtMarket(pos, pos.OpenVolume, "CarryTradeOpeningTimeout");
+                }
+                catch (Exception ex)
+                {
+                    _bot.SendBotLog(
+                        $"⚠️ {pair.SecurityName}: не удалось откатить {(isLong ? "long" : "short")} #{posNumber} — {ex.Message}",
+                        LogMessageType.Error);
+                }
+
+                return;
             }
         }
 
