@@ -16,14 +16,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.39", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.40", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.23", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.24", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -1569,12 +1569,30 @@ public class FundingSignalCarryTradeSupportTests
     }
 
     [Fact]
-    public void CarryTradeScreenerRefreshPolicy_BlocksWhenOpenLegs()
+    public void CarryTradeScreenerRefreshPolicy_SafeModeWithOpenLegs()
     {
-        Assert.False(CarryTradeScreenerRefreshPolicy.CanRunScheduledRefresh(hasOpenCarryLegs: true));
+        Assert.Equal(
+            CarryTradeScreenerRefreshPolicy.RefreshMode.SafeWithOpenLegs,
+            CarryTradeScreenerRefreshPolicy.GetRefreshMode(hasOpenCarryLegs: true));
+        Assert.Equal(
+            CarryTradeScreenerRefreshPolicy.RefreshMode.Full,
+            CarryTradeScreenerRefreshPolicy.GetRefreshMode(hasOpenCarryLegs: false));
+        Assert.True(CarryTradeScreenerRefreshPolicy.UsesAddOnlyTabReload(
+            CarryTradeScreenerRefreshPolicy.RefreshMode.SafeWithOpenLegs));
+        Assert.False(CarryTradeScreenerRefreshPolicy.ShouldClearSessionExclusions(
+            CarryTradeScreenerRefreshPolicy.RefreshMode.SafeWithOpenLegs));
+        Assert.True(CarryTradeScreenerRefreshPolicy.CanRunScheduledRefresh(hasOpenCarryLegs: true));
+        Assert.True(CarryTradeScreenerRefreshPolicy.TryCanRunScheduledRefresh(true, out string reason));
+        Assert.Contains("safe mode", reason);
+    }
+
+    [Fact]
+    public void CarryTradeScreenerRefreshPolicy_BlocksWhenOpenLegs_LegacyName()
+    {
+        Assert.True(CarryTradeScreenerRefreshPolicy.CanRunScheduledRefresh(hasOpenCarryLegs: true));
         Assert.True(CarryTradeScreenerRefreshPolicy.CanRunScheduledRefresh(hasOpenCarryLegs: false));
-        Assert.False(CarryTradeScreenerRefreshPolicy.TryCanRunScheduledRefresh(true, out string reason));
-        Assert.Contains("отложен", reason);
+        Assert.True(CarryTradeScreenerRefreshPolicy.TryCanRunScheduledRefresh(true, out string reason));
+        Assert.Contains("safe mode", reason);
         Assert.True(CarryTradeScreenerRefreshPolicy.TryCanRunScheduledRefresh(false, out reason));
         Assert.Equal(string.Empty, reason);
     }

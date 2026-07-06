@@ -58,9 +58,7 @@ namespace OsEngine.Robots.Arbitrage
         private DateTime _lastJournalPinAuditUtc = DateTime.MinValue;
         private DateTime _lastJournalMapLogUtc = DateTime.MinValue;
         private DateTime _lastJournalGridRefreshUtc = DateTime.MinValue;
-        private DateTime _lastScreenerRefreshBlockedLogUtc = DateTime.MinValue;
         private static readonly TimeSpan JournalGridRefreshInterval = TimeSpan.FromSeconds(30);
-        private static readonly TimeSpan ScreenerRefreshBlockedLogInterval = TimeSpan.FromMinutes(15);
         private readonly Dictionary<string, WarmLegDiagnosticState> _warmLegDiagnostics =
             new Dictionary<string, WarmLegDiagnosticState>(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> _coinTradeReadyLogged =
@@ -1635,13 +1633,6 @@ namespace OsEngine.Robots.Arbitrage
                 return;
             }
 
-            bool hasOpenLegs = _bot.PositionLifecycle?.HasOpenCarryLegs() ?? false;
-            if (!CarryTradeScreenerRefreshPolicy.CanRunScheduledRefresh(hasOpenLegs))
-            {
-                LogScheduledScreenerRefreshBlocked();
-                return;
-            }
-
             if (Interlocked.CompareExchange(ref _screenerRefreshInProgress, 1, 0) != 0)
             {
                 return;
@@ -1656,14 +1647,19 @@ namespace OsEngine.Robots.Arbitrage
                         return;
                     }
 
-                    ScheduledScreenerRefreshSummary summary = PerformScheduledScreenerRefresh();
+                    bool hasOpenLegs = _bot.PositionLifecycle?.HasOpenCarryLegs() ?? false;
+                    CarryTradeScreenerRefreshPolicy.RefreshMode mode =
+                        CarryTradeScreenerRefreshPolicy.GetRefreshMode(hasOpenLegs);
+                    ScheduledScreenerRefreshSummary summary = PerformScheduledScreenerRefresh(mode);
                     _lastScreenerRefreshUtc = DateTime.UtcNow;
 
-                    if (summary.ScreenersTouched > 0 || summary.ExclusionsCleared > 0)
+                    if (summary.ScreenersTouched > 0 || summary.ExclusionsCleared > 0 || summary.PinnedSecurities > 0)
                     {
+                        string modeLabel = summary.SafeMode ? "safe/open-legs" : "full";
                         _bot.SendBotLog(
-                            $"🔄 Screener refresh по расписанию: монет={summary.CoinsChecked}, " +
+                            $"🔄 Screener refresh ({modeLabel}): монет={summary.CoinsChecked}, " +
                             $"добавлено в списки={summary.SecuritiesAdded}, " +
+                            $"pin={summary.PinnedSecurities}, " +
                             $"скринеров={summary.ScreenersTouched}, " +
                             $"сброшено исключений={summary.ExclusionsCleared}",
                             LogMessageType.System);
@@ -1680,53 +1676,48 @@ namespace OsEngine.Robots.Arbitrage
             });
         }
 
-        private void LogScheduledScreenerRefreshBlocked()
-        {
-            var now = DateTime.UtcNow;
-            if (_lastScreenerRefreshBlockedLogUtc != DateTime.MinValue
-                && (now - _lastScreenerRefreshBlockedLogUtc) < ScreenerRefreshBlockedLogInterval)
-            {
-                return;
-            }
-
-            _lastScreenerRefreshBlockedLogUtc = now;
-            int legCount = SnapshotJournalLegBindings().Count;
-            _bot.SendBotLog(
-                $"⏸️ Screener refresh отложен — {legCount} open carry-ног; " +
-                "листинг/делистинг и TryReLoadTabs заблокированы до закрытия (иначе сдвиг строк → неверный символ в ордере)",
-                LogMessageType.System);
-        }
-
         private readonly struct ScheduledScreenerRefreshSummary
         {
             public ScheduledScreenerRefreshSummary(
                 int coinsChecked,
                 int securitiesAdded,
                 int screenersTouched,
-                int exclusionsCleared)
+                int exclusionsCleared,
+                int pinnedSecurities,
+                bool safeMode)
             {
                 CoinsChecked = coinsChecked;
                 SecuritiesAdded = securitiesAdded;
                 ScreenersTouched = screenersTouched;
                 ExclusionsCleared = exclusionsCleared;
+                PinnedSecurities = pinnedSecurities;
+                SafeMode = safeMode;
             }
 
             public int CoinsChecked { get; }
             public int SecuritiesAdded { get; }
             public int ScreenersTouched { get; }
             public int ExclusionsCleared { get; }
+            public int PinnedSecurities { get; }
+            public bool SafeMode { get; }
         }
 
-        private ScheduledScreenerRefreshSummary PerformScheduledScreenerRefresh()
+        private ScheduledScreenerRefreshSummary PerformScheduledScreenerRefresh(
+            CarryTradeScreenerRefreshPolicy.RefreshMode mode)
         {
-            int exclusionsCleared = _shared.SessionCoinExclusions.Count;
-            ClearSessionCoinExclusions();
+            bool safeMode = CarryTradeScreenerRefreshPolicy.UsesAddOnlyTabReload(mode);
+            int exclusionsCleared = 0;
+            if (CarryTradeScreenerRefreshPolicy.ShouldClearSessionExclusions(mode))
+            {
+                exclusionsCleared = _shared.SessionCoinExclusions.Count;
+                ClearSessionCoinExclusions();
+            }
 
-            // Актуализируем блок-лист TradFi-монет с Binance (fire-and-forget, не блокирует refresh).
             _bot.RefreshTradFiCoinsFromBinance();
 
             HashSet<string> coins = CollectCoinsForScreenerRefresh();
             int securitiesAdded = 0;
+            int pinnedSecurities = 0;
             int screenersTouched = 0;
 
             for (int i = 0; i < _screeners.Count; i++)
@@ -1742,18 +1733,29 @@ namespace OsEngine.Robots.Arbitrage
                     }
                     catch
                     {
-                        // best-effort: продолжаем с текущим снимком server.Securities
                     }
                 }
 
                 int added = MergeCoinsIntoScreenerSecurities(i, screener, server, coins);
                 securitiesAdded += added;
 
+                if (safeMode)
+                {
+                    pinnedSecurities += PinOpenLegSecurities(i, screener);
+                }
+
                 EnsureScreenerTabsLoaded(i);
                 screener.NeedToReloadTabs = true;
-                screener.TryReLoadTabs();
+                screener.TryReLoadTabs(allowDeleteOrphanTabs: !safeMode);
                 screener.SaveSettings();
                 screenersTouched++;
+            }
+
+            if (safeMode)
+            {
+                EnsureJournalLegTabsConnected();
+                _bot.PositionLifecycle?.WireSignalTabs();
+                RefreshJournalLegScreenerGrids(force: true);
             }
 
             RetryPendingConnects();
@@ -1764,7 +1766,110 @@ namespace OsEngine.Robots.Arbitrage
                 coins.Count,
                 securitiesAdded,
                 screenersTouched,
-                exclusionsCleared);
+                exclusionsCleared,
+                pinnedSecurities,
+                safeMode);
+        }
+
+        /// <summary>
+        /// Закрепляет в SecuritiesNames connector вкладок с open carry-ногами,
+        /// чтобы TryReLoadTabs не удалил вкладку и не сдвинул индексы grid.
+        /// </summary>
+        private int PinOpenLegSecurities(int screenerIdx, BotTabScreener screener)
+        {
+            if (screener == null)
+            {
+                return 0;
+            }
+
+            int pinned = 0;
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (JournalLegBinding binding in SnapshotJournalLegBindings())
+            {
+                if (binding.ScreenerIdx != screenerIdx || binding.Tab == null)
+                {
+                    continue;
+                }
+
+                if (PinActivatedSecurity(screener, binding.Tab, seen))
+                {
+                    pinned++;
+                }
+            }
+
+            foreach (BotTabSimple tab in SnapshotScreenerTabs(screenerIdx))
+            {
+                if (!TabHasOpenCarryLegs(tab))
+                {
+                    continue;
+                }
+
+                if (PinActivatedSecurity(screener, tab, seen))
+                {
+                    pinned++;
+                }
+            }
+
+            return pinned;
+        }
+
+        private static bool PinActivatedSecurity(
+            BotTabScreener screener,
+            BotTabSimple tab,
+            HashSet<string> seen)
+        {
+            if (tab?.Connector == null || screener?.SecuritiesNames == null)
+            {
+                return false;
+            }
+
+            string secName = tab.Connector.SecurityName;
+            string secClass = tab.Connector.SecurityClass ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(secName))
+            {
+                return false;
+            }
+
+            string key = secName + "|" + secClass;
+            if (!seen.Add(key))
+            {
+                return false;
+            }
+
+            for (int i = 0; i < screener.SecuritiesNames.Count; i++)
+            {
+                ActivatedSecurity existing = screener.SecuritiesNames[i];
+                if (existing == null)
+                {
+                    continue;
+                }
+
+                if (!string.Equals(existing.SecurityName, secName, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                if (!string.Equals(existing.SecurityClass ?? string.Empty, secClass, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                if (!existing.IsOn)
+                {
+                    existing.IsOn = true;
+                }
+
+                return true;
+            }
+
+            screener.SecuritiesNames.Add(new ActivatedSecurity
+            {
+                SecurityName = secName,
+                SecurityClass = secClass,
+                IsOn = true
+            });
+            return true;
         }
 
         private HashSet<string> CollectCoinsForScreenerRefresh()

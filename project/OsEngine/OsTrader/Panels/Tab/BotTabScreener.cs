@@ -981,7 +981,8 @@ namespace OsEngine.OsTrader.Panels.Tab
         /// <summary>
         /// Reload tabs
         /// </summary>
-        public void TryReLoadTabs()
+        /// <param name="allowDeleteOrphanTabs">false = только досоздание вкладок (carry open legs)</param>
+        public void TryReLoadTabs(bool allowDeleteOrphanTabs = true)
         {
             try
             {
@@ -1004,29 +1005,32 @@ namespace OsEngine.OsTrader.Panels.Tab
                 // 1 remove unwanted tabs
 
                 bool deleteSomeTabs = false;
-              
-                for (int i = 0; i < Tabs.Count; i++)
+
+                if (allowDeleteOrphanTabs)
                 {
-                    UpdateTabSettings(Tabs[i]);
-
-                    if (TabIsAlive(SecuritiesNames, TimeFrame, Tabs[i]) == false)
+                    for (int i = 0; i < Tabs.Count; i++)
                     {
-                        string chartName = Tabs[i].TabName + "_Engine";
+                        UpdateTabSettings(Tabs[i]);
 
-                        for (int i2 = 0; _chartEngines != null && i2 < _chartEngines.Count; i2++)
+                        if (TabIsAlive(SecuritiesNames, TimeFrame, Tabs[i]) == false)
                         {
-                            if (chartName == _chartEngines[i2].NameStrategyUniq)
-                            {
-                                _chartEngines[i2].CloseGui();
-                                break;
-                            }
-                        }
+                            string chartName = Tabs[i].TabName + "_Engine";
 
-                        Tabs[i].Clear();
-                        Tabs[i].Delete();
-                        Tabs.RemoveAt(i);
-                        i--;
-                        deleteSomeTabs = true;
+                            for (int i2 = 0; _chartEngines != null && i2 < _chartEngines.Count; i2++)
+                            {
+                                if (chartName == _chartEngines[i2].NameStrategyUniq)
+                                {
+                                    _chartEngines[i2].CloseGui();
+                                    break;
+                                }
+                            }
+
+                            Tabs[i].Clear();
+                            Tabs[i].Delete();
+                            Tabs.RemoveAt(i);
+                            i--;
+                            deleteSomeTabs = true;
+                        }
                     }
                 }
 

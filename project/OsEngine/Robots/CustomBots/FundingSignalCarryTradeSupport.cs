@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.39";
+        public const string Version = "1.6.40";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -34,7 +34,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.23";
+        public const string Version = "1.3.24";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -3900,20 +3900,32 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class CarryTradeScreenerRefreshPolicy
     {
-        public static bool CanRunScheduledRefresh(bool hasOpenCarryLegs)
+        public enum RefreshMode
         {
-            return !hasOpenCarryLegs;
+            /// <summary>Полный цикл: ReloadSecurities, merge, TryReLoadTabs с удалением «мёртвых» вкладок.</summary>
+            Full,
+            /// <summary>Open carry-ноги: pin securities вкладок с позициями, TryReLoadTabs add-only.</summary>
+            SafeWithOpenLegs
         }
+
+        public static RefreshMode GetRefreshMode(bool hasOpenCarryLegs)
+        {
+            return hasOpenCarryLegs ? RefreshMode.SafeWithOpenLegs : RefreshMode.Full;
+        }
+
+        public static bool UsesAddOnlyTabReload(RefreshMode mode) =>
+            mode == RefreshMode.SafeWithOpenLegs;
+
+        public static bool ShouldClearSessionExclusions(RefreshMode mode) =>
+            mode == RefreshMode.Full;
+
+        public static bool CanRunScheduledRefresh(bool hasOpenCarryLegs) => true;
 
         public static bool TryCanRunScheduledRefresh(bool hasOpenCarryLegs, out string blockReason)
         {
-            if (hasOpenCarryLegs)
-            {
-                blockReason = "открытые carry-ноги — листинг/делистинг отложен до закрытия";
-                return false;
-            }
-
-            blockReason = string.Empty;
+            blockReason = hasOpenCarryLegs
+                ? "safe mode: pin open-leg securities, add-only TryReLoadTabs"
+                : string.Empty;
             return true;
         }
     }
