@@ -16,14 +16,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.43", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.44", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.27", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.28", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -1907,6 +1907,49 @@ public class FundingSignalCarryTradeSupportTests
         Assert.Equal("SLX_20260704_135500905_430", pair.UniqueComment);
         Assert.Equal(57m, pair.OpenVolume);
         Assert.Equal(new DateTime(2026, 7, 4, 16, 0, 0, DateTimeKind.Utc), pair.TargetFundingUtc);
+    }
+
+    [Fact]
+    public void LegIntegrity_ShouldSuppressClearBothGone_WhenJournalHasRecoverableLegs()
+    {
+        var pair = new CarryTradePair
+        {
+            SecurityName = "SLX",
+            UniqueComment = "SLX_20260706_065505270_171",
+            PosLong = 461,
+            PosShort = 462
+        };
+
+        var legs = new[]
+        {
+            new CarryTradeLegIntegrityLogic.JournalLegProbe
+            {
+                SignalTypeOpen = pair.UniqueComment,
+                PositionNumber = 461,
+                IsRecoverable = true
+            }
+        };
+
+        Assert.True(CarryTradeLegIntegrityLogic.PairHasRecoverableJournalLegs(pair, legs));
+        Assert.True(CarryTradeLegIntegrityLogic.ShouldSuppressClearBothGone(
+            CarryTradeLegIntegrityLogic.PairHasRecoverableJournalLegs(pair, legs)));
+    }
+
+    [Fact]
+    public void LegIntegrity_ClearBothGone_AllowedWhenJournalEmpty()
+    {
+        var pair = new CarryTradePair
+        {
+            SecurityName = "SLX",
+            UniqueComment = "SLX_20260706_065505270_171",
+            PosLong = 461,
+            PosShort = 462
+        };
+
+        Assert.False(CarryTradeLegIntegrityLogic.PairHasRecoverableJournalLegs(
+            pair,
+            Array.Empty<CarryTradeLegIntegrityLogic.JournalLegProbe>()));
+        Assert.False(CarryTradeLegIntegrityLogic.ShouldSuppressClearBothGone(false));
     }
 
     [Fact]

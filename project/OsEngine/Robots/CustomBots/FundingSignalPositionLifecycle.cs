@@ -238,6 +238,13 @@ namespace OsEngine.Robots.Arbitrage
             switch (action)
             {
                 case CarryTradeLegIntegrityLogic.IntegrityAction.ClearBothGone:
+                    if (CarryTradeLegIntegrityLogic.ShouldSuppressClearBothGone(
+                            PairHasRecoverableJournalLegs(pair)))
+                    {
+                        LogIntegrityJournalAlive(pair, trigger, nowUtc);
+                        break;
+                    }
+
                     ClearPairOpenState(pair);
                     pair.FundingOpenWindowMissed = true;
                     _bot.SendBotLog(
@@ -306,7 +313,10 @@ namespace OsEngine.Robots.Arbitrage
 
             if (!IsLegLive(pair, isLong: true) && !IsLegLive(pair, isLong: false))
             {
-                ClearPairOpenState(pair);
+                if (!PairHasRecoverableJournalLegs(pair))
+                {
+                    ClearPairOpenState(pair);
+                }
             }
             else
             {
@@ -440,6 +450,72 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return snapshot;
+        }
+
+        private bool PairHasRecoverableJournalLegs(CarryTradePair pair)
+        {
+            if (pair == null)
+            {
+                return false;
+            }
+
+            foreach (BotTabSimple tab in SnapshotAllCandidateTabs())
+            {
+                if (tab?.PositionsAll == null)
+                {
+                    continue;
+                }
+
+                foreach (Position pos in CarryTradeJournalSnapshot.SnapshotPositions(tab.PositionsAll))
+                {
+                    if (pos == null)
+                    {
+                        continue;
+                    }
+
+                    if (!IsRecoverableJournalPosition(pos))
+                    {
+                        continue;
+                    }
+
+                    if (!CarryTradeJournalLegTabPolicy.IsCarryTradeOpenComment(pos.SignalTypeOpen))
+                    {
+                        continue;
+                    }
+
+                    if (CarryTradeJournalLegTabPolicy.MatchesPairLeg(
+                            pos.SignalTypeOpen,
+                            pos.Number,
+                            pair))
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        private static bool IsRecoverableJournalPosition(Position pos)
+        {
+            return pos.State == PositionStateType.Open
+                || pos.State == PositionStateType.Opening
+                || pos.State == PositionStateType.Closing;
+        }
+
+        private void LogIntegrityJournalAlive(CarryTradePair pair, string trigger, DateTime nowUtc)
+        {
+            string key = pair.SecurityName + "|integrity-journal|" + (pair.UniqueComment ?? string.Empty);
+            if (_lastLegHedgeAttempt.TryGetValue(key, out DateTime last) &&
+                (nowUtc - last) < LegIntegrityPollInterval)
+            {
+                return;
+            }
+
+            _lastLegHedgeAttempt[key] = nowUtc;
+            _bot.SendBotLog(
+                $"⏸️ {pair.SecurityName}: integrity — journal жив ({trigger}), state не сбрасываем",
+                LogMessageType.System);
         }
 
         private static bool MatchesPairPosition(Position pos, CarryTradePair pair)

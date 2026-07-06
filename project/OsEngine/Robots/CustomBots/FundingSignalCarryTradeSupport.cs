@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.43";
+        public const string Version = "1.6.44";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -34,7 +34,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.27";
+        public const string Version = "1.3.28";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -3523,6 +3523,57 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return journal.ShortDoneBotClosed || journal.LongClosingBotInitiated;
+        }
+
+        /// <summary>
+        /// Не сбрасывать state пары (ClearBothGone), если journal всё ещё содержит recoverable ноги.
+        /// </summary>
+        public static bool ShouldSuppressClearBothGone(bool pairHasRecoverableJournalLegs)
+        {
+            return pairHasRecoverableJournalLegs;
+        }
+
+        /// <summary>
+        /// Unit-testable scan: есть ли в journal Open/Opening/Closing ноги, привязанные к паре.
+        /// </summary>
+        public static bool PairHasRecoverableJournalLegs(
+            CarryTradePair pair,
+            IEnumerable<JournalLegProbe> legs)
+        {
+            if (pair == null || legs == null)
+            {
+                return false;
+            }
+
+            foreach (JournalLegProbe leg in legs)
+            {
+                if (!leg.IsRecoverable)
+                {
+                    continue;
+                }
+
+                if (!CarryTradeJournalLegTabPolicy.IsCarryTradeOpenComment(leg.SignalTypeOpen))
+                {
+                    continue;
+                }
+
+                if (CarryTradeJournalLegTabPolicy.MatchesPairLeg(
+                        leg.SignalTypeOpen,
+                        leg.PositionNumber,
+                        pair))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        public readonly struct JournalLegProbe
+        {
+            public string SignalTypeOpen { get; init; }
+            public int PositionNumber { get; init; }
+            public bool IsRecoverable { get; init; }
         }
     }
 

@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.4`, **Executor PNL `v1.3.27`** (CarryTradeCore `v1.6.43`). MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.4`, **Executor PNL `v1.3.28`** (CarryTradeCore `v1.6.44`). MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -631,8 +631,8 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.4** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.43** |
-| FundingSignalCarryTradePNLBot | **1.3.27** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.44** |
+| FundingSignalCarryTradePNLBot | **1.3.28** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
 
@@ -770,6 +770,17 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 
 - **Наследует core v1.6.31:** dead-code cleanup + сохранён fallback time-exit в ядре. Логика двухфазного PNL-выхода без изменений.
 - UI Version: `1.3.15 (core 1.6.31)`.
+
+### Executor v1.6.44 (2026-07-06) — ClearBothGone guard при живом journal
+
+- **Integrity:** перед `ClearBothGone` — scan journal по `MatchesPairLeg` (comment/coin/pos#). Если есть `Open/Opening/Closing` → state не сбрасывается, лог `⏸️ integrity — journal жив`.
+- **HEDGE path:** `ClearPairOpenState` после hedge только если journal пуст по паре.
+- **Память:** эфемерный scan на tick; throttle лога через `_lastLegHedgeAttempt`; без новых коллекций/таймеров.
+
+### Executor PnL v1.3.28 (2026-07-06) — `FundingSignalCarryTradePNLBot` (production)
+
+- **Наследует core v1.6.44:** ClearBothGone guard при живом journal.
+- UI Version: `1.3.28 (core 1.6.44)`.
 
 ### Executor v1.6.43 (2026-07-06) — orphan-open guard: in-flight owned ноги не блокируют вход
 
