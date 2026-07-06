@@ -16,14 +16,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.40", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.41", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.24", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.25", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -1280,6 +1280,50 @@ public class FundingSignalCarryTradeSupportTests
         Assert.True(ok);
     }
 
+    [Fact]
+    public void VolumeValidator_NormalizesToLotSize()
+    {
+        decimal normalized = CarryTradeVolumeValidator.NormalizeToSecurityStep(99m, volumeStep: 10m, decimalsVolume: 0);
+        Assert.Equal(90m, normalized);
+
+        decimal both = CarryTradeVolumeValidator.NormalizeVolumeForBothLegs(
+            99m,
+            longVolumeStep: 10m,
+            longDecimalsVolume: 0,
+            shortVolumeStep: 1m,
+            shortDecimalsVolume: 0,
+            out string reason);
+        Assert.Equal(90m, both);
+        Assert.True(string.IsNullOrEmpty(reason));
+    }
+
+    [Fact]
+    public void Recovery_DeduplicateLegs_RemovesDuplicatePositionNumbers()
+    {
+        var group = new CarryTradePositionRecoveryLogic.RecoveredPairSnapshot
+        {
+            UniqueComment = "HOT_20260704_235505053_359",
+            Coin = "HOT"
+        };
+        group.Legs.Add(new CarryTradePositionRecoveryLogic.RecoveredLegSnapshot
+        {
+            PositionNumber = 430,
+            IsLong = true,
+            ScreenerIdx = 0
+        });
+        group.Legs.Add(new CarryTradePositionRecoveryLogic.RecoveredLegSnapshot
+        {
+            PositionNumber = 430,
+            IsLong = true,
+            ScreenerIdx = 0
+        });
+
+        CarryTradePositionRecoveryLogic.DeduplicateLegs(group);
+
+        Assert.Single(group.Legs);
+        Assert.Equal(430, group.Legs[0].PositionNumber);
+    }
+
     // ── FundingSignalCarryTradePNLBot: закрытие по PNL_trading ──────────────────────────
 
     [Fact]
@@ -1847,6 +1891,22 @@ public class FundingSignalCarryTradeSupportTests
         Assert.Equal(
             CarryTradeLegIntegrityLogic.IntegrityAction.ClearBothGone,
             CarryTradeLegIntegrityLogic.Evaluate(expectLong: true, expectShort: true, longLive: false, shortLive: false));
+    }
+
+    [Fact]
+    public void LegIntegrity_Evaluate_SingleLegExpect_NoSurvivorHedge()
+    {
+        Assert.Equal(
+            CarryTradeLegIntegrityLogic.IntegrityAction.None,
+            CarryTradeLegIntegrityLogic.Evaluate(expectLong: true, expectShort: false, longLive: true, shortLive: false));
+
+        Assert.Equal(
+            CarryTradeLegIntegrityLogic.IntegrityAction.ClearBothGone,
+            CarryTradeLegIntegrityLogic.Evaluate(expectLong: true, expectShort: false, longLive: false, shortLive: false));
+
+        Assert.Equal(
+            CarryTradeLegIntegrityLogic.IntegrityAction.None,
+            CarryTradeLegIntegrityLogic.Evaluate(expectLong: false, expectShort: true, longLive: false, shortLive: true));
     }
 
     [Fact]

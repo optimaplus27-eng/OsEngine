@@ -440,7 +440,7 @@ namespace OsEngine.Robots.Arbitrage
                 return false;
             }
 
-            foreach (Position pos in tab.PositionsAll)
+            foreach (Position pos in CarryTradeJournalSnapshot.SnapshotPositions(tab.PositionsAll))
             {
                 if (IsJournalOpenCarryLeg(pos))
                 {
@@ -459,7 +459,7 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             int count = 0;
-            foreach (Position pos in tab.PositionsAll)
+            foreach (Position pos in CarryTradeJournalSnapshot.SnapshotPositions(tab.PositionsAll))
             {
                 if (IsJournalOpenCarryLeg(pos))
                 {
@@ -520,7 +520,7 @@ namespace OsEngine.Robots.Arbitrage
                     int row = FindTabRowIndex(i, tab);
                     string connector = tab.Connector?.SecurityName ?? "?";
 
-                    foreach (Position pos in tab.PositionsAll)
+                    foreach (Position pos in CarryTradeJournalSnapshot.SnapshotPositions(tab.PositionsAll))
                     {
                         if (!IsJournalOpenCarryLeg(pos)
                             || !CarryTradeJournalLegTabPolicy.TryParsePairCoin(pos.SignalTypeOpen, out string pairCoin))
@@ -554,7 +554,7 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             var parts = new List<string>();
-            foreach (Position pos in tab.PositionsAll)
+            foreach (Position pos in CarryTradeJournalSnapshot.SnapshotPositions(tab.PositionsAll))
             {
                 if (!IsJournalOpenCarryLeg(pos))
                 {
@@ -3053,5 +3053,28 @@ namespace OsEngine.Robots.Arbitrage
     {
         public ConnectorCandles Connector { get; set; }
         public Action<FundingEntity> Handler { get; set; }
+    }
+
+    /// <summary>
+    /// Потокобезопасный снимок journal OsEngine — защита от Collection was modified при screener refresh.
+    /// </summary>
+    internal static class CarryTradeJournalSnapshot
+    {
+        public static List<Position> SnapshotPositions(IEnumerable<Position> positionsAll)
+        {
+            if (positionsAll == null)
+            {
+                return new List<Position>();
+            }
+
+            try
+            {
+                return positionsAll.ToList();
+            }
+            catch (InvalidOperationException)
+            {
+                return new List<Position>();
+            }
+        }
     }
 }

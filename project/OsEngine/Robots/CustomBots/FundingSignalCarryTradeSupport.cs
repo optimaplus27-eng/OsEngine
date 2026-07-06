@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.40";
+        public const string Version = "1.6.41";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -34,7 +34,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.24";
+        public const string Version = "1.3.25";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -3446,6 +3446,18 @@ namespace OsEngine.Robots.Arbitrage
                 return IntegrityAction.None;
             }
 
+            // Recovery может поднять только одну ногу (или дубль на remapped-вкладках) —
+            // не hedge-ить «пропавшую» ногу, которую мы не ожидаем.
+            if (expectLong && !expectShort)
+            {
+                return longLive ? IntegrityAction.None : IntegrityAction.ClearBothGone;
+            }
+
+            if (!expectLong && expectShort)
+            {
+                return shortLive ? IntegrityAction.None : IntegrityAction.ClearBothGone;
+            }
+
             if (longLive && shortLive)
             {
                 return IntegrityAction.None;
@@ -3595,6 +3607,8 @@ namespace OsEngine.Robots.Arbitrage
                 return;
             }
 
+            DeduplicateLegs(group);
+
             pair.UniqueComment = group.UniqueComment;
             pair.HasOpenPosition = true;
             pair.PosLong = 0;
@@ -3646,6 +3660,27 @@ namespace OsEngine.Robots.Arbitrage
             pair.IsActive = true;
             pair.ClosingSinceUtc = DateTime.MinValue;
             pair.OrphanAlerted = false;
+        }
+
+        /// <summary>
+        /// Убирает дубли одной journal-ноги на нескольких remapped-вкладках (один pos# × сторона).
+        /// </summary>
+        public static void DeduplicateLegs(RecoveredPairSnapshot group)
+        {
+            if (group?.Legs == null || group.Legs.Count <= 1)
+            {
+                return;
+            }
+
+            var seen = new HashSet<(int Number, bool IsLong)>();
+            for (int i = group.Legs.Count - 1; i >= 0; i--)
+            {
+                RecoveredLegSnapshot leg = group.Legs[i];
+                if (!seen.Add((leg.PositionNumber, leg.IsLong)))
+                {
+                    group.Legs.RemoveAt(i);
+                }
+            }
         }
     }
 
@@ -3760,12 +3795,35 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class CarryTradeVolumeValidator
     {
-        public static bool LegAcceptsVolume(
+        public static decimal NormalizeToSecurityStep(decimal volume, decimal volumeStep, int decimalsVolume)
+        {
+            if (volume <= 0)
+            {
+                return volume;
+            }
+
+            if (volumeStep > 0)
+            {
+                volume = Math.Floor(volume / volumeStep) * volumeStep;
+            }
+
+            if (decimalsVolume >= 0)
+            {
+                volume = Math.Round(volume, decimalsVolume, MidpointRounding.ToZero);
+            }
+
+            return volume;
+        }
+
+        /// <summary>
+        /// Нормализует объём под lot size обеих ног; возвращает min, приемлемый для long и short.
+        /// </summary>
+        public static decimal NormalizeVolumeForBothLegs(
             decimal volume,
-            int decimalsVolume,
-            decimal minTradeAmount,
-            bool minInContractCurrency,
-            decimal price,
+            decimal longVolumeStep,
+            int longDecimalsVolume,
+            decimal shortVolumeStep,
+            int shortDecimalsVolume,
             out string reason)
         {
             reason = string.Empty;
@@ -3773,7 +3831,43 @@ namespace OsEngine.Robots.Arbitrage
             if (volume <= 0)
             {
                 reason = "объём ≤ 0";
+                return 0m;
+            }
+
+            decimal normalized = NormalizeToSecurityStep(volume, longVolumeStep, longDecimalsVolume);
+            normalized = NormalizeToSecurityStep(normalized, shortVolumeStep, shortDecimalsVolume);
+
+            if (normalized <= 0)
+            {
+                reason =
+                    $"объём {volume} не кратен lot size " +
+                    $"(long step={longVolumeStep}, short step={shortVolumeStep})";
+                return 0m;
+            }
+
+            return normalized;
+        }
+
+        public static bool LegAcceptsVolume(
+            decimal volume,
+            int decimalsVolume,
+            decimal minTradeAmount,
+            bool minInContractCurrency,
+            decimal price,
+            out string reason,
+            decimal volumeStep = 0m)
+        {
+            reason = string.Empty;
+
+            if (volume <= 0)
+            {
+                reason = "объём ≤ 0";
                 return false;
+            }
+
+            if (volumeStep > 0)
+            {
+                volume = Math.Floor(volume / volumeStep) * volumeStep;
             }
 
             decimal rounded = decimalsVolume >= 0

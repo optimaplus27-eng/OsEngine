@@ -1,11 +1,10 @@
-Bot: FundingSignalCarryTradeBot
-Version: 1.6.40
-Role: CarryTradeCore — CSV reader, carry-trade open/lifecycle; [Bot] FundingSignalCarryTradeBot; fallback time-exit; PNL override закрытия
-Signal source: C:\FundingArbitrageSignalsBot\data\signals\current.csv
-Pair with: FundingShortListSignalCarryTradeBot (scanner/writer) v1.8.4
+FundingSignalCarryTradeBot (CarryTradeCore)
+Version: 1.6.41
+Platform: OsEngine 2.0.1.8
+Date: 2026-07-06
 
+Base bot: FundingSignalCarryTradeBot
+Changes: v1.6.41 — journal snapshot (Collection was modified), HEDGE guard до готовности вкладок, recovery dedup ног, OKX lot-size normalize, poll self-heal без маскировки, подтверждение Open перед «открыта».
 Changes: v1.6.40 — Safe screener refresh при open legs (шаг 2): PinOpenLegSecurities, TryReLoadTabs(add-only), без сброса session-exclusions; BotTabScreener.TryReLoadTabs(allowDeleteOrphanTabs). Память: эфемерные коллекции на refresh.
 
 Changes: v1.6.39 — Блок refresh при open legs (шаг 1, заменён safe mode в v1.6.40).
-
-Changes: v1.6.38 — Comment-based leg binding.

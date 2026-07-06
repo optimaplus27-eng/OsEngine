@@ -130,6 +130,13 @@ namespace OsEngine.Robots.Arbitrage
                     return false;
                 }
 
+                if (!_bot.UsePaperTrading.ValueBool &&
+                    !AreRegisteredLegsConfirmedOpen(targetPair))
+                {
+                    skipReason = "ордера не подтверждены (Opening/OpeningFail)";
+                    return false;
+                }
+
                 return true;
             }
         }
@@ -371,6 +378,20 @@ namespace OsEngine.Robots.Arbitrage
                 return false;
             }
 
+            volume = CarryTradeVolumeValidator.NormalizeVolumeForBothLegs(
+                volume,
+                tLong.Security?.VolumeStep ?? 0m,
+                tLong.Security?.DecimalsVolume ?? 0,
+                tShort.Security?.VolumeStep ?? 0m,
+                tShort.Security?.DecimalsVolume ?? 0,
+                out string volumeNormReason);
+            if (volume <= 0)
+            {
+                skipReason = string.IsNullOrEmpty(volumeNormReason) ? "lot-size" : volumeNormReason;
+                LogOpenSkip(pair.SecurityName, skipReason);
+                return false;
+            }
+
             // Pre-check обеих ног: если объём округляется до 0 / ниже минимального лота биржи —
             // ордер будет отвергнут («Максимальный объём: 0») и останется осиротевшая противоположная нога.
             if (!LegAcceptsVolumeOnTab(tLong, volume, askLong, out string longVolReason))
@@ -507,6 +528,21 @@ namespace OsEngine.Robots.Arbitrage
                     if (volume <= 0)
                     {
                         LogOpenSkip(pair.SecurityName, $"volume=0 при открытии (ask={askLong})");
+                        continue;
+                    }
+
+                    volume = CarryTradeVolumeValidator.NormalizeVolumeForBothLegs(
+                        volume,
+                        tLong.Security?.VolumeStep ?? 0m,
+                        tLong.Security?.DecimalsVolume ?? 0,
+                        tShort.Security?.VolumeStep ?? 0m,
+                        tShort.Security?.DecimalsVolume ?? 0,
+                        out string volumeNormReason);
+                    if (volume <= 0)
+                    {
+                        LogOpenSkip(
+                            pair.SecurityName,
+                            string.IsNullOrEmpty(volumeNormReason) ? "объём после lot-size = 0" : volumeNormReason);
                         continue;
                     }
 
@@ -656,7 +692,48 @@ namespace OsEngine.Robots.Arbitrage
                 security.MinTradeAmount,
                 minInContractCurrency,
                 price,
-                out reason);
+                out reason,
+                security.VolumeStep);
+        }
+
+        private bool AreRegisteredLegsConfirmedOpen(CarryTradePair pair)
+        {
+            if (pair == null || pair.PosLong <= 0 || pair.PosShort <= 0)
+            {
+                return false;
+            }
+
+            Position longPos = ResolvePositionByNumber(pair.LongExIdx, pair.SecurityName, pair.PosLong);
+            Position shortPos = ResolvePositionByNumber(pair.ShortExIdx, pair.SecurityName, pair.PosShort);
+
+            return longPos != null
+                && shortPos != null
+                && longPos.State == PositionStateType.Open
+                && shortPos.State == PositionStateType.Open;
+        }
+
+        private Position ResolvePositionByNumber(int exIdx, string coin, int posNumber)
+        {
+            if (posNumber <= 0)
+            {
+                return null;
+            }
+
+            var tab = _connections.GetTabOrFind(exIdx, coin);
+            if (tab?.PositionsAll == null)
+            {
+                return null;
+            }
+
+            foreach (Position pos in CarryTradeJournalSnapshot.SnapshotPositions(tab.PositionsAll))
+            {
+                if (pos != null && pos.Number == posNumber)
+                {
+                    return pos;
+                }
+            }
+
+            return null;
         }
 
         private static bool TryGetEntryPrices(

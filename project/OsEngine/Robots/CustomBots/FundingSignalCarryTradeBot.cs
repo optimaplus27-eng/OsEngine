@@ -949,8 +949,6 @@ namespace OsEngine.Robots.Arbitrage
                     TimeSpan.FromSeconds(1),
                     TimeSpan.FromSeconds(_signalPollIntervalSec.ValueInt));
             }
-
-            _lastPollWorkUtc = DateTime.UtcNow;
         }
 
         private void SignalWatcher_OnChanged(object sender, FileSystemEventArgs e)

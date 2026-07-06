@@ -219,6 +219,11 @@ namespace OsEngine.Robots.Arbitrage
                 {
                     return;
                 }
+
+                if (!CanExecuteLegHedge(pair, action))
+                {
+                    return;
+                }
             }
 
             string hedgeKey = pair.SecurityName + "|" + (pair.UniqueComment ?? string.Empty);
@@ -259,7 +264,7 @@ namespace OsEngine.Robots.Arbitrage
             bool anySent = false;
             string legLabel = closeLong ? "long" : "short";
 
-            foreach (BotTabSimple tab in EnumerateAllCandidateTabs())
+            foreach (BotTabSimple tab in SnapshotAllCandidateTabs())
             {
                 if (tab == null)
                 {
@@ -322,12 +327,54 @@ namespace OsEngine.Robots.Arbitrage
             _bot.SavePairsTable();
         }
 
+        private bool CanExecuteLegHedge(CarryTradePair pair, CarryTradeLegIntegrityLogic.IntegrityAction action)
+        {
+            _connections.EnsureOpenLegTabsConnected(pair);
+
+            bool closeLong = action == CarryTradeLegIntegrityLogic.IntegrityAction.CloseLongSurvivor;
+            Side survivorSide = closeLong ? Side.Buy : Side.Sell;
+
+            foreach (BotTabSimple tab in SnapshotAllCandidateTabs())
+            {
+                if (tab == null || !tab.EventsIsOn)
+                {
+                    continue;
+                }
+
+                foreach (Position pos in FindLivePositionsForPair(tab, pair))
+                {
+                    if (pos.Direction != survivorSide)
+                    {
+                        continue;
+                    }
+
+                    if (tab.IsConnected && tab.IsReadyToTrade && tab.Connector != null)
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            string hedgeKey = pair.SecurityName + "|hedge-wait|" + (pair.UniqueComment ?? string.Empty);
+            var nowUtc = DateTime.UtcNow;
+            if (!_lastLegHedgeAttempt.TryGetValue(hedgeKey, out DateTime last) ||
+                (nowUtc - last) >= LegHedgeAttemptThrottle)
+            {
+                _lastLegHedgeAttempt[hedgeKey] = nowUtc;
+                _bot.SendBotLog(
+                    $"⏳ HEDGE {pair.SecurityName}: вкладки ещё не готовы (EventsIsOn/Connect/Ready) — отложено",
+                    LogMessageType.System);
+            }
+
+            return false;
+        }
+
         private bool IsLegLive(CarryTradePair pair, bool isLong)
         {
             Side direction = isLong ? Side.Buy : Side.Sell;
             int expectedNumber = isLong ? pair.PosLong : pair.PosShort;
 
-            foreach (BotTabSimple tab in EnumerateAllCandidateTabs())
+            foreach (BotTabSimple tab in SnapshotAllCandidateTabs())
             {
                 foreach (Position pos in FindLivePositionsForPair(tab, pair))
                 {
@@ -350,14 +397,14 @@ namespace OsEngine.Robots.Arbitrage
         {
             var snapshot = new CarryTradeLegIntegrityLogic.PairLegJournalSnapshot();
 
-            foreach (BotTabSimple tab in EnumerateAllCandidateTabs())
+            foreach (BotTabSimple tab in SnapshotAllCandidateTabs())
             {
                 if (tab?.PositionsAll == null)
                 {
                     continue;
                 }
 
-                foreach (Position pos in tab.PositionsAll)
+                foreach (Position pos in CarryTradeJournalSnapshot.SnapshotPositions(tab.PositionsAll))
                 {
                     if (pos == null || !MatchesPairPosition(pos, pair))
                     {
@@ -474,14 +521,14 @@ namespace OsEngine.Robots.Arbitrage
 
         private bool HasAnyRecoverableCarryLegsOnTabs()
         {
-            foreach (BotTabSimple tab in EnumerateAllCandidateTabs())
+            foreach (BotTabSimple tab in SnapshotAllCandidateTabs())
             {
                 if (tab?.PositionsAll == null)
                 {
                     continue;
                 }
 
-                foreach (Position pos in tab.PositionsAll)
+                foreach (Position pos in CarryTradeJournalSnapshot.SnapshotPositions(tab.PositionsAll))
                 {
                     if (pos == null || !IsRecoverablePositionState(pos.State))
                     {
@@ -532,14 +579,14 @@ namespace OsEngine.Robots.Arbitrage
                 }
             }
 
-            foreach (BotTabSimple tab in EnumerateAllCandidateTabs())
+            foreach (BotTabSimple tab in SnapshotAllCandidateTabs())
             {
                 if (tab?.PositionsAll == null)
                 {
                     continue;
                 }
 
-                foreach (Position pos in tab.PositionsAll)
+                foreach (Position pos in CarryTradeJournalSnapshot.SnapshotPositions(tab.PositionsAll))
                 {
                     if (pos == null || !IsRecoverablePositionState(pos.State))
                     {
@@ -613,7 +660,7 @@ namespace OsEngine.Robots.Arbitrage
             var byComment = new Dictionary<string, CarryTradePositionRecoveryLogic.RecoveredPairSnapshot>(StringComparer.Ordinal);
             var tabsByComment = new Dictionary<string, HashSet<BotTabSimple>>(StringComparer.Ordinal);
 
-            foreach (BotTabSimple tab in EnumerateAllCandidateTabs())
+            foreach (BotTabSimple tab in SnapshotAllCandidateTabs())
             {
                 if (tab?.PositionsAll == null)
                 {
@@ -622,7 +669,7 @@ namespace OsEngine.Robots.Arbitrage
 
                 int screenerIdx = _connections.TryFindScreenerIndex(tab);
 
-                foreach (Position pos in tab.PositionsAll)
+                foreach (Position pos in CarryTradeJournalSnapshot.SnapshotPositions(tab.PositionsAll))
                 {
                     if (pos == null || !IsRecoverablePositionState(pos.State))
                     {
@@ -651,6 +698,12 @@ namespace OsEngine.Robots.Arbitrage
                     }
 
                     bool isLong = pos.Direction == Side.Buy;
+                    if (group.Legs.Any(l => l.PositionNumber == pos.Number && l.IsLong == isLong))
+                    {
+                        tabsByComment[pos.SignalTypeOpen].Add(tab);
+                        continue;
+                    }
+
                     group.Legs.Add(new CarryTradePositionRecoveryLogic.RecoveredLegSnapshot
                     {
                         PositionNumber = pos.Number,
@@ -765,18 +818,16 @@ namespace OsEngine.Robots.Arbitrage
             return pair;
         }
 
-        /// <summary>
-        /// Объединение подключённых/привязанных вкладок и всех вкладок скринеров (без дублей).
-        /// </summary>
-        private IEnumerable<BotTabSimple> EnumerateAllCandidateTabs()
+        private List<BotTabSimple> SnapshotAllCandidateTabs()
         {
             var seen = new HashSet<BotTabSimple>();
+            var tabs = new List<BotTabSimple>();
 
             foreach (var tab in EnumerateSignalTabs())
             {
                 if (tab != null && seen.Add(tab))
                 {
-                    yield return tab;
+                    tabs.Add(tab);
                 }
             }
 
@@ -784,8 +835,21 @@ namespace OsEngine.Robots.Arbitrage
             {
                 if (tab != null && seen.Add(tab))
                 {
-                    yield return tab;
+                    tabs.Add(tab);
                 }
+            }
+
+            return tabs;
+        }
+
+        /// <summary>
+        /// Объединение подключённых/привязанных вкладок и всех вкладок скринеров (без дублей).
+        /// </summary>
+        private IEnumerable<BotTabSimple> EnumerateAllCandidateTabs()
+        {
+            foreach (var tab in SnapshotAllCandidateTabs())
+            {
+                yield return tab;
             }
         }
 
@@ -856,7 +920,7 @@ namespace OsEngine.Robots.Arbitrage
 
             // Ищем по всем вкладкам скринеров (а не только подключённым), чтобы найти ногу,
             // даже если её вкладка отключилась — совпадение строго по комментарию/номеру позиции.
-            foreach (var tab in EnumerateAllCandidateTabs())
+            foreach (var tab in SnapshotAllCandidateTabs())
             {
                 if (tab == null || !seen.Add(tab))
                 {
@@ -1001,14 +1065,14 @@ namespace OsEngine.Robots.Arbitrage
                 }
             }
 
-            foreach (var tab in EnumerateAllCandidateTabs())
+            foreach (var tab in SnapshotAllCandidateTabs())
             {
                 if (tab?.PositionsAll == null)
                 {
                     continue;
                 }
 
-                foreach (var pos in tab.PositionsAll.ToList())
+                foreach (var pos in CarryTradeJournalSnapshot.SnapshotPositions(tab.PositionsAll))
                 {
                     if (pos == null)
                     {
@@ -1135,7 +1199,7 @@ namespace OsEngine.Robots.Arbitrage
                 return result;
             }
 
-            foreach (var pos in tab.PositionsAll)
+            foreach (var pos in CarryTradeJournalSnapshot.SnapshotPositions(tab.PositionsAll))
             {
                 if (pos == null)
                 {
@@ -1293,7 +1357,7 @@ namespace OsEngine.Robots.Arbitrage
                 yield break;
             }
 
-            foreach (var pos in tab.PositionsAll)
+            foreach (var pos in CarryTradeJournalSnapshot.SnapshotPositions(tab.PositionsAll))
             {
                 if (pos == null)
                 {
