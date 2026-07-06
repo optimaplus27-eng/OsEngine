@@ -633,7 +633,6 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | FundingShortListSignalCarryTradeBot | **1.8.4** |
 | FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.49** |
 | FundingSignalCarryTradePNLBot | **1.3.33** |
-| FundingSignalCarryTradePNLBot | **1.3.33** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
 
