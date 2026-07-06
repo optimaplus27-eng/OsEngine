@@ -1,9 +1,9 @@
 FundingSignalCarryTradePNLBot (production executor)
-Version: 1.3.25
+Version: 1.3.26
 Platform: OsEngine 2.0.1.8
 Date: 2026-07-06
 
-Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.41
+Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.42
 
+Changes: v1.3.26 — наследует core v1.6.42: выравнивание объёма ног (VolumeStep всех бирж), контроль совпадения после округления.
 Changes: v1.3.25 — наследует core v1.6.41: journal snapshot, HEDGE guard, recovery dedup, lot-size, poll self-heal fix, open confirmation.
-Changes: v1.3.24 — наследует core v1.6.40: safe screener refresh при open carry-ногах.

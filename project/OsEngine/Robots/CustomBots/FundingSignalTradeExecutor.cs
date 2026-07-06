@@ -131,9 +131,11 @@ namespace OsEngine.Robots.Arbitrage
                 }
 
                 if (!_bot.UsePaperTrading.ValueBool &&
-                    !AreRegisteredLegsConfirmedOpen(targetPair))
+                    !AreRegisteredLegsConfirmedOpen(targetPair, out string confirmReason))
                 {
-                    skipReason = "ордера не подтверждены (Opening/OpeningFail)";
+                    skipReason = string.IsNullOrEmpty(confirmReason)
+                        ? "ордера не подтверждены (Opening/OpeningFail)"
+                        : confirmReason;
                     return false;
                 }
 
@@ -368,27 +370,14 @@ namespace OsEngine.Robots.Arbitrage
                 return false;
             }
 
-            var volume = _bot.GetVolume(tLong);
-            if (volume <= 0)
+            if (!_bot.TryGetPairVolume(tLong, tShort, out decimal volume, out string volumeReason))
             {
                 LogOpenSkip(
                     pair.SecurityName,
-                    $"volume=0 (long {FormatTabRef(pair.LongExName, tLong)}, ask={tLong?.PriceBestAsk ?? 0})");
-                skipReason = "volume=0";
-                return false;
-            }
-
-            volume = CarryTradeVolumeValidator.NormalizeVolumeForBothLegs(
-                volume,
-                tLong.Security?.VolumeStep ?? 0m,
-                tLong.Security?.DecimalsVolume ?? 0,
-                tShort.Security?.VolumeStep ?? 0m,
-                tShort.Security?.DecimalsVolume ?? 0,
-                out string volumeNormReason);
-            if (volume <= 0)
-            {
-                skipReason = string.IsNullOrEmpty(volumeNormReason) ? "lot-size" : volumeNormReason;
-                LogOpenSkip(pair.SecurityName, skipReason);
+                    string.IsNullOrEmpty(volumeReason)
+                        ? $"volume=0 (long {FormatTabRef(pair.LongExName, tLong)}, ask={tLong?.PriceBestAsk ?? 0})"
+                        : volumeReason);
+                skipReason = string.IsNullOrEmpty(volumeReason) ? "volume=0" : volumeReason;
                 return false;
             }
 
@@ -406,6 +395,25 @@ namespace OsEngine.Robots.Arbitrage
                 LogOpenSkip(pair.SecurityName, $"short {pair.ShortExName}: {shortVolReason}");
                 skipReason = "short volume";
                 return false;
+            }
+
+            if (!CarryTradeVolumeValidator.LegVolumesMatchAfterRounding(
+                    volume,
+                    tLong.Security?.VolumeStep ?? 0m,
+                    tLong.Security?.DecimalsVolume ?? 0,
+                    tShort.Security?.VolumeStep ?? 0m,
+                    tShort.Security?.DecimalsVolume ?? 0,
+                    out decimal longLegVolume,
+                    out decimal shortLegVolume))
+            {
+                skipReason = $"объём ног не совпадает (long={longLegVolume}, short={shortLegVolume})";
+                LogOpenSkip(pair.SecurityName, skipReason);
+                return false;
+            }
+
+            if (volume != longLegVolume)
+            {
+                volume = longLegVolume;
             }
 
             var pnl = CalculatePairPnlWithFees(pair, volume, tLong, tShort);
@@ -524,25 +532,12 @@ namespace OsEngine.Robots.Arbitrage
                         continue;
                     }
 
-                    decimal volume = _bot.GetVolume(tLong);
-                    if (volume <= 0)
-                    {
-                        LogOpenSkip(pair.SecurityName, $"volume=0 при открытии (ask={askLong})");
-                        continue;
-                    }
-
-                    volume = CarryTradeVolumeValidator.NormalizeVolumeForBothLegs(
-                        volume,
-                        tLong.Security?.VolumeStep ?? 0m,
-                        tLong.Security?.DecimalsVolume ?? 0,
-                        tShort.Security?.VolumeStep ?? 0m,
-                        tShort.Security?.DecimalsVolume ?? 0,
-                        out string volumeNormReason);
-                    if (volume <= 0)
+                    decimal volume;
+                    if (!_bot.TryGetPairVolume(tLong, tShort, out volume, out string volumeReason))
                     {
                         LogOpenSkip(
                             pair.SecurityName,
-                            string.IsNullOrEmpty(volumeNormReason) ? "объём после lot-size = 0" : volumeNormReason);
+                            string.IsNullOrEmpty(volumeReason) ? "volume=0 при открытии" : volumeReason);
                         continue;
                     }
 
@@ -568,6 +563,26 @@ namespace OsEngine.Robots.Arbitrage
                     {
                         LogOpenSkip(pair.SecurityName, $"short {pair.ShortExName}: {shortVolReason}");
                         continue;
+                    }
+
+                    if (!CarryTradeVolumeValidator.LegVolumesMatchAfterRounding(
+                            volume,
+                            tLong.Security?.VolumeStep ?? 0m,
+                            tLong.Security?.DecimalsVolume ?? 0,
+                            tShort.Security?.VolumeStep ?? 0m,
+                            tShort.Security?.DecimalsVolume ?? 0,
+                            out decimal longLegVolume,
+                            out decimal shortLegVolume))
+                    {
+                        LogOpenSkip(
+                            pair.SecurityName,
+                            $"объём ног не совпадает после округления (long={longLegVolume}, short={shortLegVolume})");
+                        continue;
+                    }
+
+                    if (volume != longLegVolume)
+                    {
+                        volume = longLegVolume;
                     }
 
                     pair.EntryPriceLong = askLong;
@@ -696,20 +711,43 @@ namespace OsEngine.Robots.Arbitrage
                 security.VolumeStep);
         }
 
-        private bool AreRegisteredLegsConfirmedOpen(CarryTradePair pair)
+        private bool AreRegisteredLegsConfirmedOpen(CarryTradePair pair, out string reason)
         {
+            reason = string.Empty;
+
             if (pair == null || pair.PosLong <= 0 || pair.PosShort <= 0)
             {
+                reason = "номера позиций не заданы";
                 return false;
             }
 
             Position longPos = ResolvePositionByNumber(pair.LongExIdx, pair.SecurityName, pair.PosLong);
             Position shortPos = ResolvePositionByNumber(pair.ShortExIdx, pair.SecurityName, pair.PosShort);
 
-            return longPos != null
-                && shortPos != null
-                && longPos.State == PositionStateType.Open
-                && shortPos.State == PositionStateType.Open;
+            if (longPos == null || shortPos == null)
+            {
+                reason = "позиции не найдены в journal";
+                return false;
+            }
+
+            if (longPos.State != PositionStateType.Open || shortPos.State != PositionStateType.Open)
+            {
+                reason = "ноги не в State=Open";
+                return false;
+            }
+
+            if (!CarryTradeVolumeValidator.OpenedLegVolumesMatch(
+                    longPos.OpenVolume,
+                    shortPos.OpenVolume,
+                    pair.OpenVolume))
+            {
+                reason =
+                    $"объём ног не совпадает (long={longPos.OpenVolume}, short={shortPos.OpenVolume}, " +
+                    $"ожидали={pair.OpenVolume})";
+                return false;
+            }
+
+            return true;
         }
 
         private Position ResolvePositionByNumber(int exIdx, string coin, int posNumber)

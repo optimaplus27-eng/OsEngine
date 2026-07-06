@@ -2012,6 +2012,12 @@ namespace OsEngine.Robots.Arbitrage
 
         #region Volume
 
+        /// <summary>
+        /// Объём одной ноги по параметрам бота (Contracts / Contract currency / Deposit percent).
+        /// Учитывает <see cref="Security.Lot"/> (контрактный множитель OsEngine) и округление
+        /// <see cref="Security.DecimalsVolume"/>, плюс <see cref="Security.VolumeStep"/> (lot size биржи).
+        /// Для carry-пары перед ордером вызывайте <see cref="TryGetPairVolume"/> — там шаг обеих ног.
+        /// </summary>
         internal decimal GetVolume(BotTabSimple tab)
         {
             decimal volume = 0;
@@ -2023,7 +2029,7 @@ namespace OsEngine.Robots.Arbitrage
 
             if (_volumeType.ValueString == "Contracts")
             {
-                volume = _volume.ValueDecimal;
+                volume = ApplyVolumeStep(tab, _volume.ValueDecimal);
             }
             else if (_volumeType.ValueString == "Contract currency")
             {
@@ -2048,6 +2054,8 @@ namespace OsEngine.Robots.Arbitrage
                 {
                     volume = Math.Round(volume, 6);
                 }
+
+                volume = ApplyVolumeStep(tab, volume);
             }
             else if (_volumeType.ValueString == "Deposit percent")
             {
@@ -2111,10 +2119,73 @@ namespace OsEngine.Robots.Arbitrage
                     qty = Math.Round(qty, 7);
                 }
 
-                return qty;
+                return ApplyVolumeStep(tab, qty);
             }
 
             return volume;
+        }
+
+        /// <summary>
+        /// Объём carry-пары: расчёт по long-вкладке + нормализация под VolumeStep обеих бирж.
+        /// VolumeStep приходит из коннектора (Binance stepSize, OKX lotSz/minSz, Bybit qtyStep, Bitget minTradeNum…).
+        /// </summary>
+        internal bool TryGetPairVolume(
+            BotTabSimple tLong,
+            BotTabSimple tShort,
+            out decimal volume,
+            out string reason)
+        {
+            volume = 0;
+            reason = string.Empty;
+
+            if (tLong == null || tShort == null)
+            {
+                reason = "вкладка long/short не найдена";
+                return false;
+            }
+
+            volume = GetVolume(tLong);
+            if (volume <= 0)
+            {
+                reason = "volume=0";
+                return false;
+            }
+
+            decimal rawVolume = volume;
+            if (!CarryTradeVolumeValidator.TryAlignPairVolume(
+                    rawVolume,
+                    tLong.Security?.VolumeStep ?? 0m,
+                    tLong.Security?.DecimalsVolume ?? 0,
+                    tShort.Security?.VolumeStep ?? 0m,
+                    tShort.Security?.DecimalsVolume ?? 0,
+                    out volume,
+                    out reason))
+            {
+                return false;
+            }
+
+            if (volume != rawVolume)
+            {
+                SendBotLog(
+                    $"📐 объём выровнен {rawVolume}→{volume} " +
+                    $"(long step={tLong.Security?.VolumeStep ?? 0}, short step={tShort.Security?.VolumeStep ?? 0})",
+                    LogMessageType.System);
+            }
+
+            return volume > 0;
+        }
+
+        private static decimal ApplyVolumeStep(BotTabSimple tab, decimal volume)
+        {
+            if (tab?.Security == null || volume <= 0)
+            {
+                return volume;
+            }
+
+            return CarryTradeVolumeValidator.NormalizeToSecurityStep(
+                volume,
+                tab.Security.VolumeStep,
+                tab.Security.DecimalsVolume);
         }
 
         #endregion

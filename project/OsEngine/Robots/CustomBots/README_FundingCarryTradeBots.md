@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.4`, **Executor PNL `v1.3.25`** (CarryTradeCore `v1.6.41`). MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.4`, **Executor PNL `v1.3.26`** (CarryTradeCore `v1.6.42`). MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -576,7 +576,7 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | Ошибка `Collection was modified` | Перечисление `Tabs`/`PositionsAll` во время screener refresh | Обновите до **v1.6.41+** (`CarryTradeJournalSnapshot`); для `Tabs` — v1.2.5+ |
 | Шторм `HEDGE` после рестарта | Recovery + hedge до готовности вкладок | Обновите до **v1.6.41+** (`CanExecuteLegHedge`, dedup recovery) |
 | `poll-цикл не отрабатывал` каждые 3 мин | Self-heal маскировал залипание (`_lastPollWorkUtc`) | Обновите до **v1.6.41+** |
-| `✅ открыта` + `OpeningFail` (lot size) | Подтверждение до `State=Open`; объём не кратен lot | Обновите до **v1.6.41+** (`NormalizeVolumeForBothLegs`) |
+| `✅ открыта` + `OpeningFail` (lot size) | Объём не кратен lot / ноги разного размера | Обновите до **v1.6.42+** (`TryAlignPairVolume`, `OpenedLegVolumesMatch`) |
 | Ошибка таблицы Connect | Race при одновременных `UpdateConnectionsTable` / перечислении `TradePairs` | Обновите до **v1.4.8+** |
 | PNL < min, сделка не открыта | Фильтр executor | Проверить live spread (scanner log `spread=`); Min PNL %; комиссии Ex N% |
 | PNL −10…−50% в логе (до v1.3.9) | Баг масштаба funding ×100 | Обновить до **v1.3.9+**; перезапустить бота |
@@ -630,8 +630,8 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.4** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.41** |
-| FundingSignalCarryTradePNLBot | **1.3.25** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.42** |
+| FundingSignalCarryTradePNLBot | **1.3.26** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
 
@@ -769,6 +769,19 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 
 - **Наследует core v1.6.31:** dead-code cleanup + сохранён fallback time-exit в ядре. Логика двухфазного PNL-выхода без изменений.
 - UI Version: `1.3.15 (core 1.6.31)`.
+
+### Executor v1.6.42 (2026-07-06) — выравнивание объёма carry-ног (VolumeStep всех бирж)
+
+- **`GetVolume` + `ApplyVolumeStep`:** `Security.VolumeStep` (lot size биржи) в расчёте объёма long-вкладки для всех режимов (Contracts / Contract currency / Deposit percent). `Security.Lot` — отдельно (множитель OsEngine/Moex).
+- **`TryGetPairVolume`:** единая точка объёма пары — расчёт + `TryAlignPairVolume` под обе ноги; лог `📐 объём выровнен raw→aligned`.
+- **`TryAlignPairVolume`:** итеративное floor по `VolumeStep` + `DecimalsVolume` long и short до совпадения; `LegVolumesMatchAfterRounding` — независимая проверка округления каждой биржи.
+- **`OpenedLegVolumesMatch`:** после `State=Open` — `long.OpenVolume == short.OpenVolume == pair.OpenVolume`, иначе вход не подтверждается.
+- **Память:** только stack/ephemeral `decimal` и локальные строки; без новых коллекций/таймеров/event-подписок.
+
+### Executor PnL v1.3.26 (2026-07-06) — `FundingSignalCarryTradePNLBot` (production)
+
+- **Наследует core v1.6.42:** выравнивание и контроль совпадения объёма ног на всех биржах.
+- UI Version: `1.3.26 (core 1.6.42)`.
 
 ### Executor v1.6.41 (2026-07-06) — journal snapshot, HEDGE guard, lot-size, poll fix
 

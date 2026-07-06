@@ -16,14 +16,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.41", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.42", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.25", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.26", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -1295,6 +1295,34 @@ public class FundingSignalCarryTradeSupportTests
             out string reason);
         Assert.Equal(90m, both);
         Assert.True(string.IsNullOrEmpty(reason));
+    }
+
+    [Fact]
+    public void VolumeValidator_AlignPairVolume_IteratesUntilBothLegsMatch()
+    {
+        Assert.True(CarryTradeVolumeValidator.TryAlignPairVolume(
+            95m,
+            longVolumeStep: 10m,
+            longDecimalsVolume: 0,
+            shortVolumeStep: 4m,
+            shortDecimalsVolume: 0,
+            out decimal aligned,
+            out string reason));
+        Assert.Equal(80m, aligned);
+        Assert.True(string.IsNullOrEmpty(reason));
+
+        Assert.True(CarryTradeVolumeValidator.LegVolumesMatchAfterRounding(
+            aligned, 10m, 0, 4m, 0, out decimal longR, out decimal shortR));
+        Assert.Equal(80m, longR);
+        Assert.Equal(80m, shortR);
+    }
+
+    [Fact]
+    public void VolumeValidator_OpenedLegVolumesMatch_RejectsMismatch()
+    {
+        Assert.True(CarryTradeVolumeValidator.OpenedLegVolumesMatch(90m, 90m, 90m));
+        Assert.False(CarryTradeVolumeValidator.OpenedLegVolumesMatch(90m, 99m, 90m));
+        Assert.False(CarryTradeVolumeValidator.OpenedLegVolumesMatch(90m, 90m, 80m));
     }
 
     [Fact]

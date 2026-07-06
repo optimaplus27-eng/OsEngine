@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.41";
+        public const string Version = "1.6.42";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -34,7 +34,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.25";
+        public const string Version = "1.3.26";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -3816,7 +3816,98 @@ namespace OsEngine.Robots.Arbitrage
         }
 
         /// <summary>
-        /// Нормализует объём под lot size обеих ног; возвращает min, приемлемый для long и short.
+        /// Округление объёма по правилам одной ноги (VolumeStep + DecimalsVolume).
+        /// </summary>
+        public static decimal RoundVolumeForLeg(
+            decimal volume,
+            decimal volumeStep,
+            int decimalsVolume)
+        {
+            return NormalizeToSecurityStep(volume, volumeStep, decimalsVolume);
+        }
+
+        /// <summary>
+        /// Проверяет, что после независимого округления по правилам каждой биржи объёмы совпадают.
+        /// </summary>
+        public static bool LegVolumesMatchAfterRounding(
+            decimal volume,
+            decimal longVolumeStep,
+            int longDecimalsVolume,
+            decimal shortVolumeStep,
+            int shortDecimalsVolume,
+            out decimal longRounded,
+            out decimal shortRounded)
+        {
+            longRounded = RoundVolumeForLeg(volume, longVolumeStep, longDecimalsVolume);
+            shortRounded = RoundVolumeForLeg(volume, shortVolumeStep, shortDecimalsVolume);
+            return longRounded > 0 && longRounded == shortRounded;
+        }
+
+        /// <summary>
+        /// Подбирает общий объём carry-пары: итеративное floor по обеим ногам до фиксированной точки,
+        /// затем контроль совпадения независимого округления long/short.
+        /// </summary>
+        public static bool TryAlignPairVolume(
+            decimal rawVolume,
+            decimal longVolumeStep,
+            int longDecimalsVolume,
+            decimal shortVolumeStep,
+            int shortDecimalsVolume,
+            out decimal alignedVolume,
+            out string reason)
+        {
+            alignedVolume = 0m;
+            reason = string.Empty;
+
+            if (rawVolume <= 0)
+            {
+                reason = "объём ≤ 0";
+                return false;
+            }
+
+            decimal volume = rawVolume;
+            for (int i = 0; i < 16; i++)
+            {
+                decimal next = RoundVolumeForLeg(volume, longVolumeStep, longDecimalsVolume);
+                next = RoundVolumeForLeg(next, shortVolumeStep, shortDecimalsVolume);
+                if (next <= 0)
+                {
+                    reason =
+                        $"объём {rawVolume} не выравнивается под обе ноги " +
+                        $"(long step={longVolumeStep}, short step={shortVolumeStep})";
+                    return false;
+                }
+
+                if (next == volume)
+                {
+                    break;
+                }
+
+                volume = next;
+            }
+
+            if (!LegVolumesMatchAfterRounding(
+                    volume,
+                    longVolumeStep,
+                    longDecimalsVolume,
+                    shortVolumeStep,
+                    shortDecimalsVolume,
+                    out decimal longRounded,
+                    out decimal shortRounded))
+            {
+                reason =
+                    $"объём ног не совпадает после округления " +
+                    $"(raw={rawVolume}, long={longRounded}, short={shortRounded}, " +
+                    $"steps {longVolumeStep}/{shortVolumeStep})";
+                return false;
+            }
+
+            alignedVolume = longRounded;
+            return alignedVolume > 0;
+        }
+
+        /// <summary>
+        /// Нормализует объём под lot size обеих ног; возвращает общий объём, приемлемый для long и short.
         /// </summary>
         public static decimal NormalizeVolumeForBothLegs(
             decimal volume,
@@ -3828,24 +3919,40 @@ namespace OsEngine.Robots.Arbitrage
         {
             reason = string.Empty;
 
-            if (volume <= 0)
+            if (TryAlignPairVolume(
+                    volume,
+                    longVolumeStep,
+                    longDecimalsVolume,
+                    shortVolumeStep,
+                    shortDecimalsVolume,
+                    out decimal aligned,
+                    out reason))
             {
-                reason = "объём ≤ 0";
-                return 0m;
+                return aligned;
             }
 
-            decimal normalized = NormalizeToSecurityStep(volume, longVolumeStep, longDecimalsVolume);
-            normalized = NormalizeToSecurityStep(normalized, shortVolumeStep, shortDecimalsVolume);
+            return 0m;
+        }
 
-            if (normalized <= 0)
+        /// <summary>
+        /// Контроль фактических объёмов открытых ног в journal (после исполнения ордеров).
+        /// </summary>
+        public static bool OpenedLegVolumesMatch(
+            decimal longOpenVolume,
+            decimal shortOpenVolume,
+            decimal expectedAlignedVolume)
+        {
+            if (longOpenVolume <= 0 || shortOpenVolume <= 0)
             {
-                reason =
-                    $"объём {volume} не кратен lot size " +
-                    $"(long step={longVolumeStep}, short step={shortVolumeStep})";
-                return 0m;
+                return false;
             }
 
-            return normalized;
+            if (longOpenVolume != shortOpenVolume)
+            {
+                return false;
+            }
+
+            return expectedAlignedVolume <= 0 || longOpenVolume == expectedAlignedVolume;
         }
 
         public static bool LegAcceptsVolume(
