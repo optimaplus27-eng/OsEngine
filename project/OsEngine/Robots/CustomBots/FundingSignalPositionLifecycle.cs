@@ -626,33 +626,10 @@ namespace OsEngine.Robots.Arbitrage
         /// </summary>
         public bool HasUnownedCarryLegs()
         {
-            var ownedComments = new HashSet<string>(StringComparer.Ordinal);
-            var ownedNumbers = new HashSet<int>();
-
+            List<CarryTradePair> pairsSnapshot;
             lock (_bot.Sync)
             {
-                foreach (CarryTradePair pair in _shared.TradePairs)
-                {
-                    if (!string.IsNullOrEmpty(pair.UniqueComment))
-                    {
-                        ownedComments.Add(pair.UniqueComment);
-                    }
-
-                    if (!OpenPositionConnectionPolicy.PairHasOpenLegs(pair))
-                    {
-                        continue;
-                    }
-
-                    if (pair.PosLong > 0)
-                    {
-                        ownedNumbers.Add(pair.PosLong);
-                    }
-
-                    if (pair.PosShort > 0)
-                    {
-                        ownedNumbers.Add(pair.PosShort);
-                    }
-                }
+                pairsSnapshot = _shared.TradePairs.Where(p => p != null).ToList();
             }
 
             foreach (BotTabSimple tab in SnapshotAllCandidateTabs())
@@ -674,12 +651,13 @@ namespace OsEngine.Robots.Arbitrage
                         continue;
                     }
 
-                    if (ownedComments.Contains(pos.SignalTypeOpen) || ownedNumbers.Contains(pos.Number))
+                    if (CarryTradeOrphanSweepLogic.IsUnownedCarryLeg(
+                            pos.SignalTypeOpen,
+                            pos.Number,
+                            pairsSnapshot))
                     {
-                        continue;
+                        return true;
                     }
-
-                    return true;
                 }
             }
 
@@ -1118,28 +1096,13 @@ namespace OsEngine.Robots.Arbitrage
             _lastOrphanSweepUtc = now;
             PruneThrottleMaps(now);
 
-            var ownedComments = new HashSet<string>(StringComparer.Ordinal);
-            var ownedNumbers = new HashSet<int>();
+            List<CarryTradePair> pairsSnapshot;
             lock (_bot.Sync)
             {
-                foreach (var p in _shared.TradePairs)
-                {
-                    if (!string.IsNullOrEmpty(p.UniqueComment))
-                    {
-                        ownedComments.Add(p.UniqueComment);
-                    }
-
-                    if (p.PosLong > 0)
-                    {
-                        ownedNumbers.Add(p.PosLong);
-                    }
-
-                    if (p.PosShort > 0)
-                    {
-                        ownedNumbers.Add(p.PosShort);
-                    }
-                }
+                pairsSnapshot = _shared.TradePairs.Where(p => p != null).ToList();
             }
+
+            bool deferRecovery = false;
 
             foreach (var tab in SnapshotAllCandidateTabs())
             {
@@ -1165,15 +1128,46 @@ namespace OsEngine.Robots.Arbitrage
                         continue;
                     }
 
-                    // Принадлежит активной паре — её закрывает обычный funding-цикл, не трогаем.
-                    if (ownedComments.Contains(pos.SignalTypeOpen) || ownedNumbers.Contains(pos.Number))
+                    switch (CarryTradeOrphanSweepLogic.ClassifyPosition(
+                                pos.SignalTypeOpen,
+                                pos.Number,
+                                pairsSnapshot))
                     {
-                        continue;
+                        case CarryTradeOrphanSweepLogic.OrphanSweepDisposition.SkipOwned:
+                            continue;
+                        case CarryTradeOrphanSweepLogic.OrphanSweepDisposition.DeferRecovery:
+                            deferRecovery = true;
+                            continue;
+                        default:
+                            CloseOrphanPosition(tab, pos, pairsSnapshot);
+                            break;
                     }
-
-                    CloseOrphanPosition(tab, pos);
                 }
             }
+
+            if (deferRecovery)
+            {
+                int recovered = RecoverOpenPositionsFromJournal();
+                if (recovered > 0)
+                {
+                    _bot.SendBotLog(
+                        $"♻️ Orphan sweep: восстановлено {recovered} пар из journal (вместо закрытия)",
+                        LogMessageType.System);
+                }
+            }
+        }
+
+        private void CloseOrphanPosition(BotTabSimple tab, Position pos, IReadOnlyCollection<CarryTradePair> pairsSnapshot)
+        {
+            if (!CarryTradeOrphanSweepLogic.ShouldSweepCarryLeg(
+                    pos.SignalTypeOpen,
+                    pos.Number,
+                    pairsSnapshot))
+            {
+                return;
+            }
+
+            CloseOrphanPosition(tab, pos);
         }
 
         private void CloseOrphanPosition(BotTabSimple tab, Position pos)

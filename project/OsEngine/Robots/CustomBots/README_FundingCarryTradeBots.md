@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.4`, **Executor PNL `v1.3.28`** (CarryTradeCore `v1.6.44`). MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.4`, **Executor PNL `v1.3.29`** (CarryTradeCore `v1.6.45`). MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -631,8 +631,8 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.4** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.44** |
-| FundingSignalCarryTradePNLBot | **1.3.28** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.45** |
+| FundingSignalCarryTradePNLBot | **1.3.29** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
 
@@ -770,6 +770,18 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 
 - **Наследует core v1.6.31:** dead-code cleanup + сохранён fallback time-exit в ядре. Логика двухфазного PNL-выхода без изменений.
 - UI Version: `1.3.15 (core 1.6.31)`.
+
+### Executor v1.6.45 (2026-07-06) — orphan sweep: только truly-unowned ноги
+
+- **`CarryTradeOrphanSweepLogic`:** `ClassifyPosition` → `SkipOwned` / `DeferRecovery` / `Sweep` по `MatchesPairLeg` и state CSV-пары.
+- **Sweep:** закрывает только `Sweep`; CSV-пара без `PosLong/PosShort` → `RecoverOpenPositionsFromJournal`, не `CarryTradeOrphanSweep`.
+- **`HasUnownedCarryLegs`:** унифицирован с той же классификацией.
+- **Память:** эфемерный snapshot пар на tick; без новых коллекций/таймеров.
+
+### Executor PnL v1.3.29 (2026-07-06) — `FundingSignalCarryTradePNLBot` (production)
+
+- **Наследует core v1.6.45:** orphan sweep только unowned.
+- UI Version: `1.3.29 (core 1.6.45)`.
 
 ### Executor v1.6.44 (2026-07-06) — ClearBothGone guard при живом journal
 

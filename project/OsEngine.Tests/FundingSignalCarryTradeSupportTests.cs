@@ -16,14 +16,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.44", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.45", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.28", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.29", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -1193,6 +1193,60 @@ public class FundingSignalCarryTradeSupportTests
         Assert.Equal(150, ScreenerLoadThresholds.GetMinTabsForExchange("binance"));
         Assert.Equal(150, ScreenerLoadThresholds.GetMinTabsForExchange("BYBIT"));
         Assert.Equal(50, ScreenerLoadThresholds.GetMinTabsForExchange("unknown"));
+    }
+
+    [Fact]
+    public void OrphanSweepLogic_SkipOwned_WhenPairHasOpenLegs()
+    {
+        const string comment = "SLX_20260706_065505270_171";
+        var pairs = new[]
+        {
+            new CarryTradePair
+            {
+                SecurityName = "SLX",
+                IsActive = true,
+                UniqueComment = comment,
+                PosLong = 461,
+                PosShort = 462,
+                HasOpenPosition = true
+            }
+        };
+
+        Assert.Equal(
+            CarryTradeOrphanSweepLogic.OrphanSweepDisposition.SkipOwned,
+            CarryTradeOrphanSweepLogic.ClassifyPosition(comment, 461, pairs));
+        Assert.False(CarryTradeOrphanSweepLogic.ShouldSweepCarryLeg(comment, 461, pairs));
+    }
+
+    [Fact]
+    public void OrphanSweepLogic_DeferRecovery_WhenCsvPairWithoutState()
+    {
+        const string comment = "SLX_20260706_065505270_171";
+        var pairs = new[]
+        {
+            new CarryTradePair { SecurityName = "SLX", IsActive = true }
+        };
+
+        Assert.Equal(
+            CarryTradeOrphanSweepLogic.OrphanSweepDisposition.DeferRecovery,
+            CarryTradeOrphanSweepLogic.ClassifyPosition(comment, 461, pairs));
+        Assert.True(CarryTradeOrphanSweepLogic.IsUnownedCarryLeg(comment, 461, pairs));
+        Assert.False(CarryTradeOrphanSweepLogic.ShouldSweepCarryLeg(comment, 461, pairs));
+    }
+
+    [Fact]
+    public void OrphanSweepLogic_Sweep_WhenNoMatchingCsvPair()
+    {
+        const string comment = "HOT_20260704_235505053_359";
+        var pairs = new[]
+        {
+            new CarryTradePair { SecurityName = "SLX", IsActive = true }
+        };
+
+        Assert.Equal(
+            CarryTradeOrphanSweepLogic.OrphanSweepDisposition.Sweep,
+            CarryTradeOrphanSweepLogic.ClassifyPosition(comment, 430, pairs));
+        Assert.True(CarryTradeOrphanSweepLogic.ShouldSweepCarryLeg(comment, 430, pairs));
     }
 
     [Fact]

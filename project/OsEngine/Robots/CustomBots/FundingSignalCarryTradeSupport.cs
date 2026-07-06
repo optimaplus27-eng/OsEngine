@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.44";
+        public const string Version = "1.6.45";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -34,7 +34,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.28";
+        public const string Version = "1.3.29";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -3775,6 +3775,85 @@ namespace OsEngine.Robots.Arbitrage
         public static bool ShouldBlockNewOpen(bool positionsOpened, bool hasUnownedCarryLegs)
         {
             return !positionsOpened && hasUnownedCarryLegs;
+        }
+    }
+
+    /// <summary>
+    /// Orphan sweep: закрывать только truly-unowned ноги; CSV-пара без state → recovery, не sweep.
+    /// </summary>
+    public static class CarryTradeOrphanSweepLogic
+    {
+        public enum OrphanSweepDisposition
+        {
+            SkipOwned,
+            DeferRecovery,
+            Sweep
+        }
+
+        public static OrphanSweepDisposition ClassifyPosition(
+            string signalTypeOpen,
+            int positionNumber,
+            IReadOnlyCollection<CarryTradePair> pairs)
+        {
+            if (!CarryTradeJournalLegTabPolicy.IsCarryTradeOpenComment(signalTypeOpen))
+            {
+                return OrphanSweepDisposition.SkipOwned;
+            }
+
+            CarryTradePair matched = FindMatchingActivePair(signalTypeOpen, positionNumber, pairs);
+            if (matched == null)
+            {
+                return OrphanSweepDisposition.Sweep;
+            }
+
+            if (OpenPositionConnectionPolicy.PairHasOpenLegs(matched) || matched.TradingExitArmed)
+            {
+                return OrphanSweepDisposition.SkipOwned;
+            }
+
+            return OrphanSweepDisposition.DeferRecovery;
+        }
+
+        public static bool IsUnownedCarryLeg(
+            string signalTypeOpen,
+            int positionNumber,
+            IReadOnlyCollection<CarryTradePair> pairs)
+        {
+            return ClassifyPosition(signalTypeOpen, positionNumber, pairs) != OrphanSweepDisposition.SkipOwned;
+        }
+
+        public static bool ShouldSweepCarryLeg(
+            string signalTypeOpen,
+            int positionNumber,
+            IReadOnlyCollection<CarryTradePair> pairs)
+        {
+            return ClassifyPosition(signalTypeOpen, positionNumber, pairs) == OrphanSweepDisposition.Sweep;
+        }
+
+        private static CarryTradePair FindMatchingActivePair(
+            string signalTypeOpen,
+            int positionNumber,
+            IReadOnlyCollection<CarryTradePair> pairs)
+        {
+            if (pairs == null)
+            {
+                return null;
+            }
+
+            foreach (CarryTradePair pair in pairs)
+            {
+                if (pair == null || !pair.IsActive)
+                {
+                    continue;
+                }
+
+                if (CarryTradeJournalLegTabPolicy.MatchesPairLeg(signalTypeOpen, positionNumber, pair))
+                {
+                    return pair;
+                }
+            }
+
+            return null;
         }
     }
 
