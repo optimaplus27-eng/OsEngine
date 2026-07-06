@@ -16,14 +16,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.52", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.53", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.36", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.37", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -1742,6 +1742,35 @@ public class FundingSignalCarryTradeSupportTests
 
         Assert.True(CarryTradeClosePnlLogic.ShouldLogArmedStuck(since, now, stuckAfterMinutes: 5, lastLoggedUtc: DateTime.MinValue));
         Assert.False(CarryTradeClosePnlLogic.ShouldLogArmedStuck(since, now, stuckAfterMinutes: 5, lastLoggedUtc: lastLog));
+    }
+
+    [Fact]
+    public void SignalCycleCompletionLogic_DoesNotBlock_WhenUnownedOnly()
+    {
+        Assert.False(SignalCycleCompletionLogic.ShouldBlockCycleCompletion(hasOwnedOpenCarryLegs: false));
+    }
+
+    [Fact]
+    public void SignalCycleCompletionLogic_Blocks_WhenOwnedLegsRemain()
+    {
+        Assert.True(SignalCycleCompletionLogic.ShouldBlockCycleCompletion(hasOwnedOpenCarryLegs: true));
+    }
+
+    [Fact]
+    public void SignalCycleCompletionLogic_AutoOnlyClose_WhenUnownedAndRegimeOn()
+    {
+        Assert.True(SignalCycleCompletionLogic.ShouldAutoActivateOnlyClose(
+            hasUnownedCarryLegs: true,
+            CarryTradeRegimeLogic.On));
+        Assert.False(SignalCycleCompletionLogic.ShouldAutoActivateOnlyClose(
+            hasUnownedCarryLegs: false,
+            CarryTradeRegimeLogic.On));
+        Assert.False(SignalCycleCompletionLogic.ShouldAutoActivateOnlyClose(
+            hasUnownedCarryLegs: true,
+            CarryTradeRegimeLogic.OnlyClose));
+        Assert.False(SignalCycleCompletionLogic.ShouldAutoActivateOnlyClose(
+            hasUnownedCarryLegs: true,
+            CarryTradeRegimeLogic.Off));
     }
 
     [Fact]

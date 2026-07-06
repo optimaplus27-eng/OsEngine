@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.4`, **Executor PNL `v1.3.36`** (CarryTradeCore `v1.6.52`). MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.4`, **Executor PNL `v1.3.37`** (CarryTradeCore `v1.6.53`). MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -631,8 +631,8 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.4** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.52** |
-| FundingSignalCarryTradePNLBot | **1.3.36** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.53** |
+| FundingSignalCarryTradePNLBot | **1.3.37** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
 
@@ -770,6 +770,17 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 
 - **Наследует core v1.6.31:** dead-code cleanup + сохранён fallback time-exit в ядре. Логика двухфазного PNL-выхода без изменений.
 - UI Version: `1.3.15 (core 1.6.31)`.
+
+### Executor v1.6.53 (2026-07-06) — cycle complete при unowned-only + auto OnlyClose
+
+- **`TryCompleteSignalCycle`:** блок только при `HasOwnedOpenCarryLegs()`; unowned сироты не держат цикл.
+- **Auto `Regime=OnlyClose`:** после завершения owned-цикла при оставшихся unowned — sweep без новых входов.
+- **`SignalCycleCompletionLogic`**, **`HasOwnedOpenCarryLegs`** — unit-тесты.
+
+### Executor PnL v1.3.37 (2026-07-06) — `FundingSignalCarryTradePNLBot` (production)
+
+- **Наследует core v1.6.53:** cycle complete unowned-only + auto OnlyClose.
+- UI Version: `1.3.37 (core 1.6.53)`.
 
 ### Executor v1.6.52 (2026-07-06) — armed timeout force close без PNL_trading
 

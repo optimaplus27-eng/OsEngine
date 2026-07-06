@@ -595,6 +595,57 @@ namespace OsEngine.Robots.Arbitrage
             return HasAnyRecoverableCarryLegsOnTabs();
         }
 
+        /// <summary>
+        /// Carry-ноги, привязанные к owned/in-flight парам (не unowned sweep).
+        /// </summary>
+        public bool HasOwnedOpenCarryLegs()
+        {
+            if (_shared.TradePairs.Any(p =>
+                    p != null
+                    && (OpenPositionConnectionPolicy.PairHasOpenLegs(p)
+                        || CarryTradeOpeningInProgressLogic.IsOpeningInProgress(p))))
+            {
+                return true;
+            }
+
+            List<CarryTradePair> pairsSnapshot;
+            lock (_bot.Sync)
+            {
+                pairsSnapshot = _shared.TradePairs.Where(p => p != null).ToList();
+            }
+
+            foreach (BotTabSimple tab in SnapshotAllCandidateTabs())
+            {
+                if (tab?.PositionsAll == null)
+                {
+                    continue;
+                }
+
+                foreach (Position pos in CarryTradeJournalSnapshot.SnapshotPositions(tab.PositionsAll))
+                {
+                    if (pos == null || !IsRecoverablePositionState(pos.State))
+                    {
+                        continue;
+                    }
+
+                    if (!CarryTradeSignalComment.IsCarryTradeOpenSignal(pos.SignalTypeOpen))
+                    {
+                        continue;
+                    }
+
+                    if (CarryTradeOrphanSweepLogic.ClassifyPosition(
+                            pos.SignalTypeOpen,
+                            pos.Number,
+                            pairsSnapshot) != CarryTradeOrphanSweepLogic.OrphanSweepDisposition.Sweep)
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        }
+
         private bool HasAnyRecoverableCarryLegsOnTabs()
         {
             foreach (BotTabSimple tab in SnapshotAllCandidateTabs())

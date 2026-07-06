@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.52";
+        public const string Version = "1.6.53";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -34,7 +34,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.36";
+        public const string Version = "1.3.37";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -1940,6 +1940,20 @@ namespace OsEngine.Robots.Arbitrage
 
             return true;
         }
+    }
+
+    /// <summary>
+    /// Завершение funding-цикла: unowned сироты не держат цикл; при них — auto OnlyClose для sweep.
+    /// </summary>
+    public static class SignalCycleCompletionLogic
+    {
+        public static bool ShouldBlockCycleCompletion(bool hasOwnedOpenCarryLegs) =>
+            hasOwnedOpenCarryLegs;
+
+        public static bool ShouldAutoActivateOnlyClose(bool hasUnownedCarryLegs, string currentRegime) =>
+            hasUnownedCarryLegs
+            && CarryTradeRegimeLogic.IsMonitoringActive(currentRegime)
+            && !CarryTradeRegimeLogic.IsOnlyClose(currentRegime);
     }
 
     /// <summary>

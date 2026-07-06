@@ -1864,10 +1864,12 @@ namespace OsEngine.Robots.Arbitrage
                 return;
             }
 
-            if (PositionLifecycle.HasOpenCarryLegs())
+            if (SignalCycleCompletionLogic.ShouldBlockCycleCompletion(PositionLifecycle.HasOwnedOpenCarryLegs()))
             {
                 return;
             }
+
+            bool unownedRemain = PositionLifecycle.HasUnownedCarryLegs();
 
             _shared.PositionsClosed = true;
             _shared.TotalTrades++;
@@ -1890,7 +1892,33 @@ namespace OsEngine.Robots.Arbitrage
             SaveStats();
             _shared.State = SignalBotState.Idle;
 
-            SendBotLog("✅ Цикл завершён. Ожидание нового CSV-сигнала", LogMessageType.System);
+            if (unownedRemain)
+            {
+                SendBotLog(
+                    "✅ Цикл завершён (owned пары закрыты). Unowned сироты — sweep в Regime=OnlyClose",
+                    LogMessageType.System);
+                TryActivateOnlyCloseForUnownedOrphans();
+            }
+            else
+            {
+                SendBotLog("✅ Цикл завершён. Ожидание нового CSV-сигнала", LogMessageType.System);
+            }
+        }
+
+        private void TryActivateOnlyCloseForUnownedOrphans()
+        {
+            if (!SignalCycleCompletionLogic.ShouldAutoActivateOnlyClose(
+                    PositionLifecycle.HasUnownedCarryLegs(),
+                    _regime.ValueString))
+            {
+                return;
+            }
+
+            _regime.ValueString = CarryTradeRegimeLogic.OnlyClose;
+            SendBotLog(
+                "🔒 Unowned carry legs — auto Regime=OnlyClose (sweep/закрытие сирот)",
+                LogMessageType.System);
+            ApplyRegimeMonitoring();
         }
 
         private bool TryRecoverStaleWaitingCycle(DateTime nowUtc)

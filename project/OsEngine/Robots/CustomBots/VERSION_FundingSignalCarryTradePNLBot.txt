@@ -1,10 +1,11 @@
 FundingSignalCarryTradePNLBot (production executor)
-Version: 1.3.36
+Version: 1.3.37
 Platform: OsEngine 2.0.1.8
 Date: 2026-07-06
 
-Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.52
+Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.53
 
+Changes: v1.3.37 — наследует core v1.6.53: cycle complete unowned-only + auto OnlyClose.
 Changes: v1.3.36 — armed timeout force close при 5 мин без PNL_trading/цен.
 Changes: v1.3.35 — наследует core v1.6.51: defer journal poll при screener refresh.
 Changes: v1.3.34 — наследует core v1.6.50: poll TryEnter.
