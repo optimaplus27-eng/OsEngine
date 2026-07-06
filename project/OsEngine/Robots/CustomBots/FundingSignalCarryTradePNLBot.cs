@@ -234,8 +234,7 @@ namespace OsEngine.Robots.Arbitrage
                 return false;
             }
 
-            BotTabSimple tLong = Connections.GetTabOrFind(pair.LongExIdx, pair.SecurityName);
-            BotTabSimple tShort = Connections.GetTabOrFind(pair.ShortExIdx, pair.SecurityName);
+            Connections.ResolvePairTabs(pair, out BotTabSimple tLong, out BotTabSimple tShort);
 
             if (tLong == null || tShort == null)
             {
@@ -305,8 +304,7 @@ namespace OsEngine.Robots.Arbitrage
             rateShort = 0m;
             reason = string.Empty;
 
-            BotTabSimple tLong = Connections.GetTabOrFind(pair.LongExIdx, pair.SecurityName);
-            BotTabSimple tShort = Connections.GetTabOrFind(pair.ShortExIdx, pair.SecurityName);
+            Connections.ResolvePairTabs(pair, out BotTabSimple tLong, out BotTabSimple tShort);
 
             if (tLong == null || tShort == null)
             {
@@ -365,8 +363,7 @@ namespace OsEngine.Robots.Arbitrage
                 return false;
             }
 
-            BotTabSimple tLong = Connections.GetTabOrFind(pair.LongExIdx, pair.SecurityName);
-            BotTabSimple tShort = Connections.GetTabOrFind(pair.ShortExIdx, pair.SecurityName);
+            Connections.ResolvePairTabs(pair, out BotTabSimple tLong, out BotTabSimple tShort);
 
             if (tLong == null || tShort == null)
             {
@@ -412,8 +409,7 @@ namespace OsEngine.Robots.Arbitrage
                 return false;
             }
 
-            BotTabSimple tLong = Connections.GetTabOrFind(pair.LongExIdx, pair.SecurityName);
-            BotTabSimple tShort = Connections.GetTabOrFind(pair.ShortExIdx, pair.SecurityName);
+            Connections.ResolvePairTabs(pair, out BotTabSimple tLong, out BotTabSimple tShort);
 
             if (tLong == null || tShort == null)
             {

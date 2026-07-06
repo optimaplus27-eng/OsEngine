@@ -1,9 +1,9 @@
 FundingSignalCarryTradeBot (CarryTradeCore)
-Version: 1.6.45
+Version: 1.6.46
 Platform: OsEngine 2.0.1.8
 Date: 2026-07-06
 
 Base bot: FundingSignalCarryTradeBot
-Changes: v1.6.45 — CarryTradeOrphanSweepLogic: sweep только truly-unowned; CSV-пара без state → recovery вместо CarryTradeOrphanSweep; HasUnownedCarryLegs унифицирован.
-Changes: v1.6.44 — ClearBothGone guard: не сбрасывать state пары, если journal содержит recoverable ноги.
-Changes: v1.6.43 — CarryTradeOrphanOpenGuard: блок нового входа только при непривязанных carry-ногах.
+Changes: v1.6.46 — CarryTradeLegTabResolver: ResolveLegTab/ResolvePairTabs journal-pin (comment/pos#) перед GetTabOrFind; IsLong в JournalLegBinding.
+Changes: v1.6.45 — CarryTradeOrphanSweepLogic: sweep только truly-unowned; CSV-пара без state → recovery.
+Changes: v1.6.44 — ClearBothGone guard при живом journal.

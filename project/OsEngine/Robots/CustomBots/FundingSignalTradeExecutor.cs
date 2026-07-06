@@ -311,14 +311,13 @@ namespace OsEngine.Robots.Arbitrage
             candidate = null;
             skipReason = string.Empty;
 
-            bool longReady = _connections.IsLegReady(pair.LongExIdx, pair.SecurityName);
-            bool shortReady = _connections.IsLegReady(pair.ShortExIdx, pair.SecurityName);
+            bool longReady = _connections.IsPairLegReady(pair, isLong: true);
+            bool shortReady = _connections.IsPairLegReady(pair, isLong: false);
             if (!longReady || !shortReady)
             {
                 if (ShouldLogLegNotReady(pair.SecurityName))
                 {
-                    BotTabSimple longTabDiag = _connections.GetTabOrFind(pair.LongExIdx, pair.SecurityName);
-                    BotTabSimple shortTabDiag = _connections.GetTabOrFind(pair.ShortExIdx, pair.SecurityName);
+                    _connections.ResolvePairTabs(pair, out BotTabSimple longTabDiag, out BotTabSimple shortTabDiag);
                     _bot.SendBotLog(
                         $"⚠️ {pair.SecurityName}: нога не ready " +
                         $"(long {pair.LongExName}={longReady} [{FundingSignalConnectionManager.DescribeTabReadiness(longTabDiag)}], " +
@@ -363,8 +362,7 @@ namespace OsEngine.Robots.Arbitrage
                 fundingShort,
                 _bot.Screeners.Select(s => s.TabName).ToList());
 
-            var tLong = _connections.GetTabOrFind(pair.LongExIdx, pair.SecurityName);
-            var tShort = _connections.GetTabOrFind(pair.ShortExIdx, pair.SecurityName);
+            _connections.ResolvePairTabs(pair, out BotTabSimple tLong, out BotTabSimple tShort);
             if (!TryGetEntryPrices(tLong, tShort, out decimal askLong, out decimal bidShort, out string priceReason))
             {
                 LogOpenSkip(pair.SecurityName, priceReason);
@@ -516,8 +514,7 @@ namespace OsEngine.Robots.Arbitrage
             {
                 try
                 {
-                    var tLong = _connections.GetTabOrFind(pair.LongExIdx, pair.SecurityName);
-                    var tShort = _connections.GetTabOrFind(pair.ShortExIdx, pair.SecurityName);
+                    _connections.ResolvePairTabs(pair, out BotTabSimple tLong, out BotTabSimple tShort);
 
                     if (tLong == null || tShort == null)
                     {

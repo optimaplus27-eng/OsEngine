@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.4`, **Executor PNL `v1.3.29`** (CarryTradeCore `v1.6.45`). MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.4`, **Executor PNL `v1.3.30`** (CarryTradeCore `v1.6.46`). MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -631,8 +631,8 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.4** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.45** |
-| FundingSignalCarryTradePNLBot | **1.3.29** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.46** |
+| FundingSignalCarryTradePNLBot | **1.3.30** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
 
@@ -770,6 +770,18 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 
 - **Наследует core v1.6.31:** dead-code cleanup + сохранён fallback time-exit в ядре. Логика двухфазного PNL-выхода без изменений.
 - UI Version: `1.3.15 (core 1.6.31)`.
+
+### Executor v1.6.46 (2026-07-06) — LegTabResolver: journal-pin перед GetTabOrFind
+
+- **`CarryTradeLegTabResolver`:** `ResolveLegTab` / `ResolvePairTabs` — сначала journal-binding (`MatchesPairLeg`, pos#), затем `GetTabOrFind(coin)`.
+- **`JournalLegBinding.IsLong`:** сторона ноги в snapshot для точного выбора long/short после remap.
+- **Замена в:** open (`ExecuteOpenPositions`, `TryBuildOpenCandidate`), PNL exit prices, rollback/hedge warm paths, `EnsureOpenLegTabsConnected`.
+- **Память:** эфемерные списки bindings на resolve; без новых таймеров/event-подписок.
+
+### Executor PnL v1.3.30 (2026-07-06) — `FundingSignalCarryTradePNLBot` (production)
+
+- **Наследует core v1.6.46:** `ResolvePairTabs` для funding/trading PNL и settlement snapshot.
+- UI Version: `1.3.30 (core 1.6.46)`.
 
 ### Executor v1.6.45 (2026-07-06) — orphan sweep: только truly-unowned ноги
 

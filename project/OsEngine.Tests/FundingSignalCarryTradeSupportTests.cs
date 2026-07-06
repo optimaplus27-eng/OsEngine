@@ -16,14 +16,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.45", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.46", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.29", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.30", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -1193,6 +1193,55 @@ public class FundingSignalCarryTradeSupportTests
         Assert.Equal(150, ScreenerLoadThresholds.GetMinTabsForExchange("binance"));
         Assert.Equal(150, ScreenerLoadThresholds.GetMinTabsForExchange("BYBIT"));
         Assert.Equal(50, ScreenerLoadThresholds.GetMinTabsForExchange("unknown"));
+    }
+
+    [Fact]
+    public void LegTabResolver_PrefersPositionNumberMatch()
+    {
+        const string comment = "SLX_20260706_065505270_171";
+        var pair = new CarryTradePair
+        {
+            SecurityName = "SLX",
+            LongExIdx = 2,
+            ShortExIdx = 3,
+            UniqueComment = comment,
+            PosLong = 461,
+            PosShort = 462
+        };
+
+        var bindings = new[]
+        {
+            new CarryTradeLegTabBinding
+            {
+                UniqueComment = comment,
+                ScreenerIdx = 0,
+                PositionNumber = 999,
+                IsLong = true
+            },
+            new CarryTradeLegTabBinding
+            {
+                UniqueComment = comment,
+                ScreenerIdx = 2,
+                PositionNumber = 461,
+                IsLong = true
+            }
+        };
+
+        Assert.True(CarryTradeLegTabResolver.TrySelectBinding(pair, isLong: true, bindings, out var selected));
+        Assert.Equal(461, selected.PositionNumber);
+        Assert.Equal(2, selected.ScreenerIdx);
+    }
+
+    [Fact]
+    public void LegTabResolver_FallsBackToGetTabOrFind_WhenNoJournal()
+    {
+        var pair = new CarryTradePair { SecurityName = "SLX", IsActive = true };
+        Assert.False(CarryTradeLegTabResolver.ShouldPreferJournal(pair));
+        Assert.False(CarryTradeLegTabResolver.TrySelectBinding(
+            pair,
+            isLong: true,
+            Array.Empty<CarryTradeLegTabBinding>(),
+            out _));
     }
 
     [Fact]

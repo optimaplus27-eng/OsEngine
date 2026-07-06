@@ -24,6 +24,7 @@ namespace OsEngine.Robots.Arbitrage
         public string PairCoin { get; init; }
         public string UniqueComment { get; init; }
         public int PositionNumber { get; init; }
+        public bool IsLong { get; init; }
         public BotTabSimple Tab { get; init; }
     }
 
@@ -134,6 +135,99 @@ namespace OsEngine.Robots.Arbitrage
         {
             var tab = GetTab(screenerIdx, baseCoin);
             return tab ?? FindTabForCoin(screenerIdx, baseCoin);
+        }
+
+        /// <summary>
+        /// Вкладка ноги пары: journal-pin (comment/pos#) приоритетнее GetTabOrFind(coin) после remap screener.
+        /// </summary>
+        public BotTabSimple ResolveLegTab(CarryTradePair pair, bool isLong)
+        {
+            if (pair == null)
+            {
+                return null;
+            }
+
+            ResolvePairTabs(pair, out BotTabSimple tLong, out BotTabSimple tShort);
+            return isLong ? tLong : tShort;
+        }
+
+        public void ResolvePairTabs(CarryTradePair pair, out BotTabSimple tLong, out BotTabSimple tShort)
+        {
+            tLong = null;
+            tShort = null;
+            if (pair == null)
+            {
+                return;
+            }
+
+            if (CarryTradeLegTabResolver.ShouldPreferJournal(pair))
+            {
+                IReadOnlyList<CarryTradeLegTabBinding> bindingIndex = BuildLegTabBindingIndex();
+                List<JournalLegBinding> journalBindings = SnapshotJournalLegBindings();
+
+                if (CarryTradeLegTabResolver.TrySelectBinding(pair, isLong: true, bindingIndex, out CarryTradeLegTabBinding longPick))
+                {
+                    tLong = FindJournalTab(journalBindings, longPick);
+                }
+
+                if (CarryTradeLegTabResolver.TrySelectBinding(pair, isLong: false, bindingIndex, out CarryTradeLegTabBinding shortPick))
+                {
+                    tShort = FindJournalTab(journalBindings, shortPick);
+                }
+            }
+
+            tLong ??= GetTabOrFind(pair.LongExIdx, pair.SecurityName);
+            tShort ??= GetTabOrFind(pair.ShortExIdx, pair.SecurityName);
+        }
+
+        public bool IsPairLegReady(CarryTradePair pair, bool isLong)
+        {
+            return IsTabReady(ResolveLegTab(pair, isLong));
+        }
+
+        private IReadOnlyList<CarryTradeLegTabBinding> BuildLegTabBindingIndex()
+        {
+            var list = new List<CarryTradeLegTabBinding>();
+            foreach (JournalLegBinding binding in SnapshotJournalLegBindings())
+            {
+                list.Add(new CarryTradeLegTabBinding
+                {
+                    UniqueComment = binding.UniqueComment,
+                    ScreenerIdx = binding.ScreenerIdx,
+                    PositionNumber = binding.PositionNumber,
+                    IsLong = binding.IsLong
+                });
+            }
+
+            return list;
+        }
+
+        private static BotTabSimple FindJournalTab(
+            IReadOnlyList<JournalLegBinding> bindings,
+            CarryTradeLegTabBinding selected)
+        {
+            if (bindings == null)
+            {
+                return null;
+            }
+
+            foreach (JournalLegBinding binding in bindings)
+            {
+                if (binding.Tab == null)
+                {
+                    continue;
+                }
+
+                if (binding.ScreenerIdx == selected.ScreenerIdx
+                    && binding.PositionNumber == selected.PositionNumber
+                    && binding.IsLong == selected.IsLong
+                    && string.Equals(binding.UniqueComment, selected.UniqueComment, StringComparison.Ordinal))
+                {
+                    return binding.Tab;
+                }
+            }
+
+            return null;
         }
 
         public void StartStartupConnectionEnforcement()
@@ -537,6 +631,7 @@ namespace OsEngine.Robots.Arbitrage
                             PairCoin = pairCoin,
                             UniqueComment = pos.SignalTypeOpen,
                             PositionNumber = pos.Number,
+                            IsLong = pos.Direction == Side.Buy,
                             Tab = tab
                         });
                     }
@@ -636,11 +731,8 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             bool changed = false;
-            var tabs = new HashSet<BotTabSimple>
-            {
-                GetTabOrFind(pair.LongExIdx, pair.SecurityName),
-                GetTabOrFind(pair.ShortExIdx, pair.SecurityName)
-            };
+            ResolvePairTabs(pair, out BotTabSimple tLong, out BotTabSimple tShort);
+            var tabs = new HashSet<BotTabSimple> { tLong, tShort };
 
             CollectTabsForArbitragePair(pair, tabs);
 
@@ -937,8 +1029,7 @@ namespace OsEngine.Robots.Arbitrage
                     ? "open-leg"
                     : IsPairWarm(pair) ? "carryover" : "top-N";
 
-                BotTabSimple longTab = GetTabOrFind(pair.LongExIdx, pair.SecurityName);
-                BotTabSimple shortTab = GetTabOrFind(pair.ShortExIdx, pair.SecurityName);
+                ResolvePairTabs(pair, out BotTabSimple longTab, out BotTabSimple shortTab);
 
                 if (pinLegs || perExCap <= 0)
                 {
@@ -1011,8 +1102,7 @@ namespace OsEngine.Robots.Arbitrage
 
             foreach (var pair in SelectWarmPairs(carryover))
             {
-                BotTabSimple longTab = GetTabOrFind(pair.LongExIdx, pair.SecurityName);
-                BotTabSimple shortTab = GetTabOrFind(pair.ShortExIdx, pair.SecurityName);
+                ResolvePairTabs(pair, out BotTabSimple longTab, out BotTabSimple shortTab);
                 string warmReason = IsPairWarm(pair) ? "idle-carryover" : "idle-top-N";
                 AllowWarmTab(allowed, longTab, warmReason);
                 AllowWarmTab(allowed, shortTab, warmReason);
@@ -1189,8 +1279,7 @@ namespace OsEngine.Robots.Arbitrage
                     continue;
                 }
 
-                var longTab = GetTabOrFind(pair.LongExIdx, pair.SecurityName);
-                var shortTab = GetTabOrFind(pair.ShortExIdx, pair.SecurityName);
+                ResolvePairTabs(pair, out BotTabSimple longTab, out BotTabSimple shortTab);
                 AllowWarmTab(target, longTab, "open-leg");
                 AllowWarmTab(target, shortTab, "open-leg");
 
@@ -2118,8 +2207,7 @@ namespace OsEngine.Robots.Arbitrage
 
             foreach (var pair in SnapshotActiveTradePairs())
             {
-                var tLong = GetTabOrFind(pair.LongExIdx, pair.SecurityName);
-                var tShort = GetTabOrFind(pair.ShortExIdx, pair.SecurityName);
+                ResolvePairTabs(pair, out BotTabSimple tLong, out BotTabSimple tShort);
 
                 if (tLong != null)
                 {

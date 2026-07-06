@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.45";
+        public const string Version = "1.6.46";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -34,7 +34,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.29";
+        public const string Version = "1.3.30";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -4381,6 +4381,94 @@ namespace OsEngine.Robots.Arbitrage
             target.TradingExitArmed = source.TradingExitArmed;
             target.TradingExitArmedUtc = source.TradingExitArmedUtc;
         }
+    }
+
+    /// <summary>
+    /// Единый выбор вкладки ноги: journal-binding (comment/pos#) приоритетнее coin-based GetTabOrFind.
+    /// </summary>
+    public static class CarryTradeLegTabResolver
+    {
+        public static bool ShouldPreferJournal(CarryTradePair pair)
+        {
+            if (pair == null)
+            {
+                return false;
+            }
+
+            return OpenPositionConnectionPolicy.PairHasOpenLegs(pair)
+                || pair.TradingExitArmed
+                || !string.IsNullOrEmpty(pair.UniqueComment);
+        }
+
+        public static bool TrySelectBinding(
+            CarryTradePair pair,
+            bool isLong,
+            IReadOnlyList<CarryTradeLegTabBinding> bindings,
+            out CarryTradeLegTabBinding selected)
+        {
+            selected = default;
+            if (pair == null || bindings == null || bindings.Count == 0)
+            {
+                return false;
+            }
+
+            int targetScreener = isLong ? pair.LongExIdx : pair.ShortExIdx;
+            int targetPos = isLong ? pair.PosLong : pair.PosShort;
+
+            CarryTradeLegTabBinding? byScreener = null;
+            CarryTradeLegTabBinding? any = null;
+
+            foreach (CarryTradeLegTabBinding binding in bindings)
+            {
+                if (binding.IsLong != isLong)
+                {
+                    continue;
+                }
+
+                if (!CarryTradeJournalLegTabPolicy.MatchesPairLeg(
+                        binding.UniqueComment,
+                        binding.PositionNumber,
+                        pair))
+                {
+                    continue;
+                }
+
+                if (targetPos > 0 && binding.PositionNumber == targetPos)
+                {
+                    selected = binding;
+                    return true;
+                }
+
+                if (byScreener == null && binding.ScreenerIdx == targetScreener)
+                {
+                    byScreener = binding;
+                }
+
+                any ??= binding;
+            }
+
+            if (byScreener.HasValue)
+            {
+                selected = byScreener.Value;
+                return true;
+            }
+
+            if (any.HasValue)
+            {
+                selected = any.Value;
+                return true;
+            }
+
+            return false;
+        }
+    }
+
+    public readonly struct CarryTradeLegTabBinding
+    {
+        public string UniqueComment { get; init; }
+        public int ScreenerIdx { get; init; }
+        public int PositionNumber { get; init; }
+        public bool IsLong { get; init; }
     }
 
     public static class CarryTradeLegResolver

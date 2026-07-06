@@ -1396,9 +1396,7 @@ namespace OsEngine.Robots.Arbitrage
 
         private void TryRollbackLeg(CarryTradePair pair, bool isLongLeg)
         {
-            var tab = isLongLeg
-                ? _connections.GetTabOrFind(pair.LongExIdx, pair.SecurityName)
-                : _connections.GetTabOrFind(pair.ShortExIdx, pair.SecurityName);
+            var tab = _connections.ResolveLegTab(pair, isLongLeg);
 
             if (tab == null)
             {
@@ -1467,8 +1465,7 @@ namespace OsEngine.Robots.Arbitrage
 
             foreach (var pair in _shared.TradePairs.Where(p => p.IsActive))
             {
-                var tLong = _connections.GetTabOrFind(pair.LongExIdx, pair.SecurityName);
-                var tShort = _connections.GetTabOrFind(pair.ShortExIdx, pair.SecurityName);
+                _connections.ResolvePairTabs(pair, out BotTabSimple tLong, out BotTabSimple tShort);
                 if (tLong != null)
                 {
                     yield return tLong;
