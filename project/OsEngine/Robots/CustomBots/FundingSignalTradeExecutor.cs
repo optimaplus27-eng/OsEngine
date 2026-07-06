@@ -80,13 +80,14 @@ namespace OsEngine.Robots.Arbitrage
                     return false;
                 }
 
-                if (CarryTradeOrphanOpenGuard.ShouldBlockNewOpen(
+                if (CarryTradeOrphanOpenGuard.ShouldBlockNewOpenForCoin(
+                        targetPair.SecurityName,
                         _shared.PositionsOpened,
-                        _lifecycle.HasUnownedCarryLegs()))
+                        _lifecycle.HasUnownedCarryLegsForCoin(targetPair.SecurityName)))
                 {
-                    skipReason = "непривязанные carry-ноги";
+                    skipReason = $"unowned leg {targetPair.SecurityName}";
                     _bot.SendBotLog(
-                        "⚠️ Открытие пропущено — на вкладках непривязанные carry-позиции (сироты). Закройте вручную или дождитесь recovery",
+                        $"⚠️ {targetPair.SecurityName}: вход заблокирован — непривязанная carry-нога на этой монете",
                         LogMessageType.System);
                     return false;
                 }

@@ -716,6 +716,62 @@ namespace OsEngine.Robots.Arbitrage
         }
 
         /// <summary>
+        /// Unowned carry-ноги в journal для конкретной монеты (для per-coin orphan-open guard).
+        /// </summary>
+        public bool HasUnownedCarryLegsForCoin(string coin)
+        {
+            if (string.IsNullOrWhiteSpace(coin))
+            {
+                return false;
+            }
+
+            List<CarryTradePair> pairsSnapshot;
+            lock (_bot.Sync)
+            {
+                pairsSnapshot = _shared.TradePairs.Where(p => p != null).ToList();
+            }
+
+            foreach (BotTabSimple tab in SnapshotAllCandidateTabs())
+            {
+                if (tab?.PositionsAll == null)
+                {
+                    continue;
+                }
+
+                foreach (Position pos in CarryTradeJournalSnapshot.SnapshotPositions(tab.PositionsAll))
+                {
+                    if (pos == null || !IsRecoverablePositionState(pos.State))
+                    {
+                        continue;
+                    }
+
+                    if (!CarryTradeSignalComment.IsCarryTradeOpenSignal(pos.SignalTypeOpen))
+                    {
+                        continue;
+                    }
+
+                    if (!CarryTradeOrphanSweepLogic.IsUnownedCarryLeg(
+                            pos.SignalTypeOpen,
+                            pos.Number,
+                            pairsSnapshot))
+                    {
+                        continue;
+                    }
+
+                    if (CarryTradePositionRecoveryLogic.TryParseCoinFromComment(
+                            pos.SignalTypeOpen,
+                            out string orphanCoin)
+                        && string.Equals(orphanCoin, coin.Trim(), StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>
         /// После рестарта OsEngine: подхватить открытые carry-ноги из journal и восстановить CarryTradePair,
         /// чтобы OrphanSweep не закрывал их как сирот.
         /// </summary>

@@ -16,14 +16,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.54", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.55", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.38", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.39", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -1299,6 +1299,45 @@ public class FundingSignalCarryTradeSupportTests
     }
 
     [Fact]
+    public void UnownedBlocksOnlySameCoin()
+    {
+        Assert.False(CarryTradeOrphanOpenGuard.ShouldBlockNewOpenForCoin(
+            "HOT",
+            positionsOpened: false,
+            hasUnownedCarryLegsForCoin: false));
+        Assert.True(CarryTradeOrphanOpenGuard.ShouldBlockNewOpenForCoin(
+            "SLX",
+            positionsOpened: false,
+            hasUnownedCarryLegsForCoin: true));
+        Assert.False(CarryTradeOrphanOpenGuard.ShouldBlockNewOpenForCoin(
+            "HOT",
+            positionsOpened: false,
+            hasUnownedCarryLegsForCoin: false));
+        Assert.False(CarryTradeOrphanOpenGuard.ShouldBlockNewOpenForCoin(
+            "SLX",
+            positionsOpened: true,
+            hasUnownedCarryLegsForCoin: true));
+
+        const string slxOrphanComment = "SLX_20260706_065505270_171";
+        const string hotOrphanComment = "HOT_20260706_065505270_172";
+        var pairs = new[]
+        {
+            new CarryTradePair { SecurityName = "LAB", IsActive = true, UniqueComment = "LAB_20260706_120000000_999" }
+        };
+
+        Assert.True(CarryTradeOrphanSweepLogic.ShouldSweepCarryLeg(slxOrphanComment, 430, pairs));
+        Assert.True(CarryTradeOrphanSweepLogic.ShouldSweepCarryLeg(hotOrphanComment, 431, pairs));
+        Assert.False(CarryTradeOrphanOpenGuard.ShouldBlockNewOpenForCoin(
+            "LAB",
+            positionsOpened: false,
+            hasUnownedCarryLegsForCoin: false));
+        Assert.False(CarryTradeOrphanOpenGuard.ShouldBlockNewOpenForCoin(
+            "HOT",
+            positionsOpened: false,
+            hasUnownedCarryLegsForCoin: false));
+    }
+
+    [Fact]
     public void CarryTradeOrphanOpenGuard_BlocksOnlyWhenUnownedLegsAndNoSessionFlag()
     {
         Assert.False(CarryTradeOrphanOpenGuard.ShouldBlockNewOpen(positionsOpened: true, hasUnownedCarryLegs: true));
@@ -1406,6 +1445,22 @@ public class FundingSignalCarryTradeSupportTests
             out string reason);
         Assert.Equal(90m, both);
         Assert.True(string.IsNullOrEmpty(reason));
+    }
+
+    [Fact]
+    public void TryAlignPairVolume_IncompatibleSteps()
+    {
+        Assert.False(CarryTradeVolumeValidator.TryAlignPairVolume(
+            0.5m,
+            longVolumeStep: 10m,
+            longDecimalsVolume: 0,
+            shortVolumeStep: 7m,
+            shortDecimalsVolume: 0,
+            out decimal aligned,
+            out string reason));
+        Assert.Equal(0m, aligned);
+        Assert.False(string.IsNullOrEmpty(reason));
+        Assert.Contains("не выравнивается", reason);
     }
 
     [Fact]
@@ -2011,6 +2066,26 @@ public class FundingSignalCarryTradeSupportTests
     }
 
     [Fact]
+    public void OpenedLegVolumeMismatch_Rollback()
+    {
+        var status = CarryTradeOpeningConfirmLogic.Evaluate(
+            longFound: true,
+            longIsOpen: true,
+            longOpenVolume: 90m,
+            shortFound: true,
+            shortIsOpen: true,
+            shortOpenVolume: 99m,
+            expectedAlignedVolume: 90m,
+            out _);
+
+        Assert.True(CarryTradeOpeningConfirmLogic.ShouldRollbackOnVolumeMismatch(status));
+        Assert.False(CarryTradeOpeningConfirmLogic.ShouldRollbackOnVolumeMismatch(
+            CarryTradeOpeningConfirmLogic.ConfirmStatus.Confirmed));
+        Assert.False(CarryTradeOpeningConfirmLogic.ShouldRollbackOnVolumeMismatch(
+            CarryTradeOpeningConfirmLogic.ConfirmStatus.Pending));
+    }
+
+    [Fact]
     public void OpeningConfirmLogic_VolumeMismatch_WhenBothLegsOpen()
     {
         var status = CarryTradeOpeningConfirmLogic.Evaluate(
@@ -2075,6 +2150,21 @@ public class FundingSignalCarryTradeSupportTests
         Assert.False(CarryTradeOpeningInProgressLogic.IsOpeningInProgress(pair));
         Assert.True(pair.HasOpenPosition);
         Assert.Equal(DateTime.MinValue, pair.OpenInProgressUtc);
+    }
+
+    [Fact]
+    public void OpeningTimeout_Rollback()
+    {
+        var pair = new CarryTradePair
+        {
+            SecurityName = "SLX",
+            PosLong = 461,
+            OpenInProgressUtc = new DateTime(2026, 7, 6, 10, 0, 0, DateTimeKind.Utc)
+        };
+
+        var timeoutAt = pair.OpenInProgressUtc.Add(CarryTradeOpeningInProgressLogic.OpeningTimeout);
+        Assert.False(CarryTradeOpeningInProgressLogic.ShouldRollbackOnOpeningTimeout(pair, timeoutAt.AddSeconds(-1)));
+        Assert.True(CarryTradeOpeningInProgressLogic.ShouldRollbackOnOpeningTimeout(pair, timeoutAt));
     }
 
     [Fact]
@@ -2241,6 +2331,13 @@ public class FundingSignalCarryTradeSupportTests
         Assert.Equal("SLX_20260704_135500905_430", pair.UniqueComment);
         Assert.Equal(57m, pair.OpenVolume);
         Assert.Equal(new DateTime(2026, 7, 4, 16, 0, 0, DateTimeKind.Utc), pair.TargetFundingUtc);
+    }
+
+    [Fact]
+    public void ClearBothGone_SuppressedWhenJournalLive()
+    {
+        Assert.True(CarryTradeLegIntegrityLogic.ShouldSuppressClearBothGone(pairHasRecoverableJournalLegs: true));
+        Assert.False(CarryTradeLegIntegrityLogic.ShouldSuppressClearBothGone(pairHasRecoverableJournalLegs: false));
     }
 
     [Fact]

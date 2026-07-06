@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.4`, **Executor PNL `v1.3.38`** (CarryTradeCore `v1.6.54`). MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.4`, **Executor PNL `v1.3.39`** (CarryTradeCore `v1.6.55`). MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -631,8 +631,8 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.4** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.54** |
-| FundingSignalCarryTradePNLBot | **1.3.38** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.55** |
+| FundingSignalCarryTradePNLBot | **1.3.39** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
 
@@ -770,6 +770,17 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 
 - **Наследует core v1.6.31:** dead-code cleanup + сохранён fallback time-exit в ядре. Логика двухфазного PNL-выхода без изменений.
 - UI Version: `1.3.15 (core 1.6.31)`.
+
+### Executor v1.6.55 (2026-07-06) — фаза 6: тесты плана + per-coin orphan guard
+
+- **`ShouldBlockNewOpenForCoin`:** unowned-сирота блокирует вход только на **той же монете** (SLX-сирота не блокирует HOT).
+- **`HasUnownedCarryLegsForCoin`:** scan journal по монете.
+- **Тесты плана:** `UnownedBlocksOnlySameCoin`, `ClearBothGone_SuppressedWhenJournalLive`, `Recovery_DoesNotOverwriteCsvPair`, `OpeningTimeout_Rollback`, `OpenedLegVolumeMismatch_Rollback`, `TryAlignPairVolume_IncompatibleSteps`.
+
+### Executor PnL v1.3.39 (2026-07-06) — `FundingSignalCarryTradePNLBot` (production)
+
+- **Наследует core v1.6.55:** phase 6 tests + per-coin orphan guard.
+- UI Version: `1.3.39 (core 1.6.55)`.
 
 ### Executor v1.6.54 (2026-07-06) — release: fix plan phases 1–5 complete
 

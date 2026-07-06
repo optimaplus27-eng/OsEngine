@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.54";
+        public const string Version = "1.6.55";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -34,7 +34,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.38";
+        public const string Version = "1.3.39";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -3899,6 +3899,9 @@ namespace OsEngine.Robots.Arbitrage
             pair.PosLong = 0;
             pair.PosShort = 0;
         }
+
+        public static bool ShouldRollbackOnOpeningTimeout(CarryTradePair pair, DateTime nowUtc) =>
+            IsOpeningInProgress(pair) && IsTimedOut(pair, nowUtc);
     }
 
     /// <summary>
@@ -3950,6 +3953,9 @@ namespace OsEngine.Robots.Arbitrage
 
             return ConfirmStatus.Confirmed;
         }
+
+        public static bool ShouldRollbackOnVolumeMismatch(ConfirmStatus status) =>
+            status == ConfirmStatus.VolumeMismatch;
 
         public static string FormatVolumeMismatchRollbackMessage(
             string securityName,
@@ -4012,6 +4018,22 @@ namespace OsEngine.Robots.Arbitrage
         public static bool ShouldBlockNewOpen(bool positionsOpened, bool hasUnownedCarryLegs)
         {
             return !positionsOpened && hasUnownedCarryLegs;
+        }
+
+        /// <summary>
+        /// Блок только если unowned-сирота на той же монете (не глобально по всем сиротам).
+        /// </summary>
+        public static bool ShouldBlockNewOpenForCoin(
+            string targetCoin,
+            bool positionsOpened,
+            bool hasUnownedCarryLegsForCoin)
+        {
+            if (positionsOpened || string.IsNullOrWhiteSpace(targetCoin))
+            {
+                return false;
+            }
+
+            return hasUnownedCarryLegsForCoin;
         }
     }
 
