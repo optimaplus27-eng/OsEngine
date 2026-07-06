@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.4`, **Executor PNL `v1.3.34`** (CarryTradeCore `v1.6.50`). MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.4`, **Executor PNL `v1.3.35`** (CarryTradeCore `v1.6.51`). MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -631,8 +631,8 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.4** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.50** |
-| FundingSignalCarryTradePNLBot | **1.3.34** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.51** |
+| FundingSignalCarryTradePNLBot | **1.3.35** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
 
@@ -770,6 +770,18 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 
 - **Наследует core v1.6.31:** dead-code cleanup + сохранён fallback time-exit в ядре. Логика двухфазного PNL-выхода без изменений.
 - UI Version: `1.3.15 (core 1.6.31)`.
+
+### Executor v1.6.51 (2026-07-06) — poll defer integrity/sweep при screener refresh
+
+- **`IsScreenerRefreshInProgress`:** флаг из `ConnectionManager` на время `MaybeScheduledScreenerRefresh`.
+- **Poll:** `RunPollJournalHeavySteps` (recovery, integrity, sweep, journal grid) пропускается на 1+ tick; лог `⏸️ poll: journal integrity/sweep/recovery отложены`.
+- **Лёгкие шаги poll** (connect, funding, open, CSV) — без изменений.
+- **Память:** один `DateTime` throttle для defer-лога; без новых таймеров/event-подписок.
+
+### Executor PnL v1.3.35 (2026-07-06) — `FundingSignalCarryTradePNLBot` (production)
+
+- **Наследует core v1.6.51:** defer journal-heavy poll steps при screener refresh.
+- UI Version: `1.3.35 (core 1.6.51)`.
 
 ### Executor v1.6.50 (2026-07-06) — poll lock shrink: TryEnter + touch work UTC on skip
 

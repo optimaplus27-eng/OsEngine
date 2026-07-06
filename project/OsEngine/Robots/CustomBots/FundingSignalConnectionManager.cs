@@ -50,6 +50,9 @@ namespace OsEngine.Robots.Arbitrage
         private int _startupEnforceTicks;
         private DateTime _lastScreenerRefreshUtc = DateTime.MinValue;
         private int _screenerRefreshInProgress;
+
+        public bool IsScreenerRefreshInProgress =>
+            Volatile.Read(ref _screenerRefreshInProgress) != 0;
         private DateTime _lastWarmCapLog = DateTime.MinValue;
         private DateTime _lastWarmTierLog = DateTime.MinValue;
         private readonly Dictionary<string, DateTime> _lastFundingPinLog =

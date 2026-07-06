@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.50";
+        public const string Version = "1.6.51";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -34,7 +34,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.34";
+        public const string Version = "1.3.35";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -3784,6 +3784,12 @@ namespace OsEngine.Robots.Arbitrage
 
         public static bool ShouldTouchPollWorkUtc(bool monitoringActive, bool disposed) =>
             monitoringActive && !disposed;
+
+        /// <summary>
+        /// Во время screener refresh journal enumerate (integrity/sweep/recovery) откладывается на следующий poll.
+        /// </summary>
+        public static bool ShouldDeferJournalHeavySteps(bool screenerRefreshInProgress) =>
+            screenerRefreshInProgress;
     }
 
     /// <summary>

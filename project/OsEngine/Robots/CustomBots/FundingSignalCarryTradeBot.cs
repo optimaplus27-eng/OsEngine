@@ -118,6 +118,7 @@ namespace OsEngine.Robots.Arbitrage
         private DateTime _lastPollWorkUtc = DateTime.MinValue;
         private DateTime _lastPollRecoveryUtc = DateTime.MinValue;
         private DateTime _lastPollOverlapSkipLogUtc = DateTime.MinValue;
+        private DateTime _lastPollDeferJournalLogUtc = DateTime.MinValue;
 
         // Fix F: троттлинг повторяющихся логов (раз в минуту на монету), чтобы не засорять журнал.
         private static readonly TimeSpan RepeatLogThrottle = TimeSpan.FromMinutes(1);
@@ -1035,7 +1036,6 @@ namespace OsEngine.Robots.Arbitrage
         {
             Connections.EnsureJournalLegTabsConnected();
             Connections.EnforceSelectiveConnection();
-            Connections.RefreshJournalLegScreenerGrids(force: false);
             Connections.LogJournalLegTabMap();
             Connections.AuditDisabledJournalLegTabs();
             Connections.RetryPendingConnects();
@@ -1044,6 +1044,23 @@ namespace OsEngine.Robots.Arbitrage
             CheckFundingCycle();
             Trade.MonitorOpeningInProgress();
             ProcessSignalFile();
+
+            if (CarryTradePollTickPolicy.ShouldDeferJournalHeavySteps(Connections.IsScreenerRefreshInProgress))
+            {
+                MaybeLogPollDeferredJournalSteps();
+            }
+            else
+            {
+                Connections.RefreshJournalLegScreenerGrids(force: false);
+                RunPollJournalHeavySteps();
+            }
+
+            Connections.TrimFundingCaches();
+            LogWatchdogHeartbeat();
+        }
+
+        private void RunPollJournalHeavySteps()
+        {
             if (PositionLifecycle.HasUnownedCarryLegs() || PositionLifecycle.HasOpenCarryLegs())
             {
                 int recovered = PositionLifecycle.RecoverOpenPositionsFromJournal();
@@ -1055,8 +1072,21 @@ namespace OsEngine.Robots.Arbitrage
 
             PositionLifecycle.MonitorLegIntegrity();
             PositionLifecycle.SweepOrphans();
-            Connections.TrimFundingCaches();
-            LogWatchdogHeartbeat();
+        }
+
+        private void MaybeLogPollDeferredJournalSteps()
+        {
+            DateTime now = DateTime.UtcNow;
+            if (_lastPollDeferJournalLogUtc != DateTime.MinValue &&
+                (now - _lastPollDeferJournalLogUtc) < RepeatLogThrottle)
+            {
+                return;
+            }
+
+            _lastPollDeferJournalLogUtc = now;
+            SendBotLog(
+                "⏸️ poll: journal integrity/sweep/recovery отложены — screener refresh",
+                LogMessageType.System);
         }
 
         private void MaybeLogPollOverlapSkip()
