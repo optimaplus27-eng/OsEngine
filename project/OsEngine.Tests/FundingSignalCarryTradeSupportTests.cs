@@ -16,14 +16,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.49", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.50", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.33", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.34", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -1941,6 +1941,21 @@ public class FundingSignalCarryTradeSupportTests
         string message = CarryTradeOpenSnapshotBuilder.FormatTelegramMessage(snapshot);
         Assert.Contains("отчёт после funding settlement", message);
         Assert.Contains("settlement:", message);
+    }
+
+    [Fact]
+    public void PollTickPolicy_SkipsOverlappingTick_WhenLockNotTaken()
+    {
+        Assert.True(CarryTradePollTickPolicy.ShouldSkipOverlappingTick(lockTaken: false));
+        Assert.False(CarryTradePollTickPolicy.ShouldSkipOverlappingTick(lockTaken: true));
+    }
+
+    [Fact]
+    public void PollTickPolicy_TouchesWorkUtc_WhenMonitoringActive()
+    {
+        Assert.True(CarryTradePollTickPolicy.ShouldTouchPollWorkUtc(monitoringActive: true, disposed: false));
+        Assert.False(CarryTradePollTickPolicy.ShouldTouchPollWorkUtc(monitoringActive: false, disposed: false));
+        Assert.False(CarryTradePollTickPolicy.ShouldTouchPollWorkUtc(monitoringActive: true, disposed: true));
     }
 
     [Fact]

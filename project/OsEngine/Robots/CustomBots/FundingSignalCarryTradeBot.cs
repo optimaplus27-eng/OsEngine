@@ -117,6 +117,7 @@ namespace OsEngine.Robots.Arbitrage
         // По ней heartbeat/обработчик свечей определяют «замолчавший» цикл и пересоздают таймер.
         private DateTime _lastPollWorkUtc = DateTime.MinValue;
         private DateTime _lastPollRecoveryUtc = DateTime.MinValue;
+        private DateTime _lastPollOverlapSkipLogUtc = DateTime.MinValue;
 
         // Fix F: троттлинг повторяющихся логов (раз в минуту на монету), чтобы не засорять журнал.
         private static readonly TimeSpan RepeatLogThrottle = TimeSpan.FromMinutes(1);
@@ -978,57 +979,99 @@ namespace OsEngine.Robots.Arbitrage
 
         private void OnPollTick()
         {
-            if (_shared.IsDisposed || !IsRegimeMonitoringActive)
+            bool touchPollWorkUtc = false;
+            try
             {
-                return;
-            }
-
-            if (_lastWatcherSignalUtc != DateTime.MinValue &&
-                (DateTime.UtcNow - _lastWatcherSignalUtc) < WatcherDebounce)
-            {
-                return;
-            }
-
-            lock (_pollSync)
-            {
-                if (_shared.IsDisposed)
+                if (_shared.IsDisposed || !IsRegimeMonitoringActive)
                 {
+                    return;
+                }
+
+                touchPollWorkUtc = true;
+
+                if (_lastWatcherSignalUtc != DateTime.MinValue &&
+                    (DateTime.UtcNow - _lastWatcherSignalUtc) < WatcherDebounce)
+                {
+                    return;
+                }
+
+                if (!Monitor.TryEnter(_pollSync))
+                {
+                    MaybeLogPollOverlapSkip();
                     return;
                 }
 
                 try
                 {
-                    Connections.EnsureJournalLegTabsConnected();
-                    Connections.EnforceSelectiveConnection();
-                    Connections.RefreshJournalLegScreenerGrids(force: false);
-                    Connections.LogJournalLegTabMap();
-                    Connections.AuditDisabledJournalLegTabs();
-                    Connections.RetryPendingConnects();
-                    Connections.RefreshFundingFromSignalPairs();
-                    Ui.UpdateConnectionsTableIfDue();
-                    CheckFundingCycle();
-                    Trade.MonitorOpeningInProgress();
-                    ProcessSignalFile();
-                    if (PositionLifecycle.HasUnownedCarryLegs() || PositionLifecycle.HasOpenCarryLegs())
+                    if (_shared.IsDisposed)
                     {
-                        int recovered = PositionLifecycle.RecoverOpenPositionsFromJournal();
-                        if (recovered > 0)
-                        {
-                            SendBotLog($"♻️ Position recovery: восстановлено {recovered} пар из journal", LogMessageType.System);
-                        }
+                        return;
                     }
 
-                    PositionLifecycle.MonitorLegIntegrity();
-                    PositionLifecycle.SweepOrphans();
-                    Connections.TrimFundingCaches();
-                    LogWatchdogHeartbeat();
-                    _lastPollWorkUtc = DateTime.UtcNow;
+                    RunPollTickWork();
                 }
                 catch (Exception ex)
                 {
                     SendBotLog($"⚠️ Ошибка poll tick: {ex.Message}", LogMessageType.Error);
                 }
+                finally
+                {
+                    Monitor.Exit(_pollSync);
+                }
             }
+            finally
+            {
+                if (touchPollWorkUtc &&
+                    CarryTradePollTickPolicy.ShouldTouchPollWorkUtc(
+                        IsRegimeMonitoringActive,
+                        _shared.IsDisposed))
+                {
+                    _lastPollWorkUtc = DateTime.UtcNow;
+                }
+            }
+        }
+
+        private void RunPollTickWork()
+        {
+            Connections.EnsureJournalLegTabsConnected();
+            Connections.EnforceSelectiveConnection();
+            Connections.RefreshJournalLegScreenerGrids(force: false);
+            Connections.LogJournalLegTabMap();
+            Connections.AuditDisabledJournalLegTabs();
+            Connections.RetryPendingConnects();
+            Connections.RefreshFundingFromSignalPairs();
+            Ui.UpdateConnectionsTableIfDue();
+            CheckFundingCycle();
+            Trade.MonitorOpeningInProgress();
+            ProcessSignalFile();
+            if (PositionLifecycle.HasUnownedCarryLegs() || PositionLifecycle.HasOpenCarryLegs())
+            {
+                int recovered = PositionLifecycle.RecoverOpenPositionsFromJournal();
+                if (recovered > 0)
+                {
+                    SendBotLog($"♻️ Position recovery: восстановлено {recovered} пар из journal", LogMessageType.System);
+                }
+            }
+
+            PositionLifecycle.MonitorLegIntegrity();
+            PositionLifecycle.SweepOrphans();
+            Connections.TrimFundingCaches();
+            LogWatchdogHeartbeat();
+        }
+
+        private void MaybeLogPollOverlapSkip()
+        {
+            DateTime now = DateTime.UtcNow;
+            if (_lastPollOverlapSkipLogUtc != DateTime.MinValue &&
+                (now - _lastPollOverlapSkipLogUtc) < RepeatLogThrottle)
+            {
+                return;
+            }
+
+            _lastPollOverlapSkipLogUtc = now;
+            SendBotLog(
+                "⏭️ poll tick пропущен — предыдущий тик ещё выполняется",
+                LogMessageType.System);
         }
 
         private void LogWatchdogHeartbeat()

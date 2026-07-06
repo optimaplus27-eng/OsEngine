@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.4`, **Executor PNL `v1.3.33`** (CarryTradeCore `v1.6.49`). MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.4`, **Executor PNL `v1.3.34`** (CarryTradeCore `v1.6.50`). MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -631,8 +631,8 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.4** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.49** |
-| FundingSignalCarryTradePNLBot | **1.3.33** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.50** |
+| FundingSignalCarryTradePNLBot | **1.3.34** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
 
@@ -770,6 +770,18 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 
 - **Наследует core v1.6.31:** dead-code cleanup + сохранён fallback time-exit в ядре. Логика двухфазного PNL-выхода без изменений.
 - UI Version: `1.3.15 (core 1.6.31)`.
+
+### Executor v1.6.50 (2026-07-06) — poll lock shrink: TryEnter + touch work UTC on skip
+
+- **`OnPollTick`:** `Monitor.TryEnter(_pollSync)` — не блокировать следующий тик при долгом предыдущем; лог `⏭️ poll tick пропущен`.
+- **`RunPollTickWork`:** тяжёлая работа вынесена из lock-обёртки; `_lastPollWorkUtc` в `finally` даже при overlap/debounce skip.
+- **`CarryTradePollTickPolicy`:** тестируемая политика skip/touch для self-heal poll.
+- **Память:** один `DateTime` throttle для overlap-лога; без новых таймеров/event-подписок.
+
+### Executor PnL v1.3.34 (2026-07-06) — `FundingSignalCarryTradePNLBot` (production)
+
+- **Наследует core v1.6.50:** poll TryEnter + work UTC on skip.
+- UI Version: `1.3.34 (core 1.6.50)`.
 
 ### Executor v1.6.49 (2026-07-06) — rollback при mismatch объёма после fill
 
