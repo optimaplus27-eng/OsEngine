@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.48";
+        public const string Version = "1.6.49";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -34,7 +34,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.32";
+        public const string Version = "1.3.33";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -3838,6 +3838,66 @@ namespace OsEngine.Robots.Arbitrage
             pair.HasOpenPosition = false;
             pair.PosLong = 0;
             pair.PosShort = 0;
+        }
+    }
+
+    /// <summary>
+    /// Подтверждение открытия: State=Open обеих ног + совпадение объёма; mismatch → немедленный откат.
+    /// </summary>
+    public static class CarryTradeOpeningConfirmLogic
+    {
+        public enum ConfirmStatus
+        {
+            Pending,
+            VolumeMismatch,
+            Confirmed
+        }
+
+        public static ConfirmStatus Evaluate(
+            bool longFound,
+            bool longIsOpen,
+            decimal longOpenVolume,
+            bool shortFound,
+            bool shortIsOpen,
+            decimal shortOpenVolume,
+            decimal expectedAlignedVolume,
+            out string reason)
+        {
+            reason = string.Empty;
+
+            if (!longFound || !shortFound)
+            {
+                reason = "позиции не найдены в journal";
+                return ConfirmStatus.Pending;
+            }
+
+            if (!longIsOpen || !shortIsOpen)
+            {
+                reason = "ноги не в State=Open";
+                return ConfirmStatus.Pending;
+            }
+
+            if (!CarryTradeVolumeValidator.OpenedLegVolumesMatch(
+                    longOpenVolume,
+                    shortOpenVolume,
+                    expectedAlignedVolume))
+            {
+                reason =
+                    $"объём ног не совпадает (long={longOpenVolume}, short={shortOpenVolume}, " +
+                    $"ожидали={expectedAlignedVolume})";
+                return ConfirmStatus.VolumeMismatch;
+            }
+
+            return ConfirmStatus.Confirmed;
+        }
+
+        public static string FormatVolumeMismatchRollbackMessage(
+            string securityName,
+            decimal longOpenVolume,
+            decimal shortOpenVolume)
+        {
+            string coin = string.IsNullOrWhiteSpace(securityName) ? "PAIR" : securityName.Trim();
+            return $"↩️ {coin}: объём ног разошёлся (long={longOpenVolume}, short={shortOpenVolume}) — откат";
         }
     }
 

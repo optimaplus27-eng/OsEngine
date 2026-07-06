@@ -1,9 +1,9 @@
 FundingSignalCarryTradeBot (CarryTradeCore)
-Version: 1.6.48
+Version: 1.6.49
 Platform: OsEngine 2.0.1.8
 Date: 2026-07-06
 
 Base bot: FundingSignalCarryTradeBot
-Changes: v1.6.48 — Opening in progress: OpenInProgressUtc, confirm перед HasOpenPosition, timeout 120s rollback.
+Changes: v1.6.49 — CarryTradeOpeningConfirmLogic: volume mismatch после fill → немедленный rollback обеих ног.
+Changes: v1.6.48 — Opening in progress: OpenInProgressUtc, confirm перед HasOpenPosition, timeout 120s.
 Changes: v1.6.47 — Recovery isolation: ClassifyRecoveryTarget, IsRecoveryOnly.
-Changes: v1.6.46 — CarryTradeLegTabResolver journal-pin перед GetTabOrFind.

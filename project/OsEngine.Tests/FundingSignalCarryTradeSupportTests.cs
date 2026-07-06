@@ -16,14 +16,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.48", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.49", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.32", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.33", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -1941,6 +1941,51 @@ public class FundingSignalCarryTradeSupportTests
         string message = CarryTradeOpenSnapshotBuilder.FormatTelegramMessage(snapshot);
         Assert.Contains("отчёт после funding settlement", message);
         Assert.Contains("settlement:", message);
+    }
+
+    [Fact]
+    public void OpeningConfirmLogic_VolumeMismatch_WhenBothLegsOpen()
+    {
+        var status = CarryTradeOpeningConfirmLogic.Evaluate(
+            longFound: true,
+            longIsOpen: true,
+            longOpenVolume: 90m,
+            shortFound: true,
+            shortIsOpen: true,
+            shortOpenVolume: 99m,
+            expectedAlignedVolume: 90m,
+            out string reason);
+
+        Assert.Equal(CarryTradeOpeningConfirmLogic.ConfirmStatus.VolumeMismatch, status);
+        Assert.Contains("90", reason);
+        Assert.Contains("99", reason);
+    }
+
+    [Fact]
+    public void OpeningConfirmLogic_Pending_WhenLegsStillOpening()
+    {
+        var status = CarryTradeOpeningConfirmLogic.Evaluate(
+            longFound: true,
+            longIsOpen: true,
+            longOpenVolume: 90m,
+            shortFound: true,
+            shortIsOpen: false,
+            shortOpenVolume: 0m,
+            expectedAlignedVolume: 90m,
+            out string reason);
+
+        Assert.Equal(CarryTradeOpeningConfirmLogic.ConfirmStatus.Pending, status);
+        Assert.Contains("State=Open", reason);
+    }
+
+    [Fact]
+    public void OpeningConfirmLogic_FormatVolumeMismatchRollbackMessage()
+    {
+        string message = CarryTradeOpeningConfirmLogic.FormatVolumeMismatchRollbackMessage("HOT", 90m, 99m);
+        Assert.Contains("HOT", message);
+        Assert.Contains("long=90", message);
+        Assert.Contains("short=99", message);
+        Assert.Contains("откат", message);
     }
 
     [Fact]

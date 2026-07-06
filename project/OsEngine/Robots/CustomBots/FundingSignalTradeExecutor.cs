@@ -216,13 +216,87 @@ namespace OsEngine.Robots.Arbitrage
 
         public bool TryConfirmRegisteredOpen(CarryTradePair pair, out string reason)
         {
-            if (!AreRegisteredLegsConfirmedOpen(pair, out reason))
+            CarryTradeOpeningConfirmLogic.ConfirmStatus status =
+                EvaluateRegisteredOpen(pair, out reason, out Position longPos, out Position shortPos);
+
+            switch (status)
             {
-                return false;
+                case CarryTradeOpeningConfirmLogic.ConfirmStatus.Confirmed:
+                    CarryTradeOpeningInProgressLogic.ConfirmOpen(pair);
+                    return true;
+
+                case CarryTradeOpeningConfirmLogic.ConfirmStatus.VolumeMismatch:
+                    HandleVolumeMismatchRollback(
+                        pair,
+                        longPos.OpenVolume,
+                        shortPos.OpenVolume,
+                        reason);
+                    return false;
+
+                default:
+                    return false;
+            }
+        }
+
+        private void HandleVolumeMismatchRollback(
+            CarryTradePair pair,
+            decimal longVolume,
+            decimal shortVolume,
+            string detailReason)
+        {
+            RollbackOpeningPair(pair);
+            CarryTradeReentryGuard.RegisterFail(pair, DateTime.UtcNow);
+            CarryTradeOpeningInProgressLogic.ClearOpeningState(pair);
+            _bot.SendBotLog(
+                CarryTradeOpeningConfirmLogic.FormatVolumeMismatchRollbackMessage(
+                    pair.SecurityName,
+                    longVolume,
+                    shortVolume),
+                LogMessageType.System);
+            if (!string.IsNullOrWhiteSpace(detailReason))
+            {
+                LogDebug($"🔍 {pair.SecurityName}: {detailReason}");
             }
 
-            CarryTradeOpeningInProgressLogic.ConfirmOpen(pair);
-            return true;
+            _bot.Ui.UpdatePairsTable();
+            _bot.SavePairsTable();
+        }
+
+        private CarryTradeOpeningConfirmLogic.ConfirmStatus EvaluateRegisteredOpen(
+            CarryTradePair pair,
+            out string reason,
+            out Position longPos,
+            out Position shortPos)
+        {
+            reason = string.Empty;
+            longPos = null;
+            shortPos = null;
+
+            if (pair == null || pair.PosLong <= 0 || pair.PosShort <= 0)
+            {
+                reason = "номера позиций не заданы";
+                return CarryTradeOpeningConfirmLogic.ConfirmStatus.Pending;
+            }
+
+            longPos = ResolvePositionByNumber(pair.LongExIdx, pair.SecurityName, pair.PosLong);
+            shortPos = ResolvePositionByNumber(pair.ShortExIdx, pair.SecurityName, pair.PosShort);
+
+            return CarryTradeOpeningConfirmLogic.Evaluate(
+                longPos != null,
+                longPos?.State == PositionStateType.Open,
+                longPos?.OpenVolume ?? 0m,
+                shortPos != null,
+                shortPos?.State == PositionStateType.Open,
+                shortPos?.OpenVolume ?? 0m,
+                pair.OpenVolume,
+                out reason);
+        }
+
+        private bool AreRegisteredLegsConfirmedOpen(CarryTradePair pair, out string reason)
+        {
+            CarryTradeOpeningConfirmLogic.ConfirmStatus status =
+                EvaluateRegisteredOpen(pair, out reason, out _, out _);
+            return status == CarryTradeOpeningConfirmLogic.ConfirmStatus.Confirmed;
         }
 
         private void RollbackOpeningPair(CarryTradePair pair)
@@ -847,45 +921,6 @@ namespace OsEngine.Robots.Arbitrage
                 price,
                 out reason,
                 security.VolumeStep);
-        }
-
-        private bool AreRegisteredLegsConfirmedOpen(CarryTradePair pair, out string reason)
-        {
-            reason = string.Empty;
-
-            if (pair == null || pair.PosLong <= 0 || pair.PosShort <= 0)
-            {
-                reason = "номера позиций не заданы";
-                return false;
-            }
-
-            Position longPos = ResolvePositionByNumber(pair.LongExIdx, pair.SecurityName, pair.PosLong);
-            Position shortPos = ResolvePositionByNumber(pair.ShortExIdx, pair.SecurityName, pair.PosShort);
-
-            if (longPos == null || shortPos == null)
-            {
-                reason = "позиции не найдены в journal";
-                return false;
-            }
-
-            if (longPos.State != PositionStateType.Open || shortPos.State != PositionStateType.Open)
-            {
-                reason = "ноги не в State=Open";
-                return false;
-            }
-
-            if (!CarryTradeVolumeValidator.OpenedLegVolumesMatch(
-                    longPos.OpenVolume,
-                    shortPos.OpenVolume,
-                    pair.OpenVolume))
-            {
-                reason =
-                    $"объём ног не совпадает (long={longPos.OpenVolume}, short={shortPos.OpenVolume}, " +
-                    $"ожидали={pair.OpenVolume})";
-                return false;
-            }
-
-            return true;
         }
 
         private Position ResolvePositionByNumber(int exIdx, string coin, int posNumber)
