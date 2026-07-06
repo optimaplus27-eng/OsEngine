@@ -1,10 +1,9 @@
 FundingSignalCarryTradeBot (CarryTradeCore)
-Version: 1.6.53
+Version: 1.6.54
 Platform: OsEngine 2.0.1.8
 Date: 2026-07-06
 
 Base bot: FundingSignalCarryTradeBot
+Changes: v1.6.54 — release: fix plan phases 1–5 complete (v1.6.43–v1.6.53).
 Changes: v1.6.53 — TryCompleteSignalCycle: unowned-only не блокирует цикл; auto Regime=OnlyClose.
 Changes: v1.6.52 — ShouldForceCloseArmedPriceUnknown: armed timeout force close без PNL_trading (5 мин).
-Changes: v1.6.51 — defer journal integrity/sweep при screener refresh.
-Changes: v1.6.50 — poll TryEnter(_pollSync).

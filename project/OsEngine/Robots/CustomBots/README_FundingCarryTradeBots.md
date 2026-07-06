@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.4`, **Executor PNL `v1.3.37`** (CarryTradeCore `v1.6.53`). MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.4`, **Executor PNL `v1.3.38`** (CarryTradeCore `v1.6.54`). MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -631,8 +631,8 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.4** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.53** |
-| FundingSignalCarryTradePNLBot | **1.3.37** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.54** |
+| FundingSignalCarryTradePNLBot | **1.3.38** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
 
@@ -770,6 +770,31 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 
 - **Наследует core v1.6.31:** dead-code cleanup + сохранён fallback time-exit в ядре. Логика двухфазного PNL-выхода без изменений.
 - UI Version: `1.3.15 (core 1.6.31)`.
+
+### Executor v1.6.54 (2026-07-06) — release: fix plan phases 1–5 complete
+
+Сводка релиза **v1.6.43 → v1.6.54** (PNL **v1.3.27 → v1.3.38**):
+
+| Фаза | Версия | Суть |
+|------|--------|------|
+| 1.1 | v1.6.43 | Orphan-open guard — in-flight owned ноги не блокируют 2-ю пару |
+| 1.2 | v1.6.44 | ClearBothGone guard при живом journal |
+| 1.3 | v1.6.45 | Orphan sweep — только truly-unowned |
+| 2.1 | v1.6.46 | LegTabResolver: journal-pin перед GetTabOrFind |
+| 2.2 | v1.6.47 | Recovery isolation — не вливать в CSV-пару по монете |
+| 3.1 | v1.6.48 | Opening in progress (120 s timeout) |
+| 3.2 | v1.6.49 | Volume mismatch rollback после fill |
+| 4.1 | v1.6.50 | Poll lock shrink (`Monitor.TryEnter`) |
+| 4.2 | v1.6.51 | Defer journal heavy steps при screener refresh |
+| 5.1 | v1.6.52 | Armed timeout force close без PNL_trading |
+| 5.2 | v1.6.53 | Cycle complete при unowned-only + auto OnlyClose |
+
+**Production:** `FundingShortListSignalCarryTradeBot` v1.8.4 + **`FundingSignalCarryTradePNLBot`** v1.3.38.
+
+### Executor PnL v1.3.38 (2026-07-06) — `FundingSignalCarryTradePNLBot` (production)
+
+- **Release:** наследует core v1.6.54 (fix plan 1–5 complete).
+- UI Version: `1.3.38 (core 1.6.54)`.
 
 ### Executor v1.6.53 (2026-07-06) — cycle complete при unowned-only + auto OnlyClose
 
