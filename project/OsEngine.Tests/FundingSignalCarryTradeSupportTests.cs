@@ -16,14 +16,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.38", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.39", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.22", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.23", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -1566,6 +1566,17 @@ public class FundingSignalCarryTradeSupportTests
     {
         Assert.False(CarryTradeRegimeLogic.IsMonitoringActive(CarryTradeRegimeLogic.Off));
         Assert.False(CarryTradeRegimeLogic.CanOpenPositions(CarryTradeRegimeLogic.Off));
+    }
+
+    [Fact]
+    public void CarryTradeScreenerRefreshPolicy_BlocksWhenOpenLegs()
+    {
+        Assert.False(CarryTradeScreenerRefreshPolicy.CanRunScheduledRefresh(hasOpenCarryLegs: true));
+        Assert.True(CarryTradeScreenerRefreshPolicy.CanRunScheduledRefresh(hasOpenCarryLegs: false));
+        Assert.False(CarryTradeScreenerRefreshPolicy.TryCanRunScheduledRefresh(true, out string reason));
+        Assert.Contains("отложен", reason);
+        Assert.True(CarryTradeScreenerRefreshPolicy.TryCanRunScheduledRefresh(false, out reason));
+        Assert.Equal(string.Empty, reason);
     }
 
     [Fact]

@@ -1,11 +1,13 @@
 Bot: FundingSignalCarryTradeBot
-Version: 1.6.38
+Version: 1.6.39
 Role: CarryTradeCore — CSV reader, carry-trade open/lifecycle; [Bot] FundingSignalCarryTradeBot; fallback time-exit; PNL override закрытия
 Signal source: C:\FundingArbitrageSignalsBot\data\signals\current.csv
 Pair with: FundingShortListSignalCarryTradeBot (scanner/writer) v1.8.4
 
-Changes: v1.6.38 — Comment-based leg binding: SnapshotJournalLegBindings, TryParsePairCoin/MatchesPairCoin из SignalTypeOpen; Coin Connect — PairCoin/Leg/Comment/Row#; CollectTabsForArbitragePair по комментарию. Память: эфемерный List на scan, без новых таймеров/словарей.
+Changes: v1.6.39 — Блок планового screener refresh (листинг/делистинг, TryReLoadTabs) при HasOpenCarryLegs: CarryTradeScreenerRefreshPolicy, лог ⏸️. CollectCoinsForScreenerRefresh + journal PairCoin (подготовка шага 2). Память: _lastScreenerRefreshBlockedLogUtc.
 
-Changes: v1.6.37 — Позиции на строке # скринера: RefreshJournalLegScreenerGrids, LogJournalLegTabMap, Coin Connect Row#/Legs.
+Changes: v1.6.38 — Comment-based leg binding: SnapshotJournalLegBindings, Coin Connect PairCoin/Leg/Comment/Row#.
 
-Changes: v1.6.36 — Journal-pin: EventsIsOn=true на вкладках с open carry-ногами в journal.
+Changes: v1.6.37 — RefreshJournalLegScreenerGrids, LogJournalLegTabMap.
+
+Changes: v1.6.36 — Journal-pin: EventsIsOn=true на вкладках с open carry-ногами.

@@ -58,7 +58,9 @@ namespace OsEngine.Robots.Arbitrage
         private DateTime _lastJournalPinAuditUtc = DateTime.MinValue;
         private DateTime _lastJournalMapLogUtc = DateTime.MinValue;
         private DateTime _lastJournalGridRefreshUtc = DateTime.MinValue;
+        private DateTime _lastScreenerRefreshBlockedLogUtc = DateTime.MinValue;
         private static readonly TimeSpan JournalGridRefreshInterval = TimeSpan.FromSeconds(30);
+        private static readonly TimeSpan ScreenerRefreshBlockedLogInterval = TimeSpan.FromMinutes(15);
         private readonly Dictionary<string, WarmLegDiagnosticState> _warmLegDiagnostics =
             new Dictionary<string, WarmLegDiagnosticState>(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> _coinTradeReadyLogged =
@@ -1633,6 +1635,13 @@ namespace OsEngine.Robots.Arbitrage
                 return;
             }
 
+            bool hasOpenLegs = _bot.PositionLifecycle?.HasOpenCarryLegs() ?? false;
+            if (!CarryTradeScreenerRefreshPolicy.CanRunScheduledRefresh(hasOpenLegs))
+            {
+                LogScheduledScreenerRefreshBlocked();
+                return;
+            }
+
             if (Interlocked.CompareExchange(ref _screenerRefreshInProgress, 1, 0) != 0)
             {
                 return;
@@ -1669,6 +1678,23 @@ namespace OsEngine.Robots.Arbitrage
                     Interlocked.Exchange(ref _screenerRefreshInProgress, 0);
                 }
             });
+        }
+
+        private void LogScheduledScreenerRefreshBlocked()
+        {
+            var now = DateTime.UtcNow;
+            if (_lastScreenerRefreshBlockedLogUtc != DateTime.MinValue
+                && (now - _lastScreenerRefreshBlockedLogUtc) < ScreenerRefreshBlockedLogInterval)
+            {
+                return;
+            }
+
+            _lastScreenerRefreshBlockedLogUtc = now;
+            int legCount = SnapshotJournalLegBindings().Count;
+            _bot.SendBotLog(
+                $"⏸️ Screener refresh отложен — {legCount} open carry-ног; " +
+                "листинг/делистинг и TryReLoadTabs заблокированы до закрытия (иначе сдвиг строк → неверный символ в ордере)",
+                LogMessageType.System);
         }
 
         private readonly struct ScheduledScreenerRefreshSummary
@@ -1750,6 +1776,14 @@ namespace OsEngine.Robots.Arbitrage
                 if (!string.IsNullOrWhiteSpace(pair.SecurityName))
                 {
                     coins.Add(pair.SecurityName.Trim());
+                }
+            }
+
+            foreach (JournalLegBinding binding in SnapshotJournalLegBindings())
+            {
+                if (!string.IsNullOrWhiteSpace(binding.PairCoin))
+                {
+                    coins.Add(binding.PairCoin.Trim());
                 }
             }
 

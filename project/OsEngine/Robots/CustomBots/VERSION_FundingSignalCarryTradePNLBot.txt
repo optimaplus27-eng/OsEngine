@@ -1,12 +1,12 @@
 Bot: FundingSignalCarryTradePNLBot
-Version: 1.3.22
+Version: 1.3.23
 Role: Executor (наследник FundingSignalCarryTradeBot) — двухфазный выход: PNL_funding gate, затем PNL_trading
 Signal source: C:\FundingArbitrageSignalsBot\data\signals\current.csv
 Pair with: FundingShortListSignalCarryTradeBot (scanner/writer) v1.8.4
-Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.38
+Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.39
 
-Changes: v1.3.22 — наследует core v1.6.38: сопоставление open legs по SignalTypeOpen (comment), Coin Connect PairCoin/Leg/Comment.
-Changes: v1.3.21 — наследует core v1.6.37: карта Row# + refresh grid.
-Changes: v1.3.20 — наследует core v1.6.36: journal-pin.
+Changes: v1.3.23 — наследует core v1.6.39: блок screener refresh при open carry-ногах.
+Changes: v1.3.22 — наследует core v1.6.38: comment-based leg binding.
+Changes: v1.3.21 — наследует core v1.6.37: Row# / grid refresh.
 
 Описание: production-executor (PricePNL). Клон FundingSignalCarryTradeBot с другой ТОЛЬКО логикой закрытия позиций.

@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.4`, **Executor PNL `v1.3.22`** (CarryTradeCore `v1.6.38`). MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.4`, **Executor PNL `v1.3.23`** (CarryTradeCore `v1.6.39`). MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -627,8 +627,8 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.4** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.38** |
-| FundingSignalCarryTradePNLBot | **1.3.22** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.39** |
+| FundingSignalCarryTradePNLBot | **1.3.23** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
 
@@ -766,6 +766,25 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 
 - **Наследует core v1.6.31:** dead-code cleanup + сохранён fallback time-exit в ядре. Логика двухфазного PNL-выхода без изменений.
 - UI Version: `1.3.15 (core 1.6.31)`.
+
+### Executor v1.6.39 (2026-07-06) — блок screener refresh при open legs
+
+- **Проблема:** плановый `MaybeScheduledScreenerRefresh` → `ReloadSecurities` + `TryReLoadTabs` сдвигает строки screener grid; journal остаётся на `Tabs[i]`, connector меняется → ордер на другую монету/цену.
+- **Fix (шаг 1):** `CarryTradeScreenerRefreshPolicy` — refresh **не запускается**, пока `HasOpenCarryLegs()`; лог `⏸️ Screener refresh отложен` (троттл 15 мин). `_lastScreenerRefreshUtc` не обновляется — refresh сработает сразу после закрытия всех ног.
+- **Подготовка (шаг 2):** `CollectCoinsForScreenerRefresh` включает монеты из `SnapshotJournalLegBindings` (comment).
+- **Память:** `_lastScreenerRefreshBlockedLogUtc` (DateTime); без новых таймеров/словарей.
+
+#### Roadmap: refresh при open legs (шаг 2, TODO)
+
+1. **Pin securities:** не удалять из `SecuritiesNames` бумаги, на чьих вкладках есть open carry-ноги (по `SignalTypeOpen` / PairCoin).
+2. **Add-only tabs:** `TryReLoadTabs` не удалять вкладки с open journal; только досоздавать новые листинги.
+3. **ReloadSecurities** можно оставить (обновление справочника), но без пересборки вкладок с позициями.
+4. Сопоставление закрытия — только по comment (`CarryTradeJournalLegTabPolicy`), не по row#/connector.
+
+### Executor PnL v1.3.23 (2026-07-06) — `FundingSignalCarryTradePNLBot` (production)
+
+- **Наследует core v1.6.39:** блок screener refresh при open legs.
+- UI Version: `1.3.23 (core 1.6.39)`.
 
 ### Executor v1.6.38 (2026-07-05) — comment-based leg binding
 

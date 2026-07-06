@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.38";
+        public const string Version = "1.6.39";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -34,7 +34,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.22";
+        public const string Version = "1.3.23";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -3892,6 +3892,30 @@ namespace OsEngine.Robots.Arbitrage
 
         public static bool CanOpenPositions(string regime) =>
             string.Equals(regime, On, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Плановый refresh screener (листинг/делистинг, TryReLoadTabs) сдвигает строки grid:
+    /// journal остаётся на BotTabSimple, но connector строки меняется — закрытие уходит не на ту монету.
+    /// </summary>
+    public static class CarryTradeScreenerRefreshPolicy
+    {
+        public static bool CanRunScheduledRefresh(bool hasOpenCarryLegs)
+        {
+            return !hasOpenCarryLegs;
+        }
+
+        public static bool TryCanRunScheduledRefresh(bool hasOpenCarryLegs, out string blockReason)
+        {
+            if (hasOpenCarryLegs)
+            {
+                blockReason = "открытые carry-ноги — листинг/делистинг отложен до закрытия";
+                return false;
+            }
+
+            blockReason = string.Empty;
+            return true;
+        }
     }
 
     /// <summary>
