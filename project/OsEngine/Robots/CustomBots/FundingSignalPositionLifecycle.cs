@@ -785,27 +785,19 @@ namespace OsEngine.Robots.Arbitrage
                 return false;
             }
 
-            var numbers = group.Legs.Select(l => l.PositionNumber).ToList();
+            CarryTradePositionRecoveryLogic.RecoveryTargetDisposition disposition =
+                CarryTradePositionRecoveryLogic.ClassifyRecoveryTarget(
+                    group,
+                    _shared.TradePairs,
+                    out CarryTradePair ownedPair);
 
-            CarryTradePair pair = _shared.TradePairs.FirstOrDefault(p =>
-                CarryTradePositionRecoveryLogic.IsAlreadyOwned(p, group.UniqueComment, numbers));
-
-            if (pair != null)
+            if (disposition == CarryTradePositionRecoveryLogic.RecoveryTargetDisposition.AlreadyOwned)
             {
                 return false;
             }
 
-            pair = _shared.TradePairs.FirstOrDefault(p =>
-                p.IsActive &&
-                string.Equals(p.SecurityName, group.Coin, StringComparison.OrdinalIgnoreCase));
-
-            bool created = false;
-            if (pair == null)
-            {
-                pair = CreateRecoveryPair(group);
-                _shared.TradePairs.Add(pair);
-                created = true;
-            }
+            CarryTradePair pair = CreateRecoveryPair(group);
+            _shared.TradePairs.Add(pair);
 
             CarryTradePositionRecoveryLogic.ApplyRecoveredSnapshot(pair, group, nowUtc);
             _connections.ApplyScreenerNames(pair);
@@ -821,8 +813,7 @@ namespace OsEngine.Robots.Arbitrage
             string legsText = string.Join(", ", group.Legs.Select(l =>
                 $"{(l.IsLong ? "long" : "short")} #{l.PositionNumber}"));
             _bot.SendBotLog(
-                $"♻️ Recovery: {group.Coin} ← journal ({legsText}, comment={group.UniqueComment})" +
-                (created ? " [pair создана]" : string.Empty),
+                $"♻️ Recovery: {group.Coin} orphan comment={group.UniqueComment} ({legsText}) [отдельная recovery-пара]",
                 LogMessageType.System);
 
             return true;
@@ -865,7 +856,8 @@ namespace OsEngine.Robots.Arbitrage
                 SecurityName = group.Coin,
                 LongExIdx = longIdx,
                 ShortExIdx = shortIdx,
-                IsActive = true
+                IsActive = true,
+                IsRecoveryOnly = true
             };
 
             _connections.ApplyScreenerNames(pair);

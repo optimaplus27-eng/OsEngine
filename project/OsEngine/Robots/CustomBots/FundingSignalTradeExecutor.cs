@@ -49,6 +49,12 @@ namespace OsEngine.Robots.Arbitrage
                 return false;
             }
 
+            if (!CarryTradeRecoveryOpenPolicy.CanParticipateInFundingOpen(targetPair))
+            {
+                skipReason = "recovery-only пара";
+                return false;
+            }
+
             lock (_bot.Sync)
             {
                 _connections.UpdateReadyStatus();

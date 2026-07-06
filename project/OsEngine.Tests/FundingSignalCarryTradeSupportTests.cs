@@ -16,14 +16,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.46", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.47", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.30", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.31", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -1941,6 +1941,68 @@ public class FundingSignalCarryTradeSupportTests
         string message = CarryTradeOpenSnapshotBuilder.FormatTelegramMessage(snapshot);
         Assert.Contains("отчёт после funding settlement", message);
         Assert.Contains("settlement:", message);
+    }
+
+    [Fact]
+    public void Recovery_DoesNotOverwriteCsvPair()
+    {
+        const string journalComment = "HOT_20260706_065505270_171";
+        var csvPair = new CarryTradePair
+        {
+            SecurityName = "HOT",
+            IsActive = true,
+            UniqueComment = "HOT_20260706_120000000_999",
+            LongExIdx = 1,
+            ShortExIdx = 2
+        };
+
+        var group = new CarryTradePositionRecoveryLogic.RecoveredPairSnapshot
+        {
+            UniqueComment = journalComment,
+            Coin = "HOT"
+        };
+        group.Legs.Add(new CarryTradePositionRecoveryLogic.RecoveredLegSnapshot
+        {
+            PositionNumber = 461,
+            ScreenerIdx = 2,
+            IsLong = true
+        });
+
+        Assert.Equal(
+            CarryTradePositionRecoveryLogic.RecoveryTargetDisposition.CreateIsolated,
+            CarryTradePositionRecoveryLogic.ClassifyRecoveryTarget(
+                group,
+                new[] { csvPair },
+                out CarryTradePair ownedPair));
+        Assert.Null(ownedPair);
+    }
+
+    [Fact]
+    public void RecoveryOpenPolicy_SkipsRecoveryOnlyPairs()
+    {
+        var recoveryPair = new CarryTradePair { SecurityName = "HOT", IsRecoveryOnly = true };
+        var csvPair = new CarryTradePair { SecurityName = "HOT" };
+
+        Assert.False(CarryTradeRecoveryOpenPolicy.CanParticipateInFundingOpen(recoveryPair));
+        Assert.True(CarryTradeRecoveryOpenPolicy.CanParticipateInFundingOpen(csvPair));
+    }
+
+    [Fact]
+    public void Recovery_ShouldPreserveOnCsvReload_WhenOpenLegs()
+    {
+        var pair = new CarryTradePair
+        {
+            SecurityName = "HOT",
+            IsRecoveryOnly = true,
+            HasOpenPosition = true,
+            PosLong = 461,
+            UniqueComment = "HOT_20260706_065505270_171"
+        };
+
+        Assert.True(CarryTradePositionRecoveryLogic.ShouldPreserveOnCsvReload(pair));
+
+        pair.IsRecoveryOnly = false;
+        Assert.False(CarryTradePositionRecoveryLogic.ShouldPreserveOnCsvReload(pair));
     }
 
     [Fact]

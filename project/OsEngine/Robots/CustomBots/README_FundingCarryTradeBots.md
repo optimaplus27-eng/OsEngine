@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.4`, **Executor PNL `v1.3.30`** (CarryTradeCore `v1.6.46`). MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.4`, **Executor PNL `v1.3.31`** (CarryTradeCore `v1.6.47`). MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -631,8 +631,8 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.4** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.46** |
-| FundingSignalCarryTradePNLBot | **1.3.30** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.47** |
+| FundingSignalCarryTradePNLBot | **1.3.31** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
 
@@ -770,6 +770,19 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 
 - **Наследует core v1.6.31:** dead-code cleanup + сохранён fallback time-exit в ядре. Логика двухфазного PNL-выхода без изменений.
 - UI Version: `1.3.15 (core 1.6.31)`.
+
+### Executor v1.6.47 (2026-07-06) — Recovery isolation: не вливать в CSV-пару по монете
+
+- **`ClassifyRecoveryTarget`:** recovery только по comment/pos# ownership; CSV-пара с той же монетой не перезаписывается.
+- **`IsRecoveryOnly`:** отдельная recovery-пара; `CarryTradeRecoveryOpenPolicy` исключает её из funding-open.
+- **CSV reload:** recovery-пары с открытыми ногами сохраняются; `CarryOver` не берёт state из recovery-only.
+- **Лог:** `♻️ Recovery: HOT orphan comment=… [отдельная recovery-пара]`.
+- **Память:** runtime-only флаг `IsRecoveryOnly` (не в `SaveStr`); без новых таймеров/event-подписок.
+
+### Executor PnL v1.3.31 (2026-07-06) — `FundingSignalCarryTradePNLBot` (production)
+
+- **Наследует core v1.6.47:** recovery isolation + закрытие recovery-пар по journal comment.
+- UI Version: `1.3.31 (core 1.6.47)`.
 
 ### Executor v1.6.46 (2026-07-06) — LegTabResolver: journal-pin перед GetTabOrFind
 

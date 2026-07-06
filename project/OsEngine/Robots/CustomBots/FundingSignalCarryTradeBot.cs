@@ -1160,7 +1160,7 @@ namespace OsEngine.Robots.Arbitrage
             SignalCsvPairDiffResult diff = SignalCsvPairDiffLogic.Compute(previousPairs, newPairs);
 
             var previousIndex = previousPairs
-                .Where(p => !string.IsNullOrWhiteSpace(p.SecurityName))
+                .Where(p => !p.IsRecoveryOnly && !string.IsNullOrWhiteSpace(p.SecurityName))
                 .ToDictionary(p => p.SecurityName.Trim(), p => p, StringComparer.OrdinalIgnoreCase);
 
             // Часть 1: перенос состояния позиций для Unchanged-пар
@@ -1409,8 +1409,21 @@ namespace OsEngine.Robots.Arbitrage
 
             lock (_sync)
             {
+                var preservedRecoveryPairs = _shared.TradePairs
+                    .Where(CarryTradePositionRecoveryLogic.ShouldPreserveOnCsvReload)
+                    .ToList();
+
                 _shared.TradePairs.Clear();
                 _shared.TradePairs.AddRange(dedupedPairs);
+
+                foreach (CarryTradePair recoveryPair in preservedRecoveryPairs)
+                {
+                    if (!_shared.TradePairs.Any(p =>
+                            string.Equals(p.UniqueComment, recoveryPair.UniqueComment, StringComparison.Ordinal)))
+                    {
+                        _shared.TradePairs.Add(recoveryPair);
+                    }
+                }
             }
 
             PurgeTradFiPairsFromState("загрузка CSV");
@@ -1520,6 +1533,11 @@ namespace OsEngine.Robots.Arbitrage
 
             foreach (var pair in Connections.GetActiveTradePairsSnapshot())
             {
+                if (!CarryTradeRecoveryOpenPolicy.CanParticipateInFundingOpen(pair))
+                {
+                    continue;
+                }
+
                 if (OpenPositionConnectionPolicy.PairHasOpenLegs(pair))
                 {
                     continue;

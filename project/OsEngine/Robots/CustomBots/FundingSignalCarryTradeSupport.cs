@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.46";
+        public const string Version = "1.6.47";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -34,7 +34,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.30";
+        public const string Version = "1.3.31";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -3651,6 +3651,46 @@ namespace OsEngine.Robots.Arbitrage
             return false;
         }
 
+        public enum RecoveryTargetDisposition
+        {
+            AlreadyOwned,
+            CreateIsolated
+        }
+
+        /// <summary>
+        /// Recovery не сливает journal в CSV-пару по имени монеты — только comment/pos# ownership.
+        /// </summary>
+        public static RecoveryTargetDisposition ClassifyRecoveryTarget(
+            RecoveredPairSnapshot group,
+            IReadOnlyCollection<CarryTradePair> pairs,
+            out CarryTradePair ownedPair)
+        {
+            ownedPair = null;
+            if (group == null || group.Legs.Count == 0 || pairs == null)
+            {
+                return RecoveryTargetDisposition.CreateIsolated;
+            }
+
+            var numbers = group.Legs.Select(l => l.PositionNumber).ToList();
+            foreach (CarryTradePair pair in pairs)
+            {
+                if (IsAlreadyOwned(pair, group.UniqueComment, numbers))
+                {
+                    ownedPair = pair;
+                    return RecoveryTargetDisposition.AlreadyOwned;
+                }
+            }
+
+            return RecoveryTargetDisposition.CreateIsolated;
+        }
+
+        public static bool ShouldPreserveOnCsvReload(CarryTradePair pair)
+        {
+            return pair != null
+                && pair.IsRecoveryOnly
+                && OpenPositionConnectionPolicy.PairHasOpenLegs(pair);
+        }
+
         public static void ApplyRecoveredSnapshot(CarryTradePair pair, RecoveredPairSnapshot group, DateTime nowUtc)
         {
             if (pair == null || group == null || group.Legs.Count == 0)
@@ -3732,6 +3772,17 @@ namespace OsEngine.Robots.Arbitrage
                     group.Legs.RemoveAt(i);
                 }
             }
+        }
+    }
+
+    /// <summary>
+    /// Recovery-пары живут отдельно от CSV и не участвуют в funding-open.
+    /// </summary>
+    public static class CarryTradeRecoveryOpenPolicy
+    {
+        public static bool CanParticipateInFundingOpen(CarryTradePair pair)
+        {
+            return pair != null && !pair.IsRecoveryOnly;
         }
     }
 
@@ -4201,6 +4252,9 @@ namespace OsEngine.Robots.Arbitrage
         public DateTime ReentryBlockedUntilUtc { get; set; }
 
         public string UniqueComment { get; set; } = string.Empty;
+
+        // Runtime-only: journal-recovery без CSV-строки; не участвует в funding-open.
+        public bool IsRecoveryOnly { get; set; }
         public int OpenPriorityScore { get; set; }
         public string OpenPriorityTier { get; set; } = string.Empty;
         public decimal PriceLegSpreadPct { get; set; }
