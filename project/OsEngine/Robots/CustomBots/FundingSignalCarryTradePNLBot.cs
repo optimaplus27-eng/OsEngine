@@ -87,6 +87,25 @@ namespace OsEngine.Robots.Arbitrage
             {
                 LogArmedStuckIfNeeded(pair, now, exitBeforeMinute, tradingReason);
 
+                DateTime priceUnknownSince = pair.TradingExitArmedUtc;
+                if (_armedExitDiagnostics.TryGetValue(pair.SecurityName, out ArmedExitDiagnostics stuckDiag) &&
+                    stuckDiag.PriceUnknownSinceUtc.Year > 1970)
+                {
+                    priceUnknownSince = stuckDiag.PriceUnknownSinceUtc;
+                }
+
+                if (CarryTradeClosePnlLogic.ShouldForceCloseArmedPriceUnknown(
+                        priceUnknownSince,
+                        now,
+                        ArmedStuckAfterMinutes,
+                        out string forceReason))
+                {
+                    reason = forceReason;
+                    SendBotLog($"⏰ {pair.SecurityName}: {forceReason}", LogMessageType.System);
+                    pair.FundingOpenWindowMissed = true;
+                    return true;
+                }
+
                 if (EnableDebugLogs.ValueBool)
                 {
                     SendBotLog(

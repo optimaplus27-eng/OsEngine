@@ -16,14 +16,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.51", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.52", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.35", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.36", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -1715,6 +1715,22 @@ public class FundingSignalCarryTradeSupportTests
         Assert.Equal(0.1284m, exitLong);
         Assert.Equal(0.1282m, exitShort);
         Assert.True(usedFallback);
+    }
+
+    [Fact]
+    public void ShouldForceCloseArmedPriceUnknown_AfterTimeout()
+    {
+        var since = new DateTime(2026, 7, 1, 21, 32, 0, DateTimeKind.Utc);
+        var now = since.AddMinutes(5);
+
+        Assert.False(CarryTradeClosePnlLogic.ShouldForceCloseArmedPriceUnknown(
+            since, now, timeoutMinutes: 5, out _));
+
+        now = since.AddMinutes(5).AddSeconds(1);
+        Assert.True(CarryTradeClosePnlLogic.ShouldForceCloseArmedPriceUnknown(
+            since, now, timeoutMinutes: 5, out string reason));
+        Assert.Contains("armed timeout — force close", reason);
+        Assert.Contains("5", reason);
     }
 
     [Fact]

@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.4`, **Executor PNL `v1.3.35`** (CarryTradeCore `v1.6.51`). MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.4`, **Executor PNL `v1.3.36`** (CarryTradeCore `v1.6.52`). MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -631,8 +631,8 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.4** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.51** |
-| FundingSignalCarryTradePNLBot | **1.3.35** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.52** |
+| FundingSignalCarryTradePNLBot | **1.3.36** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
 
@@ -770,6 +770,17 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 
 - **Наследует core v1.6.31:** dead-code cleanup + сохранён fallback time-exit в ядре. Логика двухфазного PNL-выхода без изменений.
 - UI Version: `1.3.15 (core 1.6.31)`.
+
+### Executor v1.6.52 (2026-07-06) — armed timeout force close без PNL_trading
+
+- **`ShouldForceCloseArmedPriceUnknown`:** после **5 мин** armed без известного `PNL_trading` → принудительное закрытие (до дедлайна :50 UTC).
+- **PNL bot:** лог `⏰ HOT: armed timeout — force close (PNL_trading неизвестен N мин)`; `CloseAtMarket` через базовый close path.
+- **Память:** без новых таймеров; reuse `_armedExitDiagnostics.PriceUnknownSinceUtc`.
+
+### Executor PnL v1.3.36 (2026-07-06) — `FundingSignalCarryTradePNLBot` (production)
+
+- **Armed fallback:** force close при 5 мин без цен/PNL_trading.
+- UI Version: `1.3.36 (core 1.6.52)`.
 
 ### Executor v1.6.51 (2026-07-06) — poll defer integrity/sweep при screener refresh
 

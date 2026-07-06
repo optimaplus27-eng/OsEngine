@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.51";
+        public const string Version = "1.6.52";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -34,7 +34,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.35";
+        public const string Version = "1.3.36";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -2743,6 +2743,35 @@ namespace OsEngine.Robots.Arbitrage
 
             return false;
         }
+
+        /// <summary>
+        /// Armed без известного PNL_trading дольше timeoutMinutes — принудительное закрытие (до :50 UTC).
+        /// </summary>
+        public static bool ShouldForceCloseArmedPriceUnknown(
+            DateTime priceUnknownSinceUtc,
+            DateTime nowUtc,
+            int timeoutMinutes,
+            out string reason)
+        {
+            reason = string.Empty;
+
+            if (priceUnknownSinceUtc.Year <= 1970 || timeoutMinutes <= 0)
+            {
+                return false;
+            }
+
+            double unknownMin = (nowUtc.ToUniversalTime() - priceUnknownSinceUtc.ToUniversalTime()).TotalMinutes;
+            if (unknownMin <= timeoutMinutes)
+            {
+                return false;
+            }
+
+            reason = FormatArmedTimeoutForceCloseReason(unknownMin);
+            return true;
+        }
+
+        public static string FormatArmedTimeoutForceCloseReason(double unknownMinutes) =>
+            $"armed timeout — force close (PNL_trading неизвестен {unknownMinutes:F0} мин)";
 
         /// <summary>
         /// Цены выхода для PNL_trading: long по bid; short по ask, при ask=0 — fallback на bid
