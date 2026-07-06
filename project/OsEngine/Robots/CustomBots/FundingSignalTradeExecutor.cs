@@ -72,11 +72,13 @@ namespace OsEngine.Robots.Arbitrage
                     return false;
                 }
 
-                if (!_shared.PositionsOpened && _lifecycle.HasOpenCarryLegs())
+                if (CarryTradeOrphanOpenGuard.ShouldBlockNewOpen(
+                        _shared.PositionsOpened,
+                        _lifecycle.HasUnownedCarryLegs()))
                 {
-                    skipReason = "carry-сироты на вкладках";
+                    skipReason = "непривязанные carry-ноги";
                     _bot.SendBotLog(
-                        "⚠️ Открытие пропущено — на вкладках остались carry-позиции (сироты). Закройте вручную или дождитесь закрытия",
+                        "⚠️ Открытие пропущено — на вкладках непривязанные carry-позиции (сироты). Закройте вручную или дождитесь recovery",
                         LogMessageType.System);
                     return false;
                 }

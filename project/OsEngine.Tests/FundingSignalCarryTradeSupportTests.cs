@@ -16,14 +16,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.42", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.43", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.26", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.27", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -1193,6 +1193,14 @@ public class FundingSignalCarryTradeSupportTests
         Assert.Equal(150, ScreenerLoadThresholds.GetMinTabsForExchange("binance"));
         Assert.Equal(150, ScreenerLoadThresholds.GetMinTabsForExchange("BYBIT"));
         Assert.Equal(50, ScreenerLoadThresholds.GetMinTabsForExchange("unknown"));
+    }
+
+    [Fact]
+    public void CarryTradeOrphanOpenGuard_BlocksOnlyWhenUnownedLegsAndNoSessionFlag()
+    {
+        Assert.False(CarryTradeOrphanOpenGuard.ShouldBlockNewOpen(positionsOpened: true, hasUnownedCarryLegs: true));
+        Assert.False(CarryTradeOrphanOpenGuard.ShouldBlockNewOpen(positionsOpened: false, hasUnownedCarryLegs: false));
+        Assert.True(CarryTradeOrphanOpenGuard.ShouldBlockNewOpen(positionsOpened: false, hasUnownedCarryLegs: true));
     }
 
     [Fact]

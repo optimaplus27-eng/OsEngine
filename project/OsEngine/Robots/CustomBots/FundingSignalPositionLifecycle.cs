@@ -557,14 +557,14 @@ namespace OsEngine.Robots.Arbitrage
             {
                 foreach (CarryTradePair pair in _shared.TradePairs)
                 {
-                    if (!OpenPositionConnectionPolicy.PairHasOpenLegs(pair))
-                    {
-                        continue;
-                    }
-
                     if (!string.IsNullOrEmpty(pair.UniqueComment))
                     {
                         ownedComments.Add(pair.UniqueComment);
+                    }
+
+                    if (!OpenPositionConnectionPolicy.PairHasOpenLegs(pair))
+                    {
+                        continue;
                     }
 
                     if (pair.PosLong > 0)

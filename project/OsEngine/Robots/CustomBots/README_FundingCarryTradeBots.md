@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.4`, **Executor PNL `v1.3.26`** (CarryTradeCore `v1.6.42`). MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.4`, **Executor PNL `v1.3.27`** (CarryTradeCore `v1.6.43`). MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -577,6 +577,7 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | Шторм `HEDGE` после рестарта | Recovery + hedge до готовности вкладок | Обновите до **v1.6.41+** (`CanExecuteLegHedge`, dedup recovery) |
 | `poll-цикл не отрабатывал` каждые 3 мин | Self-heal маскировал залипание (`_lastPollWorkUtc`) | Обновите до **v1.6.41+** |
 | `✅ открыта` + `OpeningFail` (lot size) | Объём не кратен lot / ноги разного размера | Обновите до **v1.6.42+** (`TryAlignPairVolume`, `OpenedLegVolumesMatch`) |
+| `carry-сироты` при открытии 2-й пары в том же окне | In-flight owned ноги ошибочно считались сиротами | Обновите до **v1.6.43+** (`CarryTradeOrphanOpenGuard` + `HasUnownedCarryLegs`) |
 | Ошибка таблицы Connect | Race при одновременных `UpdateConnectionsTable` / перечислении `TradePairs` | Обновите до **v1.4.8+** |
 | PNL < min, сделка не открыта | Фильтр executor | Проверить live spread (scanner log `spread=`); Min PNL %; комиссии Ex N% |
 | PNL −10…−50% в логе (до v1.3.9) | Баг масштаба funding ×100 | Обновить до **v1.3.9+**; перезапустить бота |
@@ -630,8 +631,8 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.4** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.42** |
-| FundingSignalCarryTradePNLBot | **1.3.26** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.43** |
+| FundingSignalCarryTradePNLBot | **1.3.27** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
 
@@ -769,6 +770,17 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 
 - **Наследует core v1.6.31:** dead-code cleanup + сохранён fallback time-exit в ядре. Логика двухфазного PNL-выхода без изменений.
 - UI Version: `1.3.15 (core 1.6.31)`.
+
+### Executor v1.6.43 (2026-07-06) — orphan-open guard: in-flight owned ноги не блокируют вход
+
+- **`CarryTradeOrphanOpenGuard`:** блок нового входа только при `HasUnownedCarryLegs()` (непривязанные carry-ноги). Раньше `HasOpenCarryLegs()` ложно блокировал вторую пару в том же funding-окне, пока первая ещё подтверждалась (`State=Opening`).
+- **`HasUnownedCarryLegs`:** `UniqueComment` учитывается для всех пар (в т.ч. in-flight до полного `RegisterLiveOpen`).
+- **Память:** stateless static guard; только перестановка логики в существующих эфемерных `HashSet` — без новых коллекций/таймеров/event-подписок.
+
+### Executor PnL v1.3.27 (2026-07-06) — `FundingSignalCarryTradePNLBot` (production)
+
+- **Наследует core v1.6.43:** orphan-open guard не блокирует in-flight owned ноги.
+- UI Version: `1.3.27 (core 1.6.43)`.
 
 ### Executor v1.6.42 (2026-07-06) — выравнивание объёма carry-ног (VolumeStep всех бирж)
 

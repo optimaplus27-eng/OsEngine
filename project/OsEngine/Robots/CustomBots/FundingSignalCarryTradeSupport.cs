@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.42";
+        public const string Version = "1.6.43";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -34,7 +34,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.26";
+        public const string Version = "1.3.27";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -3711,6 +3711,19 @@ namespace OsEngine.Robots.Arbitrage
             string exchange = exchangeId?.Trim().ToLowerInvariant() ?? string.Empty;
             string coin = baseCoin?.Trim().ToUpperInvariant() ?? string.Empty;
             return $"{exchange}|{coin}";
+        }
+    }
+
+    /// <summary>
+    /// Блокировка нового входа при непривязанных carry-ногах на вкладках.
+    /// Owned/in-flight ноги активных пар (см. <see cref="FundingSignalPositionLifecycle.HasUnownedCarryLegs"/>)
+    /// не считаются сиротами — иначе вторая пара в том же funding-окне ложно блокируется.
+    /// </summary>
+    public static class CarryTradeOrphanOpenGuard
+    {
+        public static bool ShouldBlockNewOpen(bool positionsOpened, bool hasUnownedCarryLegs)
+        {
+            return !positionsOpened && hasUnownedCarryLegs;
         }
     }
 
