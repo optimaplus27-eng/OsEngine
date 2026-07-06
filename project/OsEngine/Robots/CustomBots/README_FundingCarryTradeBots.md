@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.4`, **Executor PNL `v1.3.39`** (CarryTradeCore `v1.6.55`). MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.4`, **Executor PNL `v1.3.40`** (CarryTradeCore `v1.6.56`). MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -631,8 +631,8 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.4** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.55** |
-| FundingSignalCarryTradePNLBot | **1.3.39** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.56** |
+| FundingSignalCarryTradePNLBot | **1.3.40** |
 | FundingSignalsService | 1.2.0 |
 | Microsoft.Playwright | 1.50.0 |
 
@@ -770,6 +770,16 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 
 - **Наследует core v1.6.31:** dead-code cleanup + сохранён fallback time-exit в ядре. Логика двухфазного PNL-выхода без изменений.
 - UI Version: `1.3.15 (core 1.6.31)`.
+
+### Executor v1.6.56 (2026-07-06) — release packaging (fix plan complete)
+
+- **Память (v1.6.55–v1.6.56):** `HasUnownedCarryLegsForCoin` — эфемерный journal-scan на tick (`pairsSnapshot` на stack, без накопления); `ShouldBlockNewOpenForCoin` / rollback-хелперы — stateless static; новых таймеров, event-подписок и static-словарей нет.
+- **Production:** Scanner v1.8.4 + **`FundingSignalCarryTradePNLBot`** v1.3.40 (core v1.6.56). Полный план фиксов v1.6.43–v1.6.55 закрыт.
+
+### Executor PnL v1.3.40 (2026-07-06) — `FundingSignalCarryTradePNLBot` (production)
+
+- **Release:** наследует core v1.6.56 (fix plan complete, memory-audited).
+- UI Version: `1.3.40 (core 1.6.56)`.
 
 ### Executor v1.6.55 (2026-07-06) — фаза 6: тесты плана + per-coin orphan guard
 
