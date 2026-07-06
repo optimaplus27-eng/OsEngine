@@ -1,6 +1,8 @@
 Bot: ManagerBot
-Version: 1.0.3
+Version: 1.0.4
 Role: Управление платформой OsEngine и Windows-сервером (не торгует). Команды из Telegram и UI: стоп/рестарт OsEngine, перезагрузка сервера, статус.
+
+Changes: v1.0.4 — СТАТУС (и ответы команд из Telegram): убрано двойное сообщение — NotifyUser + SendLog дублировали secondary Telegram. DeliverUserFacingMessage: Telegram → NotifyUser + лог OsEngine; UI → SendLog. Память: без новых подписок/таймеров/коллекций; DeleteBot/Dispose без изменений.
 
 Changes: v1.0.3 — СЕРВЕР: как РЕ-СТАРТ — сначала MainWindow.Close (сохранение), PowerShell-watcher ждёт выход OsEngine.exe, затем shutdown /r /t (Reboot Delay Sec). Без taskkill/stop.bat. Лог ошибок shutdown: %TEMP%\\ManagerBot-reboot.log. Память: detached powershell без WaitForExit; callback проверяется до watcher; утечек не добавлено (DeleteBot/Dispose без изменений).
 

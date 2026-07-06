@@ -8,7 +8,7 @@ public class ManagerBotSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.0.3", ManagerBotVersion.Version);
+        Assert.Equal("1.0.4", ManagerBotVersion.Version);
         Assert.Equal("ManagerBot", ManagerBotVersion.BotName);
     }
 

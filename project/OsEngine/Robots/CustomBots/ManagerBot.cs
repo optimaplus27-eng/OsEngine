@@ -326,15 +326,21 @@ namespace OsEngine.Robots.CustomBots
 
                     case ManagerBotAction.ShowStatus:
                         string status = ManagerStatusFormatter.Format(ManagerStatusCollector.Collect());
-                        NotifyUser(status, fromTelegram);
-                        SendLog(status, LogMessageType.User);
+                        DeliverUserFacingMessage(status, LogMessageType.User, fromTelegram);
                         break;
                 }
             }
             catch (Exception ex)
             {
-                NotifyUser($"❌ Ошибка: {ex.Message}", fromTelegram);
-                SendLog(ex.ToString(), LogMessageType.Error);
+                if (fromTelegram)
+                {
+                    DeliverUserFacingMessage($"❌ Ошибка: {ex.Message}", LogMessageType.Error, true);
+                    SendNewLogMessage(ex.ToString(), LogMessageType.Error);
+                }
+                else
+                {
+                    SendLog(ex.ToString(), LogMessageType.Error);
+                }
             }
             finally
             {
@@ -350,8 +356,19 @@ namespace OsEngine.Robots.CustomBots
         {
             string prefix = result.Success ? "✅" : "❌";
             string message = $"{prefix} {result.Message}";
-            NotifyUser(message, fromTelegram);
-            SendLog(message, result.Success ? LogMessageType.User : LogMessageType.Error);
+            DeliverUserFacingMessage(message, result.Success ? LogMessageType.User : LogMessageType.Error, fromTelegram);
+        }
+
+        private void DeliverUserFacingMessage(string message, LogMessageType type, bool fromTelegram)
+        {
+            if (fromTelegram)
+            {
+                NotifyUser(message, true);
+                SendNewLogMessage(message, type);
+                return;
+            }
+
+            SendLog(message, type);
         }
 
         private void NotifyUser(string message, bool fromTelegram)

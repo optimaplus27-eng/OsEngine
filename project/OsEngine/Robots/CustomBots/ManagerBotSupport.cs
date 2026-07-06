@@ -14,7 +14,7 @@ namespace OsEngine.Robots.Management
 {
     public static class ManagerBotVersion
     {
-        public const string Version = "1.0.3";
+        public const string Version = "1.0.4";
         public const string BotName = "ManagerBot";
         public const string LogName = "ManagerBot";
     }

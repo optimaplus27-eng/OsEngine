@@ -4,7 +4,7 @@
 
 | Версия | Файл |
 |--------|------|
-| **ManagerBot `v1.0.3`** | `ManagerBot.cs`, `ManagerBotSupport.cs` |
+| **ManagerBot `v1.0.4`** | `ManagerBot.cs`, `ManagerBotSupport.cs` |
 
 > **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). MCP health: `server_management_get_health`. Вся логика в `CustomBots`, ядро не модифицируется.
 
@@ -70,6 +70,7 @@ dotnet test project/OsEngine.Tests/OsEngine.Tests.csproj --filter "FullyQualifie
 - `DeleteBot`: отписка от событий, `Dispose` UI, `SecondaryTelegramNotifier`, `TelegramFanoutNotifier` (осн./доп.).
 - Worker-потоки команд — `IsBackground`, без бесконечных таймеров в боте.
 - `SecondaryTelegramNotifier` — единственный long-poll поток Telegram.
+- **v1.0.4:** **СТАТУС** и ответы команд из Telegram — одно сообщение (`DeliverUserFacingMessage`: Telegram → `NotifyUser` + лог OsEngine; UI → `SendLog`). Утечек не добавлено.
 - **v1.0.3:** **СЕРВЕР** — как **РЕ-СТАРТ**: сначала штатное закрытие OsEngine, PowerShell-watcher ждёт выход процесса, затем `shutdown /r`. Без `taskkill`/stop.bat. Ошибки shutdown: `%TEMP%\ManagerBot-reboot.log`. Требуются права администратора.
 - **v1.0.2:** рестарт — PowerShell-watcher ждёт завершения `OsEngine.exe`, затем `Start-Process` (не зависит от бага `ERRORLEVEL` в start.bat). Утечек не добавлено.
 - **v1.0.1:** рестарт — detached `cmd.exe` (fire-and-forget, без `WaitForExit`); стоп/рестарт не держат дочерние процессы OsEngine. Утечек не добавлено.
