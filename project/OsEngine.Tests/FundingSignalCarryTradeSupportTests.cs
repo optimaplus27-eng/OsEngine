@@ -16,14 +16,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.56", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.57", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.40", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.41", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -522,6 +522,37 @@ public class FundingSignalCarryTradeSupportTests
         Assert.Contains("Scan hang watchdog", message);
         Assert.Contains("FetchingCoinGlass", message);
         Assert.Contains("📡 Запрос shortlist", message);
+    }
+
+    [Fact]
+    public void SignalCsvBaselineFallback_OnlyBtcEthSol_ReturnsTrue()
+    {
+        var records = new List<SignalCsvRecord>
+        {
+            new() { Symbol = "BTC/USDT" },
+            new() { Symbol = "ETH/USDT" },
+            new() { Symbol = "SOL/USDT" },
+        };
+
+        Assert.True(SignalCsvBaselineFallbackLogic.ContainsOnlyBaselineCoins(records, string.Empty));
+    }
+
+    [Fact]
+    public void SignalCsvBaselineFallback_WithAltCoin_ReturnsFalse()
+    {
+        var records = new List<SignalCsvRecord>
+        {
+            new() { Symbol = "BTC/USDT" },
+            new() { Symbol = "LAB/USDT" },
+        };
+
+        Assert.False(SignalCsvBaselineFallbackLogic.ContainsOnlyBaselineCoins(records, string.Empty));
+    }
+
+    [Fact]
+    public void SignalCsvBaselineFallback_EmptyRecords_ReturnsFalse()
+    {
+        Assert.False(SignalCsvBaselineFallbackLogic.ContainsOnlyBaselineCoins(Array.Empty<SignalCsvRecord>(), string.Empty));
     }
 
     [Fact]

@@ -1212,6 +1212,11 @@ namespace OsEngine.Robots.Arbitrage
 
         private void ApplySignalRecords(IReadOnlyList<SignalCsvRecord> records, string fingerprint)
         {
+            if (SignalCsvBaselineFallbackLogic.ContainsOnlyBaselineCoins(records, _suffixesToStrip.ValueString))
+            {
+                SendUserLog("нет монет в CSV");
+            }
+
             List<CarryTradePair> previousPairs;
             lock (_sync)
             {

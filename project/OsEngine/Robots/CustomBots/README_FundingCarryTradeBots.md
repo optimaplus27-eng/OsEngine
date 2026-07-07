@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.4`, **Executor PNL `v1.3.40`** (CarryTradeCore `v1.6.56`). MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.5`, **Executor PNL `v1.3.41`** (CarryTradeCore `v1.6.57`). MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -494,7 +494,7 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 **Scanner (каждый час, :35 UTC)**
 
 - [ ] CSV появляется ≤ **3 мин** после :35 UTC (`created_at` / лог v140)
-- [ ] Цикл CoinGlass + REST завершается без watchdog abort (v1.8.2, timeout 5 мин)
+- [ ] Цикл CoinGlass + REST завершается без watchdog abort (v1.8.5, timeout **20** мин default)
 - [ ] В логе: `✅ Цикл shortlist-сканера завершён`, экспорт N сигналов
 - [ ] Нет зависания >10 мин на одном скане
 
@@ -771,10 +771,26 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 - **Наследует core v1.6.31:** dead-code cleanup + сохранён fallback time-exit в ядре. Логика двухфазного PNL-выхода без изменений.
 - UI Version: `1.3.15 (core 1.6.31)`.
 
+### Executor v1.6.57 (2026-07-07) — baseline-only CSV User-лог
+
+- **`SignalCsvBaselineFallbackLogic`:** при обработке CSV, если уникальные монеты ⊆ {BTC, ETH, SOL}, User-лог `нет монет в CSV` (scanner fallback / пустой shortlist).
+- **Память:** `BaselineCoins` — static readonly HashSet (3 элемента); проверка — эфемерный HashSet на reload; новых таймеров, event-подписок и накопительных словарей нет.
+
+### Executor PnL v1.3.41 (2026-07-07) — `FundingSignalCarryTradePNLBot` (production)
+
+- **Наследует core v1.6.57:** User-лог при baseline-only CSV.
+- UI Version: `1.3.41 (core 1.6.57)`.
+
+### Scanner v1.8.5 (2026-07-07)
+
+- **`Scan Hang Timeout (min)` default 20** (было 5) — полный цикл CoinGlass (~4 мин) + REST 460+ монет укладывается без watchdog abort.
+- **CoinGlass fallback:** System-лог `⚠️ CoinGlass fallback: {error}` — видна причина перехода на BTC/ETH/SOL.
+- **Память:** только SendLog на fallback-пути; без новых коллекций, таймеров и подписок.
+
 ### Executor v1.6.56 (2026-07-06) — release packaging (fix plan complete)
 
 - **Память (v1.6.55–v1.6.56):** `HasUnownedCarryLegsForCoin` — эфемерный journal-scan на tick (`pairsSnapshot` на stack, без накопления); `ShouldBlockNewOpenForCoin` / rollback-хелперы — stateless static; новых таймеров, event-подписок и static-словарей нет.
-- **Production:** Scanner v1.8.4 + **`FundingSignalCarryTradePNLBot`** v1.3.40 (core v1.6.56). Полный план фиксов v1.6.43–v1.6.55 закрыт.
+- **Production:** Scanner v1.8.5 + **`FundingSignalCarryTradePNLBot`** v1.3.41 (core v1.6.57).
 
 ### Executor PnL v1.3.40 (2026-07-06) — `FundingSignalCarryTradePNLBot` (production)
 

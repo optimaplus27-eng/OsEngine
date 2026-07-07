@@ -228,7 +228,7 @@ namespace OsEngine.Robots.Arbitrage
                 coinglass);
             _coinGlassCacheTtlMin = CreateParameter("CoinGlass Cache TTL (min)", 30, 5, 240, 5, coinglass);
             _coinGlassTimeoutSec = CreateParameter("CoinGlass Timeout (sec)", 120, 30, 300, 10, coinglass);
-            _scanHangTimeoutMin = CreateParameter("Scan Hang Timeout (min)", 5, 0, 60, 1, coinglass);
+            _scanHangTimeoutMin = CreateParameter("Scan Hang Timeout (min)", 20, 0, 60, 1, coinglass);
             _suffixesToStrip = CreateParameter("Suffixes to Strip", ".P, -USDT-SWAP, USDT, /USDT", tab);
             _apiRequestDelayMs = CreateParameter("API Request Delay (ms)", 500, 100, 5000, 100, "Advanced");
             _validateTradableInstruments = CreateParameter("Validate Tradable Instruments", true, "Advanced");
@@ -874,6 +874,12 @@ namespace OsEngine.Robots.Arbitrage
                         $"✅ CoinGlass [{result.Source}{(result.FromCache ? ", cache" : "")}]: " +
                         $"{result.BaseCoins.Count} монет → REST funding",
                         LogMessageType.System);
+
+                    if (string.Equals(result.Source, "fallback", StringComparison.OrdinalIgnoreCase)
+                        && !string.IsNullOrWhiteSpace(result.Error))
+                    {
+                        SendLog($"⚠️ CoinGlass fallback: {result.Error}", LogMessageType.System);
+                    }
 
                     foreach (var pair in _perExchangeShortlist)
                     {
@@ -1658,7 +1664,7 @@ namespace OsEngine.Robots.Arbitrage
 
     public static class ShortListScannerVersion
     {
-        public const string Version = "1.8.4";
+        public const string Version = "1.8.5";
         public const string BotName = "FundingShortListSignalCarryTradeBot";
     }
 

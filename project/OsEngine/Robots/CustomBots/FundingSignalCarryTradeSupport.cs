@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.56";
+        public const string Version = "1.6.57";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -34,7 +34,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.40";
+        public const string Version = "1.3.41";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -1194,6 +1194,52 @@ namespace OsEngine.Robots.Arbitrage
             string normalizedCoin = ExchangeSymbolMasks.NormalizeCoinForExchange(baseCoin, exchangeId);
             string tabCoin = CoinNameNormalizer.GetBaseCoinName(trimmedSecurity, suffixesToStrip);
             return string.Equals(tabCoin, normalizedCoin, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    /// <summary>
+    /// CSV содержит только baseline-монеты scanner fallback (BTC/ETH/SOL) — нет alt shortlist.
+    /// </summary>
+    public static class SignalCsvBaselineFallbackLogic
+    {
+        public static readonly HashSet<string> BaselineCoins = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "BTC", "ETH", "SOL"
+        };
+
+        public static bool ContainsOnlyBaselineCoins(IReadOnlyList<SignalCsvRecord> records, string suffixesToStrip)
+        {
+            if (records == null || records.Count == 0)
+            {
+                return false;
+            }
+
+            var uniqueCoins = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (SignalCsvRecord record in records)
+            {
+                string coin = CoinNameNormalizer.GetBaseCoinFromSignalSymbol(record.Symbol, suffixesToStrip);
+                if (string.IsNullOrWhiteSpace(coin))
+                {
+                    continue;
+                }
+
+                uniqueCoins.Add(coin);
+            }
+
+            if (uniqueCoins.Count == 0)
+            {
+                return false;
+            }
+
+            foreach (string coin in uniqueCoins)
+            {
+                if (!BaselineCoins.Contains(coin))
+                {
+                    return false;
+                }
+            }
+
+            return true;
         }
     }
 
