@@ -320,4 +320,55 @@ public class CarryTradeOpenPriorityTests
             Priority = new CarryTradeOpenPriorityResult { TotalScore = score }
         };
     }
+
+    [Fact]
+    public void EntrySpreadFilter_Disabled_DoesNotBlock()
+    {
+        Assert.False(CarryTradeEntrySpreadFilterLogic.ShouldBlockEntry(
+            filterEnabled: false,
+            maxSpreadPct: 1.5m,
+            askLong: 102m,
+            bidShort: 100m,
+            out _,
+            out _));
+    }
+
+    [Fact]
+    public void EntrySpreadFilter_BlocksWhenAskLongAboveBidShortAndSpreadExceedsThreshold()
+    {
+        Assert.True(CarryTradeEntrySpreadFilterLogic.ShouldBlockEntry(
+            filterEnabled: true,
+            maxSpreadPct: 1.5m,
+            askLong: 102m,
+            bidShort: 100m,
+            out decimal spreadPct,
+            out string reason));
+
+        Assert.True(spreadPct > 1.5m);
+        Assert.Contains("askLong > bidShort", reason);
+    }
+
+    [Fact]
+    public void EntrySpreadFilter_AllowsWhenAskLongNotAboveBidShort()
+    {
+        Assert.False(CarryTradeEntrySpreadFilterLogic.ShouldBlockEntry(
+            filterEnabled: true,
+            maxSpreadPct: 1.5m,
+            askLong: 99m,
+            bidShort: 100m,
+            out _,
+            out _));
+    }
+
+    [Fact]
+    public void EntrySpreadFilter_AllowsWhenSpreadWithinThreshold()
+    {
+        Assert.False(CarryTradeEntrySpreadFilterLogic.ShouldBlockEntry(
+            filterEnabled: true,
+            maxSpreadPct: 2m,
+            askLong: 100.5m,
+            bidShort: 100m,
+            out _,
+            out _));
+    }
 }

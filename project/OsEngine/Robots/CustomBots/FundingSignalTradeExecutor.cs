@@ -584,6 +584,21 @@ namespace OsEngine.Robots.Arbitrage
                 return false;
             }
 
+            if (CarryTradeEntrySpreadFilterLogic.ShouldBlockEntry(
+                    _bot.EnableMaxEntryPriceSpreadFilter.ValueBool,
+                    _bot.MaxEntryPriceSpreadPct.ValueDecimal,
+                    askLong,
+                    bidShort,
+                    out decimal entrySpreadPct,
+                    out string spreadBlockReason))
+            {
+                _bot.SendBotLog(
+                    $"⛔ {pair.SecurityName}: фильтр Max Entry Price Spread — {spreadBlockReason}",
+                    LogMessageType.System);
+                skipReason = $"спред цены {entrySpreadPct:F3}% выше лимита";
+                return false;
+            }
+
             if (!_bot.TryGetPairVolume(tLong, tShort, out decimal volume, out string volumeReason))
             {
                 LogOpenSkip(

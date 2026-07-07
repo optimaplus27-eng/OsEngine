@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.5`, **Executor PNL `v1.3.47`** (CarryTradeCore `v1.6.63`). MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.5`, **Executor PNL `v1.3.48`** (CarryTradeCore `v1.6.64`). MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -216,6 +216,8 @@ timestamp_utc;exchange;balance_usd
 | Max Open Priority Score | < 6 … < 0 | Порог (только при Score/Tier); плохой стакан → +15 → не проходит < 6 |
 | Per Exchange Coin Mode | One coin only / Any coins | На бирже — одна монета (жадно после сортировки) |
 | Global Coin Mode | One coin only / Any coins | Глобально — лучшая монета по priority |
+| **Max Entry Price Spread Filter** | вкл./выкл. (чекбокс) | Блокировать вход, если long-нога дороже short (`askLong > bidShort`) и спред цены ног превышает порог — даже при хорошем funding PNL |
+| **Max Entry Price Spread %** | 0.1–20 (по умолч. **1.5**) | Порог спреда цены ног: `|askLong − bidShort| / mid × 100`; действует только при включённом фильтре |
 
 **Score (0–15):** PNL после комиссий (0–5, выше PNL → ниже score) + spread цены ног (0–5) + ликвидность стакана (0 или 15). Ликвидность — объём в `MarketDepth` до цены с **Slippage %** vs `GetVolume()`.
 
@@ -771,6 +773,18 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 - **Наследует core v1.6.31:** dead-code cleanup + сохранён fallback time-exit в ядре. Логика двухфазного PNL-выхода без изменений.
 - UI Version: `1.3.15 (core 1.6.31)`.
 
+### Executor v1.6.64 (2026-07-07) — Max Entry Price Spread Filter
+
+- **Фильтр входа (Open Filters):** параметры **Max Entry Price Spread Filter** (чекбокс, по умолч. выкл.) и **Max Entry Price Spread %** (по умолч. 1.5). Если `askLong > bidShort` и спред цены ног `|askLong − bidShort| / mid × 100` превышает порог — вход блокируется, даже при хорошем funding PNL (защита от mean-reversion спреда).
+- **Лог:** `⛔ COIN: фильтр Max Entry Price Spread — askLong > bidShort, спред X.XXX% > лимита Y.YYY% (askLong=…, bidShort=…)`.
+- **Логика:** `CarryTradeEntrySpreadFilterLogic` в `TryBuildOpenCandidate` (до проверки Min PNL %); переиспользует `CalculatePriceLegSpreadPct`.
+- **Память:** stateless static-логика; два `StrategyParameter` без новых коллекций, таймеров и event-подписок.
+
+### Executor PnL v1.3.48 (2026-07-07) — `FundingSignalCarryTradePNLBot` (production)
+
+- **Наследует core v1.6.64:** Max Entry Price Spread Filter на входе.
+- UI Version: `1.3.48 (core 1.6.64)`.
+
 ### Executor v1.6.63 (2026-07-07) — warm cap: recovery + CSV на одну монету
 
 - **Симптом:** после OpeningFail + recovery + повторного входа в `TradePairs` две LAB-пары с open legs; poll падал `An item with the same key has already been added` в `SelectWarmPairs` → не работали integrity, settlement PNL, закрытие.
@@ -865,7 +879,7 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 ### Executor v1.6.56 (2026-07-06) — release packaging (fix plan complete)
 
 - **Память (v1.6.55–v1.6.56):** `HasUnownedCarryLegsForCoin` — эфемерный journal-scan на tick (`pairsSnapshot` на stack, без накопления); `ShouldBlockNewOpenForCoin` / rollback-хелперы — stateless static; новых таймеров, event-подписок и static-словарей нет.
-- **Production:** Scanner v1.8.5 + **`FundingSignalCarryTradePNLBot`** v1.3.47 (core v1.6.63).
+- **Production:** Scanner v1.8.5 + **`FundingSignalCarryTradePNLBot`** v1.3.48 (core v1.6.64).
 
 ### Executor PnL v1.3.40 (2026-07-06) — `FundingSignalCarryTradePNLBot` (production)
 

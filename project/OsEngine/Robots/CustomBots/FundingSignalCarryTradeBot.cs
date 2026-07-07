@@ -83,6 +83,8 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterInt _warmTierMinutes;
         private StrategyParameterInt _maxTabsPerExchange;
         private StrategyParameterBool _skipTradFiPerps;
+        private StrategyParameterBool _enableMaxEntryPriceSpreadFilter;
+        private StrategyParameterDecimal _maxEntryPriceSpreadPct;
         private StrategyParameterString _tradFiCoins;
         private HashSet<string> _tradFiMergedSet;
         private string _tradFiMergedSetParamSource;
@@ -172,6 +174,8 @@ namespace OsEngine.Robots.Arbitrage
         internal StrategyParameterInt MaxWarmCoins => _maxWarmCoins;
         internal StrategyParameterInt WarmTierMinutes => _warmTierMinutes;
         internal StrategyParameterInt MaxTabsPerExchange => _maxTabsPerExchange;
+        internal StrategyParameterBool EnableMaxEntryPriceSpreadFilter => _enableMaxEntryPriceSpreadFilter;
+        internal StrategyParameterDecimal MaxEntryPriceSpreadPct => _maxEntryPriceSpreadPct;
 
         public FundingSignalCarryTradeBot(string name, StartProgram startProgram) : base(name, startProgram)
         {
@@ -427,6 +431,8 @@ namespace OsEngine.Robots.Arbitrage
             // встают на halt/выходных — окна торгов и стопы у разных бирж расходятся, риск незакрытой
             // ноги. По умолчанию executor их НЕ торгует. Список — базовые монеты (как в CSV/Screener).
             _skipTradFiPerps = CreateParameter("Skip TradFi Perps", true, openFilters);
+            _enableMaxEntryPriceSpreadFilter = CreateParameter("Max Entry Price Spread Filter", false, openFilters);
+            _maxEntryPriceSpreadPct = CreateParameter("Max Entry Price Spread %", 1.5m, 0.1m, 20m, 0.1m, openFilters);
             _tradFiCoins = CreateParameter("TradFi Coins (CSV)", TradFiCoinRegistry.DefaultTradFiCoins, openFilters);
 
             const string telegramTab = "Telegram (доп.)";

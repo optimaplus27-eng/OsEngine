@@ -463,4 +463,48 @@ namespace OsEngine.Robots.Arbitrage
             return selected;
         }
     }
+
+    /// <summary>
+    /// Блокирует вход, если long-нога дороже short (askLong &gt; bidShort) и спред цены превышает порог.
+    /// </summary>
+    public static class CarryTradeEntrySpreadFilterLogic
+    {
+        public static bool ShouldBlockEntry(
+            bool filterEnabled,
+            decimal maxSpreadPct,
+            decimal askLong,
+            decimal bidShort,
+            out decimal spreadPct,
+            out string blockReason)
+        {
+            spreadPct = 0m;
+            blockReason = string.Empty;
+
+            if (!filterEnabled || maxSpreadPct <= 0m)
+            {
+                return false;
+            }
+
+            if (askLong <= 0m || bidShort <= 0m)
+            {
+                return false;
+            }
+
+            if (askLong <= bidShort)
+            {
+                return false;
+            }
+
+            spreadPct = CarryTradeOpenPriorityEvaluator.CalculatePriceLegSpreadPct(askLong, bidShort);
+            if (spreadPct <= maxSpreadPct)
+            {
+                return false;
+            }
+
+            blockReason =
+                $"askLong > bidShort, спред {spreadPct:F3}% > лимита {maxSpreadPct:F3}% " +
+                $"(askLong={askLong}, bidShort={bidShort})";
+            return true;
+        }
+    }
 }
