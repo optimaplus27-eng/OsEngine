@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.61";
+        public const string Version = "1.6.62";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -34,7 +34,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.45";
+        public const string Version = "1.3.46";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -311,6 +311,169 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return result;
+        }
+    }
+
+    /// <summary>
+    /// Снимок open carry-ног до/после Trim Screener — проверка, что comment/connector не перепутались.
+    /// </summary>
+    public readonly struct CarryTradeTrimLegSnapshotEntry
+    {
+        public CarryTradeTrimLegSnapshotEntry(
+            string key,
+            string screenerName,
+            int row,
+            string pairCoin,
+            int positionNumber,
+            bool isLong,
+            string uniqueComment,
+            string connectorSymbol,
+            decimal bid,
+            decimal ask,
+            decimal last,
+            bool eventsIsOn)
+        {
+            Key = key ?? string.Empty;
+            ScreenerName = screenerName ?? string.Empty;
+            Row = row;
+            PairCoin = pairCoin ?? string.Empty;
+            PositionNumber = positionNumber;
+            IsLong = isLong;
+            UniqueComment = uniqueComment ?? string.Empty;
+            ConnectorSymbol = connectorSymbol ?? string.Empty;
+            Bid = bid;
+            Ask = ask;
+            Last = last;
+            EventsIsOn = eventsIsOn;
+        }
+
+        public string Key { get; }
+        public string ScreenerName { get; }
+        public int Row { get; }
+        public string PairCoin { get; }
+        public int PositionNumber { get; }
+        public bool IsLong { get; }
+        public string UniqueComment { get; }
+        public string ConnectorSymbol { get; }
+        public decimal Bid { get; }
+        public decimal Ask { get; }
+        public decimal Last { get; }
+        public bool EventsIsOn { get; }
+
+        public string FormatLine() =>
+            $"{ScreenerName}#{Row} {PairCoin} pos#{PositionNumber} {(IsLong ? "LONG" : "SHORT")} " +
+            $"comment={UniqueComment} conn={ConnectorSymbol} " +
+            $"bid={Bid} ask={Ask} last={Last} EventsIsOn={EventsIsOn}";
+    }
+
+    public static class CarryTradeTrimLegSnapshotLogic
+    {
+        public static string BuildLegKey(string uniqueComment, int positionNumber, bool isLong) =>
+            (uniqueComment ?? string.Empty).Trim() + "|" + positionNumber + "|" + (isLong ? "L" : "S");
+
+        public static bool HasBindingDrift(
+            CarryTradeTrimLegSnapshotEntry before,
+            CarryTradeTrimLegSnapshotEntry after)
+        {
+            return !string.Equals(before.PairCoin, after.PairCoin, StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(before.ConnectorSymbol, after.ConnectorSymbol, StringComparison.Ordinal)
+                || !string.Equals(before.UniqueComment, after.UniqueComment, StringComparison.Ordinal)
+                || before.PositionNumber != after.PositionNumber
+                || before.IsLong != after.IsLong
+                || !string.Equals(before.ScreenerName, after.ScreenerName, StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static string FormatPhaseLog(string phase, IReadOnlyList<CarryTradeTrimLegSnapshotEntry> entries)
+        {
+            if (entries == null || entries.Count == 0)
+            {
+                return $"📸 Trim {phase}: open legs=0";
+            }
+
+            var sb = new StringBuilder();
+            sb.Append("📸 Trim ").Append(phase).Append(": open legs=").Append(entries.Count);
+            for (int i = 0; i < entries.Count; i++)
+            {
+                sb.Append('\n').Append("  • ").Append(entries[i].FormatLine());
+            }
+
+            return sb.ToString();
+        }
+
+        public static bool TryFormatBindingDiff(
+            IReadOnlyList<CarryTradeTrimLegSnapshotEntry> before,
+            IReadOnlyList<CarryTradeTrimLegSnapshotEntry> after,
+            out string diffLog,
+            out bool hasBindingDrift)
+        {
+            diffLog = string.Empty;
+            hasBindingDrift = false;
+            if (before == null || after == null)
+            {
+                return false;
+            }
+
+            var beforeMap = new Dictionary<string, CarryTradeTrimLegSnapshotEntry>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < before.Count; i++)
+            {
+                if (!string.IsNullOrWhiteSpace(before[i].Key))
+                {
+                    beforeMap[before[i].Key] = before[i];
+                }
+            }
+
+            var afterMap = new Dictionary<string, CarryTradeTrimLegSnapshotEntry>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < after.Count; i++)
+            {
+                if (!string.IsNullOrWhiteSpace(after[i].Key))
+                {
+                    afterMap[after[i].Key] = after[i];
+                }
+            }
+
+            var changes = new List<string>();
+            foreach (KeyValuePair<string, CarryTradeTrimLegSnapshotEntry> pair in beforeMap)
+            {
+                if (!afterMap.TryGetValue(pair.Key, out CarryTradeTrimLegSnapshotEntry afterEntry))
+                {
+                    hasBindingDrift = true;
+                    changes.Add($"− {pair.Value.FormatLine()}");
+                    continue;
+                }
+
+                if (HasBindingDrift(pair.Value, afterEntry))
+                {
+                    hasBindingDrift = true;
+                    changes.Add($"↺ {pair.Value.FormatLine()} → {afterEntry.FormatLine()}");
+                    continue;
+                }
+
+                if (pair.Value.Row != afterEntry.Row)
+                {
+                    changes.Add(
+                        $"row {pair.Value.ScreenerName}#{pair.Value.Row}→#{afterEntry.Row} " +
+                        $"{pair.Value.PairCoin} pos#{pair.Value.PositionNumber}");
+                }
+            }
+
+            foreach (KeyValuePair<string, CarryTradeTrimLegSnapshotEntry> pair in afterMap)
+            {
+                if (!beforeMap.ContainsKey(pair.Key))
+                {
+                    hasBindingDrift = true;
+                    changes.Add($"+ {pair.Value.FormatLine()}");
+                }
+            }
+
+            if (changes.Count == 0)
+            {
+                diffLog = "📸 Trim diff: bindings OK (row/цены могли измениться)";
+                return true;
+            }
+
+            diffLog = (hasBindingDrift ? "⚠️ Trim diff: binding drift — " : "📸 Trim diff: ") +
+                      string.Join("; ", changes);
+            return true;
         }
     }
 

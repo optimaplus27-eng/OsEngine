@@ -16,14 +16,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.61", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.62", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.45", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.46", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -681,6 +681,48 @@ public class FundingSignalCarryTradeSupportTests
             "DOGEUSDT", "USDT-FUTURES", Array.Empty<string>(), null, "binance", "BTCUSDT", string.Empty));
         Assert.True(CarryTradeScreenerTrimLogic.ShouldKeepActivatedSecurity(
             "BTCUSDT", "USDT-FUTURES", Array.Empty<string>(), null, "binance", "BTCUSDT", string.Empty));
+    }
+
+    [Fact]
+    public void TrimLegSnapshot_DetectsBindingDrift()
+    {
+        var before = new CarryTradeTrimLegSnapshotEntry(
+            "SLX_1|42|L", "PricePNLtab0", 362, "SLX", 42, true,
+            "SLX_1", "SLXUSDT", 0.19m, 0.20m, 0.195m, true);
+        var after = new CarryTradeTrimLegSnapshotEntry(
+            "SLX_1|42|L", "PricePNLtab0", 5, "SLX", 42, true,
+            "SLX_1", "GLMUSDT", 0.19m, 0.20m, 0.195m, true);
+
+        Assert.False(CarryTradeTrimLegSnapshotLogic.HasBindingDrift(before, before));
+        Assert.True(CarryTradeTrimLegSnapshotLogic.HasBindingDrift(before, after));
+
+        Assert.True(CarryTradeTrimLegSnapshotLogic.TryFormatBindingDiff(
+            new[] { before },
+            new[] { after },
+            out string diff,
+            out bool drift));
+        Assert.True(drift);
+        Assert.Contains("GLMUSDT", diff);
+    }
+
+    [Fact]
+    public void TrimLegSnapshot_RowChangeWithoutBindingDrift()
+    {
+        var before = new CarryTradeTrimLegSnapshotEntry(
+            "LAB_1|10|L", "PricePNLtab1", 100, "LAB", 10, true,
+            "LAB_1", "LABUSDT", 1m, 1.01m, 1m, true);
+        var after = new CarryTradeTrimLegSnapshotEntry(
+            "LAB_1|10|L", "PricePNLtab1", 3, "LAB", 10, true,
+            "LAB_1", "LABUSDT", 1.02m, 1.03m, 1.01m, true);
+
+        Assert.False(CarryTradeTrimLegSnapshotLogic.HasBindingDrift(before, after));
+        Assert.True(CarryTradeTrimLegSnapshotLogic.TryFormatBindingDiff(
+            new[] { before },
+            new[] { after },
+            out string diff,
+            out bool drift));
+        Assert.False(drift);
+        Assert.Contains("row", diff);
     }
 
     [Fact]

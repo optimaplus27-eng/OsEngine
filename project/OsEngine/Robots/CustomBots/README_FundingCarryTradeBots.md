@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.5`, **Executor PNL `v1.3.45`** (CarryTradeCore `v1.6.61`). MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.5`, **Executor PNL `v1.3.46`** (CarryTradeCore `v1.6.62`). MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -771,6 +771,17 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 - **Наследует core v1.6.31:** dead-code cleanup + сохранён fallback time-exit в ядре. Логика двухфазного PNL-выхода без изменений.
 - UI Version: `1.3.15 (core 1.6.31)`.
 
+### Executor v1.6.62 (2026-07-07) — Trim open-leg snapshot
+
+- **Trim log before/after:** при open carry-ногах — снимок journal legs до и после Trim (`📸 Trim before/after`): screener#row, PairCoin, pos#, comment, connector, bid/ask/last, EventsIsOn.
+- **Binding drift:** `CarryTradeTrimLegSnapshotLogic` сравнивает comment/connector/монету; при расхождении — Error + User-log `⚠️ Trim diff: binding drift`; смена только row# — info, не drift.
+- **Память:** `CollectTrimOpenLegSnapshots` — эфемерный List на вызов Trim; diff-map на stack; без новых таймеров/event-подписок.
+
+### Executor PnL v1.3.46 (2026-07-07) — `FundingSignalCarryTradePNLBot` (production)
+
+- **Наследует core v1.6.62:** Trim before/after open-leg snapshot.
+- UI Version: `1.3.46 (core 1.6.62)`.
+
 ### Executor v1.6.61 (2026-07-07) — trim dedup + baseline screener + connect fix
 
 - **Trim dedup:** `DeduplicateSecurityEntries` + `RemoveDuplicateScreenerTabs` — схлопывает дубликаты `SecuritiesNames` и вкладок после Select All (лог `dedup −N`).
@@ -841,7 +852,7 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 ### Executor v1.6.56 (2026-07-06) — release packaging (fix plan complete)
 
 - **Память (v1.6.55–v1.6.56):** `HasUnownedCarryLegsForCoin` — эфемерный journal-scan на tick (`pairsSnapshot` на stack, без накопления); `ShouldBlockNewOpenForCoin` / rollback-хелперы — stateless static; новых таймеров, event-подписок и static-словарей нет.
-- **Production:** Scanner v1.8.5 + **`FundingSignalCarryTradePNLBot`** v1.3.45 (core v1.6.61).
+- **Production:** Scanner v1.8.5 + **`FundingSignalCarryTradePNLBot`** v1.3.46 (core v1.6.62).
 
 ### Executor PnL v1.3.40 (2026-07-06) — `FundingSignalCarryTradePNLBot` (production)
 

@@ -2115,6 +2115,14 @@ namespace OsEngine.Robots.Arbitrage
 
         private ScreenerTrimSummary PerformTrimScreenerToActiveCoins()
         {
+            List<CarryTradeTrimLegSnapshotEntry> legsBefore = CollectTrimOpenLegSnapshots();
+            if (legsBefore.Count > 0)
+            {
+                _bot.SendBotLog(
+                    CarryTradeTrimLegSnapshotLogic.FormatPhaseLog("before", legsBefore),
+                    LogMessageType.System);
+            }
+
             int tabsBefore = CountScreenerTabs();
             bool hasOpenLegs = _bot.PositionLifecycle?.HasOpenCarryLegs() ?? false;
             bool safeMode = hasOpenLegs;
@@ -2167,6 +2175,27 @@ namespace OsEngine.Robots.Arbitrage
             EnforceSelectiveConnection(forceFullScan: true);
             _lastFullEnforceScanUtc = DateTime.UtcNow;
             _bot.Ui.UpdateConnectionsTableIfDue();
+
+            List<CarryTradeTrimLegSnapshotEntry> legsAfter = CollectTrimOpenLegSnapshots();
+            if (legsBefore.Count > 0 || legsAfter.Count > 0)
+            {
+                _bot.SendBotLog(
+                    CarryTradeTrimLegSnapshotLogic.FormatPhaseLog("after", legsAfter),
+                    LogMessageType.System);
+
+                if (CarryTradeTrimLegSnapshotLogic.TryFormatBindingDiff(
+                        legsBefore,
+                        legsAfter,
+                        out string diffLog,
+                        out bool hasBindingDrift))
+                {
+                    _bot.SendBotLog(diffLog, hasBindingDrift ? LogMessageType.Error : LogMessageType.System);
+                    if (hasBindingDrift)
+                    {
+                        _bot.SendUserLog(diffLog);
+                    }
+                }
+            }
 
             return new ScreenerTrimSummary(
                 securitiesRemoved,
@@ -2283,6 +2312,47 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return removed;
+        }
+
+        private List<CarryTradeTrimLegSnapshotEntry> CollectTrimOpenLegSnapshots()
+        {
+            var entries = new List<CarryTradeTrimLegSnapshotEntry>();
+            foreach (JournalLegBinding binding in SnapshotJournalLegBindings())
+            {
+                entries.Add(BuildTrimLegSnapshotEntry(binding));
+            }
+
+            entries.Sort((a, b) => string.Compare(a.Key, b.Key, StringComparison.OrdinalIgnoreCase));
+            return entries;
+        }
+
+        private static CarryTradeTrimLegSnapshotEntry BuildTrimLegSnapshotEntry(JournalLegBinding binding)
+        {
+            BotTabSimple tab = binding.Tab;
+            decimal bid = tab?.PriceBestBid ?? 0m;
+            decimal ask = tab?.PriceBestAsk ?? 0m;
+            decimal last = 0m;
+            if (tab?.CandlesAll != null && tab.CandlesAll.Count > 0)
+            {
+                last = tab.CandlesAll[tab.CandlesAll.Count - 1].Close;
+            }
+
+            return new CarryTradeTrimLegSnapshotEntry(
+                CarryTradeTrimLegSnapshotLogic.BuildLegKey(
+                    binding.UniqueComment,
+                    binding.PositionNumber,
+                    binding.IsLong),
+                binding.ScreenerName,
+                binding.Row,
+                binding.PairCoin,
+                binding.PositionNumber,
+                binding.IsLong,
+                binding.UniqueComment,
+                binding.ConnectorSymbol,
+                bid,
+                ask,
+                last,
+                tab?.EventsIsOn ?? false);
         }
 
         private BotTabSimple ChooseDuplicateTabKeeper(List<BotTabSimple> tabs)
