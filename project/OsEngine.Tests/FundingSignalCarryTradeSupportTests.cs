@@ -16,14 +16,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.57", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.59", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.41", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.43", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -553,6 +553,61 @@ public class FundingSignalCarryTradeSupportTests
     public void SignalCsvBaselineFallback_EmptyRecords_ReturnsFalse()
     {
         Assert.False(SignalCsvBaselineFallbackLogic.ContainsOnlyBaselineCoins(Array.Empty<SignalCsvRecord>(), string.Empty));
+    }
+
+    [Fact]
+    public void CoinProvisionLogic_SkipWhenTabExistsOrExcluded()
+    {
+        Assert.True(CarryTradeCoinProvisionLogic.ShouldSkipProvision(tabAlreadyExists: true, sessionExcluded: false));
+        Assert.True(CarryTradeCoinProvisionLogic.ShouldSkipProvision(tabAlreadyExists: false, sessionExcluded: true));
+        Assert.False(CarryTradeCoinProvisionLogic.ShouldSkipProvision(tabAlreadyExists: false, sessionExcluded: false));
+    }
+
+    [Fact]
+    public void CoinProvisionLogic_ReloadThrottle()
+    {
+        var last = new DateTime(2026, 7, 7, 10, 0, 0, DateTimeKind.Utc);
+        var soon = last.AddMinutes(2);
+        var later = last.AddMinutes(6);
+
+        Assert.True(CarryTradeCoinProvisionLogic.ShouldThrottleReloadSecurities(
+            last, soon, CarryTradeCoinProvisionLogic.DefaultReloadSecuritiesThrottle));
+        Assert.False(CarryTradeCoinProvisionLogic.ShouldThrottleReloadSecurities(
+            last, later, CarryTradeCoinProvisionLogic.DefaultReloadSecuritiesThrottle));
+    }
+
+    [Fact]
+    public void CoinProvisionLogic_NeedsTabReloadAfterMerge()
+    {
+        Assert.False(CarryTradeCoinProvisionLogic.NeedsTabReloadAfterMerge(0, false, tabExists: true));
+        Assert.True(CarryTradeCoinProvisionLogic.NeedsTabReloadAfterMerge(1, false, tabExists: false));
+        Assert.True(CarryTradeCoinProvisionLogic.NeedsTabReloadAfterMerge(0, alreadyInSecuritiesNames: true, tabExists: false));
+        Assert.False(CarryTradeCoinProvisionLogic.NeedsTabReloadAfterMerge(0, alreadyInSecuritiesNames: false, tabExists: false));
+    }
+
+    [Fact]
+    public void SelectiveEnforce_ShouldConnectTab_RespectsAllowedJournalAndManual()
+    {
+        Assert.True(CarryTradeSelectiveEnforceLogic.ShouldConnectTab(
+            manuallyDisconnected: false, inAllowed: true, inJournalOpenLegTabs: false));
+        Assert.True(CarryTradeSelectiveEnforceLogic.ShouldConnectTab(
+            manuallyDisconnected: false, inAllowed: false, inJournalOpenLegTabs: true));
+        Assert.False(CarryTradeSelectiveEnforceLogic.ShouldConnectTab(
+            manuallyDisconnected: false, inAllowed: false, inJournalOpenLegTabs: false));
+        Assert.False(CarryTradeSelectiveEnforceLogic.ShouldConnectTab(
+            manuallyDisconnected: true, inAllowed: true, inJournalOpenLegTabs: true));
+    }
+
+    [Fact]
+    public void SelectiveEnforce_FullScanThrottle()
+    {
+        var last = new DateTime(2026, 7, 7, 10, 0, 0, DateTimeKind.Utc);
+        Assert.False(CarryTradeSelectiveEnforceLogic.ShouldRunFullScreenerScan(
+            DateTime.MinValue, last.AddHours(2), CarryTradeSelectiveEnforceLogic.DefaultFullScanInterval));
+        Assert.False(CarryTradeSelectiveEnforceLogic.ShouldRunFullScreenerScan(
+            last, last.AddMinutes(30), CarryTradeSelectiveEnforceLogic.DefaultFullScanInterval));
+        Assert.True(CarryTradeSelectiveEnforceLogic.ShouldRunFullScreenerScan(
+            last, last.AddHours(2), CarryTradeSelectiveEnforceLogic.DefaultFullScanInterval));
     }
 
     [Fact]

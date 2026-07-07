@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.57";
+        public const string Version = "1.6.59";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -34,7 +34,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.41";
+        public const string Version = "1.3.43";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -98,6 +98,80 @@ namespace OsEngine.Robots.Arbitrage
                     set.Add(trimmed);
                 }
             }
+        }
+    }
+
+    /// <summary>
+    /// On-demand добавление монеты из CSV в SecuritiesNames screener (без Select All).
+    /// </summary>
+    public static class CarryTradeCoinProvisionLogic
+    {
+        public static readonly TimeSpan DefaultReloadSecuritiesThrottle = TimeSpan.FromMinutes(5);
+
+        public static bool ShouldSkipProvision(bool tabAlreadyExists, bool sessionExcluded) =>
+            sessionExcluded || tabAlreadyExists;
+
+        public static bool ShouldThrottleReloadSecurities(
+            DateTime lastReloadUtc,
+            DateTime nowUtc,
+            TimeSpan throttle)
+        {
+            if (throttle <= TimeSpan.Zero || lastReloadUtc.Year <= 1970)
+            {
+                return false;
+            }
+
+            return (nowUtc - lastReloadUtc) < throttle;
+        }
+
+        /// <summary>
+        /// После merge в SecuritiesNames нужен TryReLoadTabs (add-only), если вкладки ещё нет.
+        /// </summary>
+        public static bool NeedsTabReloadAfterMerge(
+            int securitiesAdded,
+            bool alreadyInSecuritiesNames,
+            bool tabExists)
+        {
+            if (tabExists)
+            {
+                return false;
+            }
+
+            return securitiesAdded > 0 || alreadyInSecuritiesNames;
+        }
+    }
+
+    /// <summary>
+    /// Selective EnforceSelectiveConnection: обход только managed-вкладок, не всего screener.
+    /// </summary>
+    public static class CarryTradeSelectiveEnforceLogic
+    {
+        public static readonly TimeSpan DefaultFullScanInterval = TimeSpan.FromMinutes(60);
+
+        public static bool ShouldRunFullScreenerScan(
+            DateTime lastFullScanUtc,
+            DateTime nowUtc,
+            TimeSpan interval)
+        {
+            if (interval <= TimeSpan.Zero || lastFullScanUtc.Year <= 1970)
+            {
+                return false;
+            }
+
+            return (nowUtc - lastFullScanUtc) >= interval;
+        }
+
+        public static bool ShouldConnectTab(
+            bool manuallyDisconnected,
+            bool inAllowed,
+            bool inJournalOpenLegTabs)
+        {
+            if (manuallyDisconnected)
+            {
+                return false;
+            }
+
+            return inAllowed || inJournalOpenLegTabs;
         }
     }
 

@@ -1,10 +1,10 @@
 FundingSignalCarryTradePNLBot (production executor)
-Version: 1.3.41
+Version: 1.3.43
 Platform: OsEngine 2.0.1.8
 Date: 2026-07-07
 
-Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.57
+Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.59
 
-Changes: v1.3.41 — наследует core v1.6.57: User-лог при baseline-only CSV (нет alt-монет).
+Changes: v1.3.43 — release: core v1.6.59 (фазы A+B: on-demand provision + selective enforce CPU).
 Changes: v1.3.39 — наследует core v1.6.55: phase 6 tests + per-coin orphan guard.
 Changes: v1.3.38 — release: fix plan phases 1–5 complete (core v1.6.54).

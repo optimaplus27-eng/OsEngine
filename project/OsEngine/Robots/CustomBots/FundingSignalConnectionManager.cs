@@ -39,6 +39,11 @@ namespace OsEngine.Robots.Arbitrage
         private static readonly TimeSpan FundingPinLogThrottle = TimeSpan.FromMinutes(5);
         private static readonly TimeSpan ScreenerLoadingLogThrottle = TimeSpan.FromMinutes(1);
         private static readonly TimeSpan JournalPinAuditInterval = TimeSpan.FromMinutes(5);
+        private static readonly TimeSpan ReloadSecuritiesThrottle =
+            CarryTradeCoinProvisionLogic.DefaultReloadSecuritiesThrottle;
+        private static readonly TimeSpan FullEnforceScanInterval =
+            CarryTradeSelectiveEnforceLogic.DefaultFullScanInterval;
+        private static readonly TimeSpan EnforceStatsLogInterval = TimeSpan.FromMinutes(5);
 
         private readonly FundingSignalCarryTradeBot _bot;
         private readonly FundingSignalBotSharedState _shared;
@@ -58,6 +63,10 @@ namespace OsEngine.Robots.Arbitrage
         private readonly Dictionary<string, DateTime> _lastFundingPinLog =
             new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<int, DateTime> _lastScreenerLoadingLog = new Dictionary<int, DateTime>();
+        private readonly Dictionary<int, DateTime> _lastReloadSecuritiesUtc = new Dictionary<int, DateTime>();
+        private readonly HashSet<BotTabSimple> _enforceEventsOnTabs = new HashSet<BotTabSimple>();
+        private DateTime _lastFullEnforceScanUtc = DateTime.MinValue;
+        private DateTime _lastEnforceStatsLogUtc = DateTime.MinValue;
         private readonly Dictionary<BotTabSimple, string> _tabWarmReasons = new Dictionary<BotTabSimple, string>();
         private DateTime _lastJournalPinAuditUtc = DateTime.MinValue;
         private DateTime _lastJournalMapLogUtc = DateTime.MinValue;
@@ -521,6 +530,23 @@ namespace OsEngine.Robots.Arbitrage
             return -1;
         }
 
+        private static bool TabMayHaveOpenPositions(BotTabSimple tab)
+        {
+            if (tab?.PositionsAll == null)
+            {
+                return false;
+            }
+
+            try
+            {
+                return tab.PositionsAll.Count > 0;
+            }
+            catch (InvalidOperationException)
+            {
+                return false;
+            }
+        }
+
         private static bool IsJournalOpenCarryLeg(Position pos)
         {
             return pos != null
@@ -609,7 +635,7 @@ namespace OsEngine.Robots.Arbitrage
                 string screenerName = _screeners[i].TabName;
                 foreach (BotTabSimple tab in SnapshotScreenerTabs(i))
                 {
-                    if (tab?.PositionsAll == null)
+                    if (!TabMayHaveOpenPositions(tab))
                     {
                         continue;
                     }
@@ -775,14 +801,10 @@ namespace OsEngine.Robots.Arbitrage
         {
             bool changed = false;
 
-            foreach (BotTabSimple tab in EnumerateAllScreenerTabs())
+            foreach (JournalLegBinding binding in SnapshotJournalLegBindings())
             {
+                BotTabSimple tab = binding.Tab;
                 if (tab == null || _shared.ManuallyDisconnectedTabs.Contains(tab))
-                {
-                    continue;
-                }
-
-                if (!TabHasOpenCarryLegs(tab))
                 {
                     continue;
                 }
@@ -801,6 +823,7 @@ namespace OsEngine.Robots.Arbitrage
                     }
                 }
 
+                _enforceEventsOnTabs.Add(tab);
                 _bot.PositionLifecycle?.WireTab(tab);
             }
 
@@ -912,39 +935,73 @@ namespace OsEngine.Robots.Arbitrage
 
         public void EnforceSelectiveConnection()
         {
-            var allowed = GetAllowedSignalTabs();
+            EnforceSelectiveConnection(forceFullScan: false);
+        }
 
-            foreach (var screener in _screeners)
+        public void EnforceSelectiveConnection(bool forceFullScan)
+        {
+            DateTime now = DateTime.UtcNow;
+            List<JournalLegBinding> journalBindings = SnapshotJournalLegBindings();
+            HashSet<BotTabSimple> journalTabs = BuildJournalTabSet(journalBindings);
+            HashSet<BotTabSimple> allowed = GetAllowedSignalTabs(journalBindings, journalTabs);
+
+            bool fullScan = forceFullScan
+                || CarryTradeSelectiveEnforceLogic.ShouldRunFullScreenerScan(
+                    _lastFullEnforceScanUtc,
+                    now,
+                    FullEnforceScanInterval);
+
+            IEnumerable<BotTabSimple> tabsToProcess = fullScan
+                ? EnumerateAllScreenerTabs()
+                : CollectManagedTabsForSelectiveEnforce(allowed, journalTabs);
+
+            int processed = 0;
+            foreach (BotTabSimple tab in tabsToProcess)
             {
-                foreach (var tab in SnapshotScreenerTabs(screener))
+                if (tab == null)
                 {
-                    if (tab == null)
+                    continue;
+                }
+
+                processed++;
+                bool shouldConnect = tab != null && CarryTradeSelectiveEnforceLogic.ShouldConnectTab(
+                    _shared.ManuallyDisconnectedTabs.Contains(tab),
+                    allowed.Contains(tab),
+                    journalTabs.Contains(tab));
+
+                bool wasOn = tab.EventsIsOn;
+                if (wasOn != shouldConnect)
+                {
+                    tab.EventsIsOn = shouldConnect;
+                    if (shouldConnect)
                     {
-                        continue;
+                        _enforceEventsOnTabs.Add(tab);
+                    }
+                    else
+                    {
+                        _enforceEventsOnTabs.Remove(tab);
                     }
 
-                    bool shouldConnect = allowed.Contains(tab) && !_shared.ManuallyDisconnectedTabs.Contains(tab);
-                    if (!shouldConnect && TabHasOpenCarryLegs(tab))
+                    if (_bot.EnableDebugLogs.ValueBool)
                     {
-                        shouldConnect = true;
-                    }
-
-                    bool wasOn = tab.EventsIsOn;
-                    if (wasOn != shouldConnect)
-                    {
-                        tab.EventsIsOn = shouldConnect;
-                        if (_bot.EnableDebugLogs.ValueBool)
-                        {
-                            OnWarmTabConnectionChanged(tab, shouldConnect, wasOn);
-                        }
+                        OnWarmTabConnectionChanged(tab, shouldConnect, wasOn);
                     }
                 }
+                else if (shouldConnect)
+                {
+                    _enforceEventsOnTabs.Add(tab);
+                }
+            }
+
+            if (fullScan)
+            {
+                _lastFullEnforceScanUtc = now;
             }
 
             lock (_bot.Sync)
             {
                 _shared.ConnectedTabs.Clear();
-                foreach (var tab in allowed)
+                foreach (BotTabSimple tab in allowed)
                 {
                     if (tab != null && tab.EventsIsOn && !_shared.ConnectedTabs.Contains(tab))
                     {
@@ -959,6 +1016,94 @@ namespace OsEngine.Robots.Arbitrage
             {
                 TrackWarmReadyTransitions();
             }
+
+            MaybeLogEnforceStats(processed, fullScan, now);
+        }
+
+        private static HashSet<BotTabSimple> BuildJournalTabSet(IReadOnlyList<JournalLegBinding> journalBindings)
+        {
+            var journalTabs = new HashSet<BotTabSimple>();
+            if (journalBindings == null)
+            {
+                return journalTabs;
+            }
+
+            foreach (JournalLegBinding binding in journalBindings)
+            {
+                if (binding.Tab != null)
+                {
+                    journalTabs.Add(binding.Tab);
+                }
+            }
+
+            return journalTabs;
+        }
+
+        private HashSet<BotTabSimple> CollectManagedTabsForSelectiveEnforce(
+            HashSet<BotTabSimple> allowed,
+            HashSet<BotTabSimple> journalTabs)
+        {
+            var managed = new HashSet<BotTabSimple>();
+
+            foreach (BotTabSimple tab in allowed)
+            {
+                if (tab != null)
+                {
+                    managed.Add(tab);
+                }
+            }
+
+            foreach (BotTabSimple tab in journalTabs)
+            {
+                if (tab != null)
+                {
+                    managed.Add(tab);
+                }
+            }
+
+            foreach (BotTabSimple tab in SnapshotConnectedTabs())
+            {
+                if (tab != null)
+                {
+                    managed.Add(tab);
+                }
+            }
+
+            for (int i = 0; i < _shared.PendingConnects.Count; i++)
+            {
+                PendingCoinConnect pending = _shared.PendingConnects[i];
+                BotTabSimple tab = GetTabOrFind(pending.ScreenerIdx, pending.BaseCoin);
+                if (tab != null)
+                {
+                    managed.Add(tab);
+                }
+            }
+
+            foreach (BotTabSimple tab in _enforceEventsOnTabs.ToList())
+            {
+                if (tab != null)
+                {
+                    managed.Add(tab);
+                }
+            }
+
+            return managed;
+        }
+
+        private void MaybeLogEnforceStats(int managedProcessed, bool fullScan, DateTime nowUtc)
+        {
+            if (_lastEnforceStatsLogUtc != DateTime.MinValue &&
+                (nowUtc - _lastEnforceStatsLogUtc) < EnforceStatsLogInterval)
+            {
+                return;
+            }
+
+            _lastEnforceStatsLogUtc = nowUtc;
+            int screenerTotal = CountScreenerTabs();
+            string mode = fullScan ? "full" : "selective";
+            _bot.SendBotLog(
+                $"🔧 Enforce ({mode}): processed={managedProcessed}, screener tabs={screenerTotal}",
+                LogMessageType.System);
         }
 
         /// <summary>
@@ -975,6 +1120,7 @@ namespace OsEngine.Robots.Arbitrage
             bool changed = false;
             foreach (int screenerIdx in new[] { pair.LongExIdx, pair.ShortExIdx })
             {
+                EnsureCoinProvisioned(screenerIdx, pair.SecurityName);
                 BotTabSimple tab = GetTabOrFind(screenerIdx, pair.SecurityName);
                 if (tab == null)
                 {
@@ -1002,13 +1148,21 @@ namespace OsEngine.Robots.Arbitrage
 
         public HashSet<BotTabSimple> GetAllowedSignalTabs()
         {
+            List<JournalLegBinding> journalBindings = SnapshotJournalLegBindings();
+            return GetAllowedSignalTabs(journalBindings, BuildJournalTabSet(journalBindings));
+        }
+
+        private HashSet<BotTabSimple> GetAllowedSignalTabs(
+            IReadOnlyList<JournalLegBinding> journalBindings,
+            HashSet<BotTabSimple> journalTabs)
+        {
             var allowed = new HashSet<BotTabSimple>();
             _tabWarmReasons.Clear();
 
             if (CarryTradeRegimeLogic.IsOnlyClose(_bot.Regime.ValueString))
             {
                 CollectOpenPositionLegTabs(allowed);
-                PinJournalOpenLegTabs(allowed);
+                PinJournalOpenLegTabs(allowed, journalTabs);
                 return allowed;
             }
 
@@ -1018,7 +1172,7 @@ namespace OsEngine.Robots.Arbitrage
             if (pairs.Count == 0 || state == SignalBotState.Idle || state == SignalBotState.Cooldown)
             {
                 AddIdlePrewarmTabs(allowed);
-                PinJournalOpenLegTabs(allowed);
+                PinJournalOpenLegTabs(allowed, journalTabs);
                 return allowed;
             }
 
@@ -1072,7 +1226,7 @@ namespace OsEngine.Robots.Arbitrage
                 }
             }
 
-            PinJournalOpenLegTabs(allowed);
+            PinJournalOpenLegTabs(allowed, journalTabs);
             return allowed;
         }
 
@@ -1295,14 +1449,16 @@ namespace OsEngine.Robots.Arbitrage
             }
         }
 
-        private void PinJournalOpenLegTabs(HashSet<BotTabSimple> allowed)
+        private void PinJournalOpenLegTabs(HashSet<BotTabSimple> allowed, HashSet<BotTabSimple> journalTabs)
         {
-            foreach (BotTabSimple tab in EnumerateAllScreenerTabs())
+            if (journalTabs == null)
             {
-                if (TabHasOpenCarryLegs(tab))
-                {
-                    AllowWarmTab(allowed, tab, "journal-pin");
-                }
+                return;
+            }
+
+            foreach (BotTabSimple tab in journalTabs)
+            {
+                AllowWarmTab(allowed, tab, "journal-pin");
             }
         }
 
@@ -1320,21 +1476,16 @@ namespace OsEngine.Robots.Arbitrage
             _lastJournalPinAuditUtc = now;
             var disabled = new List<string>();
 
-            foreach (BotTabSimple tab in EnumerateAllScreenerTabs())
+            foreach (JournalLegBinding binding in SnapshotJournalLegBindings())
             {
+                BotTabSimple tab = binding.Tab;
                 if (tab == null || tab.EventsIsOn)
                 {
                     continue;
                 }
 
-                int legs = CountOpenCarryLegsOnTab(tab);
-                if (legs <= 0)
-                {
-                    continue;
-                }
-
                 string security = tab.Connector?.SecurityName ?? "?";
-                disabled.Add($"{security}({legs})");
+                disabled.Add($"{security}(1)");
             }
 
             if (disabled.Count == 0)
@@ -2724,6 +2875,127 @@ namespace OsEngine.Robots.Arbitrage
             _bot.Ui.ScheduleConnectionsTableUpdate();
         }
 
+        /// <summary>
+        /// Досоздаёт вкладку screener для монеты из CSV: merge в SecuritiesNames + TryReLoadTabs (add-only).
+        /// Не требует Select All — ищет инструмент в server.Securities после ReloadSecurities.
+        /// </summary>
+        internal bool EnsureCoinProvisioned(int screenerIdx, string baseCoin)
+        {
+            if (screenerIdx < 0 || screenerIdx >= _screeners.Count || string.IsNullOrWhiteSpace(baseCoin))
+            {
+                return false;
+            }
+
+            string coin = baseCoin.Trim();
+            if (IsSessionCoinExcluded(screenerIdx, coin))
+            {
+                return false;
+            }
+
+            if (FindTabForCoin(screenerIdx, coin) != null)
+            {
+                return true;
+            }
+
+            BotTabScreener screener = _screeners[screenerIdx];
+            IServer server = ResolveScreenerServer(screener);
+            if (screener == null || server == null)
+            {
+                return false;
+            }
+
+            string exchangeId = GetExchangeId(screenerIdx);
+            string symbolExample = screenerIdx < _bot.SymbolExamples.Count
+                ? _bot.SymbolExamples[screenerIdx].ValueString
+                : string.Empty;
+            string suffixes = _bot.SuffixesToStrip.ValueString;
+
+            MaybeReloadSecuritiesForProvision(screenerIdx, server);
+
+            bool alreadyListed = ScreenerAlreadyHasCoin(screener, coin, exchangeId, symbolExample, suffixes);
+            var coins = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { coin };
+            int added = MergeCoinsIntoScreenerSecurities(screenerIdx, screener, server, coins);
+
+            if (added == 0 && !alreadyListed)
+            {
+                return false;
+            }
+
+            if (!CarryTradeCoinProvisionLogic.NeedsTabReloadAfterMerge(
+                    added,
+                    alreadyListed,
+                    tabExists: false))
+            {
+                return FindTabForCoin(screenerIdx, coin) != null;
+            }
+
+            bool hasOpenLegs = _bot.PositionLifecycle?.HasOpenCarryLegs() ?? false;
+            if (hasOpenLegs)
+            {
+                PinOpenLegSecurities(screenerIdx, screener);
+            }
+
+            EnsureScreenerTabsLoaded(screenerIdx);
+
+            if (FindTabForCoin(screenerIdx, coin) != null)
+            {
+                return true;
+            }
+
+            try
+            {
+                screener.NeedToReloadTabs = true;
+                screener.TryReLoadTabs(allowDeleteOrphanTabs: false);
+            }
+            catch (Exception ex) when (ex is InvalidOperationException || ex is IndexOutOfRangeException)
+            {
+                if (_bot.EnableDebugLogs.ValueBool)
+                {
+                    _bot.SendBotLog(
+                        $"⚠️ Provision TryReLoadTabs {coin}@{exchangeId}: {ex.Message}",
+                        LogMessageType.System);
+                }
+            }
+
+            RebuildTabCaches();
+
+            if (added > 0)
+            {
+                _bot.SendBotLog(
+                    $"📎 Provision: {coin} → {exchangeId} (SecuritiesNames +{added})",
+                    LogMessageType.System);
+            }
+
+            return FindTabForCoin(screenerIdx, coin) != null;
+        }
+
+        private void MaybeReloadSecuritiesForProvision(int screenerIdx, IServer server)
+        {
+            DateTime now = DateTime.UtcNow;
+            _lastReloadSecuritiesUtc.TryGetValue(screenerIdx, out DateTime lastReload);
+
+            if (CarryTradeCoinProvisionLogic.ShouldThrottleReloadSecurities(
+                    lastReload,
+                    now,
+                    ReloadSecuritiesThrottle))
+            {
+                return;
+            }
+
+            if (server is AServer aServer)
+            {
+                try
+                {
+                    aServer.ReloadSecurities();
+                }
+                catch
+                {
+                }
+            }
+
+            _lastReloadSecuritiesUtc[screenerIdx] = now;
+        }
+
         private void ConnectCoinOnScreener(int screenerIdx, string baseCoin)
         {
             if (IsSessionCoinExcluded(screenerIdx, baseCoin))
@@ -2749,6 +3021,7 @@ namespace OsEngine.Robots.Arbitrage
                 return false;
             }
 
+            EnsureCoinProvisioned(screenerIdx, baseCoin);
             EnsureScreenerTabsLoaded(screenerIdx);
 
             string exchangeId = GetExchangeId(screenerIdx);

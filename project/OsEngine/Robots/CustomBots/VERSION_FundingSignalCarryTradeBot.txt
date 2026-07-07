@@ -1,9 +1,9 @@
 FundingSignalCarryTradeBot (CarryTradeCore)
-Version: 1.6.57
+Version: 1.6.59
 Platform: OsEngine 2.0.1.8
 Date: 2026-07-07
 
 Base bot: FundingSignalCarryTradeBot
-Changes: v1.6.57 — User-лог «нет монет в CSV» при обработке baseline-only CSV (BTC/ETH/SOL); SignalCsvBaselineFallbackLogic.
+Changes: v1.6.59 — selective Enforce (managed tabs, full scan 60 мин); v1.6.58 — EnsureCoinProvisioned (CSV без Select All). CarryTradeSelectiveEnforceLogic + CarryTradeCoinProvisionLogic.
 Changes: v1.6.55 — phase 6: per-coin orphan guard + plan tests; ShouldBlockNewOpenForCoin.
 Changes: v1.6.54 — release: fix plan phases 1–5 complete (v1.6.43–v1.6.53).
