@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.5`, **Executor PNL `v1.3.48`** (CarryTradeCore `v1.6.64`). MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.5`, **Executor PNL `v1.3.49`** (CarryTradeCore `v1.6.65`). MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -296,7 +296,8 @@ PNL_trading = (BidЛонг − ВходЛонг)·qty + (ВходШорт − As
 **Post-settlement отчёт (v1.3, только PNL-бот):** после каждого funding settlement — Telegram **User**-сообщение в формате open-snapshot:
 - **settled rate** — `tab.Funding.PreviousValue` / `CurrentValue` (OsEngine) с fallback на кэш пары;
 - **funding получено/выплачено** — settled rate × notional (ask лонг / bid шорт);
-- **PNL открытие/закрытие** — по `EntryPrice` и текущему стакану (bid лонг / ask шорт);
+- **PNL нереализ. (mark-to-market)** — по `EntryPrice` и текущему стакану (bid лонг / ask шорт), минус оценка комиссий закрытия; позиция ещё открыта;
+- **Нереализованный PNL (позиция открыта)** — funding settlement + mark-to-market по ногам (не итог закрытой сделки);
 - один отчёт на settlement (`LastSettlementReportUtc`).
 
 **Память:** новых событий/таймеров/коллекций не вводит; `TradingExitArmed*` / `LastSettlementReportUtc` — runtime-only на `CarryTradePair` (не в `SaveStr`), очистка через базовый `DeleteBot()`.
@@ -773,6 +774,18 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 - **Наследует core v1.6.31:** dead-code cleanup + сохранён fallback time-exit в ядре. Логика двухфазного PNL-выхода без изменений.
 - UI Version: `1.3.15 (core 1.6.31)`.
 
+### Executor v1.6.65 (2026-07-07) — post-settlement: нереализованный PNL в Telegram
+
+- **Подписи в post-settlement отчёте:** при открытой позиции после settlement — **«Нереализованный PNL (позиция открыта)»** и **«Нереализованный ROI»** вместо «Итоговый PNL»; по ногам — **«PNL нереализ. (mark-to-market)»** вместо «открытие/закрытие».
+- **Расчёт без изменений:** price PNL = mark-to-market по стакану; funding — по settled rate; short hedge-only как раньше.
+- **Тесты:** `SettlementSnapshot_Format_ContainsSettlementHeader`, `SettlementSnapshot_GweiLikeReport_TradePnlMatchesMarkToMarket`.
+- **Память:** только условные строки в `FormatTelegramMessage`; без новых коллекций, таймеров и event-подписок.
+
+### Executor PnL v1.3.49 (2026-07-07) — `FundingSignalCarryTradePNLBot` (production)
+
+- **Наследует core v1.6.65:** нереализованный PNL в post-settlement Telegram.
+- UI Version: `1.3.49 (core 1.6.65)`.
+
 ### Executor v1.6.64 (2026-07-07) — Max Entry Price Spread Filter
 
 - **Фильтр входа (Open Filters):** параметры **Max Entry Price Spread Filter** (чекбокс, по умолч. выкл.) и **Max Entry Price Spread %** (по умолч. 1.5). Если `askLong > bidShort` и спред цены ног `|askLong − bidShort| / mid × 100` превышает порог — вход блокируется, даже при хорошем funding PNL (защита от mean-reversion спреда).
@@ -879,7 +892,7 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 ### Executor v1.6.56 (2026-07-06) — release packaging (fix plan complete)
 
 - **Память (v1.6.55–v1.6.56):** `HasUnownedCarryLegsForCoin` — эфемерный journal-scan на tick (`pairsSnapshot` на stack, без накопления); `ShouldBlockNewOpenForCoin` / rollback-хелперы — stateless static; новых таймеров, event-подписок и static-словарей нет.
-- **Production:** Scanner v1.8.5 + **`FundingSignalCarryTradePNLBot`** v1.3.48 (core v1.6.64).
+- **Production:** Scanner v1.8.5 + **`FundingSignalCarryTradePNLBot`** v1.3.49 (core v1.6.65).
 
 ### Executor PnL v1.3.40 (2026-07-06) — `FundingSignalCarryTradePNLBot` (production)
 

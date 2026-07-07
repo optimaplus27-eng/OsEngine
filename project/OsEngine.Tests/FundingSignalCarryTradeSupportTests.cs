@@ -2305,6 +2305,46 @@ public class FundingSignalCarryTradeSupportTests
         string message = CarryTradeOpenSnapshotBuilder.FormatTelegramMessage(snapshot);
         Assert.Contains("отчёт после funding settlement", message);
         Assert.Contains("settlement:", message);
+        Assert.Contains("Нереализованный PNL:", message);
+        Assert.Contains("(позиция открыта)", message);
+        Assert.Contains("PNL нереализ. (mark-to-market)", message);
+        Assert.DoesNotContain("Итоговый PNL:", message);
+    }
+
+    [Fact]
+    public void SettlementSnapshot_GweiLikeReport_TradePnlMatchesMarkToMarket()
+    {
+        // Воспроизводит GWEI/USDT post-settlement: vol 170, long ~flat, short −0.69 из-за спреда бирж.
+        var snapshot = CarryTradeSettlementSnapshotBuilder.Build(new CarryTradeSettlementSnapshotInput
+        {
+            Coin = "GWEI",
+            LongExchange = "BYBIT",
+            ShortExchange = "BITGET",
+            Volume = 170m,
+            EntryPriceLong = 0.11771m,
+            EntryPriceShort = 0.11044m,
+            FundingRateLong = -0.006788m,
+            FundingRateShort = -0.004085m,
+            AskLong = 0.11796m,
+            BidLong = 0.11777m,
+            AskShort = 0.11438m,
+            BidShort = 0.11416m,
+            CommissionLongFraction = 0.00055m,
+            CommissionShortFraction = 0.00055m,
+            IncludeShortLegFunding = false,
+            PriorityText = "off",
+            OpenTimeUtc = new DateTime(2026, 7, 7, 12, 55, 2, DateTimeKind.Utc),
+            SettlementUtc = new DateTime(2026, 7, 7, 14, 0, 0, DateTimeKind.Utc),
+            NextFundingUtc = new DateTime(2026, 7, 7, 15, 0, 0, DateTimeKind.Utc)
+        });
+
+        Assert.Equal(0.01m, snapshot.LongLeg.PricePnlUsdt, 2);
+        Assert.Equal(-0.67m, snapshot.ShortLeg.PricePnlUsdt, 2);
+        Assert.Equal(-0.01m, snapshot.LongLeg.TradePnlUsdt, 2);
+        Assert.Equal(-0.69m, snapshot.ShortLeg.TradePnlUsdt, 2);
+        Assert.Equal(0.14m, snapshot.LongLeg.FundingUsdt, 2);
+        Assert.Equal(0m, snapshot.ShortLeg.FundingUsdt, 2);
+        Assert.Equal(-0.57m, snapshot.TotalPnlUsdt, 2);
     }
 
     [Fact]

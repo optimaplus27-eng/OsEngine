@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.64";
+        public const string Version = "1.6.65";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -34,7 +34,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.48";
+        public const string Version = "1.3.49";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -3893,10 +3893,12 @@ namespace OsEngine.Robots.Arbitrage
                 sb.AppendLine("⏰ ближайший funding: нет точного времени (ждём OsEngine)");
             }
 
+            bool isSettlementReport = snapshot.SettlementUtc.HasValue;
+
             sb.AppendLine();
-            AppendLeg(sb, snapshot.LongExchange, snapshot.LongLeg, isLongLeg: true);
+            AppendLeg(sb, snapshot.LongExchange, snapshot.LongLeg, isLongLeg: true, isSettlementReport: isSettlementReport);
             sb.AppendLine();
-            AppendLeg(sb, snapshot.ShortExchange, snapshot.ShortLeg, isLongLeg: false);
+            AppendLeg(sb, snapshot.ShortExchange, snapshot.ShortLeg, isLongLeg: false, isSettlementReport: isSettlementReport);
 
             if (!snapshot.IncludeShortLegFunding)
             {
@@ -3911,11 +3913,14 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             sb.AppendLine();
+            string totalPnlLabel = isSettlementReport ? "Нереализованный PNL" : "Итоговый PNL";
+            string roiLabel = isSettlementReport ? "Нереализованный ROI" : "ROI";
             sb.AppendLine(
-                $"{CarryTradeSnapshotFormatting.PnlEmoji(snapshot.TotalPnlUsdt)} Итоговый PNL: {FormatSignedUsd(snapshot.TotalPnlUsdt)} USDT" +
+                $"{CarryTradeSnapshotFormatting.PnlEmoji(snapshot.TotalPnlUsdt)} {totalPnlLabel}: {FormatSignedUsd(snapshot.TotalPnlUsdt)} USDT" +
+                (isSettlementReport ? " (позиция открыта)" : string.Empty) +
                 (snapshot.HasCrossedBook ? " ⚠️ ненадёжно" : string.Empty));
             sb.AppendLine(
-                $"{CarryTradeSnapshotFormatting.PnlEmoji(snapshot.RoiPercent)} ROI: {FormatPct(snapshot.RoiPercent)}%" +
+                $"{CarryTradeSnapshotFormatting.PnlEmoji(snapshot.RoiPercent)} {roiLabel}: {FormatPct(snapshot.RoiPercent)}%" +
                 (snapshot.HasCrossedBook ? " ⚠️ ненадёжно" : string.Empty));
             sb.AppendLine($"📊 PNL% (funding+fees, модель бота): {FormatPct(snapshot.ExecutorPnlPercent)}%");
             return sb.ToString().TrimEnd();
@@ -3925,7 +3930,8 @@ namespace OsEngine.Robots.Arbitrage
             StringBuilder sb,
             string exchange,
             CarryTradeOpenSnapshotLeg leg,
-            bool isLongLeg)
+            bool isLongLeg,
+            bool isSettlementReport)
         {
             string legEmoji = isLongLeg ? "📈" : "📉";
             string legTitle = isLongLeg ? "Long" : "Short";
@@ -3938,8 +3944,9 @@ namespace OsEngine.Robots.Arbitrage
             sb.AppendLine(
                 $"🔽 цена bid: {FormatPrice(leg.Bid)}" +
                 (leg.BookCrossed ? " ⚠️ bid > ask (стакан скрещён)" : string.Empty));
+            string tradePnlLabel = isSettlementReport ? "PNL нереализ. (mark-to-market)" : "PNL открытие/закрытие";
             sb.AppendLine(
-                $"{CarryTradeSnapshotFormatting.PnlEmoji(leg.TradePnlUsdt)} PNL открытие/закрытие: {FormatSignedUsd(leg.TradePnlUsdt)} USDT");
+                $"{CarryTradeSnapshotFormatting.PnlEmoji(leg.TradePnlUsdt)} {tradePnlLabel}: {FormatSignedUsd(leg.TradePnlUsdt)} USDT");
             sb.AppendLine(
                 $"💸 комиссии открытие/закрытие: {FormatUsd(leg.CommissionOpenUsdt)} / {FormatUsd(leg.CommissionCloseUsdt)} USDT");
         }
