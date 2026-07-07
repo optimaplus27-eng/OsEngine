@@ -429,6 +429,77 @@ public class FundingSignalCarryTradeSupportTests
         Assert.False(WarmPairSelectionLogic.IsImminentEntryPriority(now, now.AddMinutes(20), now.AddMinutes(20), openAtMinutesBeforeFunding: 5));
     }
 
+    [Fact]
+    public void WarmPairSelection_TwoOpenLegPairsSameCoin_DoesNotThrowOnDuplicateCoin()
+    {
+        var now = new DateTime(2026, 7, 7, 10, 56, 0, DateTimeKind.Utc);
+        var recoveryLeg = BuildWarmRankInput("LAB", now, minutesToFunding: 20, hasOpenLegs: true);
+        var csvLeg = BuildWarmRankInput("LAB", now, minutesToFunding: 20, hasOpenLegs: true, fundingSpread: 0.3m);
+
+        var selection = WarmPairSelectionLogic.Select(
+            new[] { recoveryLeg, csvLeg },
+            cap: 1,
+            now,
+            openAtMinutesBeforeFunding: 5);
+
+        Assert.Equal(2, selection.Selected.Count);
+        Assert.All(selection.Selected, p => Assert.Equal("LAB", p.Coin, ignoreCase: true));
+    }
+
+    [Fact]
+    public void WarmPairResolution_MergesRecoveryAndCsvOpenLegPairs_ForSameCoin()
+    {
+        var recovery = new CarryTradePair
+        {
+            SecurityName = "LAB",
+            IsRecoveryOnly = true,
+            PosLong = 471,
+            HasOpenPosition = true,
+            IsActive = true
+        };
+        var csvPair = new CarryTradePair
+        {
+            SecurityName = "LAB",
+            PosLong = 473,
+            PosShort = 474,
+            HasOpenPosition = true,
+            IsActive = true
+        };
+        var cold = new CarryTradePair
+        {
+            SecurityName = "SLX",
+            IsActive = true,
+            FundingLong = 0.001m,
+            FundingShort = 0.002m
+        };
+
+        var eligible = new List<CarryTradePair> { recovery, csvPair, cold };
+        var selected = new[]
+        {
+            BuildWarmRankInput("SLX", DateTime.UtcNow, minutesToFunding: 18, fundingSpread: 0.2m)
+        };
+
+        var merged = CarryTradeWarmPairResolutionLogic.MergePreservedAndSelectedWarmPairs(eligible, selected);
+
+        Assert.Equal(3, merged.Count);
+        Assert.Contains(recovery, merged);
+        Assert.Contains(csvPair, merged);
+        Assert.Contains(cold, merged);
+    }
+
+    [Fact]
+    public void WarmPairResolution_CountDistinctWarmCoins_GroupsRecoveryAndCsv()
+    {
+        var pairs = new[]
+        {
+            new CarryTradePair { SecurityName = "LAB", PosLong = 1, HasOpenPosition = true },
+            new CarryTradePair { SecurityName = "LAB", PosShort = 2, HasOpenPosition = true },
+            new CarryTradePair { SecurityName = "SLX", IsActive = true }
+        };
+
+        Assert.Equal(2, CarryTradeWarmPairResolutionLogic.CountDistinctWarmCoins(pairs));
+    }
+
     private static CarryTradePair BuildDiffPair(string coin, int longIdx, int shortIdx)
     {
         return new CarryTradePair

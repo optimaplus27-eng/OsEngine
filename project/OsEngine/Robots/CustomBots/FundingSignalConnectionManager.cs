@@ -1285,38 +1285,38 @@ namespace OsEngine.Robots.Arbitrage
                 return eligible;
             }
 
-            var rankInputs = eligible.Select(p => new WarmPairRankInput
+            List<CarryTradePair> openLegPairs = eligible
+                .Where(OpenPositionConnectionPolicy.RequiresLegPreservationForConnection)
+                .ToList();
+            List<CarryTradePair> discretionaryEligible = eligible
+                .Where(p => !OpenPositionConnectionPolicy.RequiresLegPreservationForConnection(p))
+                .ToList();
+
+            int discretionaryCap = Math.Max(
+                0,
+                cap - CarryTradeWarmPairResolutionLogic.CountDistinctWarmCoins(openLegPairs));
+
+            var rankInputs = discretionaryEligible.Select(p => new WarmPairRankInput
             {
                 Coin = p.SecurityName,
                 NextFundingTimeLong = p.NextFundingTimeLong,
                 NextFundingTimeShort = p.NextFundingTimeShort,
                 FundingLong = p.FundingLong,
                 FundingShort = p.FundingShort,
-                HasOpenLegs = OpenPositionConnectionPolicy.RequiresLegPreservationForConnection(p),
+                HasOpenLegs = false,
                 IsAlreadyWarm = IsPairWarm(p),
                 BothLegsReady = IsLegReady(p.LongExIdx, p.SecurityName) && IsLegReady(p.ShortExIdx, p.SecurityName)
             }).ToList();
 
             var selection = WarmPairSelectionLogic.Select(
                 rankInputs,
-                cap,
+                discretionaryCap,
                 now,
                 _bot.OpenAtMinutesBeforeFunding.ValueInt);
 
-            var selectedByCoin = selection.Selected.ToDictionary(
-                p => p.Coin,
-                StringComparer.OrdinalIgnoreCase);
-
-            var result = new List<CarryTradePair>(selection.Selected.Count);
-            foreach (var selected in selection.Selected)
-            {
-                CarryTradePair? pair = eligible.FirstOrDefault(p =>
-                    string.Equals(p.SecurityName, selected.Coin, StringComparison.OrdinalIgnoreCase));
-                if (pair != null)
-                {
-                    result.Add(pair);
-                }
-            }
+            List<CarryTradePair> result = CarryTradeWarmPairResolutionLogic.MergePreservedAndSelectedWarmPairs(
+                eligible,
+                selection.Selected);
 
             if ((now - _lastWarmCapLog) >= TimeSpan.FromMinutes(1))
             {

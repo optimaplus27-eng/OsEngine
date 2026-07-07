@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.5`, **Executor PNL `v1.3.46`** (CarryTradeCore `v1.6.62`). MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.5`, **Executor PNL `v1.3.47`** (CarryTradeCore `v1.6.63`). MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -771,6 +771,19 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 - **Наследует core v1.6.31:** dead-code cleanup + сохранён fallback time-exit в ядре. Логика двухфазного PNL-выхода без изменений.
 - UI Version: `1.3.15 (core 1.6.31)`.
 
+### Executor v1.6.63 (2026-07-07) — warm cap: recovery + CSV на одну монету
+
+- **Симптом:** после OpeningFail + recovery + повторного входа в `TradePairs` две LAB-пары с open legs; poll падал `An item with the same key has already been added` в `SelectWarmPairs` → не работали integrity, settlement PNL, закрытие.
+- **Причина:** при превышении `Max Warm Coins` мёртвый `ToDictionary(p => p.Coin)` на `selection.Selected`, куда попадали **две** open-leg записи на одну монету (recovery + CSV).
+- **Фикс:** open/armed пары всегда в warm-списке вне cap; cap только на discretionary; `CarryTradeWarmPairResolutionLogic.MergePreservedAndSelectedWarmPairs` — все preserved + выбранные без `ToDictionary`.
+- **Тесты:** `WarmPairSelection_TwoOpenLegPairsSameCoin`, `WarmPairResolution_MergesRecoveryAndCsvOpenLegPairs_ForSameCoin`.
+- **Память:** `MergePreservedAndSelectedWarmPairs` / `CountDistinctWarmCoins` — эфемерные `List`/`HashSet` на вызов `SelectWarmPairs` (poll); удалён неиспользуемый `ToDictionary`; без новых таймеров, static-словарей и event-подписок.
+
+### Executor PnL v1.3.47 (2026-07-07) — `FundingSignalCarryTradePNLBot` (production)
+
+- **Наследует core v1.6.63:** fix poll crash при recovery + CSV duplicate coin в warm cap.
+- UI Version: `1.3.47 (core 1.6.63)`.
+
 ### Executor v1.6.62 (2026-07-07) — Trim open-leg snapshot
 
 - **Trim log before/after:** при open carry-ногах — снимок journal legs до и после Trim (`📸 Trim before/after`): screener#row, PairCoin, pos#, comment, connector, bid/ask/last, EventsIsOn.
@@ -852,7 +865,7 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 ### Executor v1.6.56 (2026-07-06) — release packaging (fix plan complete)
 
 - **Память (v1.6.55–v1.6.56):** `HasUnownedCarryLegsForCoin` — эфемерный journal-scan на tick (`pairsSnapshot` на stack, без накопления); `ShouldBlockNewOpenForCoin` / rollback-хелперы — stateless static; новых таймеров, event-подписок и static-словарей нет.
-- **Production:** Scanner v1.8.5 + **`FundingSignalCarryTradePNLBot`** v1.3.46 (core v1.6.62).
+- **Production:** Scanner v1.8.5 + **`FundingSignalCarryTradePNLBot`** v1.3.47 (core v1.6.63).
 
 ### Executor PnL v1.3.40 (2026-07-06) — `FundingSignalCarryTradePNLBot` (production)
 

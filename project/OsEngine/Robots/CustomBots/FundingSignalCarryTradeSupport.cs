@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.62";
+        public const string Version = "1.6.63";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -34,7 +34,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.46";
+        public const string Version = "1.3.47";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -2727,6 +2727,113 @@ namespace OsEngine.Robots.Arbitrage
                 .ToList();
 
             return new WarmPairSelectionResult(result, carriedOver, imminentExcluded);
+        }
+    }
+
+    /// <summary>
+    /// Сборка warm-списка при cap: open/armed пары (включая recovery + CSV на одну монету) всегда в результате;
+    /// discretionary — только из Select без дублей по монете.
+    /// </summary>
+    public static class CarryTradeWarmPairResolutionLogic
+    {
+        public static List<CarryTradePair> MergePreservedAndSelectedWarmPairs(
+            IReadOnlyList<CarryTradePair> eligible,
+            IReadOnlyList<WarmPairRankInput> selectedRanked)
+        {
+            var result = new List<CarryTradePair>();
+            var inResult = new HashSet<CarryTradePair>();
+
+            if (eligible != null)
+            {
+                foreach (CarryTradePair pair in eligible)
+                {
+                    if (pair == null ||
+                        !OpenPositionConnectionPolicy.RequiresLegPreservationForConnection(pair) ||
+                        !inResult.Add(pair))
+                    {
+                        continue;
+                    }
+
+                    result.Add(pair);
+                }
+            }
+
+            if (selectedRanked == null)
+            {
+                return result;
+            }
+
+            foreach (WarmPairRankInput selected in selectedRanked)
+            {
+                if (selected == null || selected.HasOpenLegs || string.IsNullOrWhiteSpace(selected.Coin))
+                {
+                    continue;
+                }
+
+                CarryTradePair pair = FindDiscretionaryPair(eligible, selected.Coin);
+                if (pair != null && inResult.Add(pair))
+                {
+                    result.Add(pair);
+                }
+            }
+
+            return result;
+        }
+
+        public static int CountDistinctWarmCoins(IReadOnlyList<CarryTradePair> pairs)
+        {
+            if (pairs == null || pairs.Count == 0)
+            {
+                return 0;
+            }
+
+            var coins = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (CarryTradePair pair in pairs)
+            {
+                if (pair != null && !string.IsNullOrWhiteSpace(pair.SecurityName))
+                {
+                    coins.Add(pair.SecurityName.Trim());
+                }
+            }
+
+            return coins.Count;
+        }
+
+        private static CarryTradePair FindDiscretionaryPair(IReadOnlyList<CarryTradePair> eligible, string coin)
+        {
+            if (eligible == null || string.IsNullOrWhiteSpace(coin))
+            {
+                return null;
+            }
+
+            CarryTradePair best = null;
+            foreach (CarryTradePair pair in eligible)
+            {
+                if (pair == null ||
+                    !string.Equals(pair.SecurityName, coin, StringComparison.OrdinalIgnoreCase) ||
+                    OpenPositionConnectionPolicy.RequiresLegPreservationForConnection(pair))
+                {
+                    continue;
+                }
+
+                if (best == null || PreferDiscretionaryPair(pair, best))
+                {
+                    best = pair;
+                }
+            }
+
+            return best;
+        }
+
+        private static bool PreferDiscretionaryPair(CarryTradePair candidate, CarryTradePair current)
+        {
+            if (candidate.IsRecoveryOnly != current.IsRecoveryOnly)
+            {
+                return !candidate.IsRecoveryOnly;
+            }
+
+            return Math.Abs(candidate.FundingShort - candidate.FundingLong) >
+                   Math.Abs(current.FundingShort - current.FundingLong);
         }
     }
 
