@@ -67,6 +67,7 @@ namespace OsEngine.Robots.Arbitrage
         private readonly HashSet<BotTabSimple> _enforceEventsOnTabs = new HashSet<BotTabSimple>();
         private DateTime _lastFullEnforceScanUtc = DateTime.MinValue;
         private DateTime _lastEnforceStatsLogUtc = DateTime.MinValue;
+        private bool _largeScreenerTrimWarningSent;
         private readonly Dictionary<BotTabSimple, string> _tabWarmReasons = new Dictionary<BotTabSimple, string>();
         private DateTime _lastJournalPinAuditUtc = DateTime.MinValue;
         private DateTime _lastJournalMapLogUtc = DateTime.MinValue;
@@ -2012,6 +2013,227 @@ namespace OsEngine.Robots.Arbitrage
                 exclusionsCleared,
                 pinnedSecurities,
                 safeMode);
+        }
+
+        /// <summary>
+        /// Удаляет из SecuritiesNames лишние инструменты (после Select All), оставляет CSV / open legs / warm.
+        /// </summary>
+        public void TrimScreenerToActiveCoins()
+        {
+            if (_shared.IsDisposed)
+            {
+                return;
+            }
+
+            MainWindow.GetDispatcher.BeginInvoke(() =>
+            {
+                try
+                {
+                    if (_shared.IsDisposed)
+                    {
+                        return;
+                    }
+
+                    ScreenerTrimSummary summary = PerformTrimScreenerToActiveCoins();
+                    if (summary.ScreenersTouched <= 0)
+                    {
+                        return;
+                    }
+
+                    _bot.SendUserLog(
+                        $"🧹 Trim screener: SecuritiesNames −{summary.SecuritiesRemoved}, " +
+                        $"вкладок {summary.TabsBefore} → {summary.TabsAfter} " +
+                        $"(активных монет {summary.ActiveCoins}, pin {summary.PinnedSecurities})");
+                    _bot.SendBotLog(
+                        $"🧹 Trim screener ({(summary.SafeMode ? "safe" : "full")}): " +
+                        $"SecuritiesNames −{summary.SecuritiesRemoved}, tabs {summary.TabsBefore}→{summary.TabsAfter}",
+                        LogMessageType.System);
+                }
+                catch (Exception ex)
+                {
+                    _bot.SendBotLog($"⚠️ Trim screener: {ex.Message}", LogMessageType.Error);
+                }
+            });
+        }
+
+        public void MaybeWarnLargeScreener()
+        {
+            if (_shared.IsDisposed || _largeScreenerTrimWarningSent)
+            {
+                return;
+            }
+
+            int tabs = CountScreenerTabs();
+            if (!CarryTradeScreenerTrimLogic.ShouldRecommendTrim(tabs))
+            {
+                return;
+            }
+
+            _largeScreenerTrimWarningSent = true;
+            _bot.SendUserLog(
+                $"⚠️ Screener {tabs} вкладок — рекомендуется Trim Screener (Coin Connect). " +
+                "Select All не нужен: бот добавляет монеты из CSV сам.");
+        }
+
+        private readonly struct ScreenerTrimSummary
+        {
+            public ScreenerTrimSummary(
+                int securitiesRemoved,
+                int tabsBefore,
+                int tabsAfter,
+                int activeCoins,
+                int pinnedSecurities,
+                int screenersTouched,
+                bool safeMode)
+            {
+                SecuritiesRemoved = securitiesRemoved;
+                TabsBefore = tabsBefore;
+                TabsAfter = tabsAfter;
+                ActiveCoins = activeCoins;
+                PinnedSecurities = pinnedSecurities;
+                ScreenersTouched = screenersTouched;
+                SafeMode = safeMode;
+            }
+
+            public int SecuritiesRemoved { get; }
+            public int TabsBefore { get; }
+            public int TabsAfter { get; }
+            public int ActiveCoins { get; }
+            public int PinnedSecurities { get; }
+            public int ScreenersTouched { get; }
+            public bool SafeMode { get; }
+        }
+
+        private ScreenerTrimSummary PerformTrimScreenerToActiveCoins()
+        {
+            int tabsBefore = CountScreenerTabs();
+            bool hasOpenLegs = _bot.PositionLifecycle?.HasOpenCarryLegs() ?? false;
+            bool safeMode = hasOpenLegs;
+            HashSet<string> activeCoins = CollectCoinsForScreenerRefresh();
+            int securitiesRemoved = 0;
+            int pinnedSecurities = 0;
+            int screenersTouched = 0;
+
+            for (int i = 0; i < _screeners.Count; i++)
+            {
+                BotTabScreener screener = _screeners[i];
+                if (screener?.SecuritiesNames == null)
+                {
+                    continue;
+                }
+
+                HashSet<string> pinnedKeys = CollectPinnedSecurityKeysForScreener(i);
+                if (safeMode)
+                {
+                    pinnedSecurities += PinOpenLegSecurities(i, screener);
+                }
+
+                securitiesRemoved += RemoveInactiveSecuritiesFromScreener(
+                    i,
+                    screener,
+                    activeCoins,
+                    pinnedKeys);
+
+                EnsureScreenerTabsLoaded(i);
+                screener.NeedToReloadTabs = true;
+                screener.TryReLoadTabs(allowDeleteOrphanTabs: !safeMode);
+                screener.SaveSettings();
+                screenersTouched++;
+            }
+
+            if (safeMode)
+            {
+                EnsureJournalLegTabsConnected();
+                _bot.PositionLifecycle?.WireSignalTabs();
+            }
+
+            RebuildTabCaches();
+            PruneEnforceEventsOnTabs();
+            RetryPendingConnects();
+            EnforceSelectiveConnection(forceFullScan: true);
+            _lastFullEnforceScanUtc = DateTime.UtcNow;
+            _bot.Ui.UpdateConnectionsTableIfDue();
+
+            return new ScreenerTrimSummary(
+                securitiesRemoved,
+                tabsBefore,
+                CountScreenerTabs(),
+                activeCoins.Count,
+                pinnedSecurities,
+                screenersTouched,
+                safeMode);
+        }
+
+        private HashSet<string> CollectPinnedSecurityKeysForScreener(int screenerIdx)
+        {
+            var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (JournalLegBinding binding in SnapshotJournalLegBindings())
+            {
+                if (binding.ScreenerIdx != screenerIdx || binding.Tab?.Connector == null)
+                {
+                    continue;
+                }
+
+                keys.Add(CarryTradeScreenerTrimLogic.BuildActivatedSecurityKey(
+                    binding.Tab.Connector.SecurityName,
+                    binding.Tab.Connector.SecurityClass));
+            }
+
+            return keys;
+        }
+
+        private int RemoveInactiveSecuritiesFromScreener(
+            int screenerIdx,
+            BotTabScreener screener,
+            HashSet<string> activeCoins,
+            HashSet<string> pinnedSecurityKeys)
+        {
+            string exchangeId = GetExchangeId(screenerIdx);
+            string symbolExample = screenerIdx < _bot.SymbolExamples.Count
+                ? _bot.SymbolExamples[screenerIdx].ValueString
+                : string.Empty;
+            string suffixes = _bot.SuffixesToStrip.ValueString;
+            int removed = 0;
+
+            for (int i = screener.SecuritiesNames.Count - 1; i >= 0; i--)
+            {
+                ActivatedSecurity entry = screener.SecuritiesNames[i];
+                if (entry == null)
+                {
+                    screener.SecuritiesNames.RemoveAt(i);
+                    removed++;
+                    continue;
+                }
+
+                if (CarryTradeScreenerTrimLogic.ShouldKeepActivatedSecurity(
+                        entry.SecurityName,
+                        entry.SecurityClass,
+                        activeCoins,
+                        pinnedSecurityKeys,
+                        exchangeId,
+                        symbolExample,
+                        suffixes))
+                {
+                    continue;
+                }
+
+                screener.SecuritiesNames.RemoveAt(i);
+                removed++;
+            }
+
+            return removed;
+        }
+
+        private void PruneEnforceEventsOnTabs()
+        {
+            foreach (BotTabSimple tab in _enforceEventsOnTabs.ToList())
+            {
+                if (tab == null || FindScreenerIndex(tab) < 0)
+                {
+                    _enforceEventsOnTabs.Remove(tab);
+                }
+            }
         }
 
         /// <summary>

@@ -16,14 +16,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.59", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.60", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.43", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.44", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -608,6 +608,40 @@ public class FundingSignalCarryTradeSupportTests
             last, last.AddMinutes(30), CarryTradeSelectiveEnforceLogic.DefaultFullScanInterval));
         Assert.True(CarryTradeSelectiveEnforceLogic.ShouldRunFullScreenerScan(
             last, last.AddHours(2), CarryTradeSelectiveEnforceLogic.DefaultFullScanInterval));
+    }
+
+    [Fact]
+    public void ScreenerTrim_ShouldRecommendTrim_AboveThreshold()
+    {
+        Assert.False(CarryTradeScreenerTrimLogic.ShouldRecommendTrim(
+            CarryTradeScreenerTrimLogic.DefaultLargeScreenerTabThreshold));
+        Assert.True(CarryTradeScreenerTrimLogic.ShouldRecommendTrim(
+            CarryTradeScreenerTrimLogic.DefaultLargeScreenerTabThreshold + 1));
+    }
+
+    [Fact]
+    public void ScreenerTrim_ShouldKeepPinnedAndActiveCoins()
+    {
+        var pinned = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            CarryTradeScreenerTrimLogic.BuildActivatedSecurityKey("LABUSDT", "Futures")
+        };
+        string[] active = { "BTC" };
+
+        Assert.True(CarryTradeScreenerTrimLogic.ShouldKeepActivatedSecurity(
+            "LABUSDT", "Futures", active, pinned, "bybit", "BTCUSDT", string.Empty));
+        Assert.True(CarryTradeScreenerTrimLogic.ShouldKeepActivatedSecurity(
+            "BTCUSDT", "Futures", active, pinned, "bybit", "BTCUSDT", string.Empty));
+        Assert.False(CarryTradeScreenerTrimLogic.ShouldKeepActivatedSecurity(
+            "DOGEUSDT", "Futures", active, pinned, "bybit", "BTCUSDT", string.Empty));
+    }
+
+    [Fact]
+    public void ScreenerTrim_BuildActivatedSecurityKey()
+    {
+        Assert.Equal(
+            "BTCUSDT|Futures",
+            CarryTradeScreenerTrimLogic.BuildActivatedSecurityKey("BTCUSDT", "Futures"));
     }
 
     [Fact]

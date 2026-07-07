@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.5`, **Executor PNL `v1.3.43`** (CarryTradeCore `v1.6.59`). MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.5`, **Executor PNL `v1.3.44`** (CarryTradeCore `v1.6.60`). MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -771,6 +771,20 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 - **Наследует core v1.6.31:** dead-code cleanup + сохранён fallback time-exit в ядре. Логика двухфазного PNL-выхода без изменений.
 - UI Version: `1.3.15 (core 1.6.31)`.
 
+### Executor v1.6.60 (2026-07-07) — Trim Screener (фаза C CPU)
+
+- **Кнопка «Trim Screener»** на вкладке Coin Connect: удаляет из `SecuritiesNames` инструменты вне CSV / open legs / warm / pending; `TryReLoadTabs` пересобирает вкладки.
+- **Safe mode:** при open carry-ногах — pin journal legs + `allowDeleteOrphanTabs: false`.
+- **Startup warning:** при `>500` вкладок screener — User-лог с рекомендацией Trim (Select All не нужен).
+- **`CarryTradeScreenerTrimLogic`** — unit-тесты threshold / pin / active coins.
+- **Память:** `_largeScreenerTrimWarningSent` (bool, once); `PruneEnforceEventsOnTabs` после trim; без новых таймеров/event-подписок.
+- **Операционно:** не используйте Select All на screener — коннекторы бирж живы, screener минимален, бот досоздаёт монеты из CSV через `EnsureCoinProvisioned`.
+
+### Executor PnL v1.3.44 (2026-07-07) — `FundingSignalCarryTradePNLBot` (production)
+
+- **Наследует core v1.6.60:** Trim Screener + startup warning (фаза C).
+- UI Version: `1.3.44 (core 1.6.60)`.
+
 ### Executor v1.6.59 (2026-07-07) — selective Enforce (фаза B CPU)
 
 - **`EnforceSelectiveConnection(selective)`:** poll обходит только managed-вкладки (`allowed` + journal + connected + pending + tracked EventsIsOn), не весь screener (~2400 tabs). Full scan — раз в 60 мин (страховка).
@@ -815,7 +829,7 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 ### Executor v1.6.56 (2026-07-06) — release packaging (fix plan complete)
 
 - **Память (v1.6.55–v1.6.56):** `HasUnownedCarryLegsForCoin` — эфемерный journal-scan на tick (`pairsSnapshot` на stack, без накопления); `ShouldBlockNewOpenForCoin` / rollback-хелперы — stateless static; новых таймеров, event-подписок и static-словарей нет.
-- **Production:** Scanner v1.8.5 + **`FundingSignalCarryTradePNLBot`** v1.3.43 (core v1.6.59).
+- **Production:** Scanner v1.8.5 + **`FundingSignalCarryTradePNLBot`** v1.3.44 (core v1.6.60).
 
 ### Executor PnL v1.3.40 (2026-07-06) — `FundingSignalCarryTradePNLBot` (production)
 

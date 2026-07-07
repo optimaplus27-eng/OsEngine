@@ -124,11 +124,16 @@ namespace OsEngine.Robots.Arbitrage
                 _connectionsGrid.CellValueChanged += OnConnectionsCellValueChanged;
 
                 Button refresh = CreateThemeButton("Обновить", (s, e) => UpdateConnectionsTable(force: true));
+                Button trim = CreateThemeButton(
+                    "Trim Screener",
+                    (s, e) => _connections.TrimScreenerToActiveCoins());
                 _connectionsHost.Child = BuildTabContainer(
                     _connectionsGrid,
                     "COIN CONNECT",
-                    "Подключение ног по монетам: галочка Connect включает/выключает вкладку биржи",
-                    refresh);
+                    "Подключение ног по монетам: галочка Connect включает/выключает вкладку биржи. " +
+                    "Select All не нужен — бот добавляет монеты из CSV; лишние вкладки: Trim Screener.",
+                    refresh,
+                    trim);
                 _bot.ParamGuiSettings.CreateCustomTab("Coin Connect").AddChildren(_connectionsHost);
                 UpdateConnectionsTable(force: true);
             }

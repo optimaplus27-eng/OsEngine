@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.59";
+        public const string Version = "1.6.60";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -34,7 +34,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.43";
+        public const string Version = "1.3.44";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -172,6 +172,67 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return inAllowed || inJournalOpenLegTabs;
+        }
+    }
+
+    /// <summary>
+    /// Trim screener: оставить в SecuritiesNames только активные монеты (CSV, open legs, warm).
+    /// Select All не нужен — on-demand provision досоздаёт вкладки.
+    /// </summary>
+    public static class CarryTradeScreenerTrimLogic
+    {
+        public const int DefaultLargeScreenerTabThreshold = 500;
+
+        public static bool ShouldRecommendTrim(int screenerTabCount) =>
+            screenerTabCount > DefaultLargeScreenerTabThreshold;
+
+        public static string BuildActivatedSecurityKey(string securityName, string securityClass) =>
+            (securityName ?? string.Empty).Trim() + "|" + (securityClass ?? string.Empty).Trim();
+
+        public static bool ShouldKeepActivatedSecurity(
+            string securityName,
+            string securityClass,
+            IReadOnlyCollection<string> activeCoins,
+            HashSet<string> pinnedSecurityKeys,
+            string exchangeId,
+            string symbolExample,
+            string suffixes)
+        {
+            if (string.IsNullOrWhiteSpace(securityName))
+            {
+                return false;
+            }
+
+            string key = BuildActivatedSecurityKey(securityName, securityClass);
+            if (pinnedSecurityKeys != null && pinnedSecurityKeys.Contains(key))
+            {
+                return true;
+            }
+
+            if (activeCoins == null || activeCoins.Count == 0)
+            {
+                return false;
+            }
+
+            foreach (string coin in activeCoins)
+            {
+                if (string.IsNullOrWhiteSpace(coin))
+                {
+                    continue;
+                }
+
+                if (ExchangeSymbolTemplate.SecurityMatchesCoin(
+                        securityName,
+                        coin.Trim(),
+                        exchangeId,
+                        symbolExample,
+                        suffixes))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
     }
 

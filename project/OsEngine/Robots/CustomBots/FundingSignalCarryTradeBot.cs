@@ -235,6 +235,8 @@ namespace OsEngine.Robots.Arbitrage
             SendBotLog($"📁 Signals Path: {_signalsPath.ValueString}", LogMessageType.System);
             SendBotLog("🔌 Старт: все монеты Disconnect — Connect только по сигналу из CSV", LogMessageType.System);
             SendBotLog($"⏱️ Вход за {_openAtMinutesBeforeFunding.ValueInt}–{_maxMinutesBeforeFunding.ValueInt} мин до funding (точное NextFundingTime обязательно), выход через {_exitAfterHourMinutes.ValueInt} мин после settlement", LogMessageType.System);
+
+            MainWindow.GetDispatcher.BeginInvoke(new Action(() => Connections.MaybeWarnLargeScreener()));
         }
 
         internal void SendBotLog(string msg, LogMessageType t)
