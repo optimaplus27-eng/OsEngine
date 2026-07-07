@@ -37,7 +37,6 @@ namespace OsEngine.Robots.Arbitrage
         private static readonly TimeSpan MemoryCleanupInterval = TimeSpan.FromMinutes(5);
         private static readonly TimeSpan FundingEventThrottle = TimeSpan.FromSeconds(2);
         private static readonly TimeSpan FundingPinLogThrottle = TimeSpan.FromMinutes(5);
-        private static readonly TimeSpan ScreenerLoadingLogThrottle = TimeSpan.FromMinutes(1);
         private static readonly TimeSpan JournalPinAuditInterval = TimeSpan.FromMinutes(5);
         private static readonly TimeSpan ReloadSecuritiesThrottle =
             CarryTradeCoinProvisionLogic.DefaultReloadSecuritiesThrottle;
@@ -62,7 +61,6 @@ namespace OsEngine.Robots.Arbitrage
         private DateTime _lastWarmTierLog = DateTime.MinValue;
         private readonly Dictionary<string, DateTime> _lastFundingPinLog =
             new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
-        private readonly Dictionary<int, DateTime> _lastScreenerLoadingLog = new Dictionary<int, DateTime>();
         private readonly Dictionary<int, DateTime> _lastReloadSecuritiesUtc = new Dictionary<int, DateTime>();
         private readonly HashSet<BotTabSimple> _enforceEventsOnTabs = new HashSet<BotTabSimple>();
         private DateTime _lastFullEnforceScanUtc = DateTime.MinValue;
@@ -84,8 +82,6 @@ namespace OsEngine.Robots.Arbitrage
             public bool Ready;
             public DateTime ConnectedSinceUtc = DateTime.MinValue;
         }
-
-        // Порог «список инструментов биржи загружен» — см. ScreenerLoadThresholds (major-биржи ~150+ перпов).
 
         public FundingSignalConnectionManager(
             FundingSignalCarryTradeBot bot,
@@ -257,6 +253,7 @@ namespace OsEngine.Robots.Arbitrage
 
                 try
                 {
+                    EnsureBaselineCoinsOnAllScreeners();
                     DisconnectAllCoins();
                     EnforceSelectiveConnection();
                     _bot.Ui.ScheduleConnectionsTableUpdate();
@@ -1988,6 +1985,9 @@ namespace OsEngine.Robots.Arbitrage
                     pinnedSecurities += PinOpenLegSecurities(i, screener);
                 }
 
+                DeduplicateScreenerSecurities(screener);
+                RemoveDuplicateScreenerTabs(i, screener);
+
                 EnsureScreenerTabsLoaded(i);
                 screener.NeedToReloadTabs = true;
                 screener.TryReLoadTabs(allowDeleteOrphanTabs: !safeMode);
@@ -2041,12 +2041,15 @@ namespace OsEngine.Robots.Arbitrage
                     }
 
                     _bot.SendUserLog(
-                        $"🧹 Trim screener: SecuritiesNames −{summary.SecuritiesRemoved}, " +
-                        $"вкладок {summary.TabsBefore} → {summary.TabsAfter} " +
+                        $"🧹 Trim screener: SecuritiesNames −{summary.SecuritiesRemoved}" +
+                        (summary.SecuritiesDeduped > 0 ? $", dedup −{summary.SecuritiesDeduped}" : string.Empty) +
+                        (summary.TabsDeduped > 0 ? $", tabs dedup −{summary.TabsDeduped}" : string.Empty) +
+                        $", вкладок {summary.TabsBefore} → {summary.TabsAfter} " +
                         $"(активных монет {summary.ActiveCoins}, pin {summary.PinnedSecurities})");
                     _bot.SendBotLog(
                         $"🧹 Trim screener ({(summary.SafeMode ? "safe" : "full")}): " +
-                        $"SecuritiesNames −{summary.SecuritiesRemoved}, tabs {summary.TabsBefore}→{summary.TabsAfter}",
+                        $"SecuritiesNames −{summary.SecuritiesRemoved}, dedup −{summary.SecuritiesDeduped}, " +
+                        $"tabs dedup −{summary.TabsDeduped}, tabs {summary.TabsBefore}→{summary.TabsAfter}",
                         LogMessageType.System);
                 }
                 catch (Exception ex)
@@ -2079,6 +2082,8 @@ namespace OsEngine.Robots.Arbitrage
         {
             public ScreenerTrimSummary(
                 int securitiesRemoved,
+                int securitiesDeduped,
+                int tabsDeduped,
                 int tabsBefore,
                 int tabsAfter,
                 int activeCoins,
@@ -2087,6 +2092,8 @@ namespace OsEngine.Robots.Arbitrage
                 bool safeMode)
             {
                 SecuritiesRemoved = securitiesRemoved;
+                SecuritiesDeduped = securitiesDeduped;
+                TabsDeduped = tabsDeduped;
                 TabsBefore = tabsBefore;
                 TabsAfter = tabsAfter;
                 ActiveCoins = activeCoins;
@@ -2096,6 +2103,8 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             public int SecuritiesRemoved { get; }
+            public int SecuritiesDeduped { get; }
+            public int TabsDeduped { get; }
             public int TabsBefore { get; }
             public int TabsAfter { get; }
             public int ActiveCoins { get; }
@@ -2111,6 +2120,8 @@ namespace OsEngine.Robots.Arbitrage
             bool safeMode = hasOpenLegs;
             HashSet<string> activeCoins = CollectCoinsForScreenerRefresh();
             int securitiesRemoved = 0;
+            int securitiesDeduped = 0;
+            int tabsDeduped = 0;
             int pinnedSecurities = 0;
             int screenersTouched = 0;
 
@@ -2134,6 +2145,9 @@ namespace OsEngine.Robots.Arbitrage
                     activeCoins,
                     pinnedKeys);
 
+                securitiesDeduped += DeduplicateScreenerSecurities(screener);
+                tabsDeduped += RemoveDuplicateScreenerTabs(i, screener);
+
                 EnsureScreenerTabsLoaded(i);
                 screener.NeedToReloadTabs = true;
                 screener.TryReLoadTabs(allowDeleteOrphanTabs: !safeMode);
@@ -2156,12 +2170,175 @@ namespace OsEngine.Robots.Arbitrage
 
             return new ScreenerTrimSummary(
                 securitiesRemoved,
+                securitiesDeduped,
+                tabsDeduped,
                 tabsBefore,
                 CountScreenerTabs(),
                 activeCoins.Count,
                 pinnedSecurities,
                 screenersTouched,
                 safeMode);
+        }
+
+        private static int DeduplicateScreenerSecurities(BotTabScreener screener)
+        {
+            if (screener?.SecuritiesNames == null || screener.SecuritiesNames.Count <= 1)
+            {
+                return 0;
+            }
+
+            int before = screener.SecuritiesNames.Count;
+            var entries = new List<(string Key, bool IsOn)>(before);
+            for (int i = 0; i < screener.SecuritiesNames.Count; i++)
+            {
+                ActivatedSecurity entry = screener.SecuritiesNames[i];
+                if (entry == null)
+                {
+                    continue;
+                }
+
+                entries.Add((
+                    CarryTradeScreenerTrimLogic.BuildActivatedSecurityKey(
+                        entry.SecurityName,
+                        entry.SecurityClass),
+                    entry.IsOn));
+            }
+
+            List<(string Key, bool IsOn)> deduped =
+                CarryTradeScreenerTrimLogic.DeduplicateSecurityEntries(entries);
+            screener.SecuritiesNames.Clear();
+            for (int i = 0; i < deduped.Count; i++)
+            {
+                (string key, bool isOn) = deduped[i];
+                int sep = key.IndexOf('|');
+                string name = sep >= 0 ? key.Substring(0, sep) : key;
+                string secClass = sep >= 0 ? key.Substring(sep + 1) : string.Empty;
+                screener.SecuritiesNames.Add(new ActivatedSecurity
+                {
+                    SecurityName = name,
+                    SecurityClass = secClass,
+                    IsOn = isOn
+                });
+            }
+
+            return before - screener.SecuritiesNames.Count;
+        }
+
+        private int RemoveDuplicateScreenerTabs(int screenerIdx, BotTabScreener screener)
+        {
+            if (screener?.Tabs == null)
+            {
+                return 0;
+            }
+
+            var groups = new Dictionary<string, List<BotTabSimple>>(StringComparer.OrdinalIgnoreCase);
+            foreach (BotTabSimple tab in SnapshotScreenerTabs(screenerIdx))
+            {
+                if (tab?.Connector == null || string.IsNullOrWhiteSpace(tab.Connector.SecurityName))
+                {
+                    continue;
+                }
+
+                string key = CarryTradeScreenerTrimLogic.BuildActivatedSecurityKey(
+                    tab.Connector.SecurityName,
+                    tab.Connector.SecurityClass);
+                if (!groups.TryGetValue(key, out List<BotTabSimple> list))
+                {
+                    list = new List<BotTabSimple>();
+                    groups[key] = list;
+                }
+
+                list.Add(tab);
+            }
+
+            int removed = 0;
+            foreach (KeyValuePair<string, List<BotTabSimple>> pair in groups)
+            {
+                if (pair.Value.Count <= 1)
+                {
+                    continue;
+                }
+
+                BotTabSimple keeper = ChooseDuplicateTabKeeper(pair.Value);
+                for (int i = 0; i < pair.Value.Count; i++)
+                {
+                    BotTabSimple tab = pair.Value[i];
+                    if (tab == null || tab == keeper)
+                    {
+                        continue;
+                    }
+
+                    if (TabHasOpenCarryLegs(tab))
+                    {
+                        continue;
+                    }
+
+                    if (!TryDeleteScreenerTab(screener, tab))
+                    {
+                        continue;
+                    }
+
+                    removed++;
+                }
+            }
+
+            return removed;
+        }
+
+        private BotTabSimple ChooseDuplicateTabKeeper(List<BotTabSimple> tabs)
+        {
+            BotTabSimple withLegs = null;
+            BotTabSimple connected = null;
+
+            for (int i = 0; i < tabs.Count; i++)
+            {
+                BotTabSimple tab = tabs[i];
+                if (tab == null)
+                {
+                    continue;
+                }
+
+                if (TabHasOpenCarryLegs(tab))
+                {
+                    withLegs = tab;
+                }
+
+                if (connected == null && tab.EventsIsOn)
+                {
+                    connected = tab;
+                }
+            }
+
+            if (withLegs != null)
+            {
+                return withLegs;
+            }
+
+            if (connected != null)
+            {
+                return connected;
+            }
+
+            return tabs.FirstOrDefault(t => t != null);
+        }
+
+        private static bool TryDeleteScreenerTab(BotTabScreener screener, BotTabSimple tab)
+        {
+            if (screener?.Tabs == null || tab == null)
+            {
+                return false;
+            }
+
+            int idx = screener.Tabs.IndexOf(tab);
+            if (idx < 0)
+            {
+                return false;
+            }
+
+            tab.Clear();
+            tab.Delete();
+            screener.Tabs.RemoveAt(idx);
+            return true;
         }
 
         private HashSet<string> CollectPinnedSecurityKeysForScreener(int screenerIdx)
@@ -2296,7 +2473,7 @@ namespace OsEngine.Robots.Arbitrage
                 return false;
             }
 
-            string key = secName + "|" + secClass;
+            string key = CarryTradeScreenerTrimLogic.BuildActivatedSecurityKey(secName, secClass);
             if (!seen.Add(key))
             {
                 return false;
@@ -2310,12 +2487,12 @@ namespace OsEngine.Robots.Arbitrage
                     continue;
                 }
 
-                if (!string.Equals(existing.SecurityName, secName, StringComparison.Ordinal))
-                {
-                    continue;
-                }
-
-                if (!string.Equals(existing.SecurityClass ?? string.Empty, secClass, StringComparison.Ordinal))
+                if (!string.Equals(
+                        CarryTradeScreenerTrimLogic.BuildActivatedSecurityKey(
+                            existing.SecurityName,
+                            existing.SecurityClass),
+                        key,
+                        StringComparison.OrdinalIgnoreCase))
                 {
                     continue;
                 }
@@ -2374,7 +2551,49 @@ namespace OsEngine.Robots.Arbitrage
                 }
             }
 
+            SignalCsvBaselineFallbackLogic.MergeBaselineCoinsInto(coins);
+
             return coins;
+        }
+
+        /// <summary>
+        /// BTC/ETH/SOL на каждом screener — минимум 3 вкладки для стабильной работы без Select All.
+        /// </summary>
+        private int EnsureBaselineCoinsOnAllScreeners()
+        {
+            var baseline = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            SignalCsvBaselineFallbackLogic.MergeBaselineCoinsInto(baseline);
+
+            int securitiesAdded = 0;
+            for (int i = 0; i < _screeners.Count; i++)
+            {
+                BotTabScreener screener = _screeners[i];
+                if (screener?.SecuritiesNames == null)
+                {
+                    continue;
+                }
+
+                IServer server = ResolveScreenerServer(screener);
+                if (server == null)
+                {
+                    continue;
+                }
+
+                MaybeReloadSecuritiesForProvision(i, server);
+                securitiesAdded += MergeCoinsIntoScreenerSecurities(i, screener, server, baseline);
+                DeduplicateScreenerSecurities(screener);
+                EnsureScreenerTabsLoaded(i);
+                screener.NeedToReloadTabs = true;
+                screener.TryReLoadTabs(allowDeleteOrphanTabs: false);
+                screener.SaveSettings();
+            }
+
+            if (securitiesAdded > 0)
+            {
+                RebuildTabCaches();
+            }
+
+            return securitiesAdded;
         }
 
         private static IServer ResolveScreenerServer(BotTabScreener screener)
@@ -2817,35 +3036,34 @@ namespace OsEngine.Robots.Arbitrage
             }
         }
 
-        private bool IsScreenerInstrumentListLoaded(int screenerIdx)
+        private bool IsCoinListedOnExchange(int screenerIdx, string baseCoin)
         {
-            if (screenerIdx < 0 || screenerIdx >= _screeners.Count)
+            if (screenerIdx < 0 || screenerIdx >= _screeners.Count || string.IsNullOrWhiteSpace(baseCoin))
             {
                 return false;
             }
 
-            int tabCount = 0;
-            foreach (var tab in SnapshotScreenerTabs(screenerIdx))
-            {
-                if (tab?.Connector != null)
-                {
-                    tabCount++;
-                }
-            }
-
-            return tabCount >= ScreenerLoadThresholds.GetMinTabsForExchange(GetExchangeId(screenerIdx));
-        }
-
-        private bool ShouldLogScreenerLoading(int screenerIdx, DateTime nowUtc)
-        {
-            if (_lastScreenerLoadingLog.TryGetValue(screenerIdx, out DateTime last) &&
-                (nowUtc - last) < ScreenerLoadingLogThrottle)
+            BotTabScreener screener = _screeners[screenerIdx];
+            IServer server = ResolveScreenerServer(screener);
+            if (screener == null || server?.Securities == null)
             {
                 return false;
             }
 
-            _lastScreenerLoadingLog[screenerIdx] = nowUtc;
-            return true;
+            string coin = baseCoin.Trim();
+            string exchangeId = GetExchangeId(screenerIdx);
+            string symbolExample = screenerIdx < _bot.SymbolExamples.Count
+                ? _bot.SymbolExamples[screenerIdx].ValueString
+                : string.Empty;
+            string suffixes = _bot.SuffixesToStrip.ValueString;
+
+            return FindSecurityForCoin(
+                       server.Securities,
+                       coin,
+                       exchangeId,
+                       symbolExample,
+                       suffixes,
+                       screener.SecuritiesClass) != null;
         }
 
         private HashSet<BotTabSimple> BuildActiveTabReferences()
@@ -3251,7 +3469,6 @@ namespace OsEngine.Robots.Arbitrage
                 ? _bot.SymbolExamples[screenerIdx].ValueString
                 : string.Empty;
             var expectedSymbols = ExchangeSymbolTemplate.BuildSymbolCandidates(baseCoin, exchangeId, symbolExample);
-            var available = new List<string>();
 
             foreach (var tab in SnapshotScreenerTabs(screenerIdx))
             {
@@ -3259,8 +3476,6 @@ namespace OsEngine.Robots.Arbitrage
                 {
                     continue;
                 }
-
-                available.Add(tab.Connector.SecurityName);
 
                 if (!ExchangeSymbolTemplate.SecurityMatchesCoin(
                         tab.Connector.SecurityName,
@@ -3292,34 +3507,21 @@ namespace OsEngine.Robots.Arbitrage
                 return true;
             }
 
-            // Скринер ещё догружает список инструментов (после старта/реконнекта он приходит частями,
-            // по алфавиту). Монета может «не находиться» лишь потому, что её часть списка не пришла.
-            // Не исключаем и не шумим Error — отдаём в pending-retry: подключится, когда список дойдёт.
-            if (!IsScreenerInstrumentListLoaded(screenerIdx))
+            IServer server = ResolveScreenerServer(_screeners[screenerIdx]);
+            MaybeReloadSecuritiesForProvision(screenerIdx, server);
+            if (!IsCoinListedOnExchange(screenerIdx, baseCoin))
             {
-                if (ShouldLogScreenerLoading(screenerIdx, DateTime.UtcNow))
-                {
-                    _bot.SendBotLog(
-                        $"⏳ {baseCoin} на {exchangeId}: скринер ещё грузит инструменты " +
-                        $"(загружено {available.Count}, нужно ≥{ScreenerLoadThresholds.GetMinTabsForExchange(exchangeId)}) — повтор подключения позже",
-                        LogMessageType.System);
-                }
+                string expectedList = expectedSymbols.Count > 0
+                    ? string.Join(" | ", expectedSymbols.Take(4))
+                    : ExchangeSymbolTemplate.BuildPrimarySymbol(baseCoin, exchangeId, symbolExample);
+                _bot.SendBotLog(
+                    $"❌ Монета {baseCoin} не найдена на Screener {_screeners[screenerIdx].TabName} ({exchangeId}). " +
+                    $"Ожидалось: {expectedList}. Инструмент отсутствует в server.Securities.",
+                    LogMessageType.Error);
 
+                AddSessionCoinExclusion(screenerIdx, baseCoin, "инструмент отсутствует на бирже");
                 return false;
             }
-
-            string expectedList = expectedSymbols.Count > 0
-                ? string.Join(" | ", expectedSymbols.Take(4))
-                : ExchangeSymbolTemplate.BuildPrimarySymbol(baseCoin, exchangeId, symbolExample);
-            string availableList = string.Join(", ", available.Take(8));
-            _bot.SendBotLog(
-                $"❌ Монета {baseCoin} не найдена на Screener {_screeners[screenerIdx].TabName} ({exchangeId}). " +
-                $"Ожидалось: {expectedList}. Доступно ({available.Count}): {availableList}",
-                LogMessageType.Error);
-
-            // Список инструментов загружен (вкладок много), монеты в нём нет — её действительно нет
-            // на этой бирже. Исключаем до перезапуска, чтобы не долбить REST впустую.
-            AddSessionCoinExclusion(screenerIdx, baseCoin, "инструмент отсутствует на Screener");
 
             return false;
         }

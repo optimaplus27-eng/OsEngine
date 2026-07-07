@@ -16,14 +16,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.60", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.61", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.44", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.45", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -642,6 +642,45 @@ public class FundingSignalCarryTradeSupportTests
         Assert.Equal(
             "BTCUSDT|Futures",
             CarryTradeScreenerTrimLogic.BuildActivatedSecurityKey("BTCUSDT", "Futures"));
+    }
+
+    [Fact]
+    public void ScreenerTrim_DeduplicateSecurityEntries()
+    {
+        var entries = new List<(string Key, bool IsOn)>
+        {
+            ("SLXUSDT|USDT-FUTURES", true),
+            ("SLXUSDT|USDT-FUTURES", false),
+            ("BTCUSDT|USDT-FUTURES", true),
+        };
+
+        var deduped = CarryTradeScreenerTrimLogic.DeduplicateSecurityEntries(entries);
+
+        Assert.Equal(2, deduped.Count);
+        Assert.Contains(deduped, e => e.Key == "SLXUSDT|USDT-FUTURES" && e.IsOn);
+        Assert.Contains(deduped, e => e.Key == "BTCUSDT|USDT-FUTURES" && e.IsOn);
+    }
+
+    [Fact]
+    public void BaselineCoins_MergeIntoScreenerRefreshSet()
+    {
+        var coins = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "LAB" };
+        SignalCsvBaselineFallbackLogic.MergeBaselineCoinsInto(coins);
+        Assert.Equal(4, coins.Count);
+        Assert.Contains(coins, c => c == "BTC");
+        Assert.Contains(coins, c => c == "ETH");
+        Assert.Contains(coins, c => c == "SOL");
+    }
+
+    [Fact]
+    public void ScreenerTrim_KeepsBaselineSecurities()
+    {
+        Assert.True(CarryTradeScreenerTrimLogic.IsBaselineSecurity(
+            "BTCUSDT", "USDT-FUTURES", "binance", "BTCUSDT", string.Empty));
+        Assert.False(CarryTradeScreenerTrimLogic.ShouldKeepActivatedSecurity(
+            "DOGEUSDT", "USDT-FUTURES", Array.Empty<string>(), null, "binance", "BTCUSDT", string.Empty));
+        Assert.True(CarryTradeScreenerTrimLogic.ShouldKeepActivatedSecurity(
+            "BTCUSDT", "USDT-FUTURES", Array.Empty<string>(), null, "binance", "BTCUSDT", string.Empty));
     }
 
     [Fact]
@@ -1305,14 +1344,6 @@ public class FundingSignalCarryTradeSupportTests
         var merged = TradFiCoinRegistry.BuildMergedSet(string.Empty, null);
         Assert.True(TradFiCoinRegistry.IsTradFiCoin("skhynix", merged));
         Assert.False(TradFiCoinRegistry.IsTradFiCoin("BTC", merged));
-    }
-
-    [Fact]
-    public void ScreenerLoadThresholds_MajorExchanges_UseHigherMinTabs()
-    {
-        Assert.Equal(150, ScreenerLoadThresholds.GetMinTabsForExchange("binance"));
-        Assert.Equal(150, ScreenerLoadThresholds.GetMinTabsForExchange("BYBIT"));
-        Assert.Equal(50, ScreenerLoadThresholds.GetMinTabsForExchange("unknown"));
     }
 
     [Fact]

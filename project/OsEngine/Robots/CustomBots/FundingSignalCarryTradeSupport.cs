@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.60";
+        public const string Version = "1.6.61";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -34,7 +34,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.44";
+        public const string Version = "1.3.45";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -209,6 +209,11 @@ namespace OsEngine.Robots.Arbitrage
                 return true;
             }
 
+            if (IsBaselineSecurity(securityName, securityClass, exchangeId, symbolExample, suffixes))
+            {
+                return true;
+            }
+
             if (activeCoins == null || activeCoins.Count == 0)
             {
                 return false;
@@ -234,28 +239,78 @@ namespace OsEngine.Robots.Arbitrage
 
             return false;
         }
-    }
 
-    /// <summary>
-    /// Минимальное число вкладок на screener, при котором список инструментов считается загруженным.
-    /// </summary>
-    public static class ScreenerLoadThresholds
-    {
-        public const int DefaultMinTabs = 50;
-        public const int MajorExchangeMinTabs = 150;
-
-        public static int GetMinTabsForExchange(string exchangeId)
+        public static bool IsBaselineSecurity(
+            string securityName,
+            string securityClass,
+            string exchangeId,
+            string symbolExample,
+            string suffixes)
         {
-            switch (exchangeId?.Trim().ToLowerInvariant())
+            if (string.IsNullOrWhiteSpace(securityName))
             {
-                case "binance":
-                case "bybit":
-                case "okx":
-                case "bitget":
-                    return MajorExchangeMinTabs;
-                default:
-                    return DefaultMinTabs;
+                return false;
             }
+
+            foreach (string coin in SignalCsvBaselineFallbackLogic.BaselineCoins)
+            {
+                if (ExchangeSymbolTemplate.SecurityMatchesCoin(
+                        securityName,
+                        coin,
+                        exchangeId,
+                        symbolExample,
+                        suffixes))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Схлопывает дубликаты SecuritiesNames (после Select All / повторного pin).
+        /// </summary>
+        public static List<(string Key, bool IsOn)> DeduplicateSecurityEntries(
+            IEnumerable<(string Key, bool IsOn)> entries)
+        {
+            var result = new List<(string Key, bool IsOn)>();
+            if (entries == null)
+            {
+                return result;
+            }
+
+            var bestByKey = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+            var order = new List<string>();
+
+            foreach ((string Key, bool IsOn) entry in entries)
+            {
+                if (string.IsNullOrWhiteSpace(entry.Key))
+                {
+                    continue;
+                }
+
+                string key = entry.Key.Trim();
+                if (!bestByKey.TryGetValue(key, out bool isOn))
+                {
+                    bestByKey[key] = entry.IsOn;
+                    order.Add(key);
+                    continue;
+                }
+
+                if (!isOn && entry.IsOn)
+                {
+                    bestByKey[key] = true;
+                }
+            }
+
+            for (int i = 0; i < order.Count; i++)
+            {
+                string key = order[i];
+                result.Add((key, bestByKey[key]));
+            }
+
+            return result;
         }
     }
 
@@ -1341,6 +1396,22 @@ namespace OsEngine.Robots.Arbitrage
         {
             "BTC", "ETH", "SOL"
         };
+
+        /// <summary>
+        /// Минимальный набор монет на каждом screener биржи (вкладки без auto-connect).
+        /// </summary>
+        public static void MergeBaselineCoinsInto(HashSet<string> coins)
+        {
+            if (coins == null)
+            {
+                return;
+            }
+
+            foreach (string coin in BaselineCoins)
+            {
+                coins.Add(coin);
+            }
+        }
 
         public static bool ContainsOnlyBaselineCoins(IReadOnlyList<SignalCsvRecord> records, string suffixesToStrip)
         {

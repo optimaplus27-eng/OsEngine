@@ -1,9 +1,10 @@
 FundingSignalCarryTradeBot (CarryTradeCore)
-Version: 1.6.60
+Version: 1.6.61
 Platform: OsEngine 2.0.1.8
 Date: 2026-07-07
 
 Base bot: FundingSignalCarryTradeBot
+Changes: v1.6.61 — trim dedup; baseline BTC/ETH/SOL на screener; connect через server.Securities (убран ScreenerLoadThresholds).
 Changes: v1.6.60 — Trim Screener (фаза C): кнопка Coin Connect, startup warning >500 tabs; CarryTradeScreenerTrimLogic.
 Changes: v1.6.59 — selective Enforce (managed tabs, full scan 60 мин); v1.6.58 — EnsureCoinProvisioned (CSV без Select All). CarryTradeSelectiveEnforceLogic + CarryTradeCoinProvisionLogic.
 Changes: v1.6.55 — phase 6: per-coin orphan guard + plan tests; ShouldBlockNewOpenForCoin.
