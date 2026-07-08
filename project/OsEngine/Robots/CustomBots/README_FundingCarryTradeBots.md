@@ -486,66 +486,124 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 
 ## Фаза 4 — 24ч paper-валидация (чеклист)
 
-**Подготовка (до старта)**
+**Целевые версии (2026-07-08):**
 
-- [ ] Scanner v140 `Regime = On`, PricePNL `Regime = On`
-- [ ] `Paper Trading = true` на executor
-- [ ] Один путь `current.csv` у scanner и executor
+| Компонент | Класс | Версия | Лог OsEngine |
+|-----------|-------|--------|--------------|
+| Scanner | `FundingShortListSignalCarryTradeBot` | **v1.8.5** | `{имя_экземпляра}Log_*.txt` (часто `v140`) |
+| Executor (production) | `FundingSignalCarryTradePNLBot` | **v1.3.54** | `{имя_экземпляра}Log_*.txt` (часто `PricePNL`) |
+| Core (CSV/connect/warm) | `CarryTradeCore` | **v1.6.70** | в init PricePNL: `CarryTradeCore v1.6.70` |
+
+> Имена экземпляров в UI (`v140`, `PricePNL`) — это **папки логов/параметров**, не версии ботов. Скрипты Phase 4 по умолчанию ищут `v140Log_*` и `PricePNLLog_*`; при других именах передайте пути в `Invoke-Phase4Check.ps1`.
+
+**Автоматизация:** `scripts/Start-Phase4Validation.ps1` → baseline + первый чек; `Run-Phase4HourlyMonitor.ps1` — каждый час; `Invoke-Phase4Check.ps1 -WriteReport` — ручной чек; `Invoke-Phase4FinalSummary.ps1` — сводка после 24 ч.
+
+---
+
+### Подготовка (до старта)
+
+- [ ] `dotnet build OsEngine.sln -c Debug`; OsEngine.exe из `project/OsEngine/bin/Debug`
+- [ ] Scanner **v1.8.5** `Regime = On`, PricePNL **v1.3.54** `Regime = On`
+- [ ] В логе init: `FundingShortListSignalCarryTradeBot v1.8.5`, `FundingSignalCarryTradePNLBot v1.3.54`, `CarryTradeCore v1.6.70`, `funding ledger Engine\Log\FundingLedger`
+- [ ] `Paper Trading = true` на executor (live balance filter **не** проверяется)
+- [ ] Один путь `current.csv` у scanner и executor (`Signals Path`)
 - [ ] Коннекторы Binance / Bybit / OKX / Bitget подключены, API валидны
 - [ ] `Max Warm Coins` = 8–20 (production-значение)
-- [ ] `Enable Debug Logs` = true на время валидации (потом можно Off)
+- [ ] `Enable Debug Logs` = true на время валидации (для `♻️ Funding ledger` restore; потом можно Off)
 - [ ] Зафиксировать стартовый WorkingSet OsEngine (Диспетчер задач)
+- [ ] Запуск: `.\scripts\Start-Phase4Validation.ps1` (создаёт `Engine/Log/Phase4/phase4_manifest.txt`)
 
-**Scanner (каждый час, :35 UTC)**
+---
 
-- [ ] CSV появляется ≤ **3 мин** после :35 UTC (`created_at` / лог v140)
+### Scanner (каждый час, :35 UTC)
+
+- [ ] CSV появляется ≤ **3 мин** после :35 UTC (`created_at` / лог scanner)
 - [ ] Цикл CoinGlass + REST завершается без watchdog abort (v1.8.5, timeout **20** мин default)
 - [ ] В логе: `✅ Цикл shortlist-сканера завершён`, экспорт N сигналов
 - [ ] Нет зависания >10 мин на одном скане
+- [ ] Атомарная запись CSV (`File.Replace`) — нет окна «файла нет» при чтении executor'ом
 
-**Executor — CSV reload (после :35)**
+---
 
-- [ ] Лог `📥 Загружено N пар` + `diff +A −R =K ↺M` (v1.6.18)
+### Executor — CSV reload (после :35)
+
+- [ ] Лог `📥 Загружено N пар` + `diff +A −R =K ↺M` (diff-only warm, core v1.6.17+)
 - [ ] `kept-warm` / `=K` ≥ **80%** монет из предыдущего списка (пересечение списков)
 - [ ] Нет mass `Disconnect` при hot-reload в `WaitingFunding`
 - [ ] `🔌 CSV diff-connect` — операций connect ≈ 2×(A+M), не 2×N
+- [ ] Нет шторма `❌ Монета … не найдена на Screener` до готовности каталога (guard v1.6.69+)
 
-**Warm / готовность к входу**
+---
+
+### Warm / готовность к входу
 
 - [ ] До :54 UTC: `✅ WARM READY` для imminent-монет (settlement в ближайший час)
 - [ ] ≥ **80%** imminent-монет `ready` к :54 (обе ноги `IsReadyToTrade`)
 - [ ] Нет массовых `long tab=False` на Binance в окне входа (TAIKO-инцидент)
+- [ ] Binance-first warm: медленные биржи подключаются раньше (v1.6.67+)
 
-**Entry window (:54–:56 UTC)**
+---
+
+### Entry window (:54–:56 UTC)
 
 - [ ] `⏰ :5X UTC — до funding` для монет с settlement :00
 - [ ] `📐 PNL CHECK` перед входом
-- [ ] Входы при PNL ≥ min; отсев логируется (не шторм повторов)
+- [ ] Входы при PNL ≥ min; отсев логируется (`⚠️ … открытие пропущено`, не шторм повторов)
 - [ ] `[PAPER] LONG/SHORT` в Trade-логе при успешном входе
+- [ ] Max Entry Price Spread Filter (если включён) — блоки логируются, не silent skip
 
-**Settlement / hold / exit**
+---
 
-- [ ] Post-settlement отчёт в Telegram (PNL-бот)
-- [ ] `PNL_funding ≥ 0` → hold; `< 0` → `🎯 ARMED`
-- [ ] Armed exit: закрытие при `PNL_trading > 0` или до :50 UTC
-- [ ] Нет `🚨 ARMED STUCK` >5 мин (bid-fallback v1.3.1)
+### Settlement / hold / exit / funding ledger (v1.3.54)
+
+- [ ] Post-settlement отчёт в Telegram (PNL-бот, тип User)
+- [ ] В Telegram: `💸 Текущий settlement (модель)` — net + long/short за прошедший settlement
+- [ ] В Telegram: `📊 Накопленный funding (с открытия)` — сумма с момента входа (не mark-to-market PNL)
+- [ ] В логе после settlement: `PNL_funding=… USDT` → hold **или** `🎯 ARMED` при `< 0`
+- [ ] Armed exit: закрытие при `PNL_trading > 0` или до `:50` UTC (параметр `PNL Exit Before Minute Of Hour`)
+- [ ] Нет `🚨 ARMED STUCK` >5 мин (bid-fallback v1.3.1+)
 - [ ] Orphan-sweep: нет накопления сирот после OpeningFail
+- [ ] **Ledger CSV:** для каждой открытой paper-позиции после ≥1 settlement — файл `Engine/Log/FundingLedger/{UniqueComment}.csv`
+- [ ] Строки ledger монотонны: `settlement_utc`, `rate_long`, `rate_short`, `amount_*`, `accumulated_*`; без дублей одного `settlement_utc`
+- [ ] При полном закрытии пары (`[PAPER] CLOSED`) — ledger-файл **удалён** (`OnPairPositionFullyClosed`)
+- [ ] **Рестарт-тест (1× за 24 ч, ручной):** при открытой paper-позиции перезапустить OsEngine → в логе `♻️ Funding ledger: … restored net=…`; накопленный net совпадает с последней строкой CSV
 
-**Стабильность / UI / память**
+> Funding ledger — **модель** (та же формула, что settlement snapshot). Фактические выплаты биржи — Phase 3 (REST reconcile), в критерий фазы 4 **не входят**.
 
-- [ ] Watchdog каждые 5 мин (`💓 жив, state=...`)
+---
+
+### Стабильность / UI / память
+
+- [ ] Heartbeat каждые 5 мин: `💓 watchdog … жив` (Regime=On) или `💤 Heartbeat: бот жив` (Regime=Off/OnlyClose)
 - [ ] OsEngine UI отвечает в :35 и :54 (нет freeze >30 с)
 - [ ] WorkingSet стабилизируется < **3 GB** за 24 ч (рост <500 MB/ч без новых монет)
-- [ ] `PollStuckThreshold` не срабатывает (нет «тихой остановки» >3 мин)
+- [ ] Нет `poll-цикл не отрабатывал` при Regime=On (poll stuck self-heal v1.6.66+)
+- [ ] Settlement/armed обрабатываются **до** open в funding-цикле (v1.6.66+)
+- [ ] Ledger на диске: число `FundingLedger/*.csv` ≈ числу открытых carry-пар (не растёт без открытых позиций)
 
-**Артефакты по итогам 24 ч**
+---
+
+### Артефакты по итогам 24 ч
 
 - [ ] `v140Log_*.txt`, `PricePNLLog_*.txt` за сутки
+- [ ] `Engine/Log/Phase4/check_*.txt` — ≥20 hourly reports
 - [ ] `current.csv` timestamps (≥20 циклов)
+- [ ] `Engine/Log/FundingLedger/*.csv` — снимок на конец прогона (или пусто, если все позиции закрыты)
 - [ ] Profile A/B при необходимости (`scripts/Profile-OsEngine.ps1`)
-- [ ] Сводка: входов / пропусков / armed exits / инцидентов
+- [ ] Сводка: `Invoke-Phase4FinalSummary.ps1` — входов / settlements / armed / ledger restore / инцидентов
 
-**Критерий успеха фазы 4:** все пункты «каждый час» выполнены ≥ **20/24** часов; zero critical (UI hang, missed CSV, mass disconnect storm).
+---
+
+### Критерий успеха фазы 4
+
+| Уровень | Условие |
+|---------|---------|
+| **Pass** | Авточек `Invoke-Phase4Check` ≥ **20/24** часов с score ≥ **85%** checks OK |
+| **Critical (fail)** | UI hang >30 с, пропущенный CSV >65 мин, mass disconnect storm, poll stuck >15 мин без recovery |
+| **Funding ledger** | При ≥1 открытой позиции через settlement: Telegram-блоки + CSV append; после close — delete; рестарт-тест OK |
+| **Paper scope** | Не требует live fills / фактический funding с биржи / margin stress |
+
+После pass: `Paper Trading = false`, малый live-объём, мониторинг первых 3 settlement вручную.
 
 ---
 

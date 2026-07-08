@@ -30,4 +30,10 @@ while ([DateTime]::UtcNow -lt $endUtc) {
     & $checkScript -WriteReport
 }
 
-Write-Host "Phase 4 24h window ended. Run final summary manually."
+$finalScript = Join-Path $PSScriptRoot "Invoke-Phase4FinalSummary.ps1"
+if (Test-Path $finalScript) {
+    & $finalScript
+}
+else {
+    Write-Host "Phase 4 24h window ended. Run Invoke-Phase4FinalSummary.ps1"
+}

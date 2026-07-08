@@ -18,9 +18,11 @@ $manifest = Join-Path $ReportDir "phase4_manifest.txt"
 Phase 4 paper validation START
 Started UTC: $($startUtc.ToString('yyyy-MM-dd HH:mm:ss'))
 Ends UTC:    $($endUtc.ToString('yyyy-MM-dd HH:mm:ss'))
-Executor:    FundingSignalCarryTradePNLBot v1.3.2 (core v1.6.17)
-Scanner:     FundingShortListSignalCarryTradeBot v1.8.2
-Success:     >=20/24 hourly cycles, zero critical incidents
+Scanner:     FundingShortListSignalCarryTradeBot v1.8.5
+Executor:    FundingSignalCarryTradePNLBot v1.3.54 (CarryTradeCore v1.6.70)
+Funding:     model ledger Engine/Log/FundingLedger (v1.3.54)
+Success:     >=20/24 hourly checks @ >=85% score; zero critical incidents
+Checklist:   project/OsEngine/Robots/CustomBots/README_FundingCarryTradeBots.md (Фаза 4)
 "@ | Set-Content -Path $manifest -Encoding UTF8
 
 if (-not $SkipLaunch) {
@@ -49,5 +51,7 @@ if ($ws) {
 
 Write-Host ""
 Write-Host "Phase 4 started. Manifest: $manifest"
-Write-Host "Hourly check: .\Invoke-Phase4Check.ps1 -WriteReport"
+Write-Host "Hourly:  .\Run-Phase4HourlyMonitor.ps1"
+Write-Host "Manual:  .\Invoke-Phase4Check.ps1 -WriteReport"
+Write-Host "Final:   .\Invoke-Phase4FinalSummary.ps1 (after 24h)"
 Write-Host "Ends: $($endUtc.ToString('HH:mm:ss')) UTC on $($endUtc.ToString('yyyy-MM-dd'))"
