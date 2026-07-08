@@ -1,4 +1,4 @@
-# Phase 4 paper validation - hourly log check (scanner + PricePNL + funding ledger).
+# Phase 4 / 4L validation - hourly log check (scanner + PricePNL + funding ledger).
 param(
     [string]$EngineDir = "",
     [string]$CsvPath = "C:\FundingArbitrageSignalsBot\data\signals\current.csv",
@@ -9,6 +9,7 @@ param(
     [string]$ExpectedScannerVersion = "1.8.5",
     [string]$ExpectedPnlVersion = "1.3.54",
     [string]$ExpectedCoreVersion = "1.6.70",
+    [switch]$Live,
     [switch]$WriteReport
 )
 
@@ -22,12 +23,15 @@ $LedgerDir = Join-Path $EngineDir "Log\FundingLedger"
 $ReportDir = Join-Path $LogDir "Phase4"
 New-Item -ItemType Directory -Force -Path $ReportDir | Out-Null
 
+$modeLabel = if ($Live) { "4L-live" } else { "4-paper" }
+$expectPaper = if ($Live) { "False" } else { "True" }
+
 $nowUtc = [DateTime]::UtcNow
 $dayTag = "{0}_{1}_{2}" -f $nowUtc.Year, $nowUtc.Month, $nowUtc.Day
 $scannerLog = Join-Path $LogDir "${ScannerLogPrefix}_$dayTag.txt"
 $pnlLog = Join-Path $LogDir "${PnlLogPrefix}_$dayTag.txt"
 $stamp = $nowUtc.ToString("yyyyMMdd_HHmmss")
-$reportFile = Join-Path $ReportDir "check_$stamp.txt"
+$reportFile = Join-Path $ReportDir "check_${modeLabel}_$stamp.txt"
 
 function Write-Line([string]$msg) {
     Write-Host $msg
@@ -58,12 +62,19 @@ function Test-LogLineRecent([string]$line, [double]$maxHours = 2) {
     catch { return $false }
 }
 
+function Test-LinesRecent([string[]]$lines, [double]$maxHours = 2) {
+    foreach ($line in $lines) {
+        if (Test-LogLineRecent $line $maxHours) { return $true }
+    }
+    return $false
+}
+
 $checks = [ordered]@{}
 
 # --- Prep / versions ---
 $checks["scanner_Regime_On"] = Test-ParamFile (Join-Path $EngineDir $ScannerParamFile) "Regime" "On"
 $checks["pnl_Regime_On"] = Test-ParamFile (Join-Path $EngineDir $PnlParamFile) "Regime" "On"
-$checks["pnl_Paper_True"] = Test-ParamFile (Join-Path $EngineDir $PnlParamFile) "Paper Trading" "True"
+$checks["pnl_paper_mode_ok"] = Test-ParamFile (Join-Path $EngineDir $PnlParamFile) "Paper Trading" $expectPaper
 
 $proc = Get-Process OsEngine -ErrorAction SilentlyContinue | Select-Object -First 1
 $checks["osengine_running"] = $null -ne $proc
@@ -113,7 +124,8 @@ $checks["no_catalog_error_spam"] = ($catalogSpam -eq 0)
 $warmReady = ($pnlTail | Where-Object { $_ -match "WARM READY" }).Count
 $pnlCheck = ($pnlTail | Where-Object { $_ -match "PNL CHECK" }).Count
 $paperEntry = ($pnlTail | Where-Object { $_ -match "\[PAPER\] LONG" }).Count
-$paperClosed = ($pnlTail | Where-Object { $_ -match "\[PAPER\] CLOSED" }).Count
+$liveExecute = ($pnlTail | Where-Object { $_ -match "EXECUTE:" }).Count
+$pairOpened = ($pnlTail | Where-Object { $_ -match "открыта в \d{2}:\d{2}:\d{2} UTC" }).Count
 
 $heartbeat = $pnlTail | Where-Object { $_ -match "watchdog .* жив|Heartbeat: бот жив" } | Select-Object -Last 1
 $pollStuck = $pnlTail | Where-Object { $_ -match "poll-цикл не отрабатывал" } | Select-Object -Last 1
@@ -126,14 +138,12 @@ if ($armedStuck) { $armedStuckRecent = Test-LogLineRecent $armedStuck 2 }
 
 $checks["warm_ready_lines_in_tail"] = $warmReady -gt 0
 $checks["pnl_check_in_tail"] = $pnlCheck -gt 0
-$checks["paper_entries_in_tail"] = $paperEntry -gt 0
 $checks["heartbeat_alive"] = $null -ne $heartbeat
 $checks["no_poll_stuck_recent"] = -not $pollStuckRecent
 $checks["no_armed_stuck_recent"] = -not $armedStuckRecent
 
 # --- Settlement / funding ledger ---
 $fundingGate = $pnlTail | Where-Object { $_ -match "PNL_funding=" } | Select-Object -Last 1
-$armedLine = $pnlTail | Where-Object { $_ -match "ARMED .*: settlement" } | Select-Object -Last 1
 $ledgerRestore = $pnlTail | Where-Object { $_ -match "Funding ledger:.*restored net=" } | Select-Object -Last 1
 
 $ledgerFileCount = 0
@@ -141,19 +151,37 @@ if (Test-Path $LedgerDir) {
     $ledgerFileCount = (Get-ChildItem -Path $LedgerDir -Filter "*.csv" -ErrorAction SilentlyContinue).Count
 }
 
-# Soft checks: settlement only if entries happened; ledger dir exists when ledgers expected
-$checks["settlement_gate_or_na"] = ($null -ne $fundingGate) -or ($paperEntry -eq 0)
+$hasOpenActivity = ($ledgerFileCount -gt 0) -or ($null -ne $fundingGate)
+if ($Live) {
+    $hasOpenActivity = $hasOpenActivity -or ($liveExecute -gt 0) -or ($pairOpened -gt 0)
+}
+else {
+    $hasOpenActivity = $hasOpenActivity -or ($paperEntry -gt 0)
+}
+
+if ($Live) {
+    $checks["live_execute_or_open_in_tail"] = ($liveExecute -gt 0) -or ($pairOpened -gt 0) -or $hasOpenActivity
+    $hedgeCritical = @($pnlTail | Where-Object { $_ -match "HEDGE" -and $_ -notmatch "отложено" })
+    $orphanCritical = @($pnlTail | Where-Object { $_ -match "ORPHAN" })
+    $checks["no_hedge_critical_recent"] = -not (Test-LinesRecent $hedgeCritical 2)
+    $checks["no_orphan_critical_recent"] = -not (Test-LinesRecent $orphanCritical 2)
+}
+else {
+    $checks["paper_entries_in_tail"] = ($paperEntry -gt 0) -or $hasOpenActivity
+}
+
+$checks["settlement_gate_or_na"] = ($null -ne $fundingGate) -or (-not $hasOpenActivity)
 $checks["funding_ledger_dir_ok"] = (Test-Path $LedgerDir) -or ($ledgerFileCount -eq 0)
 $checks["ledger_files_bounded"] = ($ledgerFileCount -le 50)
 
-if ($paperEntry -gt 0 -and $ledgerFileCount -gt 0) {
-    $checks["ledger_csv_present_when_entries"] = $true
+if ($hasOpenActivity -and $ledgerFileCount -gt 0) {
+    $checks["ledger_csv_present_when_open"] = $true
 }
-elseif ($paperEntry -eq 0) {
-    $checks["ledger_csv_present_when_entries"] = $true
+elseif (-not $hasOpenActivity) {
+    $checks["ledger_csv_present_when_open"] = $true
 }
 else {
-    $checks["ledger_csv_present_when_entries"] = $false
+    $checks["ledger_csv_present_when_open"] = $false
 }
 
 $pass = ($checks.Values | Where-Object { $_ -eq $true }).Count
@@ -161,8 +189,9 @@ $fail = ($checks.Values | Where-Object { $_ -eq $false }).Count
 $total = $checks.Count
 $pct = if ($total -gt 0) { [math]::Round(100.0 * $pass / $total, 1) } else { 0 }
 
-Write-Line "=== Phase 4 check $stamp UTC ==="
+Write-Line "=== Phase $modeLabel check $stamp UTC ==="
 Write-Line "Target: Scanner v$ExpectedScannerVersion | PNL v$ExpectedPnlVersion | Core v$ExpectedCoreVersion"
+Write-Line "Paper Trading expected: $expectPaper"
 Write-Line "OsEngine WS: ${wsMb} MB | CSV age: $([math]::Round($csvAgeMin, 1)) min | Ledger CSV: $ledgerFileCount"
 Write-Line "Logs: scanner=$(Test-Path $scannerLog) pnl=$(Test-Path $pnlLog)"
 Write-Line ""
@@ -180,6 +209,7 @@ elseif ($csvLoad) { Write-Line "Last CSV load: $csvLoad" }
 if ($heartbeat) { Write-Line "Last heartbeat: $heartbeat" }
 if ($fundingGate) { Write-Line "Last settlement gate: $fundingGate" }
 if ($ledgerRestore) { Write-Line "Last ledger restore: $ledgerRestore" }
+if ($Live -and $liveExecute -gt 0) { Write-Line "Live EXECUTE lines in tail: $liveExecute" }
 
 if ($WriteReport) {
     Write-Line ""
@@ -187,6 +217,7 @@ if ($WriteReport) {
 }
 
 return [pscustomobject]@{
+    Mode         = $modeLabel
     TimestampUtc = $nowUtc
     Pass         = $pass
     Fail         = $fail

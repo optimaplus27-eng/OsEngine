@@ -496,7 +496,9 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 
 > Имена экземпляров в UI (`v140`, `PricePNL`) — это **папки логов/параметров**, не версии ботов. Скрипты Phase 4 по умолчанию ищут `v140Log_*` и `PricePNLLog_*`; при других именах передайте пути в `Invoke-Phase4Check.ps1`.
 
-**Автоматизация:** `scripts/Start-Phase4Validation.ps1` → baseline + первый чек; `Run-Phase4HourlyMonitor.ps1` — каждый час; `Invoke-Phase4Check.ps1 -WriteReport` — ручной чек; `Invoke-Phase4FinalSummary.ps1` — сводка после 24 ч.
+**Автоматизация (paper):** `scripts/Start-Phase4Validation.ps1` → baseline + первый чек; `Run-Phase4HourlyMonitor.ps1` — каждый час; `Invoke-Phase4Check.ps1 -WriteReport` — ручной чек; `Invoke-Phase4FinalSummary.ps1` — сводка после 24 ч.
+
+> **Live на малых объёмах** — см. **[Фаза 4L](#фаза-4l--24ч-live-валидация-чеклист)** и `Start-Phase4Validation.ps1 -Live`.
 
 ---
 
@@ -603,7 +605,78 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | **Funding ledger** | При ≥1 открытой позиции через settlement: Telegram-блоки + CSV append; после close — delete; рестарт-тест OK |
 | **Paper scope** | Не требует live fills / фактический funding с биржи / margin stress |
 
-После pass: `Paper Trading = false`, малый live-объём, мониторинг первых 3 settlement вручную.
+После pass: `Paper Trading = false`, малый live-объём, мониторинг первых 3 settlement вручную — **или сразу [Фаза 4L](#фаза-4l--24ч-live-валидация-чеклист)**, если paper уже пройден / пропущен.
+
+---
+
+## Фаза 4L — 24ч live-валидация (чеклист)
+
+**Когда:** реальные ордера на **малых** объёмах; допустим старт с **уже открытыми** carry-парами. Инфраструктурные пункты (scanner, CSV diff, warm, settlement, ledger, память) — те же, что в [Фазе 4](#фаза-4--24ч-paper-валидация-чеклист); ниже — **только отличия live**.
+
+**Версии и скрипты:** те же (Scanner v1.8.5, PNL v1.3.54, Core v1.6.70).
+
+```powershell
+cd C:\OsEngine-master\scripts
+.\Start-Phase4Validation.ps1 -Live          # manifest Mode: Live
+.\Run-Phase4HourlyMonitor.ps1 -Live         # или читает Mode из manifest
+.\Invoke-Phase4Check.ps1 -Live -WriteReport
+.\Invoke-Phase4FinalSummary.ps1
+```
+
+---
+
+### Подготовка (4L — отличия от paper)
+
+- [ ] **`Paper Trading = false`** на executor
+- [ ] **`MaxPoses`**, `Deposit percent` / `Contracts` — минимальные, но достаточные для прохождения фильтров
+- [ ] USDT на **всех** биржах ног (live balance / exposure guard **активен**)
+- [ ] Зафиксировать baseline: открытые пары, балансы, `FundingLedger/*.csv`, позиции на биржах
+- [ ] `Enable Debug Logs = true` (ledger restore + диагностика hedge/orphan)
+- [ ] Запуск: `Start-Phase4Validation.ps1 -Live`
+
+---
+
+### Entry window — live
+
+- [ ] `✅ … готова к открытию` → `EXECUTE:` в Trade-логе и/или `… открыта в … UTC` в System
+- [ ] User Telegram: `⚡ EXECUTE` с long/short биржами (не `[PAPER]`)
+- [ ] Обе ноги исполнены; `OpenVolume` long = short; mismatch → rollback, не сирота
+- [ ] Отказы логируются: `открытие пропущено`, `exposure … ≥ max`, `ликвидность`, `short ордер не создан — long откат`
+- [ ] Limit fill в пределах `Slippage %`; нет зависших ордеров >3 мин в окне входа
+- [ ] Позиции видны на **вкладках OsEngine**; вкладка Paper Positions пуста
+
+---
+
+### Settlement / exit / ledger — live
+
+- [ ] Всё из [Фазы 4 — settlement/ledger](#settlement--hold--exit--funding-ledger-v1354), но:
+- [ ] Закрытие — **реальные** ордера (не `[PAPER] CLOSED`); ledger удалён после полного close
+- [ ] **Critical:** нет `HEDGE` (кроме `отложено`) и `ORPHAN` с реальными ногами
+- [ ] **OpeningFail** → `↩️ … откат противоположной ноги`; нет накопления сирот
+- [ ] Опционально: 1–2 settlement сверить с историей funding на бирже (Phase 3 lite, не блокер)
+
+---
+
+### Рестарт OsEngine (4L)
+
+- [ ] **1× за 24 ч**, только в спокойное окно (не :54–:00, не armed, не OpeningFail)
+- [ ] До рестарта: снимок ledger CSV + позиций на биржах
+- [ ] После: `♻️ Funding ledger: … restored`; recovery ног; без лишнего hedge
+- [ ] **Альтернатива:** отложить рестарт до закрытия текущих пар
+
+---
+
+### Критерий успеха фазы 4L
+
+| Уровень | Условие |
+|---------|---------|
+| **Pass** | `Invoke-Phase4Check.ps1 -Live` ≥ **20/24** @ ≥ **85%** |
+| **Critical (fail)** | Всё из Фазы 4 **+** недохедж, сирота с live-ногой, partial open без rollback, зависший armed с открытыми ордерами |
+| **Execution** | ≥1 цикл open → settlement → hold/armed → close **без** HEDGE/ORPHAN (или только отложенный hedge) |
+| **Funding ledger** | Как в Фазе 4 (модель + CSV + delete on close) |
+| **Не в scope** | Полный REST-reconcile funding с биржей |
+
+После pass: постепенное увеличение объёма; первые 3 live settlement — ручной мониторинг PNL и ledger.
 
 ---
 

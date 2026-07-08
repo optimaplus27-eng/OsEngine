@@ -1,6 +1,7 @@
-# Start Phase 4 (24h paper) - baseline + OsEngine + optional hourly checks.
+# Start Phase 4 (24h paper) or Phase 4L (live) - baseline + OsEngine + first check.
 param(
     [switch]$SkipLaunch,
+    [switch]$Live,
     [int]$CheckIntervalMinutes = 60
 )
 
@@ -13,16 +14,19 @@ New-Item -ItemType Directory -Force -Path $ReportDir | Out-Null
 $startUtc = [DateTime]::UtcNow
 $endUtc = $startUtc.AddHours(24)
 $manifest = Join-Path $ReportDir "phase4_manifest.txt"
+$phaseName = if ($Live) { "Phase 4L live validation" } else { "Phase 4 paper validation" }
+$checklist = if ($Live) { "README (Фаза 4L)" } else { "README (Фаза 4)" }
 
 @"
-Phase 4 paper validation START
+$phaseName START
+Mode:        $(if ($Live) { 'Live' } else { 'Paper' })
 Started UTC: $($startUtc.ToString('yyyy-MM-dd HH:mm:ss'))
 Ends UTC:    $($endUtc.ToString('yyyy-MM-dd HH:mm:ss'))
 Scanner:     FundingShortListSignalCarryTradeBot v1.8.5
 Executor:    FundingSignalCarryTradePNLBot v1.3.54 (CarryTradeCore v1.6.70)
 Funding:     model ledger Engine/Log/FundingLedger (v1.3.54)
 Success:     >=20/24 hourly checks @ >=85% score; zero critical incidents
-Checklist:   project/OsEngine/Robots/CustomBots/README_FundingCarryTradeBots.md (Фаза 4)
+Checklist:   project/OsEngine/Robots/CustomBots/README_FundingCarryTradeBots.md $checklist
 "@ | Set-Content -Path $manifest -Encoding UTF8
 
 if (-not $SkipLaunch) {
@@ -40,7 +44,9 @@ if (-not $SkipLaunch) {
     }
 }
 
-& (Join-Path $PSScriptRoot "Invoke-Phase4Check.ps1") -WriteReport | Out-Null
+$checkArgs = @{ WriteReport = $true }
+if ($Live) { $checkArgs["Live"] = $true }
+& (Join-Path $PSScriptRoot "Invoke-Phase4Check.ps1") @checkArgs | Out-Null
 
 $ws = Get-Process OsEngine -ErrorAction SilentlyContinue | Select-Object -First 1
 if ($ws) {
@@ -50,8 +56,9 @@ if ($ws) {
 }
 
 Write-Host ""
-Write-Host "Phase 4 started. Manifest: $manifest"
-Write-Host "Hourly:  .\Run-Phase4HourlyMonitor.ps1"
-Write-Host "Manual:  .\Invoke-Phase4Check.ps1 -WriteReport"
+Write-Host "$phaseName started. Manifest: $manifest"
+$monitorArgs = if ($Live) { " -Live" } else { "" }
+Write-Host "Hourly:  .\Run-Phase4HourlyMonitor.ps1$monitorArgs"
+Write-Host "Manual:  .\Invoke-Phase4Check.ps1$monitorArgs -WriteReport"
 Write-Host "Final:   .\Invoke-Phase4FinalSummary.ps1 (after 24h)"
 Write-Host "Ends: $($endUtc.ToString('HH:mm:ss')) UTC on $($endUtc.ToString('yyyy-MM-dd'))"

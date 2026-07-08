@@ -76,7 +76,17 @@ Add ""
 Add "--- Manual follow-up ---"
 Add "- Verify Telegram blocks: Текущий settlement (модель) + Накопленный funding (с открытия)"
 Add "- If restart test done: confirm restored net matches last ledger CSV row"
-Add "- After pass: Paper Trading = false, small live size"
+$isLive = $false
+if (Test-Path $ManifestPath) {
+    $manifestText = Get-Content $ManifestPath -Raw -ErrorAction SilentlyContinue
+    if ($manifestText -match "Mode:\s+Live") { $isLive = $true }
+}
+if ($isLive) {
+    Add "- Live pass: scale volume gradually; monitor first 3 settlements (PNL + ledger vs exchange)"
+}
+else {
+    Add "- Paper pass: Paper Trading = false, small live size, then Phase 4L or manual monitoring"
+}
 
 $lines | Set-Content -Path $outFile -Encoding UTF8
 Add ""
