@@ -1629,6 +1629,11 @@ namespace OsEngine.Robots.Arbitrage
 
             foreach (var pair in Connections.GetActiveTradePairsSnapshot())
             {
+                if (!CarryTradePairCoinGuard.TryGetCoin(pair, out string coin))
+                {
+                    continue;
+                }
+
                 if (!CarryTradeRecoveryOpenPolicy.CanParticipateInFundingOpen(pair))
                 {
                     continue;
@@ -1649,9 +1654,9 @@ namespace OsEngine.Robots.Arbitrage
                     if (EnableDebugLogs.ValueBool &&
                         !string.IsNullOrEmpty(fundingReason) &&
                         !fundingReason.StartsWith("settlement не в ближайший час", StringComparison.Ordinal) &&
-                        LogThrottlePassed(_lastEntryWaitLog, pair.SecurityName))
+                        LogThrottlePassed(_lastEntryWaitLog, coin))
                     {
-                        SendBotLog($"🔍 {pair.SecurityName}: вход ждёт funding — {fundingReason}", LogMessageType.System);
+                        SendBotLog($"🔍 {coin}: вход ждёт funding — {fundingReason}", LogMessageType.System);
                     }
 
                     continue;
@@ -1685,7 +1690,7 @@ namespace OsEngine.Robots.Arbitrage
                     continue;
                 }
 
-                inWindowCoins.Add(pair.SecurityName);
+                inWindowCoins.Add(coin);
 
                 var targetFunding = FundingTimingLogic.GetNearestFutureFundingUtc(
                     now,
@@ -1697,22 +1702,22 @@ namespace OsEngine.Robots.Arbitrage
                 CarryTradeReentryGuard.RegisterAttempt(pair, targetFunding);
                 if (CarryTradeReentryGuard.IsReentryBlocked(pair, now, out string reentryReason))
                 {
-                    skippedReasons[pair.SecurityName] = reentryReason;
-                    if (EnableDebugLogs.ValueBool && LogThrottlePassed(_lastEntryWaitLog, pair.SecurityName))
+                    skippedReasons[coin] = reentryReason;
+                    if (EnableDebugLogs.ValueBool && LogThrottlePassed(_lastEntryWaitLog, coin))
                     {
-                        SendBotLog($"⛔ {pair.SecurityName}: вход заблокирован — {reentryReason}", LogMessageType.System);
+                        SendBotLog($"⛔ {coin}: вход заблокирован — {reentryReason}", LogMessageType.System);
                     }
 
                     continue;
                 }
 
-                bool logAttempt = LogThrottlePassed(_lastFundingWindowAttemptLog, pair.SecurityName);
+                bool logAttempt = LogThrottlePassed(_lastFundingWindowAttemptLog, coin);
                 if (logAttempt)
                 {
                     SendBotLog(
-                        $"⏰ {now:HH:mm} UTC — до funding {pair.SecurityName} {mins:F0} мин " +
+                        $"⏰ {now:HH:mm} UTC — до funding {coin} {mins:F0} мин " +
                         $"(окно {_openAtMinutesBeforeFunding.ValueInt}–{_maxMinutesBeforeFunding.ValueInt}, " +
-                        $"settlement {targetFunding:HH:mm} UTC). Открытие только {pair.SecurityName}...",
+                        $"settlement {targetFunding:HH:mm} UTC). Открытие только {coin}...",
                         LogMessageType.System);
                 }
 
@@ -1720,7 +1725,7 @@ namespace OsEngine.Robots.Arbitrage
 
                 if (Trade.TryOpenSinglePair(pair, out string openSkipReason))
                 {
-                    openedCoins.Add(pair.SecurityName);
+                    openedCoins.Add(coin);
                     _shared.PositionsOpened = PositionLifecycle.HasOpenCarryLegs();
                     if (_shared.PositionOpenTime == DateTime.MinValue)
                     {
@@ -1737,7 +1742,7 @@ namespace OsEngine.Robots.Arbitrage
                 {
                     if (!string.IsNullOrEmpty(openSkipReason))
                     {
-                        skippedReasons[pair.SecurityName] = openSkipReason;
+                        skippedReasons[coin] = openSkipReason;
                     }
 
                     bool openingPending = string.Equals(

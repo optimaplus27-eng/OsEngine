@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.66";
+        public const string Version = "1.6.67";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -34,7 +34,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.50";
+        public const string Version = "1.3.51";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -1329,6 +1329,91 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return GetBaseCoinName(symbol.Trim().ToUpperInvariant(), suffixesToStrip);
+        }
+    }
+
+    /// <summary>
+    /// Безопасный ключ монеты для Dictionary/HashSet (poll-path): SecurityName не null/пустой.
+    /// </summary>
+    public static class CarryTradePairCoinGuard
+    {
+        public static bool TryGetCoin(CarryTradePair pair, out string coin)
+        {
+            coin = pair?.SecurityName?.Trim();
+            return !string.IsNullOrEmpty(coin);
+        }
+    }
+
+    /// <summary>
+    /// Прогрев/connect: медленные биржи (REST rate-limit) — первыми, чтобы к funding-окну ноги успели подняться.
+    /// </summary>
+    public static class CarryTradeExchangeWarmPriority
+    {
+        public static readonly TimeSpan ConnectLogThrottle = TimeSpan.FromMinutes(5);
+        public const int BatchSummaryMinCount = 2;
+        public const int BatchSummaryMaxItems = 12;
+
+        private static readonly string[] SlowExchangeFirst =
+        {
+            "binance",
+            "bitget",
+            "okx",
+            "bybit"
+        };
+
+        public static int GetConnectPriority(string exchangeId)
+        {
+            if (string.IsNullOrWhiteSpace(exchangeId))
+            {
+                return SlowExchangeFirst.Length;
+            }
+
+            string id = exchangeId.Trim().ToLowerInvariant();
+            for (int i = 0; i < SlowExchangeFirst.Length; i++)
+            {
+                if (id == SlowExchangeFirst[i])
+                {
+                    return i;
+                }
+            }
+
+            return SlowExchangeFirst.Length;
+        }
+
+        public static int[] OrderLegIndices(int legA, int legB, Func<int, string> exchangeIdForScreener)
+        {
+            if (legA == legB)
+            {
+                return new[] { legA };
+            }
+
+            int priA = GetConnectPriority(exchangeIdForScreener?.Invoke(legA));
+            int priB = GetConnectPriority(exchangeIdForScreener?.Invoke(legB));
+            return priA <= priB
+                ? new[] { legA, legB }
+                : new[] { legB, legA };
+        }
+
+        public static string FormatBurstSummary(string prefix, IReadOnlyList<string> items)
+        {
+            if (items == null || items.Count == 0)
+            {
+                return prefix;
+            }
+
+            if (items.Count == 1)
+            {
+                return $"{prefix} {items[0]}";
+            }
+
+            int shown = Math.Min(items.Count, BatchSummaryMaxItems);
+            string body = string.Join("; ", items.Take(shown));
+            if (items.Count > shown)
+            {
+                body += $"… (+{items.Count - shown})";
+            }
+
+            return $"{prefix} ({items.Count}): {body}";
         }
     }
 

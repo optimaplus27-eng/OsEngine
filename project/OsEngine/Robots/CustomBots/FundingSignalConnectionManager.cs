@@ -75,6 +75,12 @@ namespace OsEngine.Robots.Arbitrage
             new Dictionary<string, WarmLegDiagnosticState>(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> _coinTradeReadyLogged =
             new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, DateTime> _lastConnectLog =
+            new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        private bool _fundingPinBatchActive;
+        private readonly List<string> _fundingPinBatchLines = new List<string>();
+        private bool _connectBatchActive;
+        private readonly List<string> _connectBatchLines = new List<string>();
 
         private sealed class WarmLegDiagnosticState
         {
@@ -104,12 +110,17 @@ namespace OsEngine.Robots.Arbitrage
             var ready = new HashSet<int>();
             foreach (var pair in SnapshotActiveTradePairs())
             {
-                if (IsLegReady(pair.LongExIdx, pair.SecurityName))
+                if (!CarryTradePairCoinGuard.TryGetCoin(pair, out string coin))
+                {
+                    continue;
+                }
+
+                if (IsLegReady(pair.LongExIdx, coin))
                 {
                     ready.Add(pair.LongExIdx);
                 }
 
-                if (IsLegReady(pair.ShortExIdx, pair.SecurityName))
+                if (IsLegReady(pair.ShortExIdx, coin))
                 {
                     ready.Add(pair.ShortExIdx);
                 }
@@ -122,6 +133,11 @@ namespace OsEngine.Robots.Arbitrage
 
         public bool IsLegReady(int screenerIdx, string baseCoin)
         {
+            if (string.IsNullOrWhiteSpace(baseCoin))
+            {
+                return false;
+            }
+
             return IsTabReady(GetTabOrFind(screenerIdx, baseCoin));
         }
 
@@ -185,8 +201,13 @@ namespace OsEngine.Robots.Arbitrage
                 }
             }
 
-            tLong ??= GetTabOrFind(pair.LongExIdx, pair.SecurityName);
-            tShort ??= GetTabOrFind(pair.ShortExIdx, pair.SecurityName);
+            if (!CarryTradePairCoinGuard.TryGetCoin(pair, out string coin))
+            {
+                return;
+            }
+
+            tLong ??= GetTabOrFind(pair.LongExIdx, coin);
+            tShort ??= GetTabOrFind(pair.ShortExIdx, coin);
         }
 
         public bool IsPairLegReady(CarryTradePair pair, bool isLong)
@@ -503,7 +524,8 @@ namespace OsEngine.Robots.Arbitrage
 
             foreach (var pair in SnapshotActiveTradePairs())
             {
-                if (!pair.SecurityName.Equals(securityName, StringComparison.OrdinalIgnoreCase))
+                if (!CarryTradePairCoinGuard.TryGetCoin(pair, out string coin) ||
+                    !coin.Equals(securityName, StringComparison.OrdinalIgnoreCase))
                 {
                     continue;
                 }
@@ -953,8 +975,14 @@ namespace OsEngine.Robots.Arbitrage
                 ? EnumerateAllScreenerTabs()
                 : CollectManagedTabsForSelectiveEnforce(allowed, journalTabs);
 
+            List<BotTabSimple> orderedTabs = tabsToProcess
+                .Where(t => t != null)
+                .OrderBy(t => CarryTradeExchangeWarmPriority.GetConnectPriority(GetExchangeId(TryFindScreenerIndex(t))))
+                .ThenBy(t => t.Connector?.SecurityName ?? t.TabName, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
             int processed = 0;
-            foreach (BotTabSimple tab in tabsToProcess)
+            foreach (BotTabSimple tab in orderedTabs)
             {
                 if (tab == null)
                 {
@@ -1116,7 +1144,10 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             bool changed = false;
-            foreach (int screenerIdx in new[] { pair.LongExIdx, pair.ShortExIdx })
+            foreach (int screenerIdx in CarryTradeExchangeWarmPriority.OrderLegIndices(
+                         pair.LongExIdx,
+                         pair.ShortExIdx,
+                         GetExchangeId))
             {
                 EnsureCoinProvisioned(screenerIdx, pair.SecurityName);
                 BotTabSimple tab = GetTabOrFind(screenerIdx, pair.SecurityName);
@@ -1571,10 +1602,17 @@ namespace OsEngine.Robots.Arbitrage
                 _shared.ConnectedTabs.Clear();
             }
 
-            foreach (var pair in SnapshotAllTradePairs())
+            BeginConnectLogBatch();
+            try
             {
-                ConnectCoinOnScreener(pair.LongExIdx, pair.SecurityName);
-                ConnectCoinOnScreener(pair.ShortExIdx, pair.SecurityName);
+                foreach (var pair in SnapshotAllTradePairs())
+                {
+                    ConnectPairLegsSlowExchangeFirst(pair);
+                }
+            }
+            finally
+            {
+                EndConnectLogBatch();
             }
 
             RebuildTabCaches();
@@ -1620,21 +1658,27 @@ namespace OsEngine.Robots.Arbitrage
 
             PurgeFundingCachesForCoins(CollectCoinsForDiffPurge(diff));
 
-            foreach (CarryTradePair pair in diff.Added)
+            BeginConnectLogBatch();
+            try
             {
-                ConnectCoinOnScreener(pair.LongExIdx, pair.SecurityName);
-                ConnectCoinOnScreener(pair.ShortExIdx, pair.SecurityName);
-            }
-
-            foreach (SignalCsvPairRemap remap in diff.Remapped)
-            {
-                if (OpenPositionConnectionPolicy.PairHasOpenLegs(remap.Previous) || remap.Previous.TradingExitArmed)
+                foreach (CarryTradePair pair in diff.Added)
                 {
-                    continue;
+                    ConnectPairLegsSlowExchangeFirst(pair);
                 }
 
-                ConnectCoinOnScreener(remap.Current.LongExIdx, remap.Current.SecurityName);
-                ConnectCoinOnScreener(remap.Current.ShortExIdx, remap.Current.SecurityName);
+                foreach (SignalCsvPairRemap remap in diff.Remapped)
+                {
+                    if (OpenPositionConnectionPolicy.PairHasOpenLegs(remap.Previous) || remap.Previous.TradingExitArmed)
+                    {
+                        continue;
+                    }
+
+                    ConnectPairLegsSlowExchangeFirst(remap.Current);
+                }
+            }
+            finally
+            {
+                EndConnectLogBatch();
             }
 
             RebuildTabCaches();
@@ -1817,34 +1861,44 @@ namespace OsEngine.Robots.Arbitrage
                 return;
             }
 
+            _shared.PendingConnects.Sort(ComparePendingConnectSlowExchangeFirst);
+
             int connected = 0;
+            BeginConnectLogBatch();
 
-            for (int i = _shared.PendingConnects.Count - 1; i >= 0; i--)
+            try
             {
-                PendingCoinConnect pending = _shared.PendingConnects[i];
-                if ((DateTime.UtcNow - pending.AddedUtc).TotalMinutes > 10)
+                for (int i = _shared.PendingConnects.Count - 1; i >= 0; i--)
                 {
-                    AddSessionCoinExclusion(pending.ScreenerIdx, pending.BaseCoin, "таймаут ожидания Screener");
-                    _shared.PendingConnects.RemoveAt(i);
-                    continue;
-                }
+                    PendingCoinConnect pending = _shared.PendingConnects[i];
+                    if ((DateTime.UtcNow - pending.AddedUtc).TotalMinutes > 10)
+                    {
+                        AddSessionCoinExclusion(pending.ScreenerIdx, pending.BaseCoin, "таймаут ожидания Screener");
+                        _shared.PendingConnects.RemoveAt(i);
+                        continue;
+                    }
 
-                if (IsSessionCoinExcluded(pending.ScreenerIdx, pending.BaseCoin))
-                {
-                    _shared.PendingConnects.RemoveAt(i);
-                    continue;
-                }
+                    if (IsSessionCoinExcluded(pending.ScreenerIdx, pending.BaseCoin))
+                    {
+                        _shared.PendingConnects.RemoveAt(i);
+                        continue;
+                    }
 
-                if (connected >= StagedConnectBatchSize)
-                {
-                    break;
-                }
+                    if (connected >= StagedConnectBatchSize)
+                    {
+                        break;
+                    }
 
-                if (TryConnectCoinOnScreener(pending.ScreenerIdx, pending.BaseCoin))
-                {
-                    _shared.PendingConnects.RemoveAt(i);
-                    connected++;
+                    if (TryConnectCoinOnScreener(pending.ScreenerIdx, pending.BaseCoin))
+                    {
+                        _shared.PendingConnects.RemoveAt(i);
+                        connected++;
+                    }
                 }
+            }
+            finally
+            {
+                EndConnectLogBatch();
             }
         }
 
@@ -2815,12 +2869,22 @@ namespace OsEngine.Robots.Arbitrage
 
         public void SeedFundingCacheFromPair(CarryTradePair pair)
         {
-            SeedFundingLegCache(pair.LongExIdx, pair.SecurityName, pair.FundingLong, pair.NextFundingTimeLong);
-            SeedFundingLegCache(pair.ShortExIdx, pair.SecurityName, pair.FundingShort, pair.NextFundingTimeShort);
+            if (!CarryTradePairCoinGuard.TryGetCoin(pair, out string coin))
+            {
+                return;
+            }
+
+            SeedFundingLegCache(pair.LongExIdx, coin, pair.FundingLong, pair.NextFundingTimeLong);
+            SeedFundingLegCache(pair.ShortExIdx, coin, pair.FundingShort, pair.NextFundingTimeShort);
         }
 
         private void SeedFundingLegCache(int screenerIdx, string coin, decimal rate, DateTime nextFundingUtc)
         {
+            if (string.IsNullOrWhiteSpace(coin))
+            {
+                return;
+            }
+
             if (!_shared.FundingCaches[screenerIdx].TryGetValue(coin, out var cache))
             {
                 cache = new FundingEntity
@@ -2842,7 +2906,12 @@ namespace OsEngine.Robots.Arbitrage
 
         public void RefreshPairFundingTimes(CarryTradePair pair)
         {
-            if (_shared.FundingCaches[pair.LongExIdx].TryGetValue(pair.SecurityName, out var longFunding) &&
+            if (!CarryTradePairCoinGuard.TryGetCoin(pair, out string coin))
+            {
+                return;
+            }
+
+            if (_shared.FundingCaches[pair.LongExIdx].TryGetValue(coin, out var longFunding) &&
                 CarryTradeFundingTimeLogic.IsKnownFundingTime(longFunding.NextFundingTime))
             {
                 pair.NextFundingTimeLong = longFunding.NextFundingTime.ToUniversalTime();
@@ -2852,7 +2921,7 @@ namespace OsEngine.Robots.Arbitrage
                 }
             }
 
-            if (_shared.FundingCaches[pair.ShortExIdx].TryGetValue(pair.SecurityName, out var shortFunding) &&
+            if (_shared.FundingCaches[pair.ShortExIdx].TryGetValue(coin, out var shortFunding) &&
                 CarryTradeFundingTimeLogic.IsKnownFundingTime(shortFunding.NextFundingTime))
             {
                 pair.NextFundingTimeShort = shortFunding.NextFundingTime.ToUniversalTime();
@@ -2869,28 +2938,48 @@ namespace OsEngine.Robots.Arbitrage
         public void RefreshFundingFromSignalPairs()
         {
             var now = DateTime.UtcNow;
+            BeginFundingPinBatch();
 
-            foreach (var pair in SnapshotActiveTradePairs())
+            try
             {
-                ResolvePairTabs(pair, out BotTabSimple tLong, out BotTabSimple tShort);
-
-                if (tLong != null)
+                foreach (var pair in SnapshotActiveTradePairs())
                 {
-                    UpdateFundingFromOsEngine(tLong, pair.SecurityName, pair.LongExIdx, now);
-                }
+                    if (!CarryTradePairCoinGuard.TryGetCoin(pair, out string coin))
+                    {
+                        continue;
+                    }
 
-                if (tShort != null)
-                {
-                    UpdateFundingFromOsEngine(tShort, pair.SecurityName, pair.ShortExIdx, now);
-                }
+                    ResolvePairTabs(pair, out BotTabSimple tLong, out BotTabSimple tShort);
 
-                RefreshPairFundingTimes(pair);
+                    if (tLong != null)
+                    {
+                        UpdateFundingFromOsEngine(tLong, coin, pair.LongExIdx, now);
+                    }
+
+                    if (tShort != null)
+                    {
+                        UpdateFundingFromOsEngine(tShort, coin, pair.ShortExIdx, now);
+                    }
+
+                    RefreshPairFundingTimes(pair);
+                }
+            }
+            finally
+            {
+                EndFundingPinBatch();
             }
         }
 
         public bool TryGetFundingDiagnostics(CarryTradePair pair, out string message)
         {
             message = string.Empty;
+
+            if (!CarryTradePairCoinGuard.TryGetCoin(pair, out _))
+            {
+                message = "нет имени монеты (SecurityName)";
+                return false;
+            }
+
             var now = DateTime.UtcNow;
             RefreshPairFundingTimes(pair);
 
@@ -2986,10 +3075,11 @@ namespace OsEngine.Robots.Arbitrage
 
                     if (_bot.EnableDebugLogs.ValueBool && timePinned)
                     {
-                        _bot.SendBotLog(
+                        string pinKey = $"{securityName}@{screenerIdx}";
+                        string line =
                             $"💰 {securityName}@{screenerIdx}: rate={funding.CurrentValue:F4}, " +
-                            $"next={cache.NextFundingTime:yyyy-MM-dd HH:mm:ss} UTC (pinned)",
-                            LogMessageType.System);
+                            $"next={cache.NextFundingTime:yyyy-MM-dd HH:mm:ss} UTC (pinned)";
+                        QueueFundingPinLog(pinKey, line, nowUtc);
                     }
                 }
                 else if (_bot.EnableDebugLogs.ValueBool &&
@@ -3075,6 +3165,141 @@ namespace OsEngine.Robots.Arbitrage
 
             _lastFundingPinLog[key] = nowUtc;
             return true;
+        }
+
+        private void BeginFundingPinBatch()
+        {
+            _fundingPinBatchActive = true;
+            _fundingPinBatchLines.Clear();
+        }
+
+        private void EndFundingPinBatch()
+        {
+            if (!_fundingPinBatchActive)
+            {
+                return;
+            }
+
+            _fundingPinBatchActive = false;
+            FlushFundingPinBatch();
+        }
+
+        private void QueueFundingPinLog(string pinKey, string line, DateTime nowUtc)
+        {
+            if (!_bot.EnableDebugLogs.ValueBool || string.IsNullOrEmpty(line))
+            {
+                return;
+            }
+
+            if (!ShouldLogFundingPin(pinKey, nowUtc))
+            {
+                return;
+            }
+
+            if (_fundingPinBatchActive)
+            {
+                _fundingPinBatchLines.Add(line);
+                return;
+            }
+
+            _bot.SendBotLog(line, LogMessageType.System);
+        }
+
+        private void FlushFundingPinBatch()
+        {
+            if (!_bot.EnableDebugLogs.ValueBool || _fundingPinBatchLines.Count == 0)
+            {
+                return;
+            }
+
+            if (_fundingPinBatchLines.Count >= CarryTradeExchangeWarmPriority.BatchSummaryMinCount)
+            {
+                _bot.SendBotLog(
+                    CarryTradeExchangeWarmPriority.FormatBurstSummary("💰 Funding pinned", _fundingPinBatchLines),
+                    LogMessageType.System);
+                return;
+            }
+
+            foreach (string line in _fundingPinBatchLines)
+            {
+                _bot.SendBotLog(line, LogMessageType.System);
+            }
+        }
+
+        private void BeginConnectLogBatch()
+        {
+            _connectBatchActive = true;
+            _connectBatchLines.Clear();
+        }
+
+        private void EndConnectLogBatch()
+        {
+            if (!_connectBatchActive)
+            {
+                return;
+            }
+
+            _connectBatchActive = false;
+            FlushConnectLogBatch();
+        }
+
+        private bool ShouldLogConnect(string key, DateTime nowUtc)
+        {
+            if (string.IsNullOrEmpty(key))
+            {
+                return false;
+            }
+
+            if (_lastConnectLog.TryGetValue(key, out DateTime last) &&
+                (nowUtc - last) < CarryTradeExchangeWarmPriority.ConnectLogThrottle)
+            {
+                return false;
+            }
+
+            _lastConnectLog[key] = nowUtc;
+            return true;
+        }
+
+        private void QueueConnectLog(string key, string line, DateTime nowUtc)
+        {
+            if (string.IsNullOrEmpty(line))
+            {
+                return;
+            }
+
+            if (!ShouldLogConnect(key, nowUtc))
+            {
+                return;
+            }
+
+            if (_connectBatchActive)
+            {
+                _connectBatchLines.Add(line);
+                return;
+            }
+
+            _bot.SendBotLog(line, LogMessageType.System);
+        }
+
+        private void FlushConnectLogBatch()
+        {
+            if (_connectBatchLines.Count == 0)
+            {
+                return;
+            }
+
+            if (_connectBatchLines.Count >= CarryTradeExchangeWarmPriority.BatchSummaryMinCount)
+            {
+                _bot.SendBotLog(
+                    CarryTradeExchangeWarmPriority.FormatBurstSummary("✅ Connect batch", _connectBatchLines),
+                    LogMessageType.System);
+                return;
+            }
+
+            foreach (string line in _connectBatchLines)
+            {
+                _bot.SendBotLog(line, LogMessageType.System);
+            }
         }
 
         private void PruneFundingPinLogKeys(HashSet<BotTabSimple> retainTabs)
@@ -3203,6 +3428,11 @@ namespace OsEngine.Robots.Arbitrage
 
         public BotTabSimple GetTab(int idx, string coin)
         {
+            if (string.IsNullOrWhiteSpace(coin) || idx < 0 || idx >= _shared.TabCaches.Count)
+            {
+                return null;
+            }
+
             return _shared.TabCaches[idx].TryGetValue(coin, out var tab) ? tab : null;
         }
 
@@ -3520,9 +3750,37 @@ namespace OsEngine.Robots.Arbitrage
             _lastReloadSecuritiesUtc[screenerIdx] = now;
         }
 
+        private int ComparePendingConnectSlowExchangeFirst(PendingCoinConnect a, PendingCoinConnect b)
+        {
+            int byExchange = CarryTradeExchangeWarmPriority.GetConnectPriority(GetExchangeId(a.ScreenerIdx))
+                .CompareTo(CarryTradeExchangeWarmPriority.GetConnectPriority(GetExchangeId(b.ScreenerIdx)));
+            if (byExchange != 0)
+            {
+                return byExchange;
+            }
+
+            return string.Compare(a.BaseCoin, b.BaseCoin, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private void ConnectPairLegsSlowExchangeFirst(CarryTradePair pair)
+        {
+            if (!CarryTradePairCoinGuard.TryGetCoin(pair, out string coin))
+            {
+                return;
+            }
+
+            foreach (int screenerIdx in CarryTradeExchangeWarmPriority.OrderLegIndices(
+                         pair.LongExIdx,
+                         pair.ShortExIdx,
+                         GetExchangeId))
+            {
+                ConnectCoinOnScreener(screenerIdx, coin);
+            }
+        }
+
         private void ConnectCoinOnScreener(int screenerIdx, string baseCoin)
         {
-            if (IsSessionCoinExcluded(screenerIdx, baseCoin))
+            if (string.IsNullOrWhiteSpace(baseCoin) || IsSessionCoinExcluded(screenerIdx, baseCoin))
             {
                 return;
             }
@@ -3535,7 +3793,7 @@ namespace OsEngine.Robots.Arbitrage
 
         private bool TryConnectCoinOnScreener(int screenerIdx, string baseCoin)
         {
-            if (screenerIdx < 0 || screenerIdx >= _screeners.Count)
+            if (screenerIdx < 0 || screenerIdx >= _screeners.Count || string.IsNullOrWhiteSpace(baseCoin))
             {
                 return false;
             }
@@ -3584,10 +3842,11 @@ namespace OsEngine.Robots.Arbitrage
                     }
                 }
 
-                _bot.SendBotLog(
+                QueueConnectLog(
+                    $"{baseCoin}@{screenerIdx}",
                     $"✅ Connect: {baseCoin} на {_screeners[screenerIdx].TabName} ({tab.Connector.SecurityName}), " +
                     $"биржа={exchangeId}, маска={ExchangeSymbolTemplate.GetEffectiveTemplate(exchangeId, symbolExample)}",
-                    LogMessageType.System);
+                    DateTime.UtcNow);
                 return true;
             }
 

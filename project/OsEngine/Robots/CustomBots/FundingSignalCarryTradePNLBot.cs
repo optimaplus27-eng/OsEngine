@@ -323,6 +323,12 @@ namespace OsEngine.Robots.Arbitrage
             rateShort = 0m;
             reason = string.Empty;
 
+            if (!CarryTradePairCoinGuard.TryGetCoin(pair, out string coin))
+            {
+                reason = "нет имени монеты (SecurityName)";
+                return false;
+            }
+
             Connections.ResolvePairTabs(pair, out BotTabSimple tLong, out BotTabSimple tShort);
 
             if (tLong == null || tShort == null)
@@ -332,8 +338,8 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             DateTime now = DateTime.UtcNow;
-            Connections.UpdateFundingFromOsEngine(tLong, pair.SecurityName, pair.LongExIdx, now);
-            Connections.UpdateFundingFromOsEngine(tShort, pair.SecurityName, pair.ShortExIdx, now);
+            Connections.UpdateFundingFromOsEngine(tLong, coin, pair.LongExIdx, now);
+            Connections.UpdateFundingFromOsEngine(tShort, coin, pair.ShortExIdx, now);
 
             bool longOk = CarryTradeSettledFundingRateResolver.TryResolveRateFraction(
                 tLong.Funding?.CurrentValue ?? 0m,

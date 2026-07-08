@@ -16,14 +16,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.66", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.67", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.50", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.51", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -2381,6 +2381,40 @@ public class FundingSignalCarryTradeSupportTests
 
         Assert.True(CoinNameNormalizer.TryGetTabCacheKey("LABUSDT", "USDT", out string labKey));
         Assert.Equal("LAB", labKey);
+    }
+
+    [Fact]
+    public void PairCoinGuard_RejectsNullOrBlankSecurityName()
+    {
+        Assert.False(CarryTradePairCoinGuard.TryGetCoin(null, out _));
+        Assert.False(CarryTradePairCoinGuard.TryGetCoin(new CarryTradePair { SecurityName = " " }, out _));
+        Assert.True(CarryTradePairCoinGuard.TryGetCoin(new CarryTradePair { SecurityName = " LAB " }, out string coin));
+        Assert.Equal("LAB", coin);
+    }
+
+    [Fact]
+    public void ExchangeWarmPriority_BinanceConnectsBeforeBybit()
+    {
+        Assert.True(
+            CarryTradeExchangeWarmPriority.GetConnectPriority("binance") <
+            CarryTradeExchangeWarmPriority.GetConnectPriority("bybit"));
+
+        int[] order = CarryTradeExchangeWarmPriority.OrderLegIndices(
+            longExIdx: 3,
+            shortExIdx: 0,
+            exchangeIdForScreener: idx => idx == 0 ? "binance" : "bybit");
+        Assert.Equal(new[] { 0, 3 }, order);
+    }
+
+    [Fact]
+    public void ExchangeWarmPriority_FormatBurstSummary_GroupsMultipleLines()
+    {
+        string summary = CarryTradeExchangeWarmPriority.FormatBurstSummary(
+            "💰 Funding pinned",
+            new[] { "LAB@0", "GWEI@1", "SLX@2" });
+
+        Assert.StartsWith("💰 Funding pinned (3):", summary);
+        Assert.Contains("LAB@0", summary);
     }
 
     [Fact]

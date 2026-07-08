@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.5`, **Executor PNL `v1.3.50`** (CarryTradeCore `v1.6.66`). MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.5`, **Executor PNL `v1.3.51`** (CarryTradeCore `v1.6.67`). MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -774,6 +774,19 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 - **Наследует core v1.6.31:** dead-code cleanup + сохранён fallback time-exit в ядре. Логика двухфазного PNL-выхода без изменений.
 - UI Version: `1.3.15 (core 1.6.31)`.
 
+### Executor v1.6.67 (2026-07-08) — SecurityName guards + Binance-first warm + log throttle
+
+- **Poll-path null key (хвост):** `CarryTradePairCoinGuard` — guard `SecurityName` в `TryOpenPairsInFundingWindow`, `TryBuildOpenCandidate`, `RefreshPairFundingTimes`, `TryGetFundingDiagnostics`, `GetTab`, connect/seed funding caches.
+- **Binance-first warm:** `CarryTradeExchangeWarmPriority` — медленные биржи (binance → bitget → okx → bybit) подключаются первыми в `EnsureFundingWindowLegsConnected`, `EnforceSelectiveConnection`, `RetryPendingConnects`, CSV connect.
+- **Лог-спам funding/connect:** `💰 (pinned)` — throttle 5 мин/ключ + batch-сводка при ≥2 legs за poll; `✅ Connect` — throttle 5 мин + batch при staged/CSV connect.
+- **Тесты:** `PairCoinGuard_*`, `ExchangeWarmPriority_*`.
+- **Память:** `_lastConnectLog` + эфемерные batch-списки на poll/connect; без новых таймеров/event-подписок.
+
+### Executor PnL v1.3.51 (2026-07-08) — `FundingSignalCarryTradePNLBot` (production)
+
+- **Наследует core v1.6.67:** SecurityName guards, Binance-first warm, funding/connect log throttle.
+- UI Version: `1.3.51 (core 1.6.67)`.
+
 ### Executor v1.6.66 (2026-07-08) — poll freeze fix + settlement-first
 
 - **Симптом (08.07):** poll завис на `EnsureFundingWindowLegsConnected` / входе LAB в 02:58 UTC; settlement 03:00 не обработан; watchdog молчал 4+ ч; UI Not Responding.
@@ -907,7 +920,7 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 ### Executor v1.6.56 (2026-07-06) — release packaging (fix plan complete)
 
 - **Память (v1.6.55–v1.6.56):** `HasUnownedCarryLegsForCoin` — эфемерный journal-scan на tick (`pairsSnapshot` на stack, без накопления); `ShouldBlockNewOpenForCoin` / rollback-хелперы — stateless static; новых таймеров, event-подписок и static-словарей нет.
-- **Production:** Scanner v1.8.5 + **`FundingSignalCarryTradePNLBot`** v1.3.50 (core v1.6.66).
+- **Production:** Scanner v1.8.5 + **`FundingSignalCarryTradePNLBot`** v1.3.51 (core v1.6.67).
 
 ### Executor PnL v1.3.40 (2026-07-06) — `FundingSignalCarryTradePNLBot` (production)
 

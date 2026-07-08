@@ -525,11 +525,17 @@ namespace OsEngine.Robots.Arbitrage
             candidate = null;
             skipReason = string.Empty;
 
+            if (!CarryTradePairCoinGuard.TryGetCoin(pair, out string coin))
+            {
+                skipReason = "нет имени монеты (SecurityName)";
+                return false;
+            }
+
             bool longReady = _connections.IsPairLegReady(pair, isLong: true);
             bool shortReady = _connections.IsPairLegReady(pair, isLong: false);
             if (!longReady || !shortReady)
             {
-                if (ShouldLogLegNotReady(pair.SecurityName))
+                if (ShouldLogLegNotReady(coin))
                 {
                     _connections.ResolvePairTabs(pair, out BotTabSimple longTabDiag, out BotTabSimple shortTabDiag);
                     _bot.SendBotLog(
@@ -549,24 +555,24 @@ namespace OsEngine.Robots.Arbitrage
                 return false;
             }
 
-            if (!_shared.FundingCaches[pair.LongExIdx].ContainsKey(pair.SecurityName))
+            if (!_shared.FundingCaches[pair.LongExIdx].ContainsKey(coin))
             {
                 skipReason = $"нет funding в кэше long ({pair.LongExName})";
                 return false;
             }
 
-            var lastUpdate = _shared.FundingCaches[pair.LongExIdx][pair.SecurityName].TimeUpdate;
+            var lastUpdate = _shared.FundingCaches[pair.LongExIdx][coin].TimeUpdate;
             if ((DateTime.UtcNow - lastUpdate).TotalMinutes > 30 && !_bot.UsePaperTrading.ValueBool)
             {
-                _bot.SendBotLog($"⚠️ {pair.SecurityName}: funding устарел (>30 мин)", LogMessageType.System);
+                _bot.SendBotLog($"⚠️ {coin}: funding устарел (>30 мин)", LogMessageType.System);
                 skipReason = "funding устарел";
                 return false;
             }
 
-            decimal fundingLong = _shared.FundingCaches[pair.LongExIdx].TryGetValue(pair.SecurityName, out var fl)
+            decimal fundingLong = _shared.FundingCaches[pair.LongExIdx].TryGetValue(coin, out var fl)
                 ? fl.CurrentValue
                 : pair.FundingLong;
-            decimal fundingShort = _shared.FundingCaches[pair.ShortExIdx].TryGetValue(pair.SecurityName, out var fs)
+            decimal fundingShort = _shared.FundingCaches[pair.ShortExIdx].TryGetValue(coin, out var fs)
                 ? fs.CurrentValue
                 : pair.FundingShort;
 
