@@ -1,0 +1,161 @@
+---
+description: Правила разработки funding/carry-trade ботов по паттернам CustomBots (executor + scanner)
+globs: project/OsEngine/Robots/CustomBots/**/*.cs
+alwaysApply: false
+---
+
+# Carry-Trade / Funding Bot — правила разработки
+
+Эталон: `FundingShortListSignalCarryTradeBot` (scanner) → CSV → `FundingSignalCarryTradePNLBot` (executor).
+Логика — в `FundingSignalCarryTradeSupport.cs` + unit-тесты. Читай `README_FundingCarryTradeBots.md` перед правками.
+
+**Архитектура:** один writer, один reader, связь только через CSV. Не копировать `DynamicCarryTradeBot`, `CarryTradeDebugTester`, `NormalizationTester`.
+
+| Слой | Файлы |
+|------|-------|
+| Support (чистая логика) | `FundingSignalCarryTradeSupport.cs` |
+| Connect / warm | `FundingSignalConnectionManager.cs` |
+| Open/close | `FundingSignalTradeExecutor.cs` |
+| Lifecycle / hedge | `FundingSignalPositionLifecycle.cs` |
+| PNL-выход | `FundingSignalCarryTradePNLBot.cs` (override close only) |
+
+---
+
+## 1. Комиссии
+
+- Доля комиссии: `Commission Ex N% / 100` на каждую биржу.
+- Entry PnL%: **4 сделки** — `askLong + bidShort + bidLong + askShort`, каждая × volume × fee (`CarryTradePnlLogic.CalculatePairPnlPercent`).
+- Close: `(entryLong+exitLong)×qty×feeLong + (exitShort+entryShort)×qty×feeShort` (`CarryTradeClosePnlLogic`).
+- CSV `pnl_pct` / `total_commissions` — **не использовать** для торговых решений (scanner пишет 0).
+
+## 2. Математика PNL
+
+- OsEngine rate: `FromOsEngineValue(v) = v / 100` (коннектор хранит rate×100).
+- Funding profit: `-rateLong×vol×askLong`; short-leg funding только если `ShouldSubtractShortLegFunding` (tolerance **60 min** по settlement).
+- `SpreadFund = fundingShort − fundingLong` — ориентация ног через `CarryTradeLegResolver` по **live** `tab.Funding`, не только CSV.
+- Min PNL % после fees: default **0.02**; блокировать вход ниже порога.
+- PNL bot (production): HOLD → ARMED → close по `PNL_trading` / `:50` UTC (`FundingSignalCarryTradePNLBot`).
+- Тайминг: `next_funding_*_time` из CSV/live; **не** `funding_interval_minutes` (константа 480 в CSV).
+- Debug: `📐 PNL CHECK` через `CarryTradePnlBreakdown.FormatCheckLog`.
+
+## 3. Синхронность
+
+- Мутации `TradePairs`, fingerprint, open-state — под `lock (_bot.Sync)`.
+- Открытие: **long first**, short после успеха long; rollback при fail short.
+- `UniqueComment`: `COIN_yyyyMMdd_HHmmssfff_SEQ` (монотонный seq, не только `created_at`).
+- Opening in progress: timeout **120s** → rollback + `CarryTradeReentryGuard.RegisterFail`.
+- Poll: `Monitor.TryEnter(_pollSync)` — без overlap.
+- Journal-heavy шаги откладывать при screener refresh.
+
+## 4. Спред / базис
+
+- Funding spread: `spread_fund` в CSV = short − long rate.
+- Price spread: `|askLong − bidShort| / mid × 100` (`CalculatePriceLegSpreadPct`).
+- **Max Entry Price Spread Filter** (default off, порог **1.5%**): блок только если `askLong > bidShort` И spread > порога.
+- Scanner: ранжирование по `SpreadFund ↓` **после** REST funding, не по порядку CoinGlass.
+
+## 5. Маржа
+
+- Volume: Contracts / Contract currency / Deposit percent + `Asset in portfolio`.
+- `ApplyVolumeStep` — `Security.VolumeStep` + `DecimalsVolume`; **`Lot` ≠ VolumeStep**.
+- Live guard: USDT + `MaxPoses` exposure cap; paper — skip balance filter.
+
+## 6. Недохедж (объём)
+
+- Pre-check объёма **обеих** ног до ордеров (`CarryTradeVolumeValidator`).
+- `TryAlignPairVolume` — floor по step обеих бирж (max 16 iter).
+- После fill: `long.OpenVolume == short.OpenVolume == pair.OpenVolume`; mismatch → немедленный rollback + RegisterFail.
+- «Hedge only» в PnL = misaligned funding time, не volume.
+
+## 7. Slippage
+
+- `Slippage %` default **0.05**; long limit `ask×(1+slip)`, short `bid×(1−slip)`.
+- Ликвидность: depth стакана до slip-adjusted limit ≥ volume (`OrderBookLiquidityHelper`).
+- Плохая ликвидность → priority +15 (fail threshold `< 6`). Entry — limit, не market.
+
+## 8. Логирование
+
+- `SendBotLog` / `SendUserLog`; Trade-type Telegram дублировать не нужно.
+- Error → только реальные сбои; catalog-not-ready / делист после проверки → **System**.
+- Throttle: connect/funding pin **5 min**/key; hedge attempt **15s**; prune maps в `TrimTabThrottleCaches`.
+- Session coin exclusion + «не найдена» — **один раз** на coin@exchange.
+- Эмодзи: `📥` CSV, `🔌` connect, `⛔` block, `🚨` hedge, `📐` PNL.
+
+## 9. Актуальность CSV
+
+- Atomic write: `File.Replace` (`SignalCsvWriter`).
+- Reload по fingerprint; hot-reload с open legs — diff + `CarryOverPositionState`.
+- `Stale Cycle Recovery` default **30 min** → Idle + re-read.
+- Один scanner на один CSV path; SLA ≤ **3 min** после :35 UTC.
+- Baseline-only (BTC/ETH/SOL) → User log `нет монет в CSV`.
+
+## 10. Лимиты
+
+- One pair per symbol; `Max Warm Coins` default **8**; Warm Tier **120 min**.
+- Coin mode: One coin only / Any coins; `Max Open Priority Score` default `< 6`.
+- Reentry: cooldown **60s**, max **2** fails/settlement → `FundingOpenWindowMissed`.
+- Staged connect: max **4** coins/poll.
+
+## 11. Vol filter (ликвидность)
+
+- Executor: **order book depth**, не 24h volume.
+- CSV `liquidity_score` — informational; scanner export path **без** liquidity filter на export.
+
+## 12. TradFi фильтр
+
+- `Skip TradFi Perps` default **on**; registry = manual + dynamic Binance `TRADIFI_PERPETUAL`.
+- keep-last-good при сбое REST; purge пар после обновления списка.
+- Scanner tradable filter: `PERPETUAL` **и** `TRADIFI_PERPETUAL`.
+
+## 13. API риски
+
+- `API Request Delay` default **500 ms**; `WaitForApiRateLimit` на executor.
+- `IsExchangeSecuritiesCatalogReady` перед exclusion (BTC в каталоге или count ≥ 50/150).
+- Selective enforce (managed tabs); full scan **60 min**; `ReloadSecurities` throttle **5 min**.
+- Cancel async via CTS on Regime Off / DeleteBot; CoinGlass timeout **120s**.
+
+## 14. Recovery
+
+- Порядок: CSV load → recovery → sweep orphans.
+- `IsRecoveryOnly` пары — не merge в CSV pair по coin; не открывать новые входы.
+- Unowned legs блокируют вход **на той же монете** (`CarryTradeOrphanOpenGuard`).
+- Orphan sweep: journal-owned → recover, не close.
+
+## 15. Верификация PnL
+
+- Pre-entry breakdown + test `CarryTradePnlLogic_MatchesScannerFundingPnl`.
+- Settlement snapshot: `CarryTradeSettledFundingRateResolver`, tolerance **90 min**.
+- `CarryTradeBookSanity` — crossed book не считать прибылью.
+- `lastProcessedSettlementUtc` — не обрабатывать settlement дважды.
+
+## 16. Защита позиций
+
+- OpeningFail → rollback opposite leg by comment/pos#.
+- Open legs всегда в allowed + journal-pin; disconnect ≠ hedge.
+- Hedge только при исчезновении ноги из **journal** (`PositionsAll`), не по `IsConnected`.
+- Safe trim: `allowDeleteOrphanTabs: false` при open legs.
+- Force orphan close: offline **≥3 min** при bot-initiated close.
+
+## 17. Фильтрация сигналов / спредов
+
+- Scanner: broad export, фильтр Min PNL — на **executor**, не в scanner export.
+- Executor pipeline: TradFi → spread → Min PNL → priority → coin limits → balance → volume → reentry → ready.
+- `Regime OnlyClose`: без новых входов, только close.
+- Delist validation: `TradableInstrumentsCache` до REST funding (scanner).
+
+## 18. Прочее (обязательно)
+
+- Версии: `FundingSignalBotVersion` + `VERSION_*.txt` + README changelog.
+- Тесты в `FundingSignalCarryTradeSupportTests.cs` для новой логики.
+- Screener: on-demand `EnsureCoinProvisioned`, без Select All.
+- `dotnet build OsEngine.sln` после правок.
+- Memory audit: без неограниченных Dictionary без prune; без лишних таймеров/event-подписок.
+
+### Антипаттерны (из production-инцидентов)
+
+- Error + session exclusion до готовности `server.Securities`
+- `ToDictionary` по coin при recovery+CSV warm overlap
+- OrphanSweep на HOLD/ARMED после CSV reload
+- Tab resolve только по coin без journal binding
+- Два executor на один CSV
+- Доверять stale `premiumIndex` без tradable filter
