@@ -1,4 +1,6 @@
+using System;
 using System.Collections.Generic;
+using System.IO;
 using OsEngine.Robots.Arbitrage;
 using OsEngine.Robots.Arbitrage.FundingSignals;
 using Xunit;
@@ -671,6 +673,68 @@ public class FundingSignalCarryTradeSupportTests
             "bybit"));
         Assert.Equal(150, CarryTradeCoinProvisionLogic.GetMinSecuritiesForExchange("bybit"));
         Assert.Equal(50, CarryTradeCoinProvisionLogic.GetMinSecuritiesForExchange("unknown"));
+    }
+
+    [Fact]
+    public void FundingAccumulator_ComputesPerLegAndNet()
+    {
+        var amounts = CarryTradeFundingAccumulatorLogic.ComputeSettlementAmounts(
+            volume: 100m,
+            fundingRateLong: 0.0001m,
+            fundingRateShort: 0.0002m,
+            askLong: 10m,
+            bidShort: 10m,
+            includeShortLegFunding: true);
+
+        Assert.Equal(-0.1m, amounts.LongUsdt);
+        Assert.Equal(0.2m, amounts.ShortUsdt);
+        Assert.Equal(0.1m, amounts.NetUsdt);
+    }
+
+    [Fact]
+    public void FundingLedger_AppendRestoreAndDelete()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "funding-ledger-test-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var pair = new CarryTradePair
+            {
+                SecurityName = "LAB",
+                UniqueComment = "LAB_20260708_test",
+                OpenVolume = 50m
+            };
+
+            DateTime settled = new DateTime(2026, 7, 8, 12, 0, 0, DateTimeKind.Utc);
+            var amounts = CarryTradeFundingAccumulatorLogic.ComputeSettlementAmounts(
+                50m, 0.0001m, 0.0002m, 2m, 2m, includeShortLegFunding: true);
+
+            Assert.True(CarryTradeFundingLedgerStore.TryAppendSettlement(
+                pair, settled, 0.0001m, 0.0002m, amounts, dir));
+            Assert.Equal(1, pair.FundingSettlementCount);
+            Assert.Equal(amounts.NetUsdt, pair.AccumulatedFundingNetUsdt);
+
+            var restored = new CarryTradePair
+            {
+                SecurityName = "LAB",
+                UniqueComment = "LAB_20260708_test"
+            };
+            Assert.True(CarryTradeFundingLedgerStore.TryRestorePair(restored, dir));
+            Assert.Equal(pair.AccumulatedFundingNetUsdt, restored.AccumulatedFundingNetUsdt);
+            Assert.Equal(settled, restored.LastProcessedSettlementUtc);
+
+            Assert.False(CarryTradeFundingLedgerStore.TryAppendSettlement(
+                pair, settled, 0.0001m, 0.0002m, amounts, dir));
+
+            CarryTradeFundingLedgerStore.TryDelete(pair.UniqueComment, dir);
+            Assert.False(File.Exists(CarryTradeFundingLedgerStore.BuildLedgerFilePath(dir, pair.UniqueComment)));
+        }
+        finally
+        {
+            if (Directory.Exists(dir))
+            {
+                Directory.Delete(dir, recursive: true);
+            }
+        }
     }
 
     [Fact]

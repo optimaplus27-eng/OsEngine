@@ -1860,6 +1860,13 @@ namespace OsEngine.Robots.Arbitrage
         }
 
         /// <summary>
+        /// Хук после полного закрытия carry-пары (journal пуст по паре). PNL-бот удаляет funding ledger.
+        /// </summary>
+        internal virtual void OnPairPositionFullyClosed(CarryTradePair pair)
+        {
+        }
+
+        /// <summary>
         /// Решение о закрытии открытой пары. Базовая реализация — выход по времени:
         /// N минут после фактического funding settlement (Exit After Hour). Боты-наследники
         /// (например FundingSignalCarryTradePNLBot) переопределяют логику выхода.

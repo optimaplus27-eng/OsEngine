@@ -1,9 +1,10 @@
 FundingSignalCarryTradeBot (CarryTradeCore)
-Version: 1.6.69
+Version: 1.6.70
 Platform: OsEngine 2.0.1.8
 Date: 2026-07-08
 
 Base bot: FundingSignalCarryTradeBot
+Changes: v1.6.70 — funding ledger hook OnPairPositionFullyClosed (delete ledger в PNL-наследнике).
 Changes: v1.6.69 — connect fix: guard готовности server.Securities (IsExchangeSecuritiesCatalogReady) перед Error/exclusion; лог «не найдена» → System + dedup при первом exclusion.
 Changes: v1.6.68 — memory audit release: PruneConnectLogKeys в TrimTabThrottleCaches (_lastConnectLog).
 Changes: v1.6.67 — SecurityName guards (poll-path); Binance-first warm + staged connect priority; throttle/batch 💰 pinned и ✅ Connect логов.

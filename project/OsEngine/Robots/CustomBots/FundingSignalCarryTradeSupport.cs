@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.69";
+        public const string Version = "1.6.70";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -34,7 +34,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.53";
+        public const string Version = "1.3.54";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -3561,6 +3561,371 @@ namespace OsEngine.Robots.Arbitrage
 
         /// <summary>Заполнено в post-settlement отчёте (PNL-бот).</summary>
         public DateTime? SettlementUtc { get; set; }
+
+        /// <summary>Текущий settlement — модельная оценка funding cash-flow (USDT).</summary>
+        public decimal CurrentSettlementFundingLongUsdt { get; set; }
+        public decimal CurrentSettlementFundingShortUsdt { get; set; }
+        public decimal CurrentSettlementFundingNetUsdt { get; set; }
+
+        /// <summary>Накопленный funding с момента открытия позиции (USDT).</summary>
+        public decimal AccumulatedFundingLongUsdt { get; set; }
+        public decimal AccumulatedFundingShortUsdt { get; set; }
+        public decimal AccumulatedFundingNetUsdt { get; set; }
+        public int FundingSettlementCount { get; set; }
+    }
+
+    /// <summary>
+    /// Модельный cash-flow funding на один settlement (та же формула, что settlement snapshot / PNL_funding).
+    /// </summary>
+    public readonly struct CarryTradeFundingSettlementAmounts
+    {
+        public CarryTradeFundingSettlementAmounts(
+            decimal longUsdt,
+            decimal shortUsdt,
+            bool includeShortLegFunding)
+        {
+            LongUsdt = longUsdt;
+            ShortUsdt = shortUsdt;
+            IncludeShortLegFunding = includeShortLegFunding;
+            NetUsdt = longUsdt + shortUsdt;
+        }
+
+        public decimal LongUsdt { get; }
+        public decimal ShortUsdt { get; }
+        public decimal NetUsdt { get; }
+        public bool IncludeShortLegFunding { get; }
+    }
+
+    public static class CarryTradeFundingAccumulatorLogic
+    {
+        public static CarryTradeFundingSettlementAmounts ComputeSettlementAmounts(
+            decimal volume,
+            decimal fundingRateLong,
+            decimal fundingRateShort,
+            decimal askLong,
+            decimal bidShort,
+            bool includeShortLegFunding)
+        {
+            decimal longUsdt = -fundingRateLong * volume * askLong;
+            decimal shortUsdt = includeShortLegFunding
+                ? fundingRateShort * volume * bidShort
+                : 0m;
+            return new CarryTradeFundingSettlementAmounts(longUsdt, shortUsdt, includeShortLegFunding);
+        }
+
+        public static void ApplySettlementToPair(CarryTradePair pair, CarryTradeFundingSettlementAmounts amounts)
+        {
+            if (pair == null)
+            {
+                return;
+            }
+
+            pair.LastSettlementFundingLongUsdt = amounts.LongUsdt;
+            pair.LastSettlementFundingShortUsdt = amounts.ShortUsdt;
+            pair.LastSettlementFundingNetUsdt = amounts.NetUsdt;
+            pair.AccumulatedFundingLongUsdt += amounts.LongUsdt;
+            pair.AccumulatedFundingShortUsdt += amounts.ShortUsdt;
+            pair.AccumulatedFundingNetUsdt += amounts.NetUsdt;
+            pair.FundingSettlementCount++;
+        }
+
+        public static void CopyFundingTotalsToSnapshot(CarryTradeOpenSnapshot snapshot, CarryTradePair pair)
+        {
+            if (snapshot == null || pair == null)
+            {
+                return;
+            }
+
+            snapshot.CurrentSettlementFundingLongUsdt = pair.LastSettlementFundingLongUsdt;
+            snapshot.CurrentSettlementFundingShortUsdt = pair.LastSettlementFundingShortUsdt;
+            snapshot.CurrentSettlementFundingNetUsdt = pair.LastSettlementFundingNetUsdt;
+            snapshot.AccumulatedFundingLongUsdt = pair.AccumulatedFundingLongUsdt;
+            snapshot.AccumulatedFundingShortUsdt = pair.AccumulatedFundingShortUsdt;
+            snapshot.AccumulatedFundingNetUsdt = pair.AccumulatedFundingNetUsdt;
+            snapshot.FundingSettlementCount = pair.FundingSettlementCount;
+        }
+
+        public static void ResetPairFundingTotals(CarryTradePair pair)
+        {
+            if (pair == null)
+            {
+                return;
+            }
+
+            pair.LastSettlementFundingLongUsdt = 0m;
+            pair.LastSettlementFundingShortUsdt = 0m;
+            pair.LastSettlementFundingNetUsdt = 0m;
+            pair.AccumulatedFundingLongUsdt = 0m;
+            pair.AccumulatedFundingShortUsdt = 0m;
+            pair.AccumulatedFundingNetUsdt = 0m;
+            pair.FundingSettlementCount = 0;
+        }
+    }
+
+    /// <summary>
+    /// CSV-ledger funding settlement per open position (key = UniqueComment). Переживает рестарт OsEngine.
+    /// </summary>
+    public static class CarryTradeFundingLedgerStore
+    {
+        public const string DefaultDirectory = @"Engine\Log\FundingLedger";
+        private const string Header =
+            "settlement_utc,rate_long,rate_short,funding_long_usdt,funding_short_usdt,funding_net_usdt," +
+            "accumulated_long_usdt,accumulated_short_usdt,accumulated_net_usdt";
+
+        private static readonly object FileSync = new object();
+
+        public static string BuildLedgerFilePath(string ledgerDirectory, string uniqueComment)
+        {
+            string fileName = SanitizeFileName(uniqueComment);
+            if (string.IsNullOrEmpty(fileName))
+            {
+                return string.Empty;
+            }
+
+            return Path.Combine(ledgerDirectory ?? DefaultDirectory, fileName + ".csv");
+        }
+
+        public static bool TryRestorePair(CarryTradePair pair, string ledgerDirectory)
+        {
+            if (pair == null || string.IsNullOrWhiteSpace(pair.UniqueComment))
+            {
+                return false;
+            }
+
+            string path = BuildLedgerFilePath(ledgerDirectory, pair.UniqueComment);
+            if (string.IsNullOrEmpty(path) || !File.Exists(path))
+            {
+                return false;
+            }
+
+            lock (FileSync)
+            {
+                if (!TryReadLastRow(path, out CarryTradeFundingLedgerRow last))
+                {
+                    return false;
+                }
+
+                pair.LastSettlementFundingLongUsdt = last.FundingLongUsdt;
+                pair.LastSettlementFundingShortUsdt = last.FundingShortUsdt;
+                pair.LastSettlementFundingNetUsdt = last.FundingNetUsdt;
+                pair.AccumulatedFundingLongUsdt = last.AccumulatedLongUsdt;
+                pair.AccumulatedFundingShortUsdt = last.AccumulatedShortUsdt;
+                pair.AccumulatedFundingNetUsdt = last.AccumulatedNetUsdt;
+                pair.FundingSettlementCount = CountDataRows(path);
+                if (last.SettlementUtc.Year > 1970)
+                {
+                    pair.LastProcessedSettlementUtc = last.SettlementUtc;
+                }
+
+                return true;
+            }
+        }
+
+        public static bool TryAppendSettlement(
+            CarryTradePair pair,
+            DateTime settlementUtc,
+            decimal rateLong,
+            decimal rateShort,
+            CarryTradeFundingSettlementAmounts amounts,
+            string ledgerDirectory)
+        {
+            if (pair == null || string.IsNullOrWhiteSpace(pair.UniqueComment))
+            {
+                return false;
+            }
+
+            DateTime settled = settlementUtc.ToUniversalTime();
+            if (pair.LastProcessedSettlementUtc.ToUniversalTime() >= settled)
+            {
+                return false;
+            }
+
+            string path = BuildLedgerFilePath(ledgerDirectory, pair.UniqueComment);
+            if (string.IsNullOrEmpty(path))
+            {
+                return false;
+            }
+
+            string directory = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(directory))
+            {
+                Directory.CreateDirectory(directory);
+            }
+
+            lock (FileSync)
+            {
+                if (File.Exists(path) &&
+                    TryReadLastRow(path, out CarryTradeFundingLedgerRow existing) &&
+                    existing.SettlementUtc.ToUniversalTime() >= settled)
+                {
+                    return false;
+                }
+
+                CarryTradeFundingAccumulatorLogic.ApplySettlementToPair(pair, amounts);
+
+                var row = new CarryTradeFundingLedgerRow
+                {
+                    SettlementUtc = settled,
+                    RateLong = rateLong,
+                    RateShort = rateShort,
+                    FundingLongUsdt = amounts.LongUsdt,
+                    FundingShortUsdt = amounts.ShortUsdt,
+                    FundingNetUsdt = amounts.NetUsdt,
+                    AccumulatedLongUsdt = pair.AccumulatedFundingLongUsdt,
+                    AccumulatedShortUsdt = pair.AccumulatedFundingShortUsdt,
+                    AccumulatedNetUsdt = pair.AccumulatedFundingNetUsdt
+                };
+
+                if (!File.Exists(path))
+                {
+                    File.WriteAllText(path, Header + Environment.NewLine, Encoding.UTF8);
+                }
+
+                File.AppendAllText(path, FormatRow(row) + Environment.NewLine, Encoding.UTF8);
+            }
+
+            return true;
+        }
+
+        public static void TryDelete(string uniqueComment, string ledgerDirectory)
+        {
+            string path = BuildLedgerFilePath(ledgerDirectory, uniqueComment);
+            if (string.IsNullOrEmpty(path))
+            {
+                return;
+            }
+
+            lock (FileSync)
+            {
+                if (File.Exists(path))
+                {
+                    File.Delete(path);
+                }
+            }
+        }
+
+        private static string SanitizeFileName(string uniqueComment)
+        {
+            if (string.IsNullOrWhiteSpace(uniqueComment))
+            {
+                return string.Empty;
+            }
+
+            char[] invalid = Path.GetInvalidFileNameChars();
+            var sb = new StringBuilder(uniqueComment.Trim().Length);
+            foreach (char ch in uniqueComment.Trim())
+            {
+                sb.Append(invalid.Contains(ch) ? '_' : ch);
+            }
+
+            string name = sb.ToString();
+            return string.IsNullOrWhiteSpace(name) ? string.Empty : name;
+        }
+
+        private static int CountDataRows(string path)
+        {
+            string[] lines = File.ReadAllLines(path);
+            int count = 0;
+            for (int i = 0; i < lines.Length; i++)
+            {
+                if (string.IsNullOrWhiteSpace(lines[i]) || lines[i].StartsWith("settlement_utc", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                count++;
+            }
+
+            return count;
+        }
+
+        private static bool TryReadLastRow(string path, out CarryTradeFundingLedgerRow row)
+        {
+            row = default;
+            if (!File.Exists(path))
+            {
+                return false;
+            }
+
+            string[] lines = File.ReadAllLines(path);
+            for (int i = lines.Length - 1; i >= 0; i--)
+            {
+                if (string.IsNullOrWhiteSpace(lines[i]) || lines[i].StartsWith("settlement_utc", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                return TryParseRow(lines[i], out row);
+            }
+
+            return false;
+        }
+
+        private static bool TryParseRow(string line, out CarryTradeFundingLedgerRow row)
+        {
+            row = default;
+            if (string.IsNullOrWhiteSpace(line))
+            {
+                return false;
+            }
+
+            string[] parts = line.Split(',');
+            if (parts.Length < 9)
+            {
+                return false;
+            }
+
+            if (!DateTime.TryParse(parts[0], CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out DateTime settlementUtc))
+            {
+                return false;
+            }
+
+            row = new CarryTradeFundingLedgerRow
+            {
+                SettlementUtc = settlementUtc.ToUniversalTime(),
+                RateLong = ParseDecimal(parts[1]),
+                RateShort = ParseDecimal(parts[2]),
+                FundingLongUsdt = ParseDecimal(parts[3]),
+                FundingShortUsdt = ParseDecimal(parts[4]),
+                FundingNetUsdt = ParseDecimal(parts[5]),
+                AccumulatedLongUsdt = ParseDecimal(parts[6]),
+                AccumulatedShortUsdt = ParseDecimal(parts[7]),
+                AccumulatedNetUsdt = ParseDecimal(parts[8])
+            };
+            return true;
+        }
+
+        private static string FormatRow(CarryTradeFundingLedgerRow row)
+        {
+            return string.Join(",",
+                row.SettlementUtc.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture),
+                row.RateLong.ToString(CultureInfo.InvariantCulture),
+                row.RateShort.ToString(CultureInfo.InvariantCulture),
+                row.FundingLongUsdt.ToString(CultureInfo.InvariantCulture),
+                row.FundingShortUsdt.ToString(CultureInfo.InvariantCulture),
+                row.FundingNetUsdt.ToString(CultureInfo.InvariantCulture),
+                row.AccumulatedLongUsdt.ToString(CultureInfo.InvariantCulture),
+                row.AccumulatedShortUsdt.ToString(CultureInfo.InvariantCulture),
+                row.AccumulatedNetUsdt.ToString(CultureInfo.InvariantCulture));
+        }
+
+        private static decimal ParseDecimal(string value) =>
+            decimal.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out decimal result)
+                ? result
+                : 0m;
+
+        private struct CarryTradeFundingLedgerRow
+        {
+            public DateTime SettlementUtc;
+            public decimal RateLong;
+            public decimal RateShort;
+            public decimal FundingLongUsdt;
+            public decimal FundingShortUsdt;
+            public decimal FundingNetUsdt;
+            public decimal AccumulatedLongUsdt;
+            public decimal AccumulatedShortUsdt;
+            public decimal AccumulatedNetUsdt;
+        }
     }
 
     /// <summary>
@@ -4035,6 +4400,22 @@ namespace OsEngine.Robots.Arbitrage
             if (!snapshot.IncludeShortLegFunding)
             {
                 sb.AppendLine("ℹ️ short funding: hedge-only (не в расчёте)");
+            }
+
+            if (isSettlementReport && snapshot.FundingSettlementCount > 0)
+            {
+                sb.AppendLine();
+                sb.AppendLine("💸 Текущий settlement (модель):");
+                sb.AppendLine(
+                    $"   Long {FormatSignedUsd(snapshot.CurrentSettlementFundingLongUsdt)} | " +
+                    $"Short {FormatSignedUsd(snapshot.CurrentSettlementFundingShortUsdt)} | " +
+                    $"Net {FormatSignedUsd(snapshot.CurrentSettlementFundingNetUsdt)} USDT");
+                sb.AppendLine("📊 Накопленный funding (с открытия):");
+                sb.AppendLine(
+                    $"   Long {FormatSignedUsd(snapshot.AccumulatedFundingLongUsdt)} | " +
+                    $"Short {FormatSignedUsd(snapshot.AccumulatedFundingShortUsdt)} | " +
+                    $"Net {FormatSignedUsd(snapshot.AccumulatedFundingNetUsdt)} USDT " +
+                    $"({snapshot.FundingSettlementCount} settlement)");
             }
 
             if (snapshot.HasCrossedBook)
@@ -5109,6 +5490,15 @@ namespace OsEngine.Robots.Arbitrage
         public DateTime LastProcessedSettlementUtc { get; set; }
         public DateTime LastSettlementReportUtc { get; set; }
 
+        // Runtime-only (PNL-бот): учёт модельного funding cash-flow по settlement + CSV ledger.
+        public decimal LastSettlementFundingLongUsdt { get; set; }
+        public decimal LastSettlementFundingShortUsdt { get; set; }
+        public decimal LastSettlementFundingNetUsdt { get; set; }
+        public decimal AccumulatedFundingLongUsdt { get; set; }
+        public decimal AccumulatedFundingShortUsdt { get; set; }
+        public decimal AccumulatedFundingNetUsdt { get; set; }
+        public int FundingSettlementCount { get; set; }
+
         // Runtime-only (не сериализуется в SaveStr): отслеживание зависшего закрытия и алерта о сироте.
         public DateTime ClosingSinceUtc { get; set; }
         public bool OrphanAlerted { get; set; }
@@ -5307,6 +5697,15 @@ namespace OsEngine.Robots.Arbitrage
             target.TradingExitArmed = source.TradingExitArmed;
             target.TradingExitArmedUtc = source.TradingExitArmedUtc;
             target.OpenInProgressUtc = source.OpenInProgressUtc;
+            target.LastProcessedSettlementUtc = source.LastProcessedSettlementUtc;
+            target.LastSettlementReportUtc = source.LastSettlementReportUtc;
+            target.LastSettlementFundingLongUsdt = source.LastSettlementFundingLongUsdt;
+            target.LastSettlementFundingShortUsdt = source.LastSettlementFundingShortUsdt;
+            target.LastSettlementFundingNetUsdt = source.LastSettlementFundingNetUsdt;
+            target.AccumulatedFundingLongUsdt = source.AccumulatedFundingLongUsdt;
+            target.AccumulatedFundingShortUsdt = source.AccumulatedFundingShortUsdt;
+            target.AccumulatedFundingNetUsdt = source.AccumulatedFundingNetUsdt;
+            target.FundingSettlementCount = source.FundingSettlementCount;
         }
     }
 

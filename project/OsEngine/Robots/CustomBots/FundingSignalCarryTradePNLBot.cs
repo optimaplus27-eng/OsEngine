@@ -35,6 +35,8 @@ namespace OsEngine.Robots.Arbitrage
         private readonly Dictionary<string, ArmedExitDiagnostics> _armedExitDiagnostics =
             new Dictionary<string, ArmedExitDiagnostics>(StringComparer.OrdinalIgnoreCase);
 
+        private bool _fundingLedgerStartupRestoreDone;
+
         private sealed class ArmedExitDiagnostics
         {
             public DateTime PriceUnknownSinceUtc = DateTime.MinValue;
@@ -56,6 +58,7 @@ namespace OsEngine.Robots.Arbitrage
                 $"✅ {FundingSignalPnlBotVersion.BotName} v{FundingSignalPnlBotVersion.Version} инициализирован — " +
                 $"двухфазный выход: PNL_funding gate после settlement, затем PNL_trading>0 " +
                 $"(дедлайн :{_pnlExitBeforeMinuteOfHour.ValueInt:D2} UTC); post-settlement отчёт в Telegram; " +
+                $"funding ledger {CarryTradeFundingLedgerStore.DefaultDirectory}; " +
                 $"CSV/connect: {FundingSignalBotVersion.LogName} v{FundingSignalBotVersion.Version} (diff-only warm)",
                 LogMessageType.System);
 
@@ -64,7 +67,68 @@ namespace OsEngine.Robots.Arbitrage
 
         protected override void OnBeforeClosePairsCheck(DateTime nowUtc)
         {
+            EnsureFundingLedgersRestoredForOpenPairs();
             PruneArmedExitDiagnostics();
+            base.OnBeforeClosePairsCheck(nowUtc);
+        }
+
+        internal static void DeleteFundingLedgerForPair(CarryTradePair pair)
+        {
+            if (pair == null || string.IsNullOrWhiteSpace(pair.UniqueComment))
+            {
+                return;
+            }
+
+            CarryTradeFundingLedgerStore.TryDelete(pair.UniqueComment, CarryTradeFundingLedgerStore.DefaultDirectory);
+            CarryTradeFundingAccumulatorLogic.ResetPairFundingTotals(pair);
+        }
+
+        internal override void OnPairPositionFullyClosed(CarryTradePair pair)
+        {
+            DeleteFundingLedgerForPair(pair);
+        }
+
+        private void EnsureFundingLedgersRestoredForOpenPairs()
+        {
+            if (_fundingLedgerStartupRestoreDone)
+            {
+                return;
+            }
+
+            _fundingLedgerStartupRestoreDone = true;
+            foreach (CarryTradePair pair in Connections.GetActiveTradePairsSnapshot())
+            {
+                if (!OpenPositionConnectionPolicy.PairHasOpenLegs(pair) &&
+                    !pair.TradingExitArmed &&
+                    string.IsNullOrWhiteSpace(pair.UniqueComment))
+                {
+                    continue;
+                }
+
+                if (CarryTradeFundingLedgerStore.TryRestorePair(pair, CarryTradeFundingLedgerStore.DefaultDirectory) &&
+                    EnableDebugLogs.ValueBool)
+                {
+                    SendBotLog(
+                        $"♻️ Funding ledger: {pair.SecurityName} restored net={pair.AccumulatedFundingNetUsdt:F4} " +
+                        $"({pair.FundingSettlementCount} settlement)",
+                        LogMessageType.System);
+                }
+            }
+        }
+
+        private void EnsureFundingLedgerRestored(CarryTradePair pair)
+        {
+            if (pair == null || string.IsNullOrWhiteSpace(pair.UniqueComment))
+            {
+                return;
+            }
+
+            if (pair.FundingSettlementCount > 0 || pair.AccumulatedFundingNetUsdt != 0m)
+            {
+                return;
+            }
+
+            CarryTradeFundingLedgerStore.TryRestorePair(pair, CarryTradeFundingLedgerStore.DefaultDirectory);
         }
 
         protected override bool ShouldCloseOpenPair(CarryTradePair pair, DateTime now, out string reason)
@@ -170,6 +234,18 @@ namespace OsEngine.Robots.Arbitrage
                     SendBotLog(
                         $"🔍 {pair.SecurityName}: PNL_funding не рассчитан после settlement " +
                         $"{settledUtc:HH:mm} UTC — {calcReason}",
+                        LogMessageType.System);
+                }
+
+                return;
+            }
+
+            if (!TryRecordFundingSettlement(pair, settledUtc, rateLong, rateShort))
+            {
+                if (EnableDebugLogs.ValueBool)
+                {
+                    SendBotLog(
+                        $"🔍 {pair.SecurityName}: funding settlement не записан {settledUtc:HH:mm} UTC",
                         LogMessageType.System);
                 }
 
@@ -308,8 +384,57 @@ namespace OsEngine.Robots.Arbitrage
                 SettlementUtc = settledUtc,
                 NextFundingUtc = nextFunding.Year > 1970 ? nextFunding : (DateTime?)null
             });
+            CarryTradeFundingAccumulatorLogic.CopyFundingTotalsToSnapshot(snapshot, pair);
 
             return true;
+        }
+
+        private bool TryRecordFundingSettlement(
+            CarryTradePair pair,
+            DateTime settledUtc,
+            decimal rateLong,
+            decimal rateShort)
+        {
+            EnsureFundingLedgerRestored(pair);
+
+            if (pair.OpenVolume <= 0m)
+            {
+                return false;
+            }
+
+            Connections.ResolvePairTabs(pair, out BotTabSimple tLong, out BotTabSimple tShort);
+            if (tLong == null || tShort == null)
+            {
+                return false;
+            }
+
+            decimal askLong = tLong.PriceBestAsk;
+            decimal bidShort = tShort.PriceBestBid;
+            if (askLong <= 0m || bidShort <= 0m)
+            {
+                return false;
+            }
+
+            bool includeShortLegFunding = CarryTradePnlLogic.ShouldSubtractShortLegFunding(
+                pair.NextFundingTimeLong,
+                pair.NextFundingTimeShort,
+                FundingLegToleranceMinutes.ValueInt);
+
+            CarryTradeFundingSettlementAmounts amounts = CarryTradeFundingAccumulatorLogic.ComputeSettlementAmounts(
+                pair.OpenVolume,
+                rateLong,
+                rateShort,
+                askLong,
+                bidShort,
+                includeShortLegFunding);
+
+            return CarryTradeFundingLedgerStore.TryAppendSettlement(
+                pair,
+                settledUtc,
+                rateLong,
+                rateShort,
+                amounts,
+                CarryTradeFundingLedgerStore.DefaultDirectory);
         }
 
         private bool TryResolveSettlementRates(

@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.5`, **Executor PNL `v1.3.53`** (CarryTradeCore `v1.6.69`). MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.5`, **Executor PNL `v1.3.54`** (CarryTradeCore `v1.6.70`). MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -296,6 +296,8 @@ PNL_trading = (BidЛонг − ВходЛонг)·qty + (ВходШорт − As
 **Post-settlement отчёт (v1.3, только PNL-бот):** после каждого funding settlement — Telegram **User**-сообщение в формате open-snapshot:
 - **settled rate** — `tab.Funding.PreviousValue` / `CurrentValue` (OsEngine) с fallback на кэш пары;
 - **funding получено/выплачено** — settled rate × notional (ask лонг / bid шорт);
+- **💸 Текущий settlement (модель)** — net и по ногам за прошедший settlement;
+- **📊 Накопленный funding (с открытия)** — сумма всех settlement с момента входа (ledger `Engine/Log/FundingLedger/{UniqueComment}.csv`);
 - **PNL нереализ. (mark-to-market)** — по `EntryPrice` и текущему стакану (bid лонг / ask шорт), минус оценка комиссий закрытия; позиция ещё открыта;
 - **Нереализованный PNL (позиция открыта)** — funding settlement + mark-to-market по ногам (не итог закрытой сделки);
 - один отчёт на settlement (`LastSettlementReportUtc`).
@@ -774,6 +776,18 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 - **Наследует core v1.6.31:** dead-code cleanup + сохранён fallback time-exit в ядре. Логика двухфазного PNL-выхода без изменений.
 - UI Version: `1.3.15 (core 1.6.31)`.
 
+### Executor v1.6.70 (2026-07-08) — funding ledger + накопленный settlement в Telegram
+
+- **Учёт funding cash-flow** для открытых позиций (модель, та же формула что settlement snapshot): текущий settlement + накопленный с момента открытия (net и по ногам).
+- **CSV ledger:** `Engine/Log/FundingLedger/{UniqueComment}.csv` — переживает рестарт OsEngine; restore при старте; delete при полном закрытии пары.
+- **Telegram post-settlement:** блоки `💸 Текущий settlement (модель)` и `📊 Накопленный funding (с открытия)`.
+- **Память:** ledger на диске; runtime-поля на `CarryTradePair`; static lock на append; без новых таймеров/event-подписок.
+
+### Executor PnL v1.3.54 (2026-07-08) — `FundingSignalCarryTradePNLBot` (production)
+
+- **Наследует core v1.6.70:** funding ledger + accumulated settlement в User-отчёте.
+- UI Version: `1.3.54 (core 1.6.70)`.
+
 ### Executor v1.6.69 (2026-07-08) — connect: server.Securities catalog-ready guard
 
 - **Симптом:** при старте OsEngine спам `❌ Монета BARD не найдена на Screener … (bybit). Инструмент отсутствует в server.Securities` + ложное session-exclusion до перезапуска (регрессия v1.6.61: tab-count эвристика заменена без guard готовности каталога).
@@ -944,7 +958,7 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 ### Executor v1.6.56 (2026-07-06) — release packaging (fix plan complete)
 
 - **Память (v1.6.55–v1.6.56):** `HasUnownedCarryLegsForCoin` — эфемерный journal-scan на tick (`pairsSnapshot` на stack, без накопления); `ShouldBlockNewOpenForCoin` / rollback-хелперы — stateless static; новых таймеров, event-подписок и static-словарей нет.
-- **Production:** Scanner v1.8.5 + **`FundingSignalCarryTradePNLBot`** v1.3.53 (core v1.6.69).
+- **Production:** Scanner v1.8.5 + **`FundingSignalCarryTradePNLBot`** v1.3.54 (core v1.6.70).
 
 ### Executor PnL v1.3.40 (2026-07-06) — `FundingSignalCarryTradePNLBot` (production)
 

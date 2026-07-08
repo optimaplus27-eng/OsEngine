@@ -1030,6 +1030,7 @@ namespace OsEngine.Robots.Arbitrage
                 // Если позиции есть (эмулятор/боевой коннектор) — закрываем их по-настоящему ниже.
                 // Ни на одной вкладке нет живых carry-позиций пары — считаем закрытой и чистим «зомби»-состояние,
                 // чтобы остановить бесконечные попытки закрытия по устаревшему дедлайну.
+                _bot.OnPairPositionFullyClosed(pair);
                 ClearPairOpenState(pair);
                 ClearCloseWarn(pair);
                 pair.ClosingSinceUtc = DateTime.MinValue;
@@ -1056,6 +1057,7 @@ namespace OsEngine.Robots.Arbitrage
 
             if (allOk)
             {
+                _bot.OnPairPositionFullyClosed(pair);
                 ClearPairOpenState(pair);
                 ClearCloseWarn(pair);
                 pair.ClosingSinceUtc = DateTime.MinValue;

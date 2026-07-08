@@ -35,6 +35,8 @@ alwaysApply: false
 - `SpreadFund = fundingShort − fundingLong` — ориентация ног через `CarryTradeLegResolver` по **live** `tab.Funding`, не только CSV.
 - Min PNL % после fees: default **0.02**; блокировать вход ниже порога.
 - PNL bot (production): HOLD → ARMED → close по `PNL_trading` / `:50` UTC (`FundingSignalCarryTradePNLBot`).
+- **Funding ledger (v1.6.70):** модельный cash-flow per settlement — `CarryTradeFundingAccumulatorLogic`; persist `Engine/Log/FundingLedger/{UniqueComment}.csv`; накопленный с **открытия позиции** (net + по ногам); restore при старте; delete при close (`OnPairPositionFullyClosed`).
+- Post-settlement Telegram: `💸 Текущий settlement (модель)` + `📊 Накопленный funding (с открытия)` — **не** путать с mark-to-market PNL.
 - Тайминг: `next_funding_*_time` из CSV/live; **не** `funding_interval_minutes` (константа 480 в CSV).
 - Debug: `📐 PNL CHECK` через `CarryTradePnlBreakdown.FormatCheckLog`.
 
@@ -79,7 +81,7 @@ alwaysApply: false
 - Error → только реальные сбои; catalog-not-ready / делист после проверки → **System**.
 - Throttle: connect/funding pin **5 min**/key; hedge attempt **15s**; prune maps в `TrimTabThrottleCaches`.
 - Session coin exclusion + «не найдена» — **один раз** на coin@exchange.
-- Эмодзи: `📥` CSV, `🔌` connect, `⛔` block, `🚨` hedge, `📐` PNL.
+- Эмодзи: `📥` CSV, `🔌` connect, `⛔` block, `🚨` hedge, `📐` PNL, `💸` funding settlement.
 
 ## 9. Актуальность CSV
 
@@ -120,6 +122,7 @@ alwaysApply: false
 - `IsRecoveryOnly` пары — не merge в CSV pair по coin; не открывать новые входы.
 - Unowned legs блокируют вход **на той же монете** (`CarryTradeOrphanOpenGuard`).
 - Orphan sweep: journal-owned → recover, не close.
+- **Funding ledger restore:** `CarryTradeFundingLedgerStore.TryRestorePair` при старте для open pairs; `CarryOverPositionState` переносит runtime totals при CSV reload.
 
 ## 15. Верификация PnL
 
@@ -127,6 +130,7 @@ alwaysApply: false
 - Settlement snapshot: `CarryTradeSettledFundingRateResolver`, tolerance **90 min**.
 - `CarryTradeBookSanity` — crossed book не считать прибылью.
 - `lastProcessedSettlementUtc` — не обрабатывать settlement дважды.
+- Funding ledger dedup: `LastProcessedSettlementUtc` + последняя строка CSV; не дублировать append.
 
 ## 16. Защита позиций
 
@@ -150,6 +154,7 @@ alwaysApply: false
 - Screener: on-demand `EnsureCoinProvisioned`, без Select All.
 - `dotnet build OsEngine.sln` после правок.
 - Memory audit: без неограниченных Dictionary без prune; без лишних таймеров/event-подписок.
+- **Funding ledger память:** один CSV на открытую позицию (`UniqueComment`); static `FileSync` на append; runtime-поля на `CarryTradePair` (не в `SaveStr`); delete ledger при close; не держать ledger в RAM-коллекциях.
 
 ### Антипаттерны (из production-инцидентов)
 
@@ -159,3 +164,4 @@ alwaysApply: false
 - Tab resolve только по coin без journal binding
 - Два executor на один CSV
 - Доверять stale `premiumIndex` без tradable filter
+- Смешивать модельный funding ledger с фактическими выплатами биржи без пометки «модель»
