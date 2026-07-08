@@ -23,8 +23,8 @@ Mode:        $(if ($Live) { 'Live' } else { 'Paper' })
 Started UTC: $($startUtc.ToString('yyyy-MM-dd HH:mm:ss'))
 Ends UTC:    $($endUtc.ToString('yyyy-MM-dd HH:mm:ss'))
 Scanner:     FundingShortListSignalCarryTradeBot v1.8.5
-Executor:    FundingSignalCarryTradePNLBot v1.3.54 (CarryTradeCore v1.6.70)
-Funding:     model ledger Engine/Log/FundingLedger (v1.3.54)
+Executor:    FundingSignalCarryTradePNLBot v1.3.55 (CarryTradeCore v1.6.71)
+Funding:     model ledger Engine/Log/FundingLedger (v1.3.55)
 Success:     >=20/24 hourly checks @ >=85% score; zero critical incidents
 Checklist:   project/OsEngine/Robots/CustomBots/README_FundingCarryTradeBots.md $checklist
 "@ | Set-Content -Path $manifest -Encoding UTF8

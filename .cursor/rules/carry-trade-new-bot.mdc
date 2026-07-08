@@ -155,6 +155,7 @@ alwaysApply: false
 - `dotnet build OsEngine.sln` после правок.
 - Memory audit: без неограниченных Dictionary без prune; без лишних таймеров/event-подписок.
 - **Funding ledger память:** один CSV на открытую позицию (`UniqueComment`); static `FileSync` на append; runtime-поля на `CarryTradePair` (не в `SaveStr`); delete ledger при close; не держать ledger в RAM-коллекциях.
+- **Phase 4 check script:** read-only log scan; tail/lines — эфемерно на вызов; без фоновых процессов и накопителей между hourly runs.
 
 ### Антипаттерны (из production-инцидентов)
 
@@ -168,9 +169,9 @@ alwaysApply: false
 
 ## 19. Фаза 4 — paper-валидация (24 ч)
 
-Целевые версии: Scanner **v1.8.5**, PNL **v1.3.54**, Core **v1.6.70**. Полный чеклист: `README_FundingCarryTradeBots.md` → «Фаза 4».
+Целевые версии: Scanner **v1.8.5**, PNL **v1.3.55**, Core **v1.6.71**. Полный чеклист: `README_FundingCarryTradeBots.md` → «Фаза 4».
 
-Скрипты: `Start-Phase4Validation.ps1` → `Run-Phase4HourlyMonitor.ps1` → `Invoke-Phase4FinalSummary.ps1`; чек: `Invoke-Phase4Check.ps1 -WriteReport`.
+Скрипты: `Start-Phase4Validation.ps1` → `Run-Phase4HourlyMonitor.ps1` → `Invoke-Phase4FinalSummary.ps1`; чек: `Invoke-Phase4Check.ps1 -WriteReport` (default tail **3000**, CSV lookback **1 h**, `Find-LogMatch` для init-строк).
 
 **Pass:** ≥20/24 hourly auto-checks @ ≥85%; zero critical (UI hang, CSV missed >65m, disconnect storm, poll stuck).
 
@@ -180,6 +181,6 @@ alwaysApply: false
 
 `Paper Trading = false`; `MaxPoses`/объём минимальные; balance guard активен. Чеклист: README → «Фаза 4L».
 
-Скрипты: те же с **`-Live`** (`Start-Phase4Validation.ps1 -Live`, `Invoke-Phase4Check.ps1 -Live`).
+Скрипты: те же с **`-Live`** (`Start-Phase4Validation.ps1 -Live`, `Invoke-Phase4Check.ps1 -Live`). CSV reload soft-pass: fresh `current.csv` + scanner OK, если fingerprint не менялся.
 
 **Доп. critical:** HEDGE/ORPHAN на реальных ногах, partial open без rollback. Логи входа: `EXECUTE:` / `открыта в … UTC`, не `[PAPER]`. Рестарт OsEngine — только в спокойное окно.
