@@ -328,6 +328,11 @@ namespace OsEngine.Robots.Arbitrage
 
         private bool LogThrottlePassed(Dictionary<string, DateTime> store, string key)
         {
+            if (string.IsNullOrEmpty(key))
+            {
+                return true;
+            }
+
             var now = DateTime.UtcNow;
             if (store.TryGetValue(key, out var last) && (now - last) < RepeatLogThrottle)
             {
@@ -988,15 +993,13 @@ namespace OsEngine.Robots.Arbitrage
 
         private void OnPollTick()
         {
-            bool touchPollWorkUtc = false;
+            bool pollWorkCompleted = false;
             try
             {
                 if (_shared.IsDisposed || !IsRegimeMonitoringActive)
                 {
                     return;
                 }
-
-                touchPollWorkUtc = true;
 
                 if (_lastWatcherSignalUtc != DateTime.MinValue &&
                     (DateTime.UtcNow - _lastWatcherSignalUtc) < WatcherDebounce)
@@ -1018,10 +1021,14 @@ namespace OsEngine.Robots.Arbitrage
                     }
 
                     RunPollTickWork();
+                    pollWorkCompleted = true;
                 }
                 catch (Exception ex)
                 {
-                    SendBotLog($"⚠️ Ошибка poll tick: {ex.Message}", LogMessageType.Error);
+                    pollWorkCompleted = true;
+                    SendBotLog(
+                        $"⚠️ Ошибка poll tick: {ex.Message}\n{ex.StackTrace}",
+                        LogMessageType.Error);
                 }
                 finally
                 {
@@ -1030,10 +1037,10 @@ namespace OsEngine.Robots.Arbitrage
             }
             finally
             {
-                if (touchPollWorkUtc &&
-                    CarryTradePollTickPolicy.ShouldTouchPollWorkUtc(
+                if (CarryTradePollTickPolicy.ShouldTouchPollWorkUtc(
                         IsRegimeMonitoringActive,
-                        _shared.IsDisposed))
+                        _shared.IsDisposed,
+                        pollWorkCompleted))
                 {
                     _lastPollWorkUtc = DateTime.UtcNow;
                 }
@@ -1601,8 +1608,10 @@ namespace OsEngine.Robots.Arbitrage
                     return;
                 }
 
-                TryOpenPairsInFundingWindow(now);
+                // Сначала settlement/закрытие открытых позиций — иначе долгий вход в funding-окне
+                // блокирует post-settlement PNL и armed-режим (см. v1.6.66).
                 TryClosePairsPastExitDeadline(now);
+                TryOpenPairsInFundingWindow(now);
                 TryCompleteSignalCycle(now);
             }
         }

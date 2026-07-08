@@ -16,14 +16,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.62", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.66", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.46", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.50", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -2362,11 +2362,25 @@ public class FundingSignalCarryTradeSupportTests
     }
 
     [Fact]
-    public void PollTickPolicy_TouchesWorkUtc_WhenMonitoringActive()
+    public void PollTickPolicy_TouchesWorkUtc_OnlyWhenPollCompleted()
     {
-        Assert.True(CarryTradePollTickPolicy.ShouldTouchPollWorkUtc(monitoringActive: true, disposed: false));
-        Assert.False(CarryTradePollTickPolicy.ShouldTouchPollWorkUtc(monitoringActive: false, disposed: false));
-        Assert.False(CarryTradePollTickPolicy.ShouldTouchPollWorkUtc(monitoringActive: true, disposed: true));
+        Assert.True(CarryTradePollTickPolicy.ShouldTouchPollWorkUtc(monitoringActive: true, disposed: false, pollWorkCompleted: true));
+        Assert.False(CarryTradePollTickPolicy.ShouldTouchPollWorkUtc(monitoringActive: true, disposed: false, pollWorkCompleted: false));
+        Assert.False(CarryTradePollTickPolicy.ShouldTouchPollWorkUtc(monitoringActive: false, disposed: false, pollWorkCompleted: true));
+        Assert.False(CarryTradePollTickPolicy.ShouldTouchPollWorkUtc(monitoringActive: true, disposed: true, pollWorkCompleted: true));
+    }
+
+    [Fact]
+    public void TabCacheKey_SkipsNullOrEmptySecurityName()
+    {
+        Assert.False(CoinNameNormalizer.TryGetTabCacheKey(null, "USDT", out string nullKey));
+        Assert.True(string.IsNullOrEmpty(nullKey));
+
+        Assert.False(CoinNameNormalizer.TryGetTabCacheKey(string.Empty, "USDT", out string emptyKey));
+        Assert.True(string.IsNullOrEmpty(emptyKey));
+
+        Assert.True(CoinNameNormalizer.TryGetTabCacheKey("LABUSDT", "USDT", out string labKey));
+        Assert.Equal("LAB", labKey);
     }
 
     [Fact]

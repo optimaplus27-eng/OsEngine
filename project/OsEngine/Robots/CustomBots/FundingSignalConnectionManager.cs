@@ -2940,6 +2940,11 @@ namespace OsEngine.Robots.Arbitrage
         {
             try
             {
+                if (string.IsNullOrWhiteSpace(securityName))
+                {
+                    return;
+                }
+
                 if (!_shared.FundingCaches[screenerIdx].ContainsKey(securityName))
                 {
                     _shared.FundingCaches[screenerIdx][securityName] = new FundingEntity
@@ -3021,7 +3026,9 @@ namespace OsEngine.Robots.Arbitrage
             _shared.LastMemoryCleanup = DateTime.UtcNow;
 
             var activeCoins = new HashSet<string>(
-                SnapshotAllTradePairs().Select(p => p.SecurityName),
+                SnapshotAllTradePairs()
+                    .Select(p => p.SecurityName)
+                    .Where(c => !string.IsNullOrWhiteSpace(c)),
                 StringComparer.OrdinalIgnoreCase);
             if (activeCoins.Count == 0)
             {
@@ -3282,7 +3289,14 @@ namespace OsEngine.Robots.Arbitrage
                         continue;
                     }
 
-                    string baseName = CoinNameNormalizer.GetBaseCoinName(tab.Connector.SecurityName, _bot.SuffixesToStrip.ValueString);
+                    if (!CoinNameNormalizer.TryGetTabCacheKey(
+                            tab.Connector.SecurityName,
+                            _bot.SuffixesToStrip.ValueString,
+                            out string baseName))
+                    {
+                        continue;
+                    }
+
                     _shared.TabCaches[i][baseName] = tab;
                 }
             }
@@ -3692,7 +3706,9 @@ namespace OsEngine.Robots.Arbitrage
         private void TrimTabCaches()
         {
             var activeCoins = new HashSet<string>(
-                SnapshotAllTradePairs().Select(p => p.SecurityName),
+                SnapshotAllTradePairs()
+                    .Select(p => p.SecurityName)
+                    .Where(c => !string.IsNullOrWhiteSpace(c)),
                 StringComparer.OrdinalIgnoreCase);
             if (activeCoins.Count == 0)
             {

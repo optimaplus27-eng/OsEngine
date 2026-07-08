@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.65";
+        public const string Version = "1.6.66";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -34,7 +34,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.49";
+        public const string Version = "1.3.50";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -1310,6 +1310,15 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return name;
+        }
+
+        /// <summary>
+        /// Ключ TabCaches/FundingCaches: не null и не пустой (Dictionary не принимает null key).
+        /// </summary>
+        public static bool TryGetTabCacheKey(string securityName, string suffixesToStrip, out string cacheKey)
+        {
+            cacheKey = GetBaseCoinName(securityName, suffixesToStrip);
+            return !string.IsNullOrWhiteSpace(cacheKey);
         }
 
         public static string GetBaseCoinFromSignalSymbol(string symbol, string suffixesToStrip)
@@ -4348,14 +4357,14 @@ namespace OsEngine.Robots.Arbitrage
     }
 
     /// <summary>
-    /// Poll tick: не блокировать следующий тик при долгом предыдущем; метка живости — даже при skip.
+    /// Poll tick: skip overlap не сбрасывает stuck-детектор; метка живости — только после завершённого RunPollTickWork.
     /// </summary>
     public static class CarryTradePollTickPolicy
     {
         public static bool ShouldSkipOverlappingTick(bool lockTaken) => !lockTaken;
 
-        public static bool ShouldTouchPollWorkUtc(bool monitoringActive, bool disposed) =>
-            monitoringActive && !disposed;
+        public static bool ShouldTouchPollWorkUtc(bool monitoringActive, bool disposed, bool pollWorkCompleted) =>
+            monitoringActive && !disposed && pollWorkCompleted;
 
         /// <summary>
         /// Во время screener refresh journal enumerate (integrity/sweep/recovery) откладывается на следующий poll.

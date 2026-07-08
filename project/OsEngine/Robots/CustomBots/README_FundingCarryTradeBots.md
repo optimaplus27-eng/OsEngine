@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.5`, **Executor PNL `v1.3.49`** (CarryTradeCore `v1.6.65`). MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.5`, **Executor PNL `v1.3.50`** (CarryTradeCore `v1.6.66`). MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -774,6 +774,21 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 - **Наследует core v1.6.31:** dead-code cleanup + сохранён fallback time-exit в ядре. Логика двухфазного PNL-выхода без изменений.
 - UI Version: `1.3.15 (core 1.6.31)`.
 
+### Executor v1.6.66 (2026-07-08) — poll freeze fix + settlement-first
+
+- **Симптом (08.07):** poll завис на `EnsureFundingWindowLegsConnected` / входе LAB в 02:58 UTC; settlement 03:00 не обработан; watchdog молчал 4+ ч; UI Not Responding.
+- **Причина stuck self-heal:** `_lastPollWorkUtc` обновлялся при skip overlap — `MaybeRecoverStuckPoll` не срабатывал, пока зависший поток держал `_pollSync`.
+- **Фикс poll:** метка живости только после **завершённого** `RunPollTickWork` (`CarryTradePollTickPolicy.ShouldTouchPollWorkUtc(..., pollWorkCompleted)`); в лог ошибки poll — stack trace.
+- **Фикс funding-цикла:** `TryClosePairsPastExitDeadline` **до** `TryOpenPairsInFundingWindow` — settlement/armed не блокируются долгим входом.
+- **Фикс null key:** `CoinNameNormalizer.TryGetTabCacheKey`, guard в `RebuildTabCaches` / `UpdateFundingFromOsEngine` / trim caches (`Value cannot be null. (Parameter 'key')` каждые ~5 мин).
+- **Тесты:** `PollTickPolicy_TouchesWorkUtc_OnlyWhenPollCompleted`, `TabCacheKey_SkipsNullOrEmptySecurityName`.
+- **Память:** без новых коллекций, таймеров и event-подписок; только условия и порядок вызовов.
+
+### Executor PnL v1.3.50 (2026-07-08) — `FundingSignalCarryTradePNLBot` (production)
+
+- **Наследует core v1.6.66:** poll stuck self-heal, settlement-first, null cache key guard.
+- UI Version: `1.3.50 (core 1.6.66)`.
+
 ### Executor v1.6.65 (2026-07-07) — post-settlement: нереализованный PNL в Telegram
 
 - **Подписи в post-settlement отчёте:** при открытой позиции после settlement — **«Нереализованный PNL (позиция открыта)»** и **«Нереализованный ROI»** вместо «Итоговый PNL»; по ногам — **«PNL нереализ. (mark-to-market)»** вместо «открытие/закрытие».
@@ -892,7 +907,7 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 ### Executor v1.6.56 (2026-07-06) — release packaging (fix plan complete)
 
 - **Память (v1.6.55–v1.6.56):** `HasUnownedCarryLegsForCoin` — эфемерный journal-scan на tick (`pairsSnapshot` на stack, без накопления); `ShouldBlockNewOpenForCoin` / rollback-хелперы — stateless static; новых таймеров, event-подписок и static-словарей нет.
-- **Production:** Scanner v1.8.5 + **`FundingSignalCarryTradePNLBot`** v1.3.49 (core v1.6.65).
+- **Production:** Scanner v1.8.5 + **`FundingSignalCarryTradePNLBot`** v1.3.50 (core v1.6.66).
 
 ### Executor PnL v1.3.40 (2026-07-06) — `FundingSignalCarryTradePNLBot` (production)
 
@@ -972,8 +987,8 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 ### Executor v1.6.50 (2026-07-06) — poll lock shrink: TryEnter + touch work UTC on skip
 
 - **`OnPollTick`:** `Monitor.TryEnter(_pollSync)` — не блокировать следующий тик при долгом предыдущем; лог `⏭️ poll tick пропущен`.
-- **`RunPollTickWork`:** тяжёлая работа вынесена из lock-обёртки; `_lastPollWorkUtc` в `finally` даже при overlap/debounce skip.
-- **`CarryTradePollTickPolicy`:** тестируемая политика skip/touch для self-heal poll.
+- **`RunPollTickWork`:** тяжёлая работа вынесена из lock-обёртки; `_lastPollWorkUtc` — только после завершённого tick (v1.6.66).
+- **`CarryTradePollTickPolicy`:** метка `_lastPollWorkUtc` только после завершённого `RunPollTickWork` (skip overlap не маскирует зависший poll).
 - **Память:** один `DateTime` throttle для overlap-лога; без новых таймеров/event-подписок.
 
 ### Executor PnL v1.3.34 (2026-07-06) — `FundingSignalCarryTradePNLBot` (production)

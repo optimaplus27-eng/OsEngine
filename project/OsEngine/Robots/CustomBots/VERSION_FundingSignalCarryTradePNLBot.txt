@@ -1,10 +1,11 @@
 FundingSignalCarryTradePNLBot (production executor)
-Version: 1.3.49
+Version: 1.3.50
 Platform: OsEngine 2.0.1.8
-Date: 2026-07-07
+Date: 2026-07-08
 
-Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.65
+Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.66
 
+Changes: v1.3.50 — release: core v1.6.66 (poll stuck self-heal, settlement-first, null cache key guard).
 Changes: v1.3.49 — release: core v1.6.65 (post-settlement: нереализованный PNL в Telegram).
 Changes: v1.3.48 — release: core v1.6.64 (Max Entry Price Spread Filter на входе).
 Changes: v1.3.47 — release: core v1.6.63 (fix poll crash при recovery + CSV duplicate coin в warm cap).
