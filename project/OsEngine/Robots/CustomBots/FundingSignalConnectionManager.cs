@@ -3149,6 +3149,7 @@ namespace OsEngine.Robots.Arbitrage
             TabEventThrottle.PruneInactiveKeys(_shared.LastHandleCandleCallByTab, retainTabs);
             TabEventThrottle.PruneInactiveKeys(_shared.LastFundingEventByTab, retainTabs);
             PruneFundingPinLogKeys(retainTabs);
+            PruneConnectLogKeys(retainTabs);
         }
 
         private bool ShouldLogFundingPin(string key, DateTime nowUtc)
@@ -3334,6 +3335,42 @@ namespace OsEngine.Robots.Arbitrage
                 if (!activeKeys.Contains(key))
                 {
                     _lastFundingPinLog.Remove(key);
+                }
+            }
+        }
+
+        private void PruneConnectLogKeys(HashSet<BotTabSimple> retainTabs)
+        {
+            if (_lastConnectLog.Count == 0)
+            {
+                return;
+            }
+
+            var activeKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < _screeners.Count; i++)
+            {
+                foreach (var tab in SnapshotScreenerTabs(i))
+                {
+                    if (tab?.Connector == null || (retainTabs != null && !retainTabs.Contains(tab)))
+                    {
+                        continue;
+                    }
+
+                    string coin = CoinNameNormalizer.GetBaseCoinName(
+                        tab.Connector.SecurityName,
+                        _bot.SuffixesToStrip.ValueString);
+                    if (!string.IsNullOrEmpty(coin))
+                    {
+                        activeKeys.Add($"{coin}@{i}");
+                    }
+                }
+            }
+
+            foreach (string key in _lastConnectLog.Keys.ToList())
+            {
+                if (!activeKeys.Contains(key))
+                {
+                    _lastConnectLog.Remove(key);
                 }
             }
         }

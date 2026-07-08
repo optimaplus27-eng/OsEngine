@@ -1,11 +1,11 @@
 FundingSignalCarryTradeBot (CarryTradeCore)
-Version: 1.6.67
+Version: 1.6.68
 Platform: OsEngine 2.0.1.8
 Date: 2026-07-08
 
 Base bot: FundingSignalCarryTradeBot
+Changes: v1.6.68 — memory audit release: PruneConnectLogKeys в TrimTabThrottleCaches (_lastConnectLog).
 Changes: v1.6.67 — SecurityName guards (poll-path); Binance-first warm + staged connect priority; throttle/batch 💰 pinned и ✅ Connect логов.
 Changes: v1.6.66 — poll freeze fix: _lastPollWorkUtc только после завершённого RunPollTickWork; settlement/close до open в funding-цикле; null-guard TabCaches/FundingCaches; stack trace в ошибке poll.
 Changes: v1.6.65 — post-settlement Telegram: «Нереализованный PNL (позиция открыта)», mark-to-market по ногам; уточнение подписей при открытой сделке.
 Changes: v1.6.64 — Max Entry Price Spread Filter (Open Filters): блок входа при askLong > bidShort и спреде > порога; CarryTradeEntrySpreadFilterLogic.
-Changes: v1.6.63 — warm cap: open/armed вне cap; MergePreservedAndSelectedWarmPairs без ToDictionary (fix poll crash LAB__).
