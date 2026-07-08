@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.68";
+        public const string Version = "1.6.69";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -34,7 +34,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.52";
+        public const string Version = "1.3.53";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -138,6 +138,44 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return securitiesAdded > 0 || alreadyInSecuritiesNames;
+        }
+
+        public const int DefaultMinSecurities = 50;
+        public const int MajorExchangeMinSecurities = 150;
+
+        public static int GetMinSecuritiesForExchange(string exchangeId)
+        {
+            switch (exchangeId?.Trim().ToLowerInvariant())
+            {
+                case "binance":
+                case "bybit":
+                case "okx":
+                case "bitget":
+                    return MajorExchangeMinSecurities;
+                default:
+                    return DefaultMinSecurities;
+            }
+        }
+
+        /// <summary>
+        /// Каталог server.Securities готов для проверки отсутствия монеты (не путать с числом вкладок screener).
+        /// </summary>
+        public static bool IsExchangeSecuritiesCatalogReady(
+            int securitiesCount,
+            bool baselineCoinListed,
+            string exchangeId)
+        {
+            if (securitiesCount <= 0)
+            {
+                return false;
+            }
+
+            if (baselineCoinListed)
+            {
+                return true;
+            }
+
+            return securitiesCount >= GetMinSecuritiesForExchange(exchangeId);
         }
     }
 

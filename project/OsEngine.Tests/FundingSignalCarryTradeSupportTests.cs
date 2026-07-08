@@ -657,6 +657,23 @@ public class FundingSignalCarryTradeSupportTests
     }
 
     [Fact]
+    public void CoinProvisionLogic_SecuritiesCatalogReady_EmptyOrBaseline()
+    {
+        Assert.False(CarryTradeCoinProvisionLogic.IsExchangeSecuritiesCatalogReady(
+            0, baselineCoinListed: false, "bybit"));
+        Assert.False(CarryTradeCoinProvisionLogic.IsExchangeSecuritiesCatalogReady(
+            30, baselineCoinListed: false, "bybit"));
+        Assert.True(CarryTradeCoinProvisionLogic.IsExchangeSecuritiesCatalogReady(
+            30, baselineCoinListed: true, "bybit"));
+        Assert.True(CarryTradeCoinProvisionLogic.IsExchangeSecuritiesCatalogReady(
+            CarryTradeCoinProvisionLogic.MajorExchangeMinSecurities,
+            baselineCoinListed: false,
+            "bybit"));
+        Assert.Equal(150, CarryTradeCoinProvisionLogic.GetMinSecuritiesForExchange("bybit"));
+        Assert.Equal(50, CarryTradeCoinProvisionLogic.GetMinSecuritiesForExchange("unknown"));
+    }
+
+    [Fact]
     public void SelectiveEnforce_ShouldConnectTab_RespectsAllowedJournalAndManual()
     {
         Assert.True(CarryTradeSelectiveEnforceLogic.ShouldConnectTab(

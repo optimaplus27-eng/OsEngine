@@ -3405,6 +3405,34 @@ namespace OsEngine.Robots.Arbitrage
                        screener.SecuritiesClass) != null;
         }
 
+        private bool IsExchangeSecuritiesCatalogReady(int screenerIdx, IServer server)
+        {
+            if (screenerIdx < 0 || screenerIdx >= _screeners.Count || server?.Securities == null)
+            {
+                return false;
+            }
+
+            BotTabScreener screener = _screeners[screenerIdx];
+            string exchangeId = GetExchangeId(screenerIdx);
+            string symbolExample = screenerIdx < _bot.SymbolExamples.Count
+                ? _bot.SymbolExamples[screenerIdx].ValueString
+                : string.Empty;
+            string suffixes = _bot.SuffixesToStrip.ValueString;
+
+            bool baselineListed = FindSecurityForCoin(
+                server.Securities,
+                "BTC",
+                exchangeId,
+                symbolExample,
+                suffixes,
+                screener?.SecuritiesClass) != null;
+
+            return CarryTradeCoinProvisionLogic.IsExchangeSecuritiesCatalogReady(
+                server.Securities.Count,
+                baselineListed,
+                exchangeId);
+        }
+
         private HashSet<BotTabSimple> BuildActiveTabReferences()
         {
             var retainTabs = new HashSet<BotTabSimple>();
@@ -3891,15 +3919,18 @@ namespace OsEngine.Robots.Arbitrage
             MaybeReloadSecuritiesForProvision(screenerIdx, server);
             if (!IsCoinListedOnExchange(screenerIdx, baseCoin))
             {
+                if (!IsExchangeSecuritiesCatalogReady(screenerIdx, server))
+                {
+                    return false;
+                }
+
                 string expectedList = expectedSymbols.Count > 0
                     ? string.Join(" | ", expectedSymbols.Take(4))
                     : ExchangeSymbolTemplate.BuildPrimarySymbol(baseCoin, exchangeId, symbolExample);
-                _bot.SendBotLog(
+                string listingLog =
                     $"❌ Монета {baseCoin} не найдена на Screener {_screeners[screenerIdx].TabName} ({exchangeId}). " +
-                    $"Ожидалось: {expectedList}. Инструмент отсутствует в server.Securities.",
-                    LogMessageType.Error);
-
-                AddSessionCoinExclusion(screenerIdx, baseCoin, "инструмент отсутствует на бирже");
+                    $"Ожидалось: {expectedList}. Инструмент отсутствует в server.Securities.";
+                AddSessionCoinExclusion(screenerIdx, baseCoin, "инструмент отсутствует на бирже", listingLog);
                 return false;
             }
 
@@ -3985,12 +4016,17 @@ namespace OsEngine.Robots.Arbitrage
             return !string.IsNullOrEmpty(key) && _shared.SessionCoinExclusions.Contains(key);
         }
 
-        private void AddSessionCoinExclusion(int screenerIdx, string baseCoin, string reason)
+        private void AddSessionCoinExclusion(int screenerIdx, string baseCoin, string reason, string listingFailureLog = null)
         {
             string key = SessionCoinExclusionKey.Build(GetExchangeId(screenerIdx), baseCoin);
             if (string.IsNullOrEmpty(key) || !_shared.SessionCoinExclusions.Add(key))
             {
                 return;
+            }
+
+            if (!string.IsNullOrEmpty(listingFailureLog))
+            {
+                _bot.SendBotLog(listingFailureLog, LogMessageType.System);
             }
 
             string exchangeId = GetExchangeId(screenerIdx);

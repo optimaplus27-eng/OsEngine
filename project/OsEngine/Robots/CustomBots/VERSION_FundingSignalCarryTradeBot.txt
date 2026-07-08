@@ -1,9 +1,10 @@
 FundingSignalCarryTradeBot (CarryTradeCore)
-Version: 1.6.68
+Version: 1.6.69
 Platform: OsEngine 2.0.1.8
 Date: 2026-07-08
 
 Base bot: FundingSignalCarryTradeBot
+Changes: v1.6.69 — connect fix: guard готовности server.Securities (IsExchangeSecuritiesCatalogReady) перед Error/exclusion; лог «не найдена» → System + dedup при первом exclusion.
 Changes: v1.6.68 — memory audit release: PruneConnectLogKeys в TrimTabThrottleCaches (_lastConnectLog).
 Changes: v1.6.67 — SecurityName guards (poll-path); Binance-first warm + staged connect priority; throttle/batch 💰 pinned и ✅ Connect логов.
 Changes: v1.6.66 — poll freeze fix: _lastPollWorkUtc только после завершённого RunPollTickWork; settlement/close до open в funding-цикле; null-guard TabCaches/FundingCaches; stack trace в ошибке poll.

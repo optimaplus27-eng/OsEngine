@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.5`, **Executor PNL `v1.3.52`** (CarryTradeCore `v1.6.68`). MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.5`, **Executor PNL `v1.3.53`** (CarryTradeCore `v1.6.69`). MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -774,6 +774,19 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 - **Наследует core v1.6.31:** dead-code cleanup + сохранён fallback time-exit в ядре. Логика двухфазного PNL-выхода без изменений.
 - UI Version: `1.3.15 (core 1.6.31)`.
 
+### Executor v1.6.69 (2026-07-08) — connect: server.Securities catalog-ready guard
+
+- **Симптом:** при старте OsEngine спам `❌ Монета BARD не найдена на Screener … (bybit). Инструмент отсутствует в server.Securities` + ложное session-exclusion до перезапуска (регрессия v1.6.61: tab-count эвристика заменена без guard готовности каталога).
+- **Фикс A:** `CarryTradeCoinProvisionLogic.IsExchangeSecuritiesCatalogReady` — пока `server.Securities` пустой / BTC не в каталоге / count &lt; порога (50 default, 150 major) — монета уходит в `pending-retry` без Error и без exclusion.
+- **Фикс B:** подтверждённое отсутствие — `LogMessageType.System` (не Error/Telegram).
+- **Фикс C:** лог «не найдена» только при первом `AddSessionCoinExclusion` (dedup по `SessionCoinExclusions`).
+- **Память:** только static-константы порогов; без новых коллекций, таймеров, event-подписок; меньше ложных exclusion → меньше бесполезных retry.
+
+### Executor PnL v1.3.53 (2026-07-08) — `FundingSignalCarryTradePNLBot` (production)
+
+- **Наследует core v1.6.69:** server.Securities catalog-ready guard + connect log dedup.
+- UI Version: `1.3.53 (core 1.6.69)`.
+
 ### Executor v1.6.68 (2026-07-08) — memory audit (release packaging)
 
 - **Аудит v1.6.67:** `_fundingPinBatchLines` / `_connectBatchLines` — `Clear()` на каждый poll/connect batch (не накапливаются); `CarryTradePairCoinGuard` — stateless; batch-флаги bool; без новых таймеров/event-подписок.
@@ -931,7 +944,7 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 ### Executor v1.6.56 (2026-07-06) — release packaging (fix plan complete)
 
 - **Память (v1.6.55–v1.6.56):** `HasUnownedCarryLegsForCoin` — эфемерный journal-scan на tick (`pairsSnapshot` на stack, без накопления); `ShouldBlockNewOpenForCoin` / rollback-хелперы — stateless static; новых таймеров, event-подписок и static-словарей нет.
-- **Production:** Scanner v1.8.5 + **`FundingSignalCarryTradePNLBot`** v1.3.52 (core v1.6.68).
+- **Production:** Scanner v1.8.5 + **`FundingSignalCarryTradePNLBot`** v1.3.53 (core v1.6.69).
 
 ### Executor PnL v1.3.40 (2026-07-06) — `FundingSignalCarryTradePNLBot` (production)
 
