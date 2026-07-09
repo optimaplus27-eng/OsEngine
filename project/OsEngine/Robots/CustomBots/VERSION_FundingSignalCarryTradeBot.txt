@@ -1,9 +1,10 @@
 FundingSignalCarryTradeBot (CarryTradeCore)
-Version: 1.6.71
+Version: 1.6.72
 Platform: OsEngine 2.0.1.8
-Date: 2026-07-08
+Date: 2026-07-09
 
 Base bot: FundingSignalCarryTradeBot
+Changes: v1.6.72 — release packaging: Invoke-Phase4Check heartbeat fresh <5m + Find-LogMatch settlement gate; core logic без изменений.
 Changes: v1.6.71 — release packaging: Phase 4L Invoke-Phase4Check (tail 3000, CSV 1h lookback); core logic без изменений.
 Changes: v1.6.70 — funding ledger hook OnPairPositionFullyClosed (delete ledger в PNL-наследнике).
 Changes: v1.6.69 — connect fix: guard готовности server.Securities (IsExchangeSecuritiesCatalogReady) перед Error/exclusion; лог «не найдена» → System + dedup при первом exclusion.

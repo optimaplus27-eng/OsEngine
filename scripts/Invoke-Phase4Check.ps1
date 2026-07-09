@@ -7,11 +7,12 @@ param(
     [string]$ScannerParamFile = "v140Parametrs.txt",
     [string]$PnlParamFile = "PricePNLParametrs.txt",
     [string]$ExpectedScannerVersion = "1.8.5",
-    [string]$ExpectedPnlVersion = "1.3.55",
-    [string]$ExpectedCoreVersion = "1.6.71",
+    [string]$ExpectedPnlVersion = "1.3.56",
+    [string]$ExpectedCoreVersion = "1.6.72",
     [int]$PnlTailLines = 3000,
     [int]$ScannerTailLines = 3000,
     [double]$CsvLookbackHours = 1,
+    [int]$HeartbeatMaxMinutes = 5,
     [switch]$Live,
     [switch]$WriteReport
 )
@@ -47,14 +48,22 @@ function Get-LogTail([string]$path, [int]$lines = 3000) {
 }
 
 function Get-LogLineUtc([string]$line) {
-    if ($line -match "^(\d{2})\.(\d{2})\.(\d{4}) (\d{2}):(\d{2}):(\d{2})") {
+    if ([string]::IsNullOrWhiteSpace($line)) { return $null }
+    if ($line -match "^(\d{2})\.(\d{2})\.(\d{4}) (\d{1,2}):(\d{1,2}):(\d{1,2})") {
         try {
-            return Get-Date -Year $Matches[3] -Month $Matches[2] -Day $Matches[1] `
-                -Hour $Matches[4] -Minute $Matches[5] -Second $Matches[6] -AsUTC
+            return [DateTime]::SpecifyKind(
+                (New-Object DateTime([int]$Matches[3], [int]$Matches[2], [int]$Matches[1], [int]$Matches[4], [int]$Matches[5], [int]$Matches[6])),
+                [DateTimeKind]::Utc)
         }
         catch { return $null }
     }
     return $null
+}
+
+function Get-LogLineAgeMinutes([string]$line) {
+    $t = Get-LogLineUtc $line
+    if ($null -eq $t) { return $null }
+    return ([DateTime]::UtcNow - $t).TotalMinutes
 }
 
 function Get-LogTailRecent([string]$path, [int]$tailLines, [double]$maxHours) {
@@ -72,11 +81,11 @@ function Get-LogTailRecent([string]$path, [int]$tailLines, [double]$maxHours) {
 function Find-LogMatch([string]$path, [string]$pattern, [int]$tailLines = 3000) {
     $tail = Get-LogTail $path $tailLines
     $hit = @($tail | Where-Object { $_ -match $pattern } | Select-Object -Last 1)
-    if ($hit.Count -gt 0) { return $hit[0] }
+    if ($hit.Count -gt 0) { return [string]$hit[0] }
     if (-not (Test-Path $path)) { return $null }
     $fileHit = Select-String -Path $path -Pattern $pattern -Encoding UTF8 -ErrorAction SilentlyContinue |
         Select-Object -Last 1
-    if ($fileHit) { return $fileHit.Line }
+    if ($fileHit) { return [string]$fileHit.Line }
     return $null
 }
 
@@ -88,6 +97,12 @@ function Test-ParamFile([string]$path, [string]$name, [string]$expected) {
     if ($parts.Count -lt 2) { return $false }
     $current = if ($parts.Count -ge 4 -and -not [string]::IsNullOrWhiteSpace($parts[3])) { $parts[3] } else { $parts[1] }
     return $current -eq $expected
+}
+
+function Test-LogLineRecentMinutes([string]$line, [double]$maxMinutes = 5) {
+    $ageMin = Get-LogLineAgeMinutes $line
+    if ($null -eq $ageMin) { return $false }
+    return ($ageMin -lt $maxMinutes)
 }
 
 function Test-LogLineRecent([string]$line, [double]$maxHours = 2) {
@@ -173,7 +188,7 @@ $paperEntry = ($pnlTail | Where-Object { $_ -match "\[PAPER\] LONG" }).Count
 $liveExecute = ($pnlTail | Where-Object { $_ -match "EXECUTE:" }).Count
 $pairOpened = ($pnlTail | Where-Object { $_ -match "открыта в \d{2}:\d{2}:\d{2} UTC" }).Count
 
-$heartbeat = $pnlTail | Where-Object { $_ -match "watchdog .* жив|Heartbeat: бот жив" } | Select-Object -Last 1
+$heartbeat = Find-LogMatch $pnlLog "watchdog .* жив|Heartbeat: бот жив" $PnlTailLines
 $pollStuck = $pnlTail | Where-Object { $_ -match "poll-цикл не отрабатывал" } | Select-Object -Last 1
 $pollStuckRecent = $false
 if ($pollStuck) { $pollStuckRecent = Test-LogLineRecent $pollStuck 2 }
@@ -184,13 +199,13 @@ if ($armedStuck) { $armedStuckRecent = Test-LogLineRecent $armedStuck 2 }
 
 $checks["warm_ready_lines_in_tail"] = $warmReady -gt 0
 $checks["pnl_check_in_tail"] = $pnlCheck -gt 0
-$checks["heartbeat_alive"] = $null -ne $heartbeat
+$checks["heartbeat_alive"] = (Test-LogLineRecentMinutes $heartbeat $HeartbeatMaxMinutes)
 $checks["no_poll_stuck_recent"] = -not $pollStuckRecent
 $checks["no_armed_stuck_recent"] = -not $armedStuckRecent
 
 # --- Settlement / funding ledger ---
-$fundingGate = $pnlTail | Where-Object { $_ -match "PNL_funding=" } | Select-Object -Last 1
-$ledgerRestore = $pnlTail | Where-Object { $_ -match "Funding ledger:.*restored net=" } | Select-Object -Last 1
+$fundingGate = Find-LogMatch $pnlLog "PNL_funding=" $PnlTailLines
+$ledgerRestore = Find-LogMatch $pnlLog "Funding ledger:.*restored net=" $PnlTailLines
 
 $ledgerFileCount = 0
 if (Test-Path $LedgerDir) {
@@ -238,7 +253,7 @@ $pct = if ($total -gt 0) { [math]::Round(100.0 * $pass / $total, 1) } else { 0 }
 Write-Line "=== Phase $modeLabel check $stamp UTC ==="
 Write-Line "Target: Scanner v$ExpectedScannerVersion | PNL v$ExpectedPnlVersion | Core v$ExpectedCoreVersion"
 Write-Line "Paper Trading expected: $expectPaper"
-Write-Line "Tail: scanner=$ScannerTailLines pnl=$PnlTailLines | CSV lookback: ${CsvLookbackHours}h"
+Write-Line "Tail: scanner=$ScannerTailLines pnl=$PnlTailLines | CSV lookback: ${CsvLookbackHours}h | Heartbeat max: ${HeartbeatMaxMinutes}m"
 Write-Line "OsEngine WS: ${wsMb} MB | CSV age: $([math]::Round($csvAgeMin, 1)) min | Ledger CSV: $ledgerFileCount"
 Write-Line "Logs: scanner=$(Test-Path $scannerLog) pnl=$(Test-Path $pnlLog)"
 Write-Line ""
@@ -254,7 +269,11 @@ if ($csvReloadSkippedOk) { Write-Line "CSV reload: skipped (fingerprint unchange
 if ($scanDone) { Write-Line "Last scan: $scanDone" }
 if ($csvDiff) { Write-Line "Last CSV diff: $csvDiff" }
 elseif ($csvLoad) { Write-Line "Last CSV load: $csvLoad" }
-if ($heartbeat) { Write-Line "Last heartbeat: $heartbeat" }
+if ($heartbeat) {
+    $hbAge = Get-LogLineAgeMinutes ([string]$heartbeat)
+    $hbAgeText = if ($null -ne $hbAge) { [math]::Round($hbAge, 1) } else { "?" }
+    Write-Line "Last heartbeat: $heartbeat (age ${hbAgeText} min, max ${HeartbeatMaxMinutes}m)"
+}
 if ($fundingGate) { Write-Line "Last settlement gate: $fundingGate" }
 if ($ledgerRestore) { Write-Line "Last ledger restore: $ledgerRestore" }
 if ($Live -and $liveExecute -gt 0) { Write-Line "Live EXECUTE lines in tail: $liveExecute" }
