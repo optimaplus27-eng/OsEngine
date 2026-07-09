@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.72";
+        public const string Version = "1.6.73";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -34,7 +34,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.60";
+        public const string Version = "1.3.61";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -3574,6 +3574,94 @@ namespace OsEngine.Robots.Arbitrage
         public int FundingSettlementCount { get; set; }
     }
 
+    /// <summary>Сводный post-settlement отчёт по всем открытым позициям за один settlement.</summary>
+    public sealed class CarryTradeSettlementSummary
+    {
+        public DateTime SettlementUtc { get; set; }
+        public DateTime? NextFundingUtc { get; set; }
+        public int PositionCount { get; set; }
+        public decimal CurrentSettlementFundingLongUsdt { get; set; }
+        public decimal CurrentSettlementFundingShortUsdt { get; set; }
+        public decimal CurrentSettlementFundingNetUsdt { get; set; }
+        public decimal AccumulatedFundingLongUsdt { get; set; }
+        public decimal AccumulatedFundingShortUsdt { get; set; }
+        public decimal AccumulatedFundingNetUsdt { get; set; }
+        public int SettlementEventCount { get; set; }
+        public decimal TotalPnlUsdt { get; set; }
+        public decimal RoiPercent { get; set; }
+        public decimal ExecutorPnlPercent { get; set; }
+        public bool HasCrossedBook { get; set; }
+    }
+
+    public static class CarryTradeSettlementSummaryBuilder
+    {
+        public static CarryTradeSettlementSummary Build(IReadOnlyList<CarryTradeOpenSnapshot> snapshots)
+        {
+            if (snapshots == null || snapshots.Count == 0)
+            {
+                throw new ArgumentException("Нет snapshot для сводного settlement-отчёта", nameof(snapshots));
+            }
+
+            var settlementUtc = CarryTradeSnapshotTime.NormalizeUtc(snapshots[0].SettlementUtc ?? DateTime.MinValue);
+            DateTime? nearestFunding = null;
+            decimal totalCapital = 0m;
+            decimal weightedExecutorPnl = 0m;
+            bool hasCrossedBook = false;
+
+            var summary = new CarryTradeSettlementSummary
+            {
+                SettlementUtc = settlementUtc,
+                PositionCount = snapshots.Count
+            };
+
+            foreach (var snapshot in snapshots)
+            {
+                summary.CurrentSettlementFundingLongUsdt += snapshot.CurrentSettlementFundingLongUsdt;
+                summary.CurrentSettlementFundingShortUsdt += snapshot.CurrentSettlementFundingShortUsdt;
+                summary.CurrentSettlementFundingNetUsdt += snapshot.CurrentSettlementFundingNetUsdt;
+                summary.AccumulatedFundingLongUsdt += snapshot.AccumulatedFundingLongUsdt;
+                summary.AccumulatedFundingShortUsdt += snapshot.AccumulatedFundingShortUsdt;
+                summary.AccumulatedFundingNetUsdt += snapshot.AccumulatedFundingNetUsdt;
+                summary.SettlementEventCount += snapshot.FundingSettlementCount;
+                summary.TotalPnlUsdt += snapshot.TotalPnlUsdt;
+                hasCrossedBook |= snapshot.HasCrossedBook;
+
+                decimal capital = SnapshotCapital(snapshot);
+                if (capital > 0m)
+                {
+                    totalCapital += capital;
+                    weightedExecutorPnl += snapshot.ExecutorPnlPercent * capital;
+                }
+
+                if (snapshot.NextFundingUtc.HasValue &&
+                    CarryTradeFundingTimeLogic.IsKnownFundingTime(snapshot.NextFundingUtc.Value))
+                {
+                    DateTime next = CarryTradeSnapshotTime.NormalizeUtc(snapshot.NextFundingUtc.Value);
+                    if (!nearestFunding.HasValue || next < nearestFunding.Value)
+                    {
+                        nearestFunding = next;
+                    }
+                }
+            }
+
+            summary.NextFundingUtc = nearestFunding;
+            summary.HasCrossedBook = hasCrossedBook;
+            summary.RoiPercent = totalCapital > 0m ? summary.TotalPnlUsdt / totalCapital * 100m : 0m;
+            summary.ExecutorPnlPercent = totalCapital > 0m ? weightedExecutorPnl / totalCapital : 0m;
+            return summary;
+        }
+
+        private static decimal SnapshotCapital(CarryTradeOpenSnapshot snapshot)
+        {
+            if (snapshot == null)
+            {
+                return 0m;
+            }
+
+            return snapshot.LongLeg.Ask * snapshot.Volume + snapshot.ShortLeg.Bid * snapshot.Volume;
+        }
+    }
+
     /// <summary>
     /// Модельный cash-flow funding на один settlement (та же формула, что settlement snapshot / PNL_funding).
     /// </summary>
@@ -4785,6 +4873,65 @@ namespace OsEngine.Robots.Arbitrage
                 $"{CarryTradeSnapshotFormatting.PnlEmoji(snapshot.RoiPercent)} {roiLabel}: {FormatPct(snapshot.RoiPercent)}%" +
                 (snapshot.HasCrossedBook ? " ⚠️ ненадёжно" : string.Empty));
             sb.AppendLine($"📊 PNL% (funding+fees, модель бота): {FormatPct(snapshot.ExecutorPnlPercent)}%");
+            return sb.ToString().TrimEnd();
+        }
+
+        /// <summary>Сводный Telegram post-settlement без детализации по монетам/ногам.</summary>
+        public static string FormatSettlementSummaryMessage(CarryTradeSettlementSummary summary)
+        {
+            if (summary == null)
+            {
+                return string.Empty;
+            }
+
+            var sb = new StringBuilder();
+            sb.AppendLine("📋 сводный отчёт после funding settlement");
+            sb.AppendLine(
+                $"⏱ settlement: {CarryTradeSnapshotTime.FormatUtcAndMsk(summary.SettlementUtc)}");
+
+            if (summary.NextFundingUtc.HasValue &&
+                CarryTradeFundingTimeLogic.IsKnownFundingTime(summary.NextFundingUtc.Value))
+            {
+                sb.AppendLine(
+                    $"⏰ ближайший funding: {CarryTradeSnapshotTime.FormatUtcAndMsk(summary.NextFundingUtc.Value)}");
+            }
+            else
+            {
+                sb.AppendLine("⏰ ближайший funding: нет точного времени (ждём OsEngine)");
+            }
+
+            sb.AppendLine();
+            sb.AppendLine("Текущий settlement (модель):");
+            sb.AppendLine(
+                $"   Long {FormatSignedUsd(summary.CurrentSettlementFundingLongUsdt)} | " +
+                $"Short {FormatSignedUsd(summary.CurrentSettlementFundingShortUsdt)} | " +
+                $"Net {FormatSignedUsd(summary.CurrentSettlementFundingNetUsdt)} USDT");
+            sb.AppendLine("📊 Накопленный funding (с открытия):");
+            string positionLabel = summary.PositionCount == 1 ? "1 поз." : $"{summary.PositionCount} поз.";
+            sb.AppendLine(
+                $"   Long {FormatSignedUsd(summary.AccumulatedFundingLongUsdt)} | " +
+                $"Short {FormatSignedUsd(summary.AccumulatedFundingShortUsdt)} | " +
+                $"Net {FormatSignedUsd(summary.AccumulatedFundingNetUsdt)} USDT ({positionLabel})");
+            sb.AppendLine("ℹ️ накопленный funding — оценка по модели; возможны расхождения после рестарта");
+
+            if (summary.HasCrossedBook)
+            {
+                sb.AppendLine();
+                sb.AppendLine("⚠️ инвертированный стакан (bid > ask) — цены ненадёжны");
+                sb.AppendLine("⚠️ price-PnL занижен до стоимости спреда; ориентир — модель бота ниже");
+            }
+
+            string openLabel = summary.PositionCount == 1 ? "позиция открыта" : "позиции открыты";
+            sb.AppendLine();
+            sb.AppendLine(
+                $"{CarryTradeSnapshotFormatting.PnlEmoji(summary.TotalPnlUsdt)} Нереализованный PNL: " +
+                $"{FormatSignedUsd(summary.TotalPnlUsdt)} USDT ({openLabel})" +
+                (summary.HasCrossedBook ? " ⚠️ ненадёжно" : string.Empty));
+            sb.AppendLine(
+                $"{CarryTradeSnapshotFormatting.PnlEmoji(summary.RoiPercent)} Нереализованный ROI: " +
+                $"{FormatPct(summary.RoiPercent)}%" +
+                (summary.HasCrossedBook ? " ⚠️ ненадёжно" : string.Empty));
+            sb.AppendLine($"📊 PNL% (funding+fees, модель бота): {FormatPct(summary.ExecutorPnlPercent)}%");
             return sb.ToString().TrimEnd();
         }
 

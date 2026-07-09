@@ -18,14 +18,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.72", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.73", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.60", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.61", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -2480,6 +2480,112 @@ public class FundingSignalCarryTradeSupportTests
         Assert.Contains("(позиция открыта)", message);
         Assert.Contains("PNL нереализ. (mark-to-market)", message);
         Assert.DoesNotContain("Итоговый PNL:", message);
+    }
+
+    [Fact]
+    public void SettlementSummary_Format_SinglePosition_NoCoinDetails()
+    {
+        var snapshot = CarryTradeSettlementSnapshotBuilder.Build(new CarryTradeSettlementSnapshotInput
+        {
+            Coin = "GWEI",
+            LongExchange = "BINANCE",
+            ShortExchange = "BYBIT",
+            Volume = 40m,
+            EntryPriceLong = 1m,
+            EntryPriceShort = 1m,
+            FundingRateLong = -0.002m,
+            FundingRateShort = 0.001m,
+            AskLong = 1m,
+            BidLong = 1m,
+            AskShort = 1m,
+            BidShort = 1m,
+            CommissionLongFraction = 0.001m,
+            CommissionShortFraction = 0.001m,
+            IncludeShortLegFunding = true,
+            SettlementUtc = new DateTime(2026, 7, 9, 8, 0, 0, DateTimeKind.Utc),
+            NextFundingUtc = new DateTime(2026, 7, 9, 9, 0, 0, DateTimeKind.Utc)
+        });
+        snapshot.CurrentSettlementFundingLongUsdt = 0.09m;
+        snapshot.CurrentSettlementFundingShortUsdt = 0m;
+        snapshot.CurrentSettlementFundingNetUsdt = 0.09m;
+        snapshot.AccumulatedFundingLongUsdt = 0.09m;
+        snapshot.AccumulatedFundingShortUsdt = 0m;
+        snapshot.AccumulatedFundingNetUsdt = 0.09m;
+        snapshot.FundingSettlementCount = 1;
+
+        var summary = CarryTradeSettlementSummaryBuilder.Build(new[] { snapshot });
+        string message = CarryTradeOpenSnapshotBuilder.FormatSettlementSummaryMessage(summary);
+
+        Assert.Contains("сводный отчёт после funding settlement", message);
+        Assert.Contains("Текущий settlement (модель):", message);
+        Assert.Contains("Накопленный funding (с открытия):", message);
+        Assert.Contains("оценка по модели", message);
+        Assert.Contains("Нереализованный PNL:", message);
+        Assert.Contains("позиция открыта", message);
+        Assert.DoesNotContain("GWEI/USDT", message);
+        Assert.DoesNotContain("📈 Long:", message);
+        Assert.DoesNotContain("📉 Short:", message);
+    }
+
+    [Fact]
+    public void SettlementSummary_Build_AggregatesMultiplePositions()
+    {
+        var settledUtc = new DateTime(2026, 7, 9, 8, 0, 0, DateTimeKind.Utc);
+        var first = CarryTradeSettlementSnapshotBuilder.Build(new CarryTradeSettlementSnapshotInput
+        {
+            Coin = "GWEI",
+            LongExchange = "BINANCE",
+            ShortExchange = "BYBIT",
+            Volume = 10m,
+            EntryPriceLong = 1m,
+            EntryPriceShort = 1m,
+            FundingRateLong = -0.002m,
+            FundingRateShort = 0.001m,
+            AskLong = 1m,
+            BidLong = 1m,
+            AskShort = 1m,
+            BidShort = 1m,
+            CommissionLongFraction = 0.001m,
+            CommissionShortFraction = 0.001m,
+            IncludeShortLegFunding = true,
+            SettlementUtc = settledUtc,
+            NextFundingUtc = new DateTime(2026, 7, 9, 9, 0, 0, DateTimeKind.Utc)
+        });
+        first.CurrentSettlementFundingNetUsdt = 0.05m;
+        first.AccumulatedFundingNetUsdt = 0.20m;
+        first.FundingSettlementCount = 3;
+
+        var second = CarryTradeSettlementSnapshotBuilder.Build(new CarryTradeSettlementSnapshotInput
+        {
+            Coin = "SLX",
+            LongExchange = "OKX",
+            ShortExchange = "BINANCE",
+            Volume = 20m,
+            EntryPriceLong = 1m,
+            EntryPriceShort = 1m,
+            FundingRateLong = -0.002m,
+            FundingRateShort = 0.001m,
+            AskLong = 1m,
+            BidLong = 1m,
+            AskShort = 1m,
+            BidShort = 1m,
+            CommissionLongFraction = 0.001m,
+            CommissionShortFraction = 0.001m,
+            IncludeShortLegFunding = true,
+            SettlementUtc = settledUtc,
+            NextFundingUtc = new DateTime(2026, 7, 9, 10, 0, 0, DateTimeKind.Utc)
+        });
+        second.CurrentSettlementFundingNetUsdt = 0.04m;
+        second.AccumulatedFundingNetUsdt = 0.15m;
+        second.FundingSettlementCount = 2;
+
+        var summary = CarryTradeSettlementSummaryBuilder.Build(new[] { first, second });
+
+        Assert.Equal(2, summary.PositionCount);
+        Assert.Equal(0.09m, summary.CurrentSettlementFundingNetUsdt, 2);
+        Assert.Equal(0.35m, summary.AccumulatedFundingNetUsdt, 2);
+        Assert.Equal(new DateTime(2026, 7, 9, 9, 0, 0, DateTimeKind.Utc), summary.NextFundingUtc);
+        Assert.Contains("2 поз.", CarryTradeOpenSnapshotBuilder.FormatSettlementSummaryMessage(summary));
     }
 
     [Fact]

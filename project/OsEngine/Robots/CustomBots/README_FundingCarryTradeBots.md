@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.5`, **Executor PNL `v1.3.60`** (CarryTradeCore `v1.6.72`). MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.5`, **Executor PNL `v1.3.61`** (CarryTradeCore `v1.6.73`). MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -299,11 +299,11 @@ PNL_trading = (BidЛонг − ВходЛонг)·qty + (ВходШорт − As
 **Post-settlement отчёт (v1.3, только PNL-бот):** после каждого funding settlement — Telegram **User**-сообщение в формате open-snapshot:
 - **settled rate** — `tab.Funding.PreviousValue` / `CurrentValue` (OsEngine) с fallback на кэш пары;
 - **funding получено/выплачено** — settled rate × notional (ask лонг / bid шорт);
-- **💸 Текущий settlement (модель)** — net и по ногам за прошедший settlement;
-- **📊 Накопленный funding (с открытия)** — сумма всех settlement с момента входа (ledger `Engine/Log/FundingLedger/{UniqueComment}.csv`);
+- **💸 Текущий settlement (модель)** — net long/short за прошедший settlement (в сводном отчёте — сумма по позициям);
+- **📊 Накопленный funding (с открытия)** — сумма по открытым позициям (оценка по модели; ledger `Engine/Log/FundingLedger/{UniqueComment}.csv`; после рестарта возможны расхождения);
 - **PNL нереализ. (mark-to-market)** — по `EntryPrice` и текущему стакану (bid лонг / ask шорт), минус оценка комиссий закрытия; позиция ещё открыта;
 - **Нереализованный PNL (позиция открыта)** — funding settlement + mark-to-market по ногам (не итог закрытой сделки);
-- один отчёт на settlement (`LastSettlementReportUtc`).
+- один **сводный** Telegram-отчёт на settlement (без детализации по монетам; `LastSettlementReportUtc` на пару).
 
 **PNL Report (v1.3.57+, только PNL-бот):** вкладка **PNL Report** → кнопка **Открыть отчёт** (WinForms-окно, без Telegram в v1).
 
@@ -510,14 +510,14 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | Компонент | Класс | Версия | Лог OsEngine |
 |-----------|-------|--------|--------------|
 | Scanner | `FundingShortListSignalCarryTradeBot` | **v1.8.5** | `{имя_экземпляра}Log_*.txt` (часто `v140`) |
-| Executor (production) | `FundingSignalCarryTradePNLBot` | **v1.3.60** | `{имя_экземпляра}Log_*.txt` (часто `PricePNL`) |
-| Core (CSV/connect/warm) | `CarryTradeCore` | **v1.6.72** | в init PricePNL: `CarryTradeCore v1.6.72` |
+| Executor (production) | `FundingSignalCarryTradePNLBot` | **v1.3.61** | `{имя_экземпляра}Log_*.txt` (часто `PricePNL`) |
+| Core (CSV/connect/warm) | `CarryTradeCore` | **v1.6.73** | в init PricePNL: `CarryTradeCore v1.6.73` |
 
 > Имена экземпляров в UI (`v140`, `PricePNL`) — это **папки логов/параметров**, не версии ботов. Скрипты Phase 4 по умолчанию ищут `v140Log_*` и `PricePNLLog_*`; при других именах передайте пути в `Invoke-Phase4Check.ps1`.
 
 **Автоматизация (paper):** `scripts/Start-Phase4Validation.ps1` → baseline + первый чек; `Run-Phase4HourlyMonitor.ps1` — каждый час; `Invoke-Phase4Check.ps1 -WriteReport` — ручной чек; `Invoke-Phase4FinalSummary.ps1` — сводка после 24 ч.
 
-**`Invoke-Phase4Check.ps1` (v1.6.72 tooling):** tail **3000**; CSV/diff/connect — **1 ч** (`-CsvLookbackHours`); init + settlement `PNL_funding=` — `Find-LogMatch` (tail + full file); warm/HEDGE/ORPHAN — **2 ч**; soft-pass CSV reload; **`heartbeat_alive`** — возраст watchdog **<5 мин** (`-HeartbeatMaxMinutes`).
+**`Invoke-Phase4Check.ps1` (v1.6.73 tooling):** tail **3000**; CSV/diff/connect — **1 ч**; init + settlement `PNL_funding=` — `Find-LogMatch`; warm/HEDGE/ORPHAN — **2 ч**; soft-pass CSV reload; **`heartbeat_alive`** — **<5 мин**.
 
 > **Live на малых объёмах** — см. **[Фаза 4L](#фаза-4l--24ч-live-валидация-чеклист)** и `Start-Phase4Validation.ps1 -Live`.
 
@@ -526,8 +526,8 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 ### Подготовка (до старта)
 
 - [ ] `dotnet build OsEngine.sln -c Debug`; OsEngine.exe из `project/OsEngine/bin/Debug`
-- [ ] Scanner **v1.8.5** `Regime = On`, PricePNL **v1.3.60** `Regime = On`
-- [ ] В логе init: `FundingShortListSignalCarryTradeBot v1.8.5`, `FundingSignalCarryTradePNLBot v1.3.60`, `CarryTradeCore v1.6.72`, `funding ledger Engine\Log\FundingLedger`
+- [ ] Scanner **v1.8.5** `Regime = On`, PricePNL **v1.3.61** `Regime = On`
+- [ ] В логе init: `FundingShortListSignalCarryTradeBot v1.8.5`, `FundingSignalCarryTradePNLBot v1.3.61`, `CarryTradeCore v1.6.73`, `funding ledger Engine\Log\FundingLedger`
 - [ ] `Paper Trading = true` на executor (live balance filter **не** проверяется)
 - [ ] Один путь `current.csv` у scanner и executor (`Signals Path`)
 - [ ] Коннекторы Binance / Bybit / OKX / Bitget подключены, API валидны
@@ -634,7 +634,7 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 
 **Когда:** реальные ордера на **малых** объёмах; допустим старт с **уже открытыми** carry-парами. Инфраструктурные пункты (scanner, CSV diff, warm, settlement, ledger, память) — те же, что в [Фазе 4](#фаза-4--24ч-paper-валидация-чеклист); ниже — **только отличия live**.
 
-**Версии и скрипты:** Scanner v1.8.5, PNL v1.3.60, Core v1.6.72. `Invoke-Phase4Check.ps1 -Live` — tail 3000, CSV 1 h, heartbeat <5 m.
+**Версии и скрипты:** Scanner v1.8.5, PNL v1.3.61, Core v1.6.73. `Invoke-Phase4Check.ps1 -Live` — tail 3000, CSV 1 h, heartbeat <5 m.
 
 ```powershell
 cd C:\OsEngine-master\scripts
@@ -928,6 +928,18 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 - **Наследует core v1.6.31:** dead-code cleanup + сохранён fallback time-exit в ядре. Логика двухфазного PNL-выхода без изменений.
 - UI Version: `1.3.15 (core 1.6.31)`.
 
+### Executor v1.6.73 (2026-07-09) — settlement summary (core)
+
+- **`CarryTradeSettlementSummaryBuilder`:** агрегация post-settlement по всем позициям; `FormatSettlementSummaryMessage` — без детализации по монетам/ногам.
+- **`OnAfterClosePairsCheck`:** хук в poll-tick после проверки закрытия пар.
+- **Память:** batch `_pendingSettlementSnapshots` очищается каждый poll; без новых таймеров/event-подписок.
+
+### Executor PnL v1.3.61 (2026-07-09) — `FundingSignalCarryTradePNLBot` (production)
+
+- **Сводный Telegram post-settlement:** один отчёт на settlement (long/short/net, накопленный funding, нереализ. PNL/ROI); per-coin leg-report убран.
+- **Наследует core v1.6.73.**
+- UI Version: `1.3.61 (core 1.6.73)`.
+
 ### Executor v1.6.72 (2026-07-09) — Phase 4L check script (packaging)
 
 - **Скрипт:** `Invoke-Phase4Check.ps1` — `heartbeat_alive` свежесть **<5 мин** (`-HeartbeatMaxMinutes`); settlement `PNL_funding=` через `Find-LogMatch`; парсинг времени лога без ведущих нулей.
@@ -977,7 +989,7 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 
 - **Учёт funding cash-flow** для открытых позиций (модель, та же формула что settlement snapshot): текущий settlement + накопленный с момента открытия (net и по ногам).
 - **CSV ledger:** `Engine/Log/FundingLedger/{UniqueComment}.csv` — переживает рестарт OsEngine; restore при старте; delete при полном закрытии пары.
-- **Telegram post-settlement:** блоки `💸 Текущий settlement (модель)` и `📊 Накопленный funding (с открытия)`.
+- **Telegram post-settlement:** сводный отчёт без детализации по монетам (`FormatSettlementSummaryMessage`).
 - **Память:** ledger на диске; runtime-поля на `CarryTradePair`; static lock на append; без новых таймеров/event-подписок.
 
 ### Executor PnL v1.3.54 (2026-07-08) — `FundingSignalCarryTradePNLBot` (production)

@@ -41,7 +41,7 @@ alwaysApply: false
 - **TradeHistory (v1.3.57+):** `Engine/Log/TradeHistory/carry_trades.csv` — архив закрытых пар (PNL trading/funding, exit kind, метаданные входа); append-only, dedup по `UniqueComment`.
 - **PNL Report (v1.3.57+):** вкладка **PNL Report** в PNL-боте; окно on-demand (фильтры, KPI, таблицы, диаграммы, CSV); закрытые из TradeHistory, открытые из runtime + live стакан; `DisposeUi` при `DeleteBot`.
 - **PNL Report отображение (v1.3.59+):** биржи — `ResolveExchangeName` / `ResolveStoredExchangeName` (Exchange Id, не TabName). **Hold (v1.3.60):** `FormatHoldDuration` — `7h 44m` при ≥60 мин.
-- Post-settlement Telegram: `💸 Текущий settlement (модель)` + `📊 Накопленный funding (с открытия)` — **не** путать с mark-to-market PNL.
+- Post-settlement Telegram: **сводный** отчёт (`FormatSettlementSummaryMessage`) — long/short/net по всем позициям; без детализации по монетам; накопленный funding — оценка по модели.
 - Тайминг: `next_funding_*_time` из CSV/live; **не** `funding_interval_minutes` (константа 480 в CSV).
 - Debug: `📐 PNL CHECK` через `CarryTradePnlBreakdown.FormatCheckLog`.
 
@@ -161,6 +161,7 @@ alwaysApply: false
 - Memory audit: без неограниченных Dictionary без prune; без лишних таймеров/event-подписок.
 - **Funding ledger память:** один CSV на открытую позицию (`UniqueComment`); static `FileSync` на append; runtime-поля на `CarryTradePair` (не в `SaveStr`); delete ledger при close; не держать ledger в RAM-коллекциях.
 - **PNL Report память:** одно окно отчёта (singleton на экземпляр бота); `DisposeUi` на `DeleteBot` — закрыть форму, отписать `FormClosed`; без таймеров/poll в отчёте; TradeHistory только на диске.
+- **Settlement summary:** `_pendingSettlementSnapshots` — эфемерный batch на poll-tick, `Clear()` после flush; без фоновых процессов.
 - **Phase 4 check script:** read-only log scan; tail/lines — эфемерно на вызов; без фоновых процессов и накопителей между hourly runs; `heartbeat_alive` — свежесть **<5 мин** (`-HeartbeatMaxMinutes`); settlement `PNL_funding=` — `Find-LogMatch` (tail + full file).
 
 ### Антипаттерны (из production-инцидентов)
@@ -175,13 +176,13 @@ alwaysApply: false
 
 ## 19. Фаза 4 — paper-валидация (24 ч)
 
-Целевые версии: Scanner **v1.8.5**, PNL **v1.3.60**, Core **v1.6.72**. Полный чеклист: `README_FundingCarryTradeBots.md` → «Фаза 4».
+Целевые версии: Scanner **v1.8.5**, PNL **v1.3.61**, Core **v1.6.73**. Полный чеклист: `README_FundingCarryTradeBots.md` → «Фаза 4».
 
 Скрипты: `Start-Phase4Validation.ps1` → `Run-Phase4HourlyMonitor.ps1` → `Invoke-Phase4FinalSummary.ps1`; чек: `Invoke-Phase4Check.ps1 -WriteReport` (tail **3000**, CSV **1 h**, `Find-LogMatch` init/settlement, heartbeat **<5 m**).
 
 **Pass:** ≥20/24 hourly auto-checks @ ≥85%; zero critical (UI hang, CSV missed >65m, disconnect storm, poll stuck).
 
-**Funding ledger:** Telegram `💸` + `📊`; CSV `Engine/Log/FundingLedger/{UniqueComment}.csv`; delete on close; restart-test `♻️ Funding ledger restored`. Модель, не факт биржи (Phase 3).
+**Funding ledger:** Telegram сводный post-settlement + системный `📊 COIN: settlement`; CSV `Engine/Log/FundingLedger/{UniqueComment}.csv`; delete on close; restart-test `♻️ Funding ledger restored`. Модель, не факт биржи (Phase 3).
 
 ## 20. Фаза 4L — live-валидация (24 ч, малый объём)
 

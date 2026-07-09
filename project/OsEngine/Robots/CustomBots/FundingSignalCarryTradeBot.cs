@@ -1852,6 +1852,15 @@ namespace OsEngine.Robots.Arbitrage
                     _shared.State = SignalBotState.PositionsOpen;
                 }
             }
+
+            OnAfterClosePairsCheck(now);
+        }
+
+        /// <summary>
+        /// Хук после проверки закрытия открытых пар в poll-tick (наследники — сводный settlement-отчёт).
+        /// </summary>
+        protected virtual void OnAfterClosePairsCheck(DateTime nowUtc)
+        {
         }
 
         /// <summary>

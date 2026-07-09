@@ -7,7 +7,7 @@
  *  2) Если PNL_funding < 0 — включается armed-режим: закрытие при PNL_trading > 0
  *     или безусловно до «PNL Exit Before Minute Of Hour» UTC-часа (default :50).
  *
- * v1.3: Telegram-отчёт после settlement (settled rate + PNL по стакану).
+ * v1.3: Telegram-отчёт после settlement (сводный, без детализации по монетам).
  * v1.3.2: наследует core v1.6.17 — post-CSV diff-only connect (warm overlap не переподключается).
  */
 using System;
@@ -37,6 +37,7 @@ namespace OsEngine.Robots.Arbitrage
 
         private bool _fundingLedgerStartupRestoreDone;
         private FundingSignalCarryTradePnlReportUi _pnlReportUi;
+        private readonly List<CarryTradeOpenSnapshot> _pendingSettlementSnapshots = new List<CarryTradeOpenSnapshot>();
 
         private sealed class ArmedExitDiagnostics
         {
@@ -320,8 +321,37 @@ namespace OsEngine.Robots.Arbitrage
                 return;
             }
 
-            SendUserLog(CarryTradeOpenSnapshotBuilder.FormatTelegramMessage(snapshot));
+            _pendingSettlementSnapshots.Add(snapshot);
             pair.LastSettlementReportUtc = settledUtc;
+        }
+
+        protected override void OnAfterClosePairsCheck(DateTime nowUtc)
+        {
+            FlushPendingSettlementSummaryReports();
+        }
+
+        private void FlushPendingSettlementSummaryReports()
+        {
+            if (_pendingSettlementSnapshots.Count == 0)
+            {
+                return;
+            }
+
+            foreach (var group in _pendingSettlementSnapshots
+                         .Where(s => s.SettlementUtc.HasValue)
+                         .GroupBy(s => CarryTradeSnapshotTime.NormalizeUtc(s.SettlementUtc.Value)))
+            {
+                var snapshots = group.ToList();
+                if (snapshots.Count == 0)
+                {
+                    continue;
+                }
+
+                var summary = CarryTradeSettlementSummaryBuilder.Build(snapshots);
+                SendUserLog(CarryTradeOpenSnapshotBuilder.FormatSettlementSummaryMessage(summary));
+            }
+
+            _pendingSettlementSnapshots.Clear();
         }
 
         private bool TryBuildSettlementSnapshot(
