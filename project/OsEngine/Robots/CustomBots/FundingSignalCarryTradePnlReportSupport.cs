@@ -127,12 +127,13 @@ namespace OsEngine.Robots.Arbitrage
         public static CarryTradePnlReportResult Build(FundingSignalCarryTradePNLBot bot, CarryTradePnlReportFilter filter)
         {
             filter ??= CreateDefaultFilter();
+            GetExchangeCatalog(bot, out List<string> exchangeIds, out List<string> screenerTabNames);
             var allDeals = new List<CarryTradePnlReportDeal>();
             var seenComments = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
             foreach (CarryTradeTradeHistoryRow row in CarryTradeTradeHistoryStore.ReadAll())
             {
-                CarryTradePnlReportDeal deal = FromHistoryRow(row);
+                CarryTradePnlReportDeal deal = FromHistoryRow(row, exchangeIds, screenerTabNames);
                 allDeals.Add(deal);
                 seenComments.Add(deal.UniqueComment);
             }
@@ -154,7 +155,7 @@ namespace OsEngine.Robots.Arbitrage
                     continue;
                 }
 
-                allDeals.Add(BuildOpenDeal(bot, pair));
+                allDeals.Add(BuildOpenDeal(bot, pair, exchangeIds));
                 seenComments.Add(pair.UniqueComment);
             }
 
@@ -195,15 +196,49 @@ namespace OsEngine.Robots.Arbitrage
             };
         }
 
-        private static CarryTradePnlReportDeal FromHistoryRow(CarryTradeTradeHistoryRow row)
+        private static void GetExchangeCatalog(
+            FundingSignalCarryTradePNLBot bot,
+            out List<string> exchangeIds,
+            out List<string> screenerTabNames)
+        {
+            exchangeIds = new List<string>();
+            screenerTabNames = new List<string>();
+            if (bot == null)
+            {
+                return;
+            }
+
+            if (bot.ExchangeIds != null)
+            {
+                foreach (var param in bot.ExchangeIds)
+                {
+                    exchangeIds.Add(param?.ValueString ?? string.Empty);
+                }
+            }
+
+            if (bot.Screeners != null)
+            {
+                foreach (var screener in bot.Screeners)
+                {
+                    screenerTabNames.Add(screener?.TabName ?? string.Empty);
+                }
+            }
+        }
+
+        private static CarryTradePnlReportDeal FromHistoryRow(
+            CarryTradeTradeHistoryRow row,
+            IReadOnlyList<string> exchangeIds,
+            IReadOnlyList<string> screenerTabNames)
         {
             var deal = new CarryTradePnlReportDeal
             {
                 Status = CarryTradePnlReportDealStatus.Closed,
                 UniqueComment = row.UniqueComment,
                 Coin = row.Coin,
-                LongExchange = row.LongExchange,
-                ShortExchange = row.ShortExchange,
+                LongExchange = CarryTradeSnapshotFormatting.ResolveStoredExchangeName(
+                    exchangeIds, screenerTabNames, row.LongExchange),
+                ShortExchange = CarryTradeSnapshotFormatting.ResolveStoredExchangeName(
+                    exchangeIds, screenerTabNames, row.ShortExchange),
                 OpenTimeUtc = row.OpenTimeUtc,
                 CloseTimeUtc = row.CloseTimeUtc,
                 HoldMinutes = (double)row.HoldMinutes,
@@ -230,7 +265,10 @@ namespace OsEngine.Robots.Arbitrage
             return deal;
         }
 
-        private static CarryTradePnlReportDeal BuildOpenDeal(FundingSignalCarryTradePNLBot bot, CarryTradePair pair)
+        private static CarryTradePnlReportDeal BuildOpenDeal(
+            FundingSignalCarryTradePNLBot bot,
+            CarryTradePair pair,
+            IReadOnlyList<string> exchangeIds)
         {
             if (!CarryTradePairCoinGuard.TryGetCoin(pair, out string coin))
             {
@@ -275,8 +313,10 @@ namespace OsEngine.Robots.Arbitrage
                 Status = CarryTradePnlReportDealStatus.Open,
                 UniqueComment = pair.UniqueComment,
                 Coin = coin,
-                LongExchange = pair.LongExName,
-                ShortExchange = pair.ShortExName,
+                LongExchange = CarryTradeSnapshotFormatting.ResolveExchangeName(
+                    exchangeIds, pair.LongExIdx, pair.LongExName),
+                ShortExchange = CarryTradeSnapshotFormatting.ResolveExchangeName(
+                    exchangeIds, pair.ShortExIdx, pair.ShortExName),
                 OpenTimeUtc = openUtc,
                 CloseTimeUtc = null,
                 HoldMinutes = holdMin,

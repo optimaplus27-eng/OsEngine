@@ -25,7 +25,7 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.58", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.60", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -1396,6 +1396,32 @@ public class FundingSignalCarryTradeSupportTests
     {
         Assert.Equal("BYBIT", CarryTradeSnapshotFormatting.FormatExchangeId("bybit", "v134tab3"));
         Assert.Equal("v134tab1", CarryTradeSnapshotFormatting.FormatExchangeId("", "v134tab1"));
+    }
+
+    [Fact]
+    public void CarryTradeSnapshotFormatting_ResolveExchangeName_UsesExchangeIdNotTab()
+    {
+        var ids = new[] { "binance", "bybit", "okx", "bitget" };
+        Assert.Equal("BINANCE", CarryTradeSnapshotFormatting.ResolveExchangeName(ids, 0, "PricePNLtab0"));
+        Assert.Equal("BYBIT", CarryTradeSnapshotFormatting.ResolveExchangeName(ids, 1, "PricePNLtab1"));
+    }
+
+    [Fact]
+    public void CarryTradeSnapshotFormatting_ResolveStoredExchangeName_FixesLegacyTabName()
+    {
+        var ids = new[] { "binance", "bybit" };
+        var tabs = new[] { "PricePNLtab0", "PricePNLtab1" };
+        Assert.Equal("BINANCE", CarryTradeSnapshotFormatting.ResolveStoredExchangeName(ids, tabs, "PricePNLtab0"));
+        Assert.Equal("BYBIT", CarryTradeSnapshotFormatting.ResolveStoredExchangeName(ids, tabs, "PricePNLtab1"));
+        Assert.Equal("BINANCE", CarryTradeSnapshotFormatting.ResolveStoredExchangeName(ids, tabs, "BINANCE"));
+    }
+
+    [Fact]
+    public void CarryTradePnlReportFormatting_HoldDuration_UsesHoursWhenOver60()
+    {
+        Assert.Equal("43m", CarryTradePnlReportFormatting.FormatHoldDuration(43));
+        Assert.Equal("7h 44m", CarryTradePnlReportFormatting.FormatHoldDuration(464));
+        Assert.Equal("13h 44m", CarryTradePnlReportFormatting.FormatHoldDuration(824));
     }
 
     [Fact]

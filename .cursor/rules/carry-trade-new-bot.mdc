@@ -40,6 +40,7 @@ alwaysApply: false
 - **Funding ledger (v1.6.70):** модельный cash-flow per settlement — `CarryTradeFundingAccumulatorLogic`; persist `Engine/Log/FundingLedger/{UniqueComment}.csv`; накопленный с **открытия позиции** (net + по ногам); restore при старте; при close — append TradeHistory + ledger → `Engine/Log/TradeHistory/LedgerArchive/`, delete активного ledger (`OnPairPositionFullyClosed`).
 - **TradeHistory (v1.3.57+):** `Engine/Log/TradeHistory/carry_trades.csv` — архив закрытых пар (PNL trading/funding, exit kind, метаданные входа); append-only, dedup по `UniqueComment`.
 - **PNL Report (v1.3.57+):** вкладка **PNL Report** в PNL-боте; окно on-demand (фильтры, KPI, таблицы, диаграммы, CSV); закрытые из TradeHistory, открытые из runtime + live стакан; `DisposeUi` при `DeleteBot`.
+- **PNL Report отображение (v1.3.59+):** биржи — `ResolveExchangeName` / `ResolveStoredExchangeName` (Exchange Id, не TabName). **Hold (v1.3.60):** `FormatHoldDuration` — `7h 44m` при ≥60 мин.
 - Post-settlement Telegram: `💸 Текущий settlement (модель)` + `📊 Накопленный funding (с открытия)` — **не** путать с mark-to-market PNL.
 - Тайминг: `next_funding_*_time` из CSV/live; **не** `funding_interval_minutes` (константа 480 в CSV).
 - Debug: `📐 PNL CHECK` через `CarryTradePnlBreakdown.FormatCheckLog`.
@@ -174,7 +175,7 @@ alwaysApply: false
 
 ## 19. Фаза 4 — paper-валидация (24 ч)
 
-Целевые версии: Scanner **v1.8.5**, PNL **v1.3.58**, Core **v1.6.72**. Полный чеклист: `README_FundingCarryTradeBots.md` → «Фаза 4».
+Целевые версии: Scanner **v1.8.5**, PNL **v1.3.60**, Core **v1.6.72**. Полный чеклист: `README_FundingCarryTradeBots.md` → «Фаза 4».
 
 Скрипты: `Start-Phase4Validation.ps1` → `Run-Phase4HourlyMonitor.ps1` → `Invoke-Phase4FinalSummary.ps1`; чек: `Invoke-Phase4Check.ps1 -WriteReport` (tail **3000**, CSV **1 h**, `Find-LogMatch` init/settlement, heartbeat **<5 m**).
 

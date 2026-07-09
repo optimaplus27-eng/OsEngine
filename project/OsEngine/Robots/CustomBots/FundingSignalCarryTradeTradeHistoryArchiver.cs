@@ -66,12 +66,15 @@ namespace OsEngine.Robots.Arbitrage
                 : hedgeHint;
             string exitKind = ClassifyExitKind(pair, exitDetail);
 
+            List<string> exchangeIds = BuildExchangeIdList(bot);
             var row = new CarryTradeTradeHistoryRow
             {
                 UniqueComment = pair.UniqueComment,
                 Coin = coin,
-                LongExchange = pair.LongExName,
-                ShortExchange = pair.ShortExName,
+                LongExchange = CarryTradeSnapshotFormatting.ResolveExchangeName(
+                    exchangeIds, pair.LongExIdx, pair.LongExName),
+                ShortExchange = CarryTradeSnapshotFormatting.ResolveExchangeName(
+                    exchangeIds, pair.ShortExIdx, pair.ShortExName),
                 OpenTimeUtc = openUtc,
                 CloseTimeUtc = closeUtc,
                 HoldMinutes = (decimal)holdMin,
@@ -104,6 +107,22 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return saved;
+        }
+
+        private static List<string> BuildExchangeIdList(FundingSignalCarryTradeBot bot)
+        {
+            var result = new List<string>();
+            if (bot?.ExchangeIds == null)
+            {
+                return result;
+            }
+
+            foreach (var param in bot.ExchangeIds)
+            {
+                result.Add(param?.ValueString ?? string.Empty);
+            }
+
+            return result;
         }
 
         private static string ClassifyExitKind(CarryTradePair pair, string exitDetail)

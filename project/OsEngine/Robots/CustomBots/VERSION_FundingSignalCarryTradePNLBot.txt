@@ -1,10 +1,10 @@
 FundingSignalCarryTradePNLBot (production executor)
-Version: 1.3.58
+Version: 1.3.60
 Platform: OsEngine 2.0.1.8
 Date: 2026-07-09
 
 Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.72
 
-Changes: v1.3.58 — PNL Report: DisposeUi при DeleteBot (закрытие окна, отписка FormClosed); memory audit OK.
-Changes: v1.3.57 — PNL Report UI (вкладка + окно: фильтры, KPI, таблицы, диаграммы, CSV); TradeHistory архив при закрытии; funding ledger → LedgerArchive.
-Changes: v1.3.56 — release: core v1.6.72 (Phase 4 check script: heartbeat <5m, settlement Find-LogMatch); bot logic без изменений.
+Changes: v1.3.60 — PNL Report: Hold ≥60m → «7h 44m»; memory audit OK.
+Changes: v1.3.59 — PNL Report / TradeHistory: Exchange Id (BINANCE), не TabName (PricePNLtab0); legacy TradeHistory нормализуется при чтении.
+Changes: v1.3.58 — PNL Report UI + TradeHistory архив; DisposeUi при DeleteBot.

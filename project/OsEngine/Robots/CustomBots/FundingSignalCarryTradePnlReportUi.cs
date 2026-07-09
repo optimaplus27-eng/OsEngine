@@ -515,7 +515,7 @@ namespace OsEngine.Robots.Arbitrage
                 $"{s.TotalTradingPnlUsdt:F4}",
                 $"{s.TotalFundingPnlUsdt:F4}",
                 $"{s.AverageRoiPercent:F3}%",
-                $"{s.AverageHoldMinutes:F0}m",
+                CarryTradePnlReportFormatting.FormatHoldDuration(s.AverageHoldMinutes),
                 $"{s.AverageSettlements:F1}",
                 s.ArmedExits.ToString(CultureInfo.InvariantCulture),
                 s.ForcedCloses.ToString(CultureInfo.InvariantCulture)
@@ -539,7 +539,7 @@ namespace OsEngine.Robots.Arbitrage
                     d.ShortExchange,
                     d.OpenTimeUtc.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture),
                     d.CloseTimeUtc?.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) ?? "—",
-                    $"{d.HoldMinutes:F0}m",
+                    CarryTradePnlReportFormatting.FormatHoldDuration(d.HoldMinutes),
                     $"{d.EntryPnlPct:F3}",
                     $"{d.PnlTradingUsdt:F4}",
                     $"{d.PnlFundingUsdt:F4}",
@@ -592,7 +592,7 @@ namespace OsEngine.Robots.Arbitrage
                     $"{r.WinRatePercent:F1}",
                     $"{r.TotalPnlUsdt:F4}",
                     $"{r.AverageRoiPercent:F3}",
-                    $"{r.AverageHoldMinutes:F0}m");
+                    CarryTradePnlReportFormatting.FormatHoldDuration(r.AverageHoldMinutes));
             }
         }
 

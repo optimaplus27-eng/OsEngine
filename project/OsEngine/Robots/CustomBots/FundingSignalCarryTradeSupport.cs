@@ -34,7 +34,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.58";
+        public const string Version = "1.3.60";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -4508,7 +4508,85 @@ namespace OsEngine.Robots.Arbitrage
                 : fallbackTabName.Trim();
         }
 
+        /// <summary>
+        /// Имя биржи для user-отчётов: Exchange Id N из параметров бота, не TabName (PricePNLtab0).
+        /// </summary>
+        public static string ResolveExchangeName(
+            IReadOnlyList<string> exchangeIdsByScreenerIndex,
+            int screenerIdx,
+            string fallbackTabName)
+        {
+            string exchangeId = string.Empty;
+            if (exchangeIdsByScreenerIndex != null
+                && screenerIdx >= 0
+                && screenerIdx < exchangeIdsByScreenerIndex.Count)
+            {
+                exchangeId = exchangeIdsByScreenerIndex[screenerIdx] ?? string.Empty;
+            }
+
+            return FormatExchangeId(exchangeId, fallbackTabName);
+        }
+
+        /// <summary>
+        /// Нормализует сохранённое имя (в т.ч. legacy TabName из TradeHistory) в Exchange Id.
+        /// </summary>
+        public static string ResolveStoredExchangeName(
+            IReadOnlyList<string> exchangeIdsByScreenerIndex,
+            IReadOnlyList<string> screenerTabNames,
+            string storedName)
+        {
+            if (string.IsNullOrWhiteSpace(storedName))
+            {
+                return "?";
+            }
+
+            string trimmed = storedName.Trim();
+            if (!LooksLikeScreenerTabName(trimmed))
+            {
+                return trimmed.ToUpperInvariant();
+            }
+
+            if (screenerTabNames != null && exchangeIdsByScreenerIndex != null)
+            {
+                for (int i = 0; i < screenerTabNames.Count && i < exchangeIdsByScreenerIndex.Count; i++)
+                {
+                    if (string.Equals(screenerTabNames[i], trimmed, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return FormatExchangeId(exchangeIdsByScreenerIndex[i], trimmed);
+                    }
+                }
+            }
+
+            return trimmed;
+        }
+
+        private static bool LooksLikeScreenerTabName(string value) =>
+            value.IndexOf("tab", StringComparison.OrdinalIgnoreCase) >= 0;
+
         public static string PnlEmoji(decimal value) => value >= 0m ? "🟢" : "🔴";
+    }
+
+    /// <summary>Форматирование полей PNL Report (UI).</summary>
+    public static class CarryTradePnlReportFormatting
+    {
+        /// <summary>Меньше 60 мин — «43m»; иначе «7h 44m».</summary>
+        public static string FormatHoldDuration(double totalMinutes)
+        {
+            if (totalMinutes < 60d)
+            {
+                return $"{totalMinutes:F0}m";
+            }
+
+            int hours = (int)(totalMinutes / 60d);
+            int minutes = (int)Math.Round(totalMinutes - hours * 60d);
+            if (minutes >= 60)
+            {
+                hours += minutes / 60;
+                minutes %= 60;
+            }
+
+            return $"{hours}h {minutes}m";
+        }
     }
 
     public static class CarryTradeOpenSnapshotBuilder
