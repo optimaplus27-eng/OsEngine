@@ -25,7 +25,7 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.56", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.58", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -727,6 +727,70 @@ public class FundingSignalCarryTradeSupportTests
 
             CarryTradeFundingLedgerStore.TryDelete(pair.UniqueComment, dir);
             Assert.False(File.Exists(CarryTradeFundingLedgerStore.BuildLedgerFilePath(dir, pair.UniqueComment)));
+        }
+        finally
+        {
+            if (Directory.Exists(dir))
+            {
+                Directory.Delete(dir, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void TradeHistory_AppendReadAndArchiveLedger()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "trade-history-test-" + Guid.NewGuid().ToString("N"));
+        string ledgerDir = Path.Combine(dir, "ledger");
+        try
+        {
+            var pair = new CarryTradePair
+            {
+                SecurityName = "BTC",
+                UniqueComment = "BTC_20260709_120000000_1",
+                OpenVolume = 1m
+            };
+            DateTime settled = new DateTime(2026, 7, 9, 12, 0, 0, DateTimeKind.Utc);
+            var amounts = CarryTradeFundingAccumulatorLogic.ComputeSettlementAmounts(
+                1m, 0.0001m, 0.0002m, 50000m, 50000m, includeShortLegFunding: true);
+            Assert.True(CarryTradeFundingLedgerStore.TryAppendSettlement(
+                pair, settled, 0.0001m, 0.0002m, amounts, ledgerDir));
+
+            var row = new CarryTradeTradeHistoryRow
+            {
+                UniqueComment = pair.UniqueComment,
+                Coin = "BTC",
+                LongExchange = "binance",
+                ShortExchange = "bybit",
+                OpenTimeUtc = settled.AddHours(-2),
+                CloseTimeUtc = settled,
+                HoldMinutes = 120m,
+                Volume = 1m,
+                EntryPnlPct = 0.05m,
+                PnlTradingUsdt = 0.1m,
+                PnlFundingUsdt = pair.AccumulatedFundingNetUsdt,
+                PnlTotalUsdt = 0.1m + pair.AccumulatedFundingNetUsdt,
+                ExitKind = "ArmedProfit",
+                ExitReasonDetail = "PNL_trading=0.1000 USDT > 0",
+                IsPaper = true
+            };
+
+            Assert.True(CarryTradeTradeHistoryStore.TryAppend(row, dir));
+            Assert.False(CarryTradeTradeHistoryStore.TryAppend(row, dir));
+
+            List<CarryTradeTradeHistoryRow> all = CarryTradeTradeHistoryStore.ReadAll(dir);
+            Assert.Single(all);
+            Assert.Equal("BTC", all[0].Coin);
+            Assert.Equal("ArmedProfit", all[0].ExitKind);
+
+            CarryTradeTradeHistoryStore.TryArchiveLedger(
+                pair.UniqueComment,
+                ledgerDir,
+                Path.Combine(dir, "archive"));
+            Assert.False(File.Exists(CarryTradeFundingLedgerStore.BuildLedgerFilePath(ledgerDir, pair.UniqueComment)));
+            Assert.True(File.Exists(CarryTradeFundingLedgerStore.BuildLedgerFilePath(
+                Path.Combine(dir, "archive"),
+                pair.UniqueComment)));
         }
         finally
         {

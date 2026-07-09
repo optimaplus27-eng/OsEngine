@@ -36,6 +36,7 @@ namespace OsEngine.Robots.Arbitrage
             new Dictionary<string, ArmedExitDiagnostics>(StringComparer.OrdinalIgnoreCase);
 
         private bool _fundingLedgerStartupRestoreDone;
+        private FundingSignalCarryTradePnlReportUi _pnlReportUi;
 
         private sealed class ArmedExitDiagnostics
         {
@@ -62,7 +63,17 @@ namespace OsEngine.Robots.Arbitrage
                 $"CSV/connect: {FundingSignalBotVersion.LogName} v{FundingSignalBotVersion.Version} (diff-only warm)",
                 LogMessageType.System);
 
-            DeleteEvent += () => _armedExitDiagnostics.Clear();
+            DeleteEvent += OnPnlBotDelete;
+
+            _pnlReportUi = new FundingSignalCarryTradePnlReportUi(this);
+            _pnlReportUi.CreateTab();
+        }
+
+        private void OnPnlBotDelete()
+        {
+            _armedExitDiagnostics.Clear();
+            _pnlReportUi?.DisposeUi();
+            _pnlReportUi = null;
         }
 
         protected override void OnBeforeClosePairsCheck(DateTime nowUtc)
@@ -85,6 +96,7 @@ namespace OsEngine.Robots.Arbitrage
 
         internal override void OnPairPositionFullyClosed(CarryTradePair pair)
         {
+            CarryTradeTradeHistoryArchiver.TryArchiveOnClose(this, pair);
             DeleteFundingLedgerForPair(pair);
         }
 

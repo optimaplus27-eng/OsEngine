@@ -18,6 +18,8 @@ alwaysApply: false
 | Open/close | `FundingSignalTradeExecutor.cs` |
 | Lifecycle / hedge | `FundingSignalPositionLifecycle.cs` |
 | PNL-выход | `FundingSignalCarryTradePNLBot.cs` (override close only) |
+| PNL Report | `FundingSignalCarryTradePnlReportSupport.cs`, `FundingSignalCarryTradePnlReportUi.cs` |
+| TradeHistory archive | `FundingSignalCarryTradeTradeHistoryArchiver.cs` |
 
 ---
 
@@ -35,7 +37,9 @@ alwaysApply: false
 - `SpreadFund = fundingShort − fundingLong` — ориентация ног через `CarryTradeLegResolver` по **live** `tab.Funding`, не только CSV.
 - Min PNL % после fees: default **0.02**; блокировать вход ниже порога.
 - PNL bot (production): HOLD → ARMED → close по `PNL_trading` / `:50` UTC (`FundingSignalCarryTradePNLBot`).
-- **Funding ledger (v1.6.70):** модельный cash-flow per settlement — `CarryTradeFundingAccumulatorLogic`; persist `Engine/Log/FundingLedger/{UniqueComment}.csv`; накопленный с **открытия позиции** (net + по ногам); restore при старте; delete при close (`OnPairPositionFullyClosed`).
+- **Funding ledger (v1.6.70):** модельный cash-flow per settlement — `CarryTradeFundingAccumulatorLogic`; persist `Engine/Log/FundingLedger/{UniqueComment}.csv`; накопленный с **открытия позиции** (net + по ногам); restore при старте; при close — append TradeHistory + ledger → `Engine/Log/TradeHistory/LedgerArchive/`, delete активного ledger (`OnPairPositionFullyClosed`).
+- **TradeHistory (v1.3.57+):** `Engine/Log/TradeHistory/carry_trades.csv` — архив закрытых пар (PNL trading/funding, exit kind, метаданные входа); append-only, dedup по `UniqueComment`.
+- **PNL Report (v1.3.57+):** вкладка **PNL Report** в PNL-боте; окно on-demand (фильтры, KPI, таблицы, диаграммы, CSV); закрытые из TradeHistory, открытые из runtime + live стакан; `DisposeUi` при `DeleteBot`.
 - Post-settlement Telegram: `💸 Текущий settlement (модель)` + `📊 Накопленный funding (с открытия)` — **не** путать с mark-to-market PNL.
 - Тайминг: `next_funding_*_time` из CSV/live; **не** `funding_interval_minutes` (константа 480 в CSV).
 - Debug: `📐 PNL CHECK` через `CarryTradePnlBreakdown.FormatCheckLog`.
@@ -155,6 +159,7 @@ alwaysApply: false
 - `dotnet build OsEngine.sln` после правок.
 - Memory audit: без неограниченных Dictionary без prune; без лишних таймеров/event-подписок.
 - **Funding ledger память:** один CSV на открытую позицию (`UniqueComment`); static `FileSync` на append; runtime-поля на `CarryTradePair` (не в `SaveStr`); delete ledger при close; не держать ledger в RAM-коллекциях.
+- **PNL Report память:** одно окно отчёта (singleton на экземпляр бота); `DisposeUi` на `DeleteBot` — закрыть форму, отписать `FormClosed`; без таймеров/poll в отчёте; TradeHistory только на диске.
 - **Phase 4 check script:** read-only log scan; tail/lines — эфемерно на вызов; без фоновых процессов и накопителей между hourly runs; `heartbeat_alive` — свежесть **<5 мин** (`-HeartbeatMaxMinutes`); settlement `PNL_funding=` — `Find-LogMatch` (tail + full file).
 
 ### Антипаттерны (из production-инцидентов)
@@ -169,7 +174,7 @@ alwaysApply: false
 
 ## 19. Фаза 4 — paper-валидация (24 ч)
 
-Целевые версии: Scanner **v1.8.5**, PNL **v1.3.56**, Core **v1.6.72**. Полный чеклист: `README_FundingCarryTradeBots.md` → «Фаза 4».
+Целевые версии: Scanner **v1.8.5**, PNL **v1.3.58**, Core **v1.6.72**. Полный чеклист: `README_FundingCarryTradeBots.md` → «Фаза 4».
 
 Скрипты: `Start-Phase4Validation.ps1` → `Run-Phase4HourlyMonitor.ps1` → `Invoke-Phase4FinalSummary.ps1`; чек: `Invoke-Phase4Check.ps1 -WriteReport` (tail **3000**, CSV **1 h**, `Find-LogMatch` init/settlement, heartbeat **<5 m**).
 

@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.5`, **Executor PNL `v1.3.56`** (CarryTradeCore `v1.6.72`). MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.5`, **Executor PNL `v1.3.58`** (CarryTradeCore `v1.6.72`). MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -20,6 +20,9 @@
 |------|--------|
 | `FundingSignalCarryTradeBot.cs` | **Production executor — оркестрация** (параметры, CSV poll, lifecycle); закрытие вынесено в `protected virtual ShouldCloseOpenPair` |
 | `FundingSignalCarryTradePNLBot.cs` | **Executor-наследник:** двухфазный выход + post-settlement Telegram-отчёт (v1.3) |
+| `FundingSignalCarryTradePnlReportSupport.cs` | PNL Report: сбор сделок, фильтры, агрегации, CSV |
+| `FundingSignalCarryTradePnlReportUi.cs` | WinForms: вкладка **PNL Report** + окно отчёта (таблицы, диаграммы) |
+| `FundingSignalCarryTradeTradeHistoryArchiver.cs` | Архив закрытых сделок в TradeHistory + перенос funding ledger |
 | `FundingSignalConnectionManager.cs` | Connect/Disconnect, кэши, funding, ready |
 | `FundingSignalCarryTradeUi.cs` | WinForms: Coin Connect + Signal Carry Pairs |
 | `FundingSignalTradeExecutor.cs` | **Торговая логика** open/close/PnL (редактируемый production-код) |
@@ -302,6 +305,20 @@ PNL_trading = (BidЛонг − ВходЛонг)·qty + (ВходШорт − As
 - **Нереализованный PNL (позиция открыта)** — funding settlement + mark-to-market по ногам (не итог закрытой сделки);
 - один отчёт на settlement (`LastSettlementReportUtc`).
 
+**PNL Report (v1.3.57+, только PNL-бот):** вкладка **PNL Report** → кнопка **Открыть отчёт** (WinForms-окно, без Telegram в v1).
+
+| Элемент | Описание |
+|---------|----------|
+| **Фильтры** | интервал дат (база: **дата закрытия**), PNL (любой / >0 / <0), монета, открытые/закрытые |
+| **KPI** | сделки, win rate, Σ PNL (trading/funding), ROI, hold, settlements, armed/force |
+| **Таблицы** | сделки + группировки (монета, биржи, причина выхода) |
+| **Диаграммы** | кумулятивный PNL, по монетам/биржам, trading vs funding, вход vs факт, выход, hold, settlements |
+| **Экспорт** | CSV (сделки + группировки) |
+
+**Источники данных:** закрытые — `Engine/Log/TradeHistory/carry_trades.csv`; открытые — runtime `CarryTradePair` + live bid/ask. При закрытии пары: append в TradeHistory, funding ledger → `Engine/Log/TradeHistory/LedgerArchive/{UniqueComment}.csv`, активный ledger удаляется.
+
+**Память:** окно отчёта — on-demand (без фонового poll); `DisposeUi` при `DeleteBot` (закрытие формы, отписка `FormClosed`); TradeHistory — append-only CSV на диске; без новых таймеров и неограниченных RAM-коллекций в poll-цикле.
+
 **Память:** новых событий/таймеров/коллекций не вводит; `TradingExitArmed*` / `LastSettlementReportUtc` — runtime-only на `CarryTradePair` (не в `SaveStr`), очистка через базовый `DeleteBot()`.
 
 ---
@@ -491,7 +508,7 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | Компонент | Класс | Версия | Лог OsEngine |
 |-----------|-------|--------|--------------|
 | Scanner | `FundingShortListSignalCarryTradeBot` | **v1.8.5** | `{имя_экземпляра}Log_*.txt` (часто `v140`) |
-| Executor (production) | `FundingSignalCarryTradePNLBot` | **v1.3.56** | `{имя_экземпляра}Log_*.txt` (часто `PricePNL`) |
+| Executor (production) | `FundingSignalCarryTradePNLBot` | **v1.3.58** | `{имя_экземпляра}Log_*.txt` (часто `PricePNL`) |
 | Core (CSV/connect/warm) | `CarryTradeCore` | **v1.6.72** | в init PricePNL: `CarryTradeCore v1.6.72` |
 
 > Имена экземпляров в UI (`v140`, `PricePNL`) — это **папки логов/параметров**, не версии ботов. Скрипты Phase 4 по умолчанию ищут `v140Log_*` и `PricePNLLog_*`; при других именах передайте пути в `Invoke-Phase4Check.ps1`.
@@ -507,8 +524,8 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 ### Подготовка (до старта)
 
 - [ ] `dotnet build OsEngine.sln -c Debug`; OsEngine.exe из `project/OsEngine/bin/Debug`
-- [ ] Scanner **v1.8.5** `Regime = On`, PricePNL **v1.3.56** `Regime = On`
-- [ ] В логе init: `FundingShortListSignalCarryTradeBot v1.8.5`, `FundingSignalCarryTradePNLBot v1.3.56`, `CarryTradeCore v1.6.72`, `funding ledger Engine\Log\FundingLedger`
+- [ ] Scanner **v1.8.5** `Regime = On`, PricePNL **v1.3.58** `Regime = On`
+- [ ] В логе init: `FundingShortListSignalCarryTradeBot v1.8.5`, `FundingSignalCarryTradePNLBot v1.3.58`, `CarryTradeCore v1.6.72`, `funding ledger Engine\Log\FundingLedger`
 - [ ] `Paper Trading = true` на executor (live balance filter **не** проверяется)
 - [ ] Один путь `current.csv` у scanner и executor (`Signals Path`)
 - [ ] Коннекторы Binance / Bybit / OKX / Bitget подключены, API валидны
@@ -615,7 +632,7 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 
 **Когда:** реальные ордера на **малых** объёмах; допустим старт с **уже открытыми** carry-парами. Инфраструктурные пункты (scanner, CSV diff, warm, settlement, ledger, память) — те же, что в [Фазе 4](#фаза-4--24ч-paper-валидация-чеклист); ниже — **только отличия live**.
 
-**Версии и скрипты:** Scanner v1.8.5, PNL v1.3.56, Core v1.6.72. `Invoke-Phase4Check.ps1 -Live` — tail 3000, CSV 1 h, heartbeat <5 m.
+**Версии и скрипты:** Scanner v1.8.5, PNL v1.3.58, Core v1.6.72. `Invoke-Phase4Check.ps1 -Live` — tail 3000, CSV 1 h, heartbeat <5 m.
 
 ```powershell
 cd C:\OsEngine-master\scripts
@@ -914,6 +931,18 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 - **Скрипт:** `Invoke-Phase4Check.ps1` — `heartbeat_alive` свежесть **<5 мин** (`-HeartbeatMaxMinutes`); settlement `PNL_funding=` через `Find-LogMatch`; парсинг времени лога без ведущих нулей.
 - **Core/бот:** логика без изменений (наследует v1.6.71).
 - **Память:** скрипт read-only; у бота без новых коллекций/таймеров.
+
+### Executor PnL v1.3.58 (2026-07-09) — `FundingSignalCarryTradePNLBot` (production)
+
+- **PNL Report UI:** вкладка **PNL Report** → окно с фильтрами (дата закрытия по умолчанию, PNL, монета), KPI, таблицами, 9 диаграммами, выводами/рекомендациями, экспорт CSV.
+- **TradeHistory:** при закрытии пары — `Engine/Log/TradeHistory/carry_trades.csv`; funding ledger → `LedgerArchive/`, активный ledger удаляется.
+- **Память:** `DisposeUi` при `DeleteBot` (закрытие окна отчёта, отписка событий); отчёт on-demand без фоновых таймеров; без неограниченных RAM-коллекций.
+- UI Version: `1.3.58 (core 1.6.72)`.
+
+### Executor PnL v1.3.57 (2026-07-09) — `FundingSignalCarryTradePNLBot` (production)
+
+- **PNL Report (первая версия):** см. v1.3.58 (финальный packaging + memory audit).
+- UI Version: `1.3.57 (core 1.6.72)`.
 
 ### Executor PnL v1.3.56 (2026-07-09) — `FundingSignalCarryTradePNLBot` (production)
 

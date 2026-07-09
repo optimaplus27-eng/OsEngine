@@ -1833,6 +1833,8 @@ namespace OsEngine.Robots.Arbitrage
                     continue;
                 }
 
+                pair.LastCloseReason = closeReason;
+
                 SendBotLog(
                     $"🎯 {now:HH:mm} UTC — закрытие {pair.SecurityName} ({closeReason})",
                     LogMessageType.System);

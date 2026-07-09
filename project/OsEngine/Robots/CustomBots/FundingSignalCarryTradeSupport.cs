@@ -34,7 +34,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.56";
+        public const string Version = "1.3.58";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -3929,6 +3929,277 @@ namespace OsEngine.Robots.Arbitrage
     }
 
     /// <summary>
+    /// Архив закрытых carry-сделок PNL-бота (append-only CSV). Ledger при close переносится в LedgerArchive.
+    /// </summary>
+    public static class CarryTradeTradeHistoryStore
+    {
+        public const string DefaultDirectory = @"Engine\Log\TradeHistory";
+        public const string LedgerArchiveDirectory = @"Engine\Log\TradeHistory\LedgerArchive";
+        public const string CsvFileName = "carry_trades.csv";
+
+        private const string Header =
+            "unique_comment,coin,long_exchange,short_exchange,open_time_utc,close_time_utc,hold_minutes,volume," +
+            "entry_pnl_pct,spread_fund,price_spread_pct,priority_score,priority_tier,has_book_liquidity," +
+            "entry_price_long,entry_price_short,exit_price_long,exit_price_short," +
+            "pnl_trading_usdt,pnl_funding_usdt,pnl_total_usdt,roi_pct," +
+            "funding_settlement_count,trading_exit_armed,exit_kind,exit_reason_detail,is_paper";
+
+        private static readonly object FileSync = new object();
+
+        public static string BuildCsvPath(string directory = null) =>
+            Path.Combine(directory ?? DefaultDirectory, CsvFileName);
+
+        public static bool TryAppend(CarryTradeTradeHistoryRow row, string directory = null)
+        {
+            if (row == null || string.IsNullOrWhiteSpace(row.UniqueComment))
+            {
+                return false;
+            }
+
+            string path = BuildCsvPath(directory);
+            string dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+
+            lock (FileSync)
+            {
+                if (!File.Exists(path))
+                {
+                    File.WriteAllText(path, Header + Environment.NewLine, Encoding.UTF8);
+                }
+
+                if (ContainsComment(path, row.UniqueComment))
+                {
+                    return false;
+                }
+
+                File.AppendAllText(path, FormatRow(row) + Environment.NewLine, Encoding.UTF8);
+            }
+
+            return true;
+        }
+
+        public static List<CarryTradeTradeHistoryRow> ReadAll(string directory = null)
+        {
+            string path = BuildCsvPath(directory);
+            var result = new List<CarryTradeTradeHistoryRow>();
+            if (!File.Exists(path))
+            {
+                return result;
+            }
+
+            string[] lines;
+            lock (FileSync)
+            {
+                lines = File.ReadAllLines(path);
+            }
+
+            for (int i = 0; i < lines.Length; i++)
+            {
+                if (string.IsNullOrWhiteSpace(lines[i]) ||
+                    lines[i].StartsWith("unique_comment", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                if (TryParseRow(lines[i], out CarryTradeTradeHistoryRow row))
+                {
+                    result.Add(row);
+                }
+            }
+
+            return result;
+        }
+
+        public static void TryArchiveLedger(string uniqueComment, string sourceDirectory = null, string archiveDirectory = null)
+        {
+            string sourcePath = CarryTradeFundingLedgerStore.BuildLedgerFilePath(
+                sourceDirectory ?? CarryTradeFundingLedgerStore.DefaultDirectory,
+                uniqueComment);
+            if (string.IsNullOrEmpty(sourcePath) || !File.Exists(sourcePath))
+            {
+                return;
+            }
+
+            string archiveDir = archiveDirectory ?? LedgerArchiveDirectory;
+            Directory.CreateDirectory(archiveDir);
+            string destPath = CarryTradeFundingLedgerStore.BuildLedgerFilePath(archiveDir, uniqueComment);
+            if (string.IsNullOrEmpty(destPath))
+            {
+                return;
+            }
+
+            lock (FileSync)
+            {
+                if (File.Exists(destPath))
+                {
+                    File.Delete(destPath);
+                }
+
+                File.Move(sourcePath, destPath);
+            }
+        }
+
+        private static bool ContainsComment(string path, string uniqueComment)
+        {
+            string[] lines = File.ReadAllLines(path);
+            for (int i = 0; i < lines.Length; i++)
+            {
+                if (string.IsNullOrWhiteSpace(lines[i]) ||
+                    lines[i].StartsWith("unique_comment", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                int comma = lines[i].IndexOf(',');
+                if (comma > 0 &&
+                    string.Equals(lines[i].Substring(0, comma), uniqueComment, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        public static bool TryParseRow(string line, out CarryTradeTradeHistoryRow row)
+        {
+            row = null;
+            if (string.IsNullOrWhiteSpace(line))
+            {
+                return false;
+            }
+
+            string[] parts = line.Split(',');
+            if (parts.Length < 27)
+            {
+                return false;
+            }
+
+            if (!DateTime.TryParse(parts[4], CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out DateTime openUtc))
+            {
+                openUtc = DateTime.MinValue;
+            }
+
+            if (!DateTime.TryParse(parts[5], CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out DateTime closeUtc))
+            {
+                closeUtc = DateTime.MinValue;
+            }
+
+            row = new CarryTradeTradeHistoryRow
+            {
+                UniqueComment = parts[0],
+                Coin = parts[1],
+                LongExchange = parts[2],
+                ShortExchange = parts[3],
+                OpenTimeUtc = openUtc,
+                CloseTimeUtc = closeUtc,
+                HoldMinutes = ParseDecimal(parts[6]),
+                Volume = ParseDecimal(parts[7]),
+                EntryPnlPct = ParseDecimal(parts[8]),
+                SpreadFund = ParseDecimal(parts[9]),
+                PriceSpreadPct = ParseDecimal(parts[10]),
+                PriorityScore = (int)ParseDecimal(parts[11]),
+                PriorityTier = parts[12],
+                HasBookLiquidity = parts[13] == "1",
+                EntryPriceLong = ParseDecimal(parts[14]),
+                EntryPriceShort = ParseDecimal(parts[15]),
+                ExitPriceLong = ParseDecimal(parts[16]),
+                ExitPriceShort = ParseDecimal(parts[17]),
+                PnlTradingUsdt = ParseDecimal(parts[18]),
+                PnlFundingUsdt = ParseDecimal(parts[19]),
+                PnlTotalUsdt = ParseDecimal(parts[20]),
+                RoiPercent = ParseDecimal(parts[21]),
+                FundingSettlementCount = (int)ParseDecimal(parts[22]),
+                TradingExitArmed = parts[23] == "1",
+                ExitKind = parts[24],
+                ExitReasonDetail = parts[25],
+                IsPaper = parts[26] == "1"
+            };
+
+            return true;
+        }
+
+        private static string FormatRow(CarryTradeTradeHistoryRow row) =>
+            string.Join(",",
+                Escape(row.UniqueComment),
+                Escape(row.Coin),
+                Escape(row.LongExchange),
+                Escape(row.ShortExchange),
+                row.OpenTimeUtc.ToUniversalTime().ToString("o", CultureInfo.InvariantCulture),
+                row.CloseTimeUtc.ToUniversalTime().ToString("o", CultureInfo.InvariantCulture),
+                row.HoldMinutes.ToString(CultureInfo.InvariantCulture),
+                row.Volume.ToString(CultureInfo.InvariantCulture),
+                row.EntryPnlPct.ToString(CultureInfo.InvariantCulture),
+                row.SpreadFund.ToString(CultureInfo.InvariantCulture),
+                row.PriceSpreadPct.ToString(CultureInfo.InvariantCulture),
+                row.PriorityScore.ToString(CultureInfo.InvariantCulture),
+                Escape(row.PriorityTier),
+                row.HasBookLiquidity ? "1" : "0",
+                row.EntryPriceLong.ToString(CultureInfo.InvariantCulture),
+                row.EntryPriceShort.ToString(CultureInfo.InvariantCulture),
+                row.ExitPriceLong.ToString(CultureInfo.InvariantCulture),
+                row.ExitPriceShort.ToString(CultureInfo.InvariantCulture),
+                row.PnlTradingUsdt.ToString(CultureInfo.InvariantCulture),
+                row.PnlFundingUsdt.ToString(CultureInfo.InvariantCulture),
+                row.PnlTotalUsdt.ToString(CultureInfo.InvariantCulture),
+                row.RoiPercent.ToString(CultureInfo.InvariantCulture),
+                row.FundingSettlementCount.ToString(CultureInfo.InvariantCulture),
+                row.TradingExitArmed ? "1" : "0",
+                Escape(row.ExitKind),
+                Escape(row.ExitReasonDetail),
+                row.IsPaper ? "1" : "0");
+
+        private static string Escape(string value)
+        {
+            if (string.IsNullOrEmpty(value))
+            {
+                return string.Empty;
+            }
+
+            return value.Contains(',') ? "\"" + value.Replace("\"", "\"\"") + "\"" : value;
+        }
+
+        private static decimal ParseDecimal(string value) =>
+            decimal.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out decimal result)
+                ? result
+                : 0m;
+    }
+
+    public sealed class CarryTradeTradeHistoryRow
+    {
+        public string UniqueComment { get; set; } = string.Empty;
+        public string Coin { get; set; } = string.Empty;
+        public string LongExchange { get; set; } = string.Empty;
+        public string ShortExchange { get; set; } = string.Empty;
+        public DateTime OpenTimeUtc { get; set; }
+        public DateTime CloseTimeUtc { get; set; }
+        public decimal HoldMinutes { get; set; }
+        public decimal Volume { get; set; }
+        public decimal EntryPnlPct { get; set; }
+        public decimal SpreadFund { get; set; }
+        public decimal PriceSpreadPct { get; set; }
+        public int PriorityScore { get; set; }
+        public string PriorityTier { get; set; } = string.Empty;
+        public bool HasBookLiquidity { get; set; }
+        public decimal EntryPriceLong { get; set; }
+        public decimal EntryPriceShort { get; set; }
+        public decimal ExitPriceLong { get; set; }
+        public decimal ExitPriceShort { get; set; }
+        public decimal PnlTradingUsdt { get; set; }
+        public decimal PnlFundingUsdt { get; set; }
+        public decimal PnlTotalUsdt { get; set; }
+        public decimal RoiPercent { get; set; }
+        public int FundingSettlementCount { get; set; }
+        public bool TradingExitArmed { get; set; }
+        public string ExitKind { get; set; } = string.Empty;
+        public string ExitReasonDetail { get; set; } = string.Empty;
+        public bool IsPaper { get; set; }
+    }
+
+    /// <summary>
     /// Ставка funding, применённая на settlement: tab.Funding (PreviousValue / CurrentValue) или кэш пары.
     /// Значения CurrentValue/PreviousValue — как в OsEngine (проценты: 0.05 = 0.05%).
     /// </summary>
@@ -5511,6 +5782,9 @@ namespace OsEngine.Robots.Arbitrage
         public DateTime ReentryBlockedUntilUtc { get; set; }
 
         public string UniqueComment { get; set; } = string.Empty;
+
+        // Runtime-only: причина инициированного закрытия (для TradeHistory / PNL Report).
+        public string LastCloseReason { get; set; } = string.Empty;
 
         // Runtime-only: in-flight open до State=Open обеих ног (не в SaveStr).
         public DateTime OpenInProgressUtc { get; set; }
