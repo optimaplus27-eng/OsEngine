@@ -148,7 +148,7 @@ alwaysApply: false
 ## 17. Фильтрация сигналов / спредов
 
 - Scanner: broad export, фильтр Min PNL — на **executor**, не в scanner export.
-- Executor pipeline: TradFi → spread → Min PNL → priority → coin limits → balance → volume → reentry → ready.
+- Executor pipeline: TradFi → **batch по settlement** (`GroupByTargetFunding`) → connect всех ног окна → spread → Min PNL → **SelectPairsToOpen** (все Priority Mode) → coin limits → balance → volume → reentry → ready.
 - `Regime OnlyClose`: без новых входов, только close.
 - Delist validation: `TradableInstrumentsCache` до REST funding (scanner).
 
@@ -161,7 +161,7 @@ alwaysApply: false
 - Memory audit: без неограниченных Dictionary без prune; без лишних таймеров/event-подписок.
 - **Funding ledger память:** один CSV на открытую позицию (`UniqueComment`); static `FileSync` на append; runtime-поля на `CarryTradePair` (не в `SaveStr`); delete ledger при close; не держать ledger в RAM-коллекциях.
 - **PNL Report память:** одно окно отчёта (singleton на экземпляр бота); `DisposeUi` на `DeleteBot` — закрыть форму, отписать `FormClosed`; без таймеров/poll в отчёте; TradeHistory только на диске.
-- **Settlement summary:** `_pendingSettlementSnapshots` — эфемерный batch на poll-tick, `Clear()` после flush; без фоновых процессов.
+- **Batch funding-window open (v1.6.74):** `TryOpenFundingWindowBatch` — эфемерные `List`/`Dictionary` на poll-tick; без новых полей класса, таймеров, event-подписок; `GroupByTargetFunding` stateless.
 - **Phase 4 check script:** read-only log scan; tail/lines — эфемерно на вызов; без фоновых процессов и накопителей между hourly runs; `heartbeat_alive` — свежесть **<5 мин** (`-HeartbeatMaxMinutes`); settlement `PNL_funding=` — `Find-LogMatch` (tail + full file).
 
 ### Антипаттерны (из production-инцидентов)
@@ -176,7 +176,7 @@ alwaysApply: false
 
 ## 19. Фаза 4 — paper-валидация (24 ч)
 
-Целевые версии: Scanner **v1.8.5**, PNL **v1.3.61**, Core **v1.6.73**. Полный чеклист: `README_FundingCarryTradeBots.md` → «Фаза 4».
+Целевые версии: Scanner **v1.8.5**, PNL **v1.3.62**, Core **v1.6.74**. Полный чеклист: `README_FundingCarryTradeBots.md` → «Фаза 4».
 
 Скрипты: `Start-Phase4Validation.ps1` → `Run-Phase4HourlyMonitor.ps1` → `Invoke-Phase4FinalSummary.ps1`; чек: `Invoke-Phase4Check.ps1 -WriteReport` (tail **3000**, CSV **1 h**, `Find-LogMatch` init/settlement, heartbeat **<5 m**).
 

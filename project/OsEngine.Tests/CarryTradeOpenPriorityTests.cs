@@ -204,6 +204,46 @@ public class CarryTradeOpenPriorityTests
     }
 
     [Fact]
+    public void GroupByTargetFunding_GroupsPairsBySettlementHour()
+    {
+        var pairs = new List<CarryTradePair>
+        {
+            new CarryTradePair { SecurityName = "SLX" },
+            new CarryTradePair { SecurityName = "GWEI" },
+            new CarryTradePair { SecurityName = "SPELL" }
+        };
+        DateTime slotA = new DateTime(2026, 7, 9, 14, 0, 0, DateTimeKind.Utc);
+        DateTime slotB = new DateTime(2026, 7, 9, 15, 0, 0, DateTimeKind.Utc);
+
+        var groups = CarryTradeOpenSelection.GroupByTargetFunding(
+            pairs,
+            p => string.Equals(p.SecurityName, "SPELL", StringComparison.OrdinalIgnoreCase) ? slotB : slotA);
+
+        Assert.Equal(2, groups.Count);
+        Assert.Equal(2, groups[slotA].Count);
+        Assert.Single(groups[slotB]);
+    }
+
+    [Fact]
+    public void BatchSelect_BestPnl_PicksHighestAmongPassedCandidates()
+    {
+        var candidates = new List<CarryTradeOpenCandidate>
+        {
+            Candidate("SLX", 0, 0.041m),
+            Candidate("GWEI", 0, 0.050m),
+            Candidate("SPELL", 0, 0.035m)
+        };
+
+        var sorted = CarryTradeOpenSelection.SortByPnl(candidates);
+        var perSymbol = CarryTradeOpenSelection.ApplyOnePairPerSymbol(sorted);
+        var selected = CarryTradeOpenSelection.ApplyCoinLimits(perSymbol, oneCoinPerExchange: false, oneCoinGlobal: true);
+
+        Assert.Single(selected);
+        Assert.Equal("GWEI", selected[0].Pair.SecurityName);
+        Assert.Equal(0.050m, selected[0].Pnl);
+    }
+
+    [Fact]
     public void SortByPnl_OrdersByHighestPnlFirst()
     {
         var candidates = new List<CarryTradeOpenCandidate>

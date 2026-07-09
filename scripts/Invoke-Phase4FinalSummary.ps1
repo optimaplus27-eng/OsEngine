@@ -35,7 +35,7 @@ Add "--- Hourly checks: $($reports.Count) reports ---"
 
 $scores = @()
 foreach ($r in $reports) {
-    $content = Get-Content $r.Path -ErrorAction SilentlyContinue
+    $content = Get-Content $r.FullName -ErrorAction SilentlyContinue
     $scoreLine = $content | Where-Object { $_ -match "^Score: (\d+)/(\d+)" } | Select-Object -Last 1
     if ($scoreLine -match "Score: (\d+)/(\d+) passed \(([\d.]+)%\)") {
         $scores += [pscustomobject]@{

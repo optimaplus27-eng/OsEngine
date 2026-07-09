@@ -440,6 +440,44 @@ namespace OsEngine.Robots.Arbitrage
         }
 
         /// <summary>
+        /// Группирует пары funding-окна по ближайшему settlement UTC (сравнение PNL только внутри слота).
+        /// </summary>
+        public static Dictionary<DateTime, List<CarryTradePair>> GroupByTargetFunding(
+            IEnumerable<CarryTradePair> pairs,
+            Func<CarryTradePair, DateTime> targetFundingUtc)
+        {
+            var groups = new Dictionary<DateTime, List<CarryTradePair>>();
+            if (pairs == null || targetFundingUtc == null)
+            {
+                return groups;
+            }
+
+            foreach (CarryTradePair pair in pairs)
+            {
+                if (pair == null)
+                {
+                    continue;
+                }
+
+                DateTime key = targetFundingUtc(pair);
+                if (key.Year <= 1970)
+                {
+                    continue;
+                }
+
+                if (!groups.TryGetValue(key, out List<CarryTradePair> list))
+                {
+                    list = new List<CarryTradePair>();
+                    groups[key] = list;
+                }
+
+                list.Add(pair);
+            }
+
+            return groups;
+        }
+
+        /// <summary>
         /// Не более одной пары на монету за цикл открытия (первая после сортировки).
         /// </summary>
         public static List<CarryTradeOpenCandidate> ApplyOnePairPerSymbol(IReadOnlyList<CarryTradeOpenCandidate> candidates)

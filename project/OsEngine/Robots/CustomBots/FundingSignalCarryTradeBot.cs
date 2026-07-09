@@ -1626,146 +1626,160 @@ namespace OsEngine.Robots.Arbitrage
             var inWindowCoins = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var openedCoins = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var skippedReasons = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var eligiblePairs = new List<CarryTradePair>();
 
             foreach (var pair in Connections.GetActiveTradePairsSnapshot())
             {
-                if (!CarryTradePairCoinGuard.TryGetCoin(pair, out string coin))
+                if (!TryCollectFundingWindowPair(
+                        pair,
+                        now,
+                        inWindowCoins,
+                        skippedReasons,
+                        out _))
                 {
                     continue;
                 }
 
-                if (!CarryTradeRecoveryOpenPolicy.CanParticipateInFundingOpen(pair))
+                eligiblePairs.Add(pair);
+            }
+
+            Dictionary<DateTime, List<CarryTradePair>> settlementGroups =
+                CarryTradeOpenSelection.GroupByTargetFunding(
+                    eligiblePairs,
+                    p => FundingTimingLogic.GetNearestFutureFundingUtc(
+                        now,
+                        p.NextFundingTimeLong,
+                        p.NextFundingTimeShort));
+
+            foreach (KeyValuePair<DateTime, List<CarryTradePair>> group in settlementGroups.OrderBy(g => g.Key))
+            {
+                List<CarryTradePair> pairsInSettlement = group.Value;
+                DateTime targetFunding = group.Key;
+
+                foreach (CarryTradePair pair in pairsInSettlement)
                 {
-                    continue;
+                    Connections.EnsureFundingWindowLegsConnected(pair);
                 }
 
-                if (OpenPositionConnectionPolicy.PairHasOpenLegs(pair))
+                if (LogThrottlePassed(_lastFundingWindowAttemptLog, targetFunding.ToString("HHmm")))
                 {
-                    continue;
+                    string coins = string.Join(
+                        ", ",
+                        pairsInSettlement
+                            .Select(p => p.SecurityName)
+                            .Distinct(StringComparer.OrdinalIgnoreCase)
+                            .OrderBy(s => s, StringComparer.OrdinalIgnoreCase));
+                    SendBotLog(
+                        $"⏰ {now:HH:mm} UTC — settlement {targetFunding:HH:mm} UTC, " +
+                        $"окно {_openAtMinutesBeforeFunding.ValueInt}–{_maxMinutesBeforeFunding.ValueInt} мин; " +
+                        $"batch {pairsInSettlement.Count} пар ({coins})",
+                        LogMessageType.System);
                 }
 
-                if (pair.FundingOpenWindowMissed)
-                {
-                    continue;
-                }
-
-                if (!Connections.TryGetFundingDiagnostics(pair, out string fundingReason))
-                {
-                    if (EnableDebugLogs.ValueBool &&
-                        !string.IsNullOrEmpty(fundingReason) &&
-                        !fundingReason.StartsWith("settlement не в ближайший час", StringComparison.Ordinal) &&
-                        LogThrottlePassed(_lastEntryWaitLog, coin))
-                    {
-                        SendBotLog($"🔍 {coin}: вход ждёт funding — {fundingReason}", LogMessageType.System);
-                    }
-
-                    continue;
-                }
-
-                double mins = FundingTimingLogic.MinutesToNearestFunding(
+                Trade.TryOpenFundingWindowBatch(
+                    pairsInSettlement,
+                    targetFunding,
                     now,
-                    pair.NextFundingTimeLong,
-                    pair.NextFundingTimeShort);
-
-                if (FundingTimingLogic.ShouldMarkFundingOpenWindowMissed(
-                        mins,
-                        OpenPositionConnectionPolicy.PairHasOpenLegs(pair),
-                        pair.FundingOpenWindowMissed))
-                {
-                    pair.FundingOpenWindowMissed = true;
-                    SendBotLog(
-                        $"⏭️ {pair.SecurityName}: окно входа пропущено — funding settlement прошёл без открытия",
-                        LogMessageType.System);
-                    Ui.UpdatePairsTable();
-                    SavePairsTable();
-                    continue;
-                }
-
-                if (!FundingTimingLogic.ShouldOpenBeforeFunding(
-                        mins,
-                        _maxMinutesBeforeFunding.ValueInt,
-                        _openAtMinutesBeforeFunding.ValueInt,
-                        pairAlreadyOpened: false))
-                {
-                    continue;
-                }
-
-                inWindowCoins.Add(coin);
-
-                var targetFunding = FundingTimingLogic.GetNearestFutureFundingUtc(
-                    now,
-                    pair.NextFundingTimeLong,
-                    pair.NextFundingTimeShort);
-
-                // Сброс счётчиков фейлов при смене settlement; затем проверка cooldown после OpeningFail —
-                // без неё повторный вход шёл бы каждые 10 с и плодил осиротевшие ноги.
-                CarryTradeReentryGuard.RegisterAttempt(pair, targetFunding);
-                if (CarryTradeReentryGuard.IsReentryBlocked(pair, now, out string reentryReason))
-                {
-                    skippedReasons[coin] = reentryReason;
-                    if (EnableDebugLogs.ValueBool && LogThrottlePassed(_lastEntryWaitLog, coin))
-                    {
-                        SendBotLog($"⛔ {coin}: вход заблокирован — {reentryReason}", LogMessageType.System);
-                    }
-
-                    continue;
-                }
-
-                bool logAttempt = LogThrottlePassed(_lastFundingWindowAttemptLog, coin);
-                if (logAttempt)
-                {
-                    SendBotLog(
-                        $"⏰ {now:HH:mm} UTC — до funding {coin} {mins:F0} мин " +
-                        $"(окно {_openAtMinutesBeforeFunding.ValueInt}–{_maxMinutesBeforeFunding.ValueInt}, " +
-                        $"settlement {targetFunding:HH:mm} UTC). Открытие только {coin}...",
-                        LogMessageType.System);
-                }
-
-                Connections.EnsureFundingWindowLegsConnected(pair);
-
-                if (Trade.TryOpenSinglePair(pair, out string openSkipReason))
-                {
-                    openedCoins.Add(coin);
-                    _shared.PositionsOpened = PositionLifecycle.HasOpenCarryLegs();
-                    if (_shared.PositionOpenTime == DateTime.MinValue)
-                    {
-                        _shared.PositionOpenTime = now;
-                    }
-
-                    _shared.TargetFundingUtc = pair.TargetFundingUtc;
-                    _shared.State = SignalBotState.PositionsOpen;
-                    SendBotLog(
-                        $"✅ {pair.SecurityName} открыта в {now:HH:mm:ss} UTC, target funding {pair.TargetFundingUtc:HH:mm} UTC",
-                        LogMessageType.System);
-                }
-                else
-                {
-                    if (!string.IsNullOrEmpty(openSkipReason))
-                    {
-                        skippedReasons[coin] = openSkipReason;
-                    }
-
-                    bool openingPending = string.Equals(
-                        openSkipReason,
-                        "ожидание подтверждения ног",
-                        StringComparison.Ordinal);
-
-                    if (logAttempt && !openingPending)
-                    {
-                        SendBotLog(
-                            $"⚠️ {pair.SecurityName}: вход не выполнен — повтор на следующем poll (пока в окне)",
-                            LogMessageType.System);
-                    }
-                    else if (logAttempt && openingPending)
-                    {
-                        SendBotLog(
-                            $"⏳ {pair.SecurityName}: открытие в процессе — ждём State=Open обеих ног",
-                            LogMessageType.System);
-                    }
-                }
+                    openedCoins,
+                    skippedReasons);
             }
 
             LogFundingWindowDiagnostics(now, inWindowCoins, openedCoins, skippedReasons);
+        }
+
+        /// <summary>
+        /// Pre-check funding-окна без открытия: окно времени, reentry, diagnostics.
+        /// </summary>
+        private bool TryCollectFundingWindowPair(
+            CarryTradePair pair,
+            DateTime now,
+            HashSet<string> inWindowCoins,
+            Dictionary<string, string> skippedReasons,
+            out DateTime targetFunding)
+        {
+            targetFunding = DateTime.MinValue;
+
+            if (!CarryTradePairCoinGuard.TryGetCoin(pair, out string coin))
+            {
+                return false;
+            }
+
+            if (!CarryTradeRecoveryOpenPolicy.CanParticipateInFundingOpen(pair))
+            {
+                return false;
+            }
+
+            if (OpenPositionConnectionPolicy.PairHasOpenLegs(pair))
+            {
+                return false;
+            }
+
+            if (pair.FundingOpenWindowMissed)
+            {
+                return false;
+            }
+
+            if (!Connections.TryGetFundingDiagnostics(pair, out string fundingReason))
+            {
+                if (EnableDebugLogs.ValueBool &&
+                    !string.IsNullOrEmpty(fundingReason) &&
+                    !fundingReason.StartsWith("settlement не в ближайший час", StringComparison.Ordinal) &&
+                    LogThrottlePassed(_lastEntryWaitLog, coin))
+                {
+                    SendBotLog($"🔍 {coin}: вход ждёт funding — {fundingReason}", LogMessageType.System);
+                }
+
+                return false;
+            }
+
+            double mins = FundingTimingLogic.MinutesToNearestFunding(
+                now,
+                pair.NextFundingTimeLong,
+                pair.NextFundingTimeShort);
+
+            if (FundingTimingLogic.ShouldMarkFundingOpenWindowMissed(
+                    mins,
+                    OpenPositionConnectionPolicy.PairHasOpenLegs(pair),
+                    pair.FundingOpenWindowMissed))
+            {
+                pair.FundingOpenWindowMissed = true;
+                SendBotLog(
+                    $"⏭️ {pair.SecurityName}: окно входа пропущено — funding settlement прошёл без открытия",
+                    LogMessageType.System);
+                Ui.UpdatePairsTable();
+                SavePairsTable();
+                return false;
+            }
+
+            if (!FundingTimingLogic.ShouldOpenBeforeFunding(
+                    mins,
+                    _maxMinutesBeforeFunding.ValueInt,
+                    _openAtMinutesBeforeFunding.ValueInt,
+                    pairAlreadyOpened: false))
+            {
+                return false;
+            }
+
+            inWindowCoins.Add(coin);
+
+            targetFunding = FundingTimingLogic.GetNearestFutureFundingUtc(
+                now,
+                pair.NextFundingTimeLong,
+                pair.NextFundingTimeShort);
+
+            CarryTradeReentryGuard.RegisterAttempt(pair, targetFunding);
+            if (CarryTradeReentryGuard.IsReentryBlocked(pair, now, out string reentryReason))
+            {
+                skippedReasons[coin] = reentryReason;
+                if (EnableDebugLogs.ValueBool && LogThrottlePassed(_lastEntryWaitLog, coin))
+                {
+                    SendBotLog($"⛔ {coin}: вход заблокирован — {reentryReason}", LogMessageType.System);
+                }
+
+                return false;
+            }
+
+            return true;
         }
 
         private void LogFundingWindowDiagnostics(

@@ -161,6 +161,301 @@ namespace OsEngine.Robots.Arbitrage
         }
 
         /// <summary>
+        /// Batch-отбор в funding-окне: все пары одного settlement → фильтры → SelectPairsToOpen → открытие победителей.
+        /// </summary>
+        public void TryOpenFundingWindowBatch(
+            IReadOnlyList<CarryTradePair> pairsInSettlement,
+            DateTime targetFundingUtc,
+            DateTime now,
+            HashSet<string> openedCoins,
+            Dictionary<string, string> skippedReasons)
+        {
+            if (pairsInSettlement == null || pairsInSettlement.Count == 0 || _shared.IsDisposed)
+            {
+                return;
+            }
+
+            lock (_bot.Sync)
+            {
+                _connections.UpdateReadyStatus();
+
+                if (!_connections.CanTradeSignalPairs)
+                {
+                    int ready = _connections.CountReadySignalScreeners();
+                    string reason = $"ready-бирж {ready}/{_bot.Screeners.Count} (нужно {MinConnections})";
+                    foreach (CarryTradePair pair in pairsInSettlement)
+                    {
+                        if (CarryTradePairCoinGuard.TryGetCoin(pair, out string coin))
+                        {
+                            skippedReasons[coin] = reason;
+                        }
+                    }
+
+                    return;
+                }
+
+                _connections.RebuildTabCaches();
+                _lifecycle.WireSignalTabs();
+
+                var openPairs = _shared.TradePairs
+                    .Where(OpenPositionConnectionPolicy.PairHasOpenLegs)
+                    .ToList();
+
+                bool onePerExchange = _bot.PerExchangeCoinMode.ValueString == CarryTradeCoinLimitModes.OneCoinOnly;
+                bool oneGlobal = _bot.GlobalCoinMode.ValueString == CarryTradeCoinLimitModes.OneCoinOnly;
+
+                var passed = new List<CarryTradeOpenCandidate>();
+                foreach (CarryTradePair pair in pairsInSettlement)
+                {
+                    if (!CarryTradePairCoinGuard.TryGetCoin(pair, out string coin))
+                    {
+                        continue;
+                    }
+
+                    if (CarryTradeOpeningInProgressLogic.BlocksNewEntry(pair))
+                    {
+                        skippedReasons[coin] = CarryTradeOpeningInProgressLogic.IsOpeningInProgress(pair)
+                            ? "ожидание подтверждения ног"
+                            : "уже открыта";
+                        continue;
+                    }
+
+                    if (CarryTradeOrphanOpenGuard.ShouldBlockNewOpenForCoin(
+                            pair.SecurityName,
+                            _shared.PositionsOpened,
+                            _lifecycle.HasUnownedCarryLegsForCoin(pair.SecurityName)))
+                    {
+                        skippedReasons[coin] = $"unowned leg {pair.SecurityName}";
+                        continue;
+                    }
+
+                    if (!CarryTradeOpenSelection.CanOpenPairWithCoinLimits(
+                            pair,
+                            openPairs,
+                            onePerExchange,
+                            oneGlobal))
+                    {
+                        skippedReasons[coin] =
+                            $"coin-limit (perEx={onePerExchange}, global={oneGlobal}, открыто {openPairs.Count})";
+                        continue;
+                    }
+
+                    if (!TryBuildOpenCandidate(pair, out CarryTradeOpenCandidate candidate, out string buildSkipReason))
+                    {
+                        if (!string.IsNullOrEmpty(buildSkipReason))
+                        {
+                            skippedReasons[coin] = buildSkipReason;
+                        }
+
+                        continue;
+                    }
+
+                    passed.Add(candidate);
+                }
+
+                if (passed.Count == 0)
+                {
+                    return;
+                }
+
+                List<CarryTradePair> ranked = SelectPairsToOpen(passed);
+                var selected = new List<CarryTradePair>();
+                foreach (CarryTradePair pair in ranked)
+                {
+                    if (!CarryTradeOpenSelection.CanOpenPairWithCoinLimits(
+                            pair,
+                            openPairs,
+                            onePerExchange,
+                            oneGlobal))
+                    {
+                        if (CarryTradePairCoinGuard.TryGetCoin(pair, out string blockedCoin))
+                        {
+                            skippedReasons[blockedCoin] =
+                                $"coin-limit (perEx={onePerExchange}, global={oneGlobal}, открыто {openPairs.Count})";
+                        }
+
+                        continue;
+                    }
+
+                    selected.Add(pair);
+                }
+
+                RecordBatchPrioritySkips(passed, selected, skippedReasons, openedCoins);
+
+                if (selected.Count == 0)
+                {
+                    return;
+                }
+
+                string priorityMode = _bot.PriorityMode.ValueString;
+                string queue = priorityMode == CarryTradeOpenPriorityModes.Pnl
+                    ? string.Join(
+                        " | ",
+                        selected.Select(p => $"{p.SecurityName} pnl={p.EstimatedPnl:F3}%"))
+                    : string.Join(
+                        " | ",
+                        selected.Select(p =>
+                            $"{p.SecurityName} score={p.OpenPriorityScore} pnl={p.EstimatedPnl:F3}%"));
+
+                _bot.SendBotLog(
+                    $"⭐ Settlement {targetFundingUtc:HH:mm} UTC — batch {passed.Count}/{pairsInSettlement.Count} " +
+                    $"прошли фильтры; выбрано {selected.Count}: {queue}",
+                    LogMessageType.System);
+
+                foreach (CarryTradePair pair in selected)
+                {
+                    if (!CarryTradePairCoinGuard.TryGetCoin(pair, out string coin))
+                    {
+                        continue;
+                    }
+
+                    CarryTradeOpenCandidate candidate = passed.FirstOrDefault(
+                        c => ReferenceEquals(c.Pair, pair) ||
+                             string.Equals(c.Pair.SecurityName, pair.SecurityName, StringComparison.OrdinalIgnoreCase));
+                    decimal pnl = candidate?.Pnl ?? pair.EstimatedPnl;
+
+                    _bot.SendBotLog(
+                        $"✅ {pair.SecurityName} PNL {pnl:F3}% — готова к открытию (batch)",
+                        LogMessageType.System);
+
+                    ExecuteOpenPositions(new List<CarryTradePair> { pair });
+
+                    if (_bot.UsePaperTrading.ValueBool)
+                    {
+                        if (OpenPositionConnectionPolicy.PairHasOpenLegs(pair))
+                        {
+                            openedCoins.Add(coin);
+                        }
+
+                        continue;
+                    }
+
+                    if (TryConfirmRegisteredOpen(pair, out _))
+                    {
+                        openedCoins.Add(coin);
+                        continue;
+                    }
+
+                    if (CarryTradeOpeningInProgressLogic.IsOpeningInProgress(pair))
+                    {
+                        skippedReasons[coin] = "ожидание подтверждения ног";
+                        continue;
+                    }
+
+                    AreRegisteredLegsConfirmedOpen(pair, out string confirmReason);
+                    skippedReasons[coin] = string.IsNullOrEmpty(confirmReason)
+                        ? "ордера не исполнены (см. «открытие пропущено»)"
+                        : confirmReason;
+                }
+
+                if (openedCoins.Count > 0)
+                {
+                    _shared.PositionsOpened = _lifecycle.HasOpenCarryLegs();
+                    if (_shared.PositionOpenTime == DateTime.MinValue)
+                    {
+                        _shared.PositionOpenTime = now;
+                    }
+
+                    CarryTradePair firstOpened = selected.FirstOrDefault(p =>
+                        openedCoins.Contains(p.SecurityName));
+                    if (firstOpened != null)
+                    {
+                        _shared.TargetFundingUtc = firstOpened.TargetFundingUtc;
+                        _shared.State = SignalBotState.PositionsOpen;
+                        _bot.SendBotLog(
+                            $"✅ {firstOpened.SecurityName} открыта в {now:HH:mm:ss} UTC, " +
+                            $"target funding {firstOpened.TargetFundingUtc:HH:mm} UTC",
+                            LogMessageType.System);
+                    }
+                }
+            }
+        }
+
+        private void RecordBatchPrioritySkips(
+            IReadOnlyList<CarryTradeOpenCandidate> passed,
+            IReadOnlyList<CarryTradePair> selected,
+            Dictionary<string, string> skippedReasons,
+            HashSet<string> openedCoins)
+        {
+            if (passed == null || passed.Count == 0)
+            {
+                return;
+            }
+
+            var selectedPairs = new HashSet<CarryTradePair>(selected ?? Array.Empty<CarryTradePair>());
+            CarryTradeOpenCandidate bestSelected = ResolveBestSelectedCandidate(passed, selectedPairs);
+
+            string priorityMode = _bot.PriorityMode.ValueString;
+            foreach (CarryTradeOpenCandidate candidate in passed)
+            {
+                if (selectedPairs.Contains(candidate.Pair))
+                {
+                    continue;
+                }
+
+                if (!CarryTradePairCoinGuard.TryGetCoin(candidate.Pair, out string coin) ||
+                    openedCoins.Contains(coin))
+                {
+                    continue;
+                }
+
+                skippedReasons[coin] = FormatBatchPrioritySkipReason(candidate, bestSelected, priorityMode);
+            }
+        }
+
+        private CarryTradeOpenCandidate ResolveBestSelectedCandidate(
+            IReadOnlyList<CarryTradeOpenCandidate> passed,
+            HashSet<CarryTradePair> selectedPairs)
+        {
+            List<CarryTradeOpenCandidate> selectedCandidates = passed
+                .Where(c => selectedPairs.Contains(c.Pair))
+                .ToList();
+            if (selectedCandidates.Count == 0)
+            {
+                return null;
+            }
+
+            string priorityMode = _bot.PriorityMode.ValueString;
+            if (priorityMode == CarryTradeOpenPriorityModes.Pnl)
+            {
+                return selectedCandidates.OrderByDescending(c => c.Pnl).First();
+            }
+
+            return selectedCandidates
+                .OrderBy(c => c.Priority.TotalScore)
+                .ThenByDescending(c => c.Pnl)
+                .First();
+        }
+
+        private static string FormatBatchPrioritySkipReason(
+            CarryTradeOpenCandidate loser,
+            CarryTradeOpenCandidate winner,
+            string priorityMode)
+        {
+            if (winner == null)
+            {
+                return "ниже priority в batch";
+            }
+
+            if (priorityMode == CarryTradeOpenPriorityModes.Pnl)
+            {
+                return
+                    $"ниже priority в batch (выбран {winner.Pair.SecurityName} pnl={winner.Pnl:F3}%)";
+            }
+
+            if (priorityMode == CarryTradeOpenPriorityModes.Tier ||
+                priorityMode == CarryTradeOpenPriorityModes.Score)
+            {
+                return
+                    $"ниже priority в batch (выбран {winner.Pair.SecurityName} " +
+                    $"score={winner.Priority.TotalScore} pnl={winner.Pnl:F3}%)";
+            }
+
+            return
+                $"ниже priority в batch (выбран {winner.Pair.SecurityName} pnl={winner.Pnl:F3}%)";
+        }
+
+        /// <summary>
         /// Poll: подтвердить in-flight open или откатить по таймауту (120 с).
         /// </summary>
         public void MonitorOpeningInProgress()
