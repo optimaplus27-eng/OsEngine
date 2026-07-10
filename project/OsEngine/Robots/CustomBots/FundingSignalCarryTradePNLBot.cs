@@ -217,6 +217,8 @@ namespace OsEngine.Robots.Arbitrage
         /// </summary>
         private void TryProcessFundingSettlementGate(CarryTradePair pair, DateTime now)
         {
+            TryResyncStuckTargetFundingIfNeeded(pair, now);
+
             if (!CarryTradeClosePnlLogic.IsSettlementReadyForFundingGate(
                     now,
                     pair.TargetFundingUtc,
@@ -281,21 +283,64 @@ namespace OsEngine.Robots.Arbitrage
                 return;
             }
 
-            DateTime nextFunding = CarryTradeClosePnlLogic.GetNextFundingUtcAfterSettlement(
+            Connections.RefreshPairFundingTimes(pair);
+            Connections.ResolvePairTabs(pair, out BotTabSimple tLong, out BotTabSimple tShort);
+            DateTime tabLongNext = tLong?.Funding?.NextFundingTime ?? DateTime.MinValue;
+            DateTime tabShortNext = tShort?.Funding?.NextFundingTime ?? DateTime.MinValue;
+
+            DateTime nextFunding = CarryTradeClosePnlLogic.ResolveNextTargetFundingAfterHold(
                 settledUtc,
                 pair.NextFundingTimeLong,
-                pair.NextFundingTimeShort);
+                pair.NextFundingTimeShort,
+                tabLongNext,
+                tabShortNext);
 
-            if (nextFunding.Year > 1970)
-            {
-                pair.TargetFundingUtc = nextFunding;
-            }
+            pair.TargetFundingUtc = nextFunding;
 
             SendBotLog(
                 $"📊 {pair.SecurityName}: settlement {settledUtc:HH:mm} UTC — " +
-                $"PNL_funding={fundingPnl:F4} USDT ≥ 0 → держим" +
-                (nextFunding.Year > 1970 ? $", след. funding {nextFunding:HH:mm} UTC" : string.Empty),
+                $"PNL_funding={fundingPnl:F4} USDT ≥ 0 → держим, след. funding {nextFunding:HH:mm} UTC",
                 LogMessageType.System);
+        }
+
+        private void TryResyncStuckTargetFundingIfNeeded(CarryTradePair pair, DateTime now)
+        {
+            if (!CarryTradeClosePnlLogic.ShouldResyncStuckTargetFundingUtc(
+                    now,
+                    pair.TargetFundingUtc,
+                    pair.LastProcessedSettlementUtc))
+            {
+                return;
+            }
+
+            DateTime stuckTarget = pair.TargetFundingUtc.ToUniversalTime();
+            Connections.RefreshPairFundingTimes(pair);
+            Connections.ResolvePairTabs(pair, out BotTabSimple tLong, out BotTabSimple tShort);
+            DateTime tabLongNext = tLong?.Funding?.NextFundingTime ?? DateTime.MinValue;
+            DateTime tabShortNext = tShort?.Funding?.NextFundingTime ?? DateTime.MinValue;
+
+            DateTime resynced = CarryTradeClosePnlLogic.ResolveStuckTargetFundingUtc(
+                stuckTarget,
+                pair.NextFundingTimeLong,
+                pair.NextFundingTimeShort,
+                tabLongNext,
+                tabShortNext);
+
+            if (!CarryTradeFundingTimeLogic.IsKnownFundingTime(resynced) ||
+                resynced.ToUniversalTime() <= stuckTarget)
+            {
+                return;
+            }
+
+            pair.TargetFundingUtc = resynced;
+
+            if (EnableDebugLogs.ValueBool)
+            {
+                SendBotLog(
+                    $"♻️ {pair.SecurityName}: resync TargetFunding {stuckTarget:HH:mm} → {resynced:HH:mm} UTC " +
+                    $"(stuck после settlement)",
+                    LogMessageType.System);
+            }
         }
 
         private void TrySendSettlementReport(

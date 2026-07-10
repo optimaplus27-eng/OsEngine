@@ -1,10 +1,11 @@
 FundingSignalCarryTradePNLBot (production executor)
-Version: 1.3.62
+Version: 1.3.63
 Platform: OsEngine 2.0.1.8
-Date: 2026-07-09
+Date: 2026-07-10
 
-Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.74
+Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.75
 
+Changes: v1.3.63 — settlement gate: RefreshPairFundingTimes + ResolveNextTargetFundingAfterHold после hold; TryResyncStuckTargetFundingIfNeeded (grace 5 мин); fix залипания TargetFundingUtc.
 Changes: v1.3.62 — batch funding-window open (все Priority Mode; connect стаканов до сравнения; группировка по targetFunding).
 Changes: v1.3.61 — сводный Telegram post-settlement без детализации по монетам (batch flush в OnAfterClosePairsCheck).
 Changes: v1.3.60 — PNL Report: Hold ≥60m → «7h 44m»; memory audit OK.

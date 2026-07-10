@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.5`, **Executor PNL `v1.3.62`** (CarryTradeCore `v1.6.74`). MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.5`, **Executor PNL `v1.3.63`** (CarryTradeCore `v1.6.75`). MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -287,7 +287,7 @@ PNL_trading = (BidЛонг − ВходЛонг)·qty + (ВходШорт − As
 - **rate** — live-ставка фандинга (`pair.FundingLong` / `pair.FundingShort`)
 
 **Логика закрытия (`ShouldCloseOpenPair` override):**
-1. **HOLD:** после settlement (`now >= TargetFundingUtc`) — расчёт `PNL_funding`; при ≥ 0 сдвиг `TargetFundingUtc` на следующий funding; закрытия нет;
+1. **HOLD:** после settlement (`now >= TargetFundingUtc`) — расчёт `PNL_funding`; при ≥ 0 — `RefreshPairFundingTimes` + `ResolveNextTargetFundingAfterHold` (pair/tab times, hourly fallback) → сдвиг `TargetFundingUtc`; `TryResyncStuckTargetFundingIfNeeded` (grace **5 мин**) при залипании после hold; закрытия нет;
 2. **ARMED:** при `PNL_funding < 0` — `TradingExitArmed = true`; закрытие при `PNL_trading > 0` или при достижении `PNL Exit Before Minute Of Hour` UTC (default **:50**); armed после дедлайна — **немедленно**;
 3. при закрытии пара помечается `FundingOpenWindowMissed`;
 4. если цены/объём недоступны — расчёт/gate откладывается до следующего poll.
@@ -510,14 +510,14 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | Компонент | Класс | Версия | Лог OsEngine |
 |-----------|-------|--------|--------------|
 | Scanner | `FundingShortListSignalCarryTradeBot` | **v1.8.5** | `{имя_экземпляра}Log_*.txt` (часто `v140`) |
-| Executor (production) | `FundingSignalCarryTradePNLBot` | **v1.3.62** | `{имя_экземпляра}Log_*.txt` (часто `PricePNL`) |
-| Core (CSV/connect/warm) | `CarryTradeCore` | **v1.6.74** | в init PricePNL: `CarryTradeCore v1.6.74` |
+| Executor (production) | `FundingSignalCarryTradePNLBot` | **v1.3.63** | `{имя_экземпляра}Log_*.txt` (часто `PricePNL`) |
+| Core (CSV/connect/warm) | `CarryTradeCore` | **v1.6.75** | в init PricePNL: `CarryTradeCore v1.6.75` |
 
 > Имена экземпляров в UI (`v140`, `PricePNL`) — это **папки логов/параметров**, не версии ботов. Скрипты Phase 4 по умолчанию ищут `v140Log_*` и `PricePNLLog_*`; при других именах передайте пути в `Invoke-Phase4Check.ps1`.
 
 **Автоматизация (paper):** `scripts/Start-Phase4Validation.ps1` → baseline + первый чек; `Run-Phase4HourlyMonitor.ps1` — каждый час; `Invoke-Phase4Check.ps1 -WriteReport` — ручной чек; `Invoke-Phase4FinalSummary.ps1` — сводка после 24 ч.
 
-**`Invoke-Phase4Check.ps1` (v1.6.74 tooling):** tail **3000**; CSV/diff/connect — **1 ч**; init + settlement `PNL_funding=` — `Find-LogMatch`; warm/HEDGE/ORPHAN — **2 ч**; soft-pass CSV reload; **`heartbeat_alive`** — **<5 мин**.
+**`Invoke-Phase4Check.ps1` (v1.6.75 tooling):** tail **3000**; CSV/diff/connect — **1 ч**; init + settlement `PNL_funding=` — `Find-LogMatch`; warm/HEDGE/ORPHAN — **2 ч**; soft-pass CSV reload; **`heartbeat_alive`** — **<5 мин**.
 
 > **Live на малых объёмах** — см. **[Фаза 4L](#фаза-4l--24ч-live-валидация-чеклист)** и `Start-Phase4Validation.ps1 -Live`.
 
@@ -526,8 +526,8 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 ### Подготовка (до старта)
 
 - [ ] `dotnet build OsEngine.sln -c Debug`; OsEngine.exe из `project/OsEngine/bin/Debug`
-- [ ] Scanner **v1.8.5** `Regime = On`, PricePNL **v1.3.62** `Regime = On`
-- [ ] В логе init: `FundingShortListSignalCarryTradeBot v1.8.5`, `FundingSignalCarryTradePNLBot v1.3.62`, `CarryTradeCore v1.6.74`, `funding ledger Engine\Log\FundingLedger`
+- [ ] Scanner **v1.8.5** `Regime = On`, PricePNL **v1.3.63** `Regime = On`
+- [ ] В логе init: `FundingShortListSignalCarryTradeBot v1.8.5`, `FundingSignalCarryTradePNLBot v1.3.63`, `CarryTradeCore v1.6.75`, `funding ledger Engine\Log\FundingLedger`
 - [ ] `Paper Trading = true` на executor (live balance filter **не** проверяется)
 - [ ] Один путь `current.csv` у scanner и executor (`Signals Path`)
 - [ ] Коннекторы Binance / Bybit / OKX / Bitget подключены, API валидны
@@ -634,7 +634,7 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 
 **Когда:** реальные ордера на **малых** объёмах; допустим старт с **уже открытыми** carry-парами. Инфраструктурные пункты (scanner, CSV diff, warm, settlement, ledger, память) — те же, что в [Фазе 4](#фаза-4--24ч-paper-валидация-чеклист); ниже — **только отличия live**.
 
-**Версии и скрипты:** Scanner v1.8.5, PNL v1.3.62, Core v1.6.74. `Invoke-Phase4Check.ps1 -Live` — tail 3000, CSV 1 h, heartbeat <5 m.
+**Версии и скрипты:** Scanner v1.8.5, PNL v1.3.63, Core v1.6.75. `Invoke-Phase4Check.ps1 -Live` — tail 3000, CSV 1 h, heartbeat <5 m.
 
 ```powershell
 cd C:\OsEngine-master\scripts
@@ -927,6 +927,19 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 
 - **Наследует core v1.6.31:** dead-code cleanup + сохранён fallback time-exit в ядре. Логика двухфазного PNL-выхода без изменений.
 - UI Version: `1.3.15 (core 1.6.31)`.
+
+### Executor v1.6.75 (2026-07-10) — settlement TargetFunding resync (support)
+
+- **`CarryTradeClosePnlLogic`:** `ResolveNextTargetFundingAfterHold` (pair → tab/cache → hourly fallback); `ShouldResyncStuckTargetFundingUtc` + `ResolveStuckTargetFundingUtc` (grace 5 мин).
+- **Инцидент:** hold при `:00:08` до обновления `NextFundingTime` оставлял `TargetFundingUtc` = прошедший settlement → gate молчал (GWEI hourly).
+- **Память:** stateless static; без новых полей класса/коллекций/таймеров/event-подписок.
+
+### Executor PnL v1.3.63 (2026-07-10) — `FundingSignalCarryTradePNLBot` (production)
+
+- **`TryProcessFundingSettlementGate`:** `RefreshPairFundingTimes` + tab `NextFundingTime` после hold; всегда `след. funding HH:mm` в логе.
+- **`TryResyncStuckTargetFundingIfNeeded`:** до gate-check; debug-лог `♻️ resync TargetFunding`.
+- **Наследует core v1.6.75.**
+- UI Version: `1.3.63 (core 1.6.75)`.
 
 ### Executor v1.6.74 (2026-07-09) — batch funding-window open (core)
 

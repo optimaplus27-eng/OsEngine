@@ -2401,6 +2401,83 @@ public class FundingSignalCarryTradeSupportTests
     }
 
     [Fact]
+    public void ResolveNextTargetFundingAfterHold_UsesRefreshedTimesWhenPairStillShowsSettledHour()
+    {
+        var settled = new DateTime(2026, 7, 9, 19, 0, 0, DateTimeKind.Utc);
+        var stalePairTimes = settled;
+        var refreshedTabTimes = new DateTime(2026, 7, 9, 20, 0, 0, DateTimeKind.Utc);
+
+        DateTime next = CarryTradeClosePnlLogic.ResolveNextTargetFundingAfterHold(
+            settled,
+            stalePairTimes,
+            stalePairTimes,
+            refreshedTabTimes,
+            refreshedTabTimes);
+
+        Assert.Equal(refreshedTabTimes, next);
+    }
+
+    [Fact]
+    public void ResolveNextTargetFundingAfterHold_FallsBackToHourlyWhenAllTimesStale()
+    {
+        var settled = new DateTime(2026, 7, 9, 19, 0, 0, DateTimeKind.Utc);
+
+        DateTime next = CarryTradeClosePnlLogic.ResolveNextTargetFundingAfterHold(
+            settled,
+            settled,
+            settled);
+
+        Assert.Equal(settled.AddHours(1), next);
+    }
+
+    [Fact]
+    public void ShouldResyncStuckTargetFundingUtc_TrueAfterGraceWhenTargetNotAdvanced()
+    {
+        var target = new DateTime(2026, 7, 9, 19, 0, 0, DateTimeKind.Utc);
+        var now = target.AddMinutes(6);
+
+        Assert.True(CarryTradeClosePnlLogic.ShouldResyncStuckTargetFundingUtc(now, target, target));
+    }
+
+    [Fact]
+    public void ShouldResyncStuckTargetFundingUtc_FalseBeforeGraceAndWhenGateStillPending()
+    {
+        var target = new DateTime(2026, 7, 9, 19, 0, 0, DateTimeKind.Utc);
+        var nowInsideGrace = target.AddMinutes(3);
+        var nowBeforeTarget = target.AddMinutes(-1);
+
+        Assert.False(CarryTradeClosePnlLogic.ShouldResyncStuckTargetFundingUtc(nowInsideGrace, target, target));
+        Assert.False(CarryTradeClosePnlLogic.ShouldResyncStuckTargetFundingUtc(
+            nowInsideGrace,
+            target,
+            target.AddHours(-1)));
+        Assert.False(CarryTradeClosePnlLogic.ShouldResyncStuckTargetFundingUtc(
+            nowBeforeTarget,
+            target,
+            DateTime.MinValue));
+    }
+
+    [Fact]
+    public void ResolveStuckTargetFundingUtc_AdvancesFromRefreshedCacheTimes()
+    {
+        var stuck = new DateTime(2026, 7, 9, 19, 0, 0, DateTimeKind.Utc);
+        var refreshed = new DateTime(2026, 7, 9, 20, 0, 0, DateTimeKind.Utc);
+
+        DateTime next = CarryTradeClosePnlLogic.ResolveStuckTargetFundingUtc(
+            stuck,
+            stuck,
+            stuck,
+            refreshed,
+            refreshed);
+
+        Assert.Equal(refreshed, next);
+        Assert.True(CarryTradeClosePnlLogic.IsSettlementReadyForFundingGate(
+            refreshed.AddMinutes(1),
+            next,
+            stuck));
+    }
+
+    [Fact]
     public void SettledFundingRateResolver_UsesPreviousValueWhenTimeMatches()
     {
         var settled = new DateTime(2026, 6, 30, 4, 0, 0, DateTimeKind.Utc);

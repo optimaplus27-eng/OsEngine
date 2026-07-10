@@ -1,9 +1,10 @@
 FundingSignalCarryTradeBot (CarryTradeCore)
-Version: 1.6.74
+Version: 1.6.75
 Platform: OsEngine 2.0.1.8
-Date: 2026-07-09
+Date: 2026-07-10
 
 Base bot: FundingSignalCarryTradeBot
+Changes: v1.6.75 — CarryTradeClosePnlLogic: ResolveNextTargetFundingAfterHold, ShouldResyncStuckTargetFundingUtc, ResolveStuckTargetFundingUtc (PNL settlement gate; без новых полей/коллекций).
 Changes: v1.6.74 — funding-window batch open: GroupByTargetFunding + TryOpenFundingWindowBatch (полный список кандидатов settlement → SelectPairsToOpen).
 Changes: v1.6.73 — settlement summary: CarryTradeSettlementSummaryBuilder + FormatSettlementSummaryMessage; OnAfterClosePairsCheck hook.
 Changes: v1.6.72 — release packaging: Invoke-Phase4Check heartbeat fresh <5m + Find-LogMatch settlement gate; core logic без изменений.

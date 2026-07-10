@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.74";
+        public const string Version = "1.6.75";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -34,7 +34,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.62";
+        public const string Version = "1.3.63";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -3337,6 +3337,110 @@ namespace OsEngine.Robots.Arbitrage
                 searchFrom,
                 longFundingUtc,
                 shortFundingUtc);
+        }
+
+        /// <summary>
+        /// Следующий TargetFundingUtc после hold: pair times, затем tab/cache times, затем hourly fallback.
+        /// Закрывает race, когда settlement gate срабатывает до обновления NextFundingTime на паре.
+        /// </summary>
+        public static DateTime ResolveNextTargetFundingAfterHold(
+            DateTime settledUtc,
+            DateTime nextFundingLong,
+            DateTime nextFundingShort,
+            DateTime alternateLongUtc = default,
+            DateTime alternateShortUtc = default)
+        {
+            DateTime settled = settledUtc.ToUniversalTime();
+            DateTime next = GetNextFundingUtcAfterSettlement(settled, nextFundingLong, nextFundingShort);
+            if (CarryTradeFundingTimeLogic.IsKnownFundingTime(next))
+            {
+                return next;
+            }
+
+            next = GetNextFundingUtcAfterSettlement(settled, alternateLongUtc, alternateShortUtc);
+            if (CarryTradeFundingTimeLogic.IsKnownFundingTime(next))
+            {
+                return next;
+            }
+
+            DateTime bestLong = BestKnownFundingUtc(nextFundingLong, alternateLongUtc);
+            DateTime bestShort = BestKnownFundingUtc(nextFundingShort, alternateShortUtc);
+            next = FundingTimingLogic.GetNearestFutureFundingUtc(
+                settled.AddMinutes(1),
+                bestLong,
+                bestShort);
+            if (CarryTradeFundingTimeLogic.IsKnownFundingTime(next))
+            {
+                return next;
+            }
+
+            return settled.AddHours(1);
+        }
+
+        /// <summary>
+        /// TargetFundingUtc залип после hold: settlement обработан, но target не сдвинут.
+        /// </summary>
+        public static bool ShouldResyncStuckTargetFundingUtc(
+            DateTime nowUtc,
+            DateTime targetFundingUtc,
+            DateTime lastProcessedSettlementUtc,
+            int staleMinutesAfterTarget = 5)
+        {
+            if (!CarryTradeFundingTimeLogic.IsKnownFundingTime(targetFundingUtc))
+            {
+                return false;
+            }
+
+            DateTime target = targetFundingUtc.ToUniversalTime();
+            if (lastProcessedSettlementUtc.ToUniversalTime() < target)
+            {
+                return false;
+            }
+
+            if (staleMinutesAfterTarget <= 0)
+            {
+                return false;
+            }
+
+            return nowUtc.ToUniversalTime() >= target.AddMinutes(staleMinutesAfterTarget);
+        }
+
+        /// <summary>
+        /// Восстанавливает залипший TargetFundingUtc из обновлённых funding times.
+        /// </summary>
+        public static DateTime ResolveStuckTargetFundingUtc(
+            DateTime stuckTargetUtc,
+            DateTime nextFundingLong,
+            DateTime nextFundingShort,
+            DateTime alternateLongUtc = default,
+            DateTime alternateShortUtc = default)
+        {
+            return ResolveNextTargetFundingAfterHold(
+                stuckTargetUtc,
+                nextFundingLong,
+                nextFundingShort,
+                alternateLongUtc,
+                alternateShortUtc);
+        }
+
+        private static DateTime BestKnownFundingUtc(DateTime primary, DateTime alternate)
+        {
+            DateTime primaryUtc = primary.ToUniversalTime();
+            DateTime alternateUtc = alternate.ToUniversalTime();
+            bool primaryKnown = CarryTradeFundingTimeLogic.IsKnownFundingTime(primaryUtc);
+            bool alternateKnown = CarryTradeFundingTimeLogic.IsKnownFundingTime(alternateUtc);
+
+            if (!primaryKnown)
+            {
+                return alternateKnown ? alternateUtc : DateTime.MinValue;
+            }
+
+            if (!alternateKnown)
+            {
+                return primaryUtc;
+            }
+
+            return primaryUtc >= alternateUtc ? primaryUtc : alternateUtc;
         }
 
         /// <summary>
