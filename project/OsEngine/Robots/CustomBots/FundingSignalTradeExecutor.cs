@@ -57,6 +57,7 @@ namespace OsEngine.Robots.Arbitrage
 
             lock (_bot.Sync)
             {
+                DateTime now = DateTime.UtcNow;
                 _connections.UpdateReadyStatus();
 
                 if (!_connections.CanTradeSignalPairs)
@@ -98,15 +99,26 @@ namespace OsEngine.Robots.Arbitrage
 
                 bool onePerExchange = _bot.PerExchangeCoinMode.ValueString == CarryTradeCoinLimitModes.OneCoinOnly;
                 bool oneGlobal = _bot.GlobalCoinMode.ValueString == CarryTradeCoinLimitModes.OneCoinOnly;
+                bool relaxAgainstOpen = _bot.AllowBestPnlWithOpenPosition.ValueBool && openPairs.Count > 0;
 
                 if (!CarryTradeOpenSelection.CanOpenPairWithCoinLimits(
                         targetPair,
                         openPairs,
                         onePerExchange,
-                        oneGlobal))
+                        oneGlobal,
+                        relaxAgainstOpen))
                 {
                     skipReason = $"coin-limit (perEx={onePerExchange}, global={oneGlobal}, открыто {openPairs.Count})";
                     LogDebug($"🔍 {targetPair.SecurityName}: отсев {skipReason}");
+                    return false;
+                }
+
+                if (relaxAgainstOpen &&
+                    TryResolveSettlementUtcForOpenGuard(targetPair, now, out DateTime settlementUtc) &&
+                    _shared.LastBestPnlBatchOpenSettlementUtc.ToUniversalTime() == settlementUtc)
+                {
+                    skipReason = "best-pnl-with-open: уже 1 вход в settlement";
+                    LogDebug($"🔍 {targetPair.SecurityName}: {skipReason}");
                     return false;
                 }
 
@@ -138,11 +150,24 @@ namespace OsEngine.Robots.Arbitrage
 
                 if (_bot.UsePaperTrading.ValueBool)
                 {
+                    if (OpenPositionConnectionPolicy.PairHasOpenLegs(targetPair) &&
+                        relaxAgainstOpen &&
+                        TryResolveSettlementUtcForOpenGuard(targetPair, now, out DateTime paperSettlementUtc))
+                    {
+                        _shared.LastBestPnlBatchOpenSettlementUtc = paperSettlementUtc;
+                    }
+
                     return OpenPositionConnectionPolicy.PairHasOpenLegs(targetPair);
                 }
 
                 if (TryConfirmRegisteredOpen(targetPair, out _))
                 {
+                    if (relaxAgainstOpen &&
+                        TryResolveSettlementUtcForOpenGuard(targetPair, now, out DateTime liveSettlementUtc))
+                    {
+                        _shared.LastBestPnlBatchOpenSettlementUtc = liveSettlementUtc;
+                    }
+
                     return true;
                 }
 
@@ -203,6 +228,7 @@ namespace OsEngine.Robots.Arbitrage
 
                 bool onePerExchange = _bot.PerExchangeCoinMode.ValueString == CarryTradeCoinLimitModes.OneCoinOnly;
                 bool oneGlobal = _bot.GlobalCoinMode.ValueString == CarryTradeCoinLimitModes.OneCoinOnly;
+                bool relaxAgainstOpen = _bot.AllowBestPnlWithOpenPosition.ValueBool && openPairs.Count > 0;
 
                 var passed = new List<CarryTradeOpenCandidate>();
                 foreach (CarryTradePair pair in pairsInSettlement)
@@ -229,7 +255,8 @@ namespace OsEngine.Robots.Arbitrage
                         continue;
                     }
 
-                    if (!CarryTradeOpenSelection.CanOpenPairWithCoinLimits(
+                    if (!relaxAgainstOpen &&
+                        !CarryTradeOpenSelection.CanOpenPairWithCoinLimits(
                             pair,
                             openPairs,
                             onePerExchange,
@@ -259,6 +286,20 @@ namespace OsEngine.Robots.Arbitrage
                 }
 
                 List<CarryTradePair> ranked = SelectPairsToOpen(passed);
+
+                if (relaxAgainstOpen)
+                {
+                    TryExecuteRelaxedBestPnlBatchOpen(
+                        ranked,
+                        passed,
+                        pairsInSettlement.Count,
+                        targetFundingUtc,
+                        now,
+                        openedCoins,
+                        skippedReasons);
+                    return;
+                }
+
                 var selected = new List<CarryTradePair>();
                 foreach (CarryTradePair pair in ranked)
                 {
@@ -369,6 +410,112 @@ namespace OsEngine.Robots.Arbitrage
                     }
                 }
             }
+        }
+
+        private void TryExecuteRelaxedBestPnlBatchOpen(
+            IReadOnlyList<CarryTradePair> ranked,
+            IReadOnlyList<CarryTradeOpenCandidate> passed,
+            int pairsInSettlementCount,
+            DateTime targetFundingUtc,
+            DateTime now,
+            HashSet<string> openedCoins,
+            Dictionary<string, string> skippedReasons)
+        {
+            DateTime settlementUtc = targetFundingUtc.ToUniversalTime();
+            if (_shared.LastBestPnlBatchOpenSettlementUtc.ToUniversalTime() == settlementUtc)
+            {
+                foreach (CarryTradeOpenCandidate candidate in passed)
+                {
+                    if (CarryTradePairCoinGuard.TryGetCoin(candidate.Pair, out string coin) &&
+                        !openedCoins.Contains(coin))
+                    {
+                        skippedReasons[coin] = "best-pnl-with-open: уже 1 вход в settlement";
+                    }
+                }
+
+                return;
+            }
+
+            if (ranked == null || ranked.Count == 0)
+            {
+                return;
+            }
+
+            CarryTradePair winner = ranked[0];
+            if (!CarryTradePairCoinGuard.TryGetCoin(winner, out string winnerCoin))
+            {
+                return;
+            }
+
+            var selected = new List<CarryTradePair> { winner };
+            RecordBatchPrioritySkips(passed, selected, skippedReasons, openedCoins);
+
+            CarryTradeOpenCandidate winnerCandidate = passed.FirstOrDefault(
+                c => ReferenceEquals(c.Pair, winner) ||
+                     string.Equals(c.Pair.SecurityName, winner.SecurityName, StringComparison.OrdinalIgnoreCase));
+            decimal winnerPnl = winnerCandidate?.Pnl ?? winner.EstimatedPnl;
+
+            _bot.SendBotLog(
+                $"⭐ Settlement {settlementUtc:HH:mm} UTC — batch {passed.Count}/{pairsInSettlementCount} " +
+                $"прошли фильтры; relaxed Best PNL with open → 1 вход: {winner.SecurityName} pnl={winnerPnl:F3}%",
+                LogMessageType.System);
+            _bot.SendBotLog(
+                $"🔓 Best PNL with open: разрешён 1 вход — {winner.SecurityName} pnl={winnerPnl:F3}%",
+                LogMessageType.System);
+            _bot.SendBotLog(
+                $"✅ {winner.SecurityName} PNL {winnerPnl:F3}% — готова к открытию (batch)",
+                LogMessageType.System);
+
+            ExecuteOpenPositions(selected);
+
+            if (_bot.UsePaperTrading.ValueBool)
+            {
+                if (OpenPositionConnectionPolicy.PairHasOpenLegs(winner))
+                {
+                    openedCoins.Add(winnerCoin);
+                    _shared.LastBestPnlBatchOpenSettlementUtc = settlementUtc;
+                    _shared.PositionsOpened = _lifecycle.HasOpenCarryLegs();
+                    if (_shared.PositionOpenTime == DateTime.MinValue)
+                    {
+                        _shared.PositionOpenTime = now;
+                    }
+
+                    _shared.TargetFundingUtc = winner.TargetFundingUtc;
+                    _shared.State = SignalBotState.PositionsOpen;
+                }
+
+                return;
+            }
+
+            if (TryConfirmRegisteredOpen(winner, out _))
+            {
+                openedCoins.Add(winnerCoin);
+                _shared.LastBestPnlBatchOpenSettlementUtc = settlementUtc;
+                _shared.PositionsOpened = _lifecycle.HasOpenCarryLegs();
+                if (_shared.PositionOpenTime == DateTime.MinValue)
+                {
+                    _shared.PositionOpenTime = now;
+                }
+
+                _shared.TargetFundingUtc = winner.TargetFundingUtc;
+                _shared.State = SignalBotState.PositionsOpen;
+                _bot.SendBotLog(
+                    $"✅ {winner.SecurityName} открыта в {now:HH:mm:ss} UTC, " +
+                    $"target funding {winner.TargetFundingUtc:HH:mm} UTC",
+                    LogMessageType.System);
+                return;
+            }
+
+            if (CarryTradeOpeningInProgressLogic.IsOpeningInProgress(winner))
+            {
+                skippedReasons[winnerCoin] = "ожидание подтверждения ног";
+                return;
+            }
+
+            AreRegisteredLegsConfirmedOpen(winner, out string confirmReason);
+            skippedReasons[winnerCoin] = string.IsNullOrEmpty(confirmReason)
+                ? "ордера не исполнены (см. «открытие пропущено»)"
+                : confirmReason;
         }
 
         private void RecordBatchPrioritySkips(
@@ -1562,6 +1709,24 @@ namespace OsEngine.Robots.Arbitrage
 
             _lastLegNotReadyLog[coin] = now;
             return true;
+        }
+
+        private static bool TryResolveSettlementUtcForOpenGuard(
+            CarryTradePair pair,
+            DateTime now,
+            out DateTime settlementUtc)
+        {
+            if (pair.TargetFundingUtc.Year > 1970)
+            {
+                settlementUtc = pair.TargetFundingUtc.ToUniversalTime();
+                return true;
+            }
+
+            settlementUtc = FundingTimingLogic.GetNearestFutureFundingUtc(
+                now,
+                pair.NextFundingTimeLong,
+                pair.NextFundingTimeShort);
+            return settlementUtc.Year > 1970;
         }
 
         private void LogDebug(string message)

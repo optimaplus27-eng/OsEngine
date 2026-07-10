@@ -1,15 +1,10 @@
 FundingSignalCarryTradeBot (CarryTradeCore)
-Version: 1.6.75
+Version: 1.6.76
 Platform: OsEngine 2.0.1.8
 Date: 2026-07-10
 
 Base bot: FundingSignalCarryTradeBot
-Changes: v1.6.75 — CarryTradeClosePnlLogic: ResolveNextTargetFundingAfterHold, ShouldResyncStuckTargetFundingUtc, ResolveStuckTargetFundingUtc (PNL settlement gate; без новых полей/коллекций).
+Changes: v1.6.76 — Allow Best PNL With Open Position: relaxed coin-limit vs openPairs; 1 batch winner/settlement; LastBestPnlBatchOpenSettlementUtc. Память: одно DateTime на shared state; без таймеров/event-подписок.
+Changes: v1.6.75 — CarryTradeClosePnlLogic: ResolveNextTargetFundingAfterHold, ShouldResyncStuckTargetFundingUtc, ResolveStuckTargetFundingUtc (PNL settlement gate).
 Changes: v1.6.74 — funding-window batch open: GroupByTargetFunding + TryOpenFundingWindowBatch (полный список кандидатов settlement → SelectPairsToOpen).
 Changes: v1.6.73 — settlement summary: CarryTradeSettlementSummaryBuilder + FormatSettlementSummaryMessage; OnAfterClosePairsCheck hook.
-Changes: v1.6.72 — release packaging: Invoke-Phase4Check heartbeat fresh <5m + Find-LogMatch settlement gate; core logic без изменений.
-Changes: v1.6.71 — release packaging: Phase 4L Invoke-Phase4Check (tail 3000, CSV 1h lookback); core logic без изменений.
-Changes: v1.6.70 — funding ledger hook OnPairPositionFullyClosed (delete ledger в PNL-наследнике).
-Changes: v1.6.69 — connect fix: guard готовности server.Securities (IsExchangeSecuritiesCatalogReady) перед Error/exclusion; лог «не найдена» → System + dedup при первом exclusion.
-Changes: v1.6.68 — memory audit release: PruneConnectLogKeys в TrimTabThrottleCaches (_lastConnectLog).
-Changes: v1.6.67 — SecurityName guards (poll-path); Binance-first warm + staged connect priority; throttle/batch 💰 pinned и ✅ Connect логов.

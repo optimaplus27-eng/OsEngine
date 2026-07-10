@@ -1557,6 +1557,13 @@ public class FundingSignalCarryTradeSupportTests
             new[] { open },
             oneCoinPerExchange: false,
             oneCoinGlobal: false));
+
+        Assert.True(CarryTradeOpenSelection.CanOpenPairWithCoinLimits(
+            candidate,
+            new[] { open },
+            oneCoinPerExchange: true,
+            oneCoinGlobal: true,
+            relaxAgainstOpenPositions: true));
     }
 
     [Fact]

@@ -41,6 +41,8 @@ namespace OsEngine.Robots.Arbitrage
         public int ApiCallCount;
         public DateTime ApiCallCountResetTime = DateTime.MinValue;
         public DateTime StaleWaitingFundingSinceUtc = DateTime.MinValue;
+        /// <summary>Последний settlement UTC, в котором выполнен relaxed Best-PNL вход при открытых позициях.</summary>
+        public DateTime LastBestPnlBatchOpenSettlementUtc = DateTime.MinValue;
     }
 
     internal sealed class PendingCoinConnect

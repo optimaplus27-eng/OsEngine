@@ -101,6 +101,7 @@ alwaysApply: false
 
 - One pair per symbol; `Max Warm Coins` default **8**; Warm Tier **120 min**.
 - Coin mode: One coin only / Any coins; `Max Open Priority Score` default `< 6`.
+- **`Allow Best PNL With Open Position` (default Off):** 1 победитель batch/settlement при открытых позициях; `LastBestPnlBatchOpenSettlementUtc`.
 - Reentry: cooldown **60s**, max **2** fails/settlement → `FundingOpenWindowMissed`.
 - Staged connect: max **4** coins/poll.
 
@@ -150,7 +151,8 @@ alwaysApply: false
 ## 17. Фильтрация сигналов / спредов
 
 - Scanner: broad export, фильтр Min PNL — на **executor**, не в scanner export.
-- Executor pipeline: TradFi → **batch по settlement** (`GroupByTargetFunding`) → connect всех ног окна → spread → Min PNL → **SelectPairsToOpen** (все Priority Mode) → coin limits → balance → volume → reentry → ready.
+- Executor pipeline: TradFi → **batch по settlement** → connect → spread → Min PNL → **SelectPairsToOpen** → coin limits → balance → volume → reentry → ready.
+- **`Allow Best PNL With Open Position` (default Off):** при открытых позициях — 1 победитель batch/settlement; coin-limit vs portfolio ослаблен; Global/Per-ex — внутри batch (`ApplyCoinLimits`); лог `🔓 Best PNL with open`.
 - `Regime OnlyClose`: без новых входов, только close.
 - Delist validation: `TradableInstrumentsCache` до REST funding (scanner).
 
@@ -165,6 +167,7 @@ alwaysApply: false
 - **PNL Report память:** одно окно отчёта (singleton на экземпляр бота); `DisposeUi` на `DeleteBot` — закрыть форму, отписать `FormClosed`; без таймеров/poll в отчёте; TradeHistory только на диске.
 - **Batch funding-window open (v1.6.74):** `TryOpenFundingWindowBatch` — эфемерные `List`/`Dictionary` на poll-tick; без новых полей класса, таймеров, event-подписок; `GroupByTargetFunding` stateless.
 - **Settlement TargetFunding resync (v1.3.63):** `TryResyncStuckTargetFundingIfNeeded` — только мутация `CarryTradePair.TargetFundingUtc`; static helpers без аллокаций коллекций; без новых полей класса/таймеров/event-подписок.
+- **Best PNL with open (v1.3.64):** `LastBestPnlBatchOpenSettlementUtc` — одно поле `DateTime` на shared state; эфемерные списки в `TryExecuteRelaxedBestPnlBatchOpen`; без таймеров/event-подписок.
 - **Phase 4 check script:** read-only log scan; tail/lines — эфемерно на вызов; без фоновых процессов и накопителей между hourly runs; `heartbeat_alive` — свежесть **<5 мин** (`-HeartbeatMaxMinutes`); settlement `PNL_funding=` — `Find-LogMatch` (tail + full file).
 
 ### Антипаттерны (из production-инцидентов)
@@ -179,7 +182,7 @@ alwaysApply: false
 
 ## 19. Фаза 4 — paper-валидация (24 ч)
 
-Целевые версии: Scanner **v1.8.5**, PNL **v1.3.63**, Core **v1.6.75**. Полный чеклист: `README_FundingCarryTradeBots.md` → «Фаза 4».
+Целевые версии: Scanner **v1.8.5**, PNL **v1.3.64**, Core **v1.6.76**. Полный чеклист: `README_FundingCarryTradeBots.md` → «Фаза 4».
 
 Скрипты: `Start-Phase4Validation.ps1` → `Run-Phase4HourlyMonitor.ps1` → `Invoke-Phase4FinalSummary.ps1`; чек: `Invoke-Phase4Check.ps1 -WriteReport` (tail **3000**, CSV **1 h**, `Find-LogMatch` init/settlement, heartbeat **<5 m**).
 

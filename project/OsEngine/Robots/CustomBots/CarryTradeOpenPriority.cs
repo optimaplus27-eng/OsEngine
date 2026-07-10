@@ -395,7 +395,8 @@ namespace OsEngine.Robots.Arbitrage
             CarryTradePair candidate,
             IReadOnlyList<CarryTradePair> alreadyOpenPairs,
             bool oneCoinPerExchange,
-            bool oneCoinGlobal)
+            bool oneCoinGlobal,
+            bool relaxAgainstOpenPositions = false)
         {
             if (candidate == null)
             {
@@ -403,6 +404,11 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             if (alreadyOpenPairs == null || alreadyOpenPairs.Count == 0)
+            {
+                return true;
+            }
+
+            if (relaxAgainstOpenPositions)
             {
                 return true;
             }

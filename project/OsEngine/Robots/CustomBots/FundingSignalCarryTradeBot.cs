@@ -78,6 +78,7 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterString _priorityMode;
         private StrategyParameterString _perExchangeCoinMode;
         private StrategyParameterString _globalCoinMode;
+        private StrategyParameterBool _allowBestPnlWithOpenPosition;
         private StrategyParameterString _maxOpenPriorityScore;
         private StrategyParameterInt _maxWarmCoins;
         private StrategyParameterInt _warmTierMinutes;
@@ -170,6 +171,7 @@ namespace OsEngine.Robots.Arbitrage
         internal StrategyParameterString PriorityMode => _priorityMode;
         internal StrategyParameterString PerExchangeCoinMode => _perExchangeCoinMode;
         internal StrategyParameterString GlobalCoinMode => _globalCoinMode;
+        internal StrategyParameterBool AllowBestPnlWithOpenPosition => _allowBestPnlWithOpenPosition;
         internal StrategyParameterString MaxOpenPriorityScore => _maxOpenPriorityScore;
         internal StrategyParameterInt MaxWarmCoins => _maxWarmCoins;
         internal StrategyParameterInt WarmTierMinutes => _warmTierMinutes;
@@ -417,6 +419,10 @@ namespace OsEngine.Robots.Arbitrage
                 "Global Coin Mode",
                 "Any coins",
                 new[] { "One coin only", "Any coins" },
+                openFilters);
+            _allowBestPnlWithOpenPosition = CreateParameter(
+                "Allow Best PNL With Open Position",
+                false,
                 openFilters);
             // Сколько монет держать «прогретыми» (подключёнными) одновременно. Включение EventsIsOn
             // на десятках инструментов (4 биржи × N) перегружает rate-limited загрузку candle-series,

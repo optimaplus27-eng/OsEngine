@@ -204,6 +204,57 @@ public class CarryTradeOpenPriorityTests
     }
 
     [Fact]
+    public void CanOpenPairWithCoinLimits_Relaxed_AllowsDifferentCoinWithOpen()
+    {
+        var open = new CarryTradePair { SecurityName = "GWEI", LongExIdx = 0, ShortExIdx = 1 };
+        var candidate = new CarryTradePair { SecurityName = "LAB", LongExIdx = 0, ShortExIdx = 2 };
+
+        Assert.False(CarryTradeOpenSelection.CanOpenPairWithCoinLimits(
+            candidate,
+            new[] { open },
+            oneCoinPerExchange: true,
+            oneCoinGlobal: true,
+            relaxAgainstOpenPositions: false));
+
+        Assert.True(CarryTradeOpenSelection.CanOpenPairWithCoinLimits(
+            candidate,
+            new[] { open },
+            oneCoinPerExchange: true,
+            oneCoinGlobal: true,
+            relaxAgainstOpenPositions: true));
+    }
+
+    [Fact]
+    public void CanOpenPairWithCoinLimits_Relaxed_AllowsSameCoinSecondPair()
+    {
+        var open = new CarryTradePair { SecurityName = "GWEI", LongExIdx = 0, ShortExIdx = 1 };
+        var candidate = new CarryTradePair { SecurityName = "GWEI", LongExIdx = 0, ShortExIdx = 2 };
+
+        Assert.True(CarryTradeOpenSelection.CanOpenPairWithCoinLimits(
+            candidate,
+            new[] { open },
+            oneCoinPerExchange: true,
+            oneCoinGlobal: true,
+            relaxAgainstOpenPositions: true));
+    }
+
+    [Fact]
+    public void ApplyCoinLimits_GlobalOne_PicksBestPnlCoinWithinBatch()
+    {
+        var candidates = new List<CarryTradeOpenCandidate>
+        {
+            Candidate("GWEI", 0, 0.10m),
+            Candidate("LAB", 1, 0.30m),
+        };
+
+        var sorted = CarryTradeOpenSelection.SortByPnl(candidates);
+        var selected = CarryTradeOpenSelection.ApplyCoinLimits(sorted, oneCoinPerExchange: false, oneCoinGlobal: true);
+
+        Assert.Single(selected);
+        Assert.Equal("LAB", selected[0].Pair.SecurityName);
+    }
+
+    [Fact]
     public void GroupByTargetFunding_GroupsPairsBySettlementHour()
     {
         var pairs = new List<CarryTradePair>
