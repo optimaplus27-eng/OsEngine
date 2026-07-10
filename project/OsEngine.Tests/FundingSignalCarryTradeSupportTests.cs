@@ -18,14 +18,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.74", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.77", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.62", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.65", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -2841,6 +2841,127 @@ public class FundingSignalCarryTradeSupportTests
         Assert.Contains("long=90", message);
         Assert.Contains("short=99", message);
         Assert.Contains("откат", message);
+    }
+
+    [Fact]
+    public void PartialFill_LongStillFilling_NoPrematureMismatchRollback()
+    {
+        var openStarted = new DateTime(2026, 7, 9, 7, 55, 6, DateTimeKind.Utc);
+        var now = openStarted.AddSeconds(2);
+
+        var status = CarryTradeOpeningConfirmLogic.Evaluate(
+            longFound: true,
+            longIsOpen: true,
+            longOpenVolume: 70m,
+            shortFound: true,
+            shortIsOpen: true,
+            shortOpenVolume: 110m,
+            expectedAlignedVolume: 110m,
+            out string reason,
+            longHasActiveOpenOrder: true,
+            shortHasActiveOpenOrder: false,
+            openInProgressUtc: openStarted,
+            nowUtc: now);
+
+        Assert.Equal(CarryTradeOpeningConfirmLogic.ConfirmStatus.Pending, status);
+        Assert.Contains("open-ордера", reason);
+    }
+
+    [Fact]
+    public void PartialFill_GracePeriod_NoPrematureMismatchRollback()
+    {
+        var openStarted = new DateTime(2026, 7, 9, 7, 55, 6, DateTimeKind.Utc);
+        var now = openStarted.AddSeconds(2);
+
+        var status = CarryTradeOpeningConfirmLogic.Evaluate(
+            longFound: true,
+            longIsOpen: true,
+            longOpenVolume: 70m,
+            shortFound: true,
+            shortIsOpen: true,
+            shortOpenVolume: 110m,
+            expectedAlignedVolume: 110m,
+            out string reason,
+            longHasActiveOpenOrder: false,
+            shortHasActiveOpenOrder: false,
+            openInProgressUtc: openStarted,
+            nowUtc: now);
+
+        Assert.Equal(CarryTradeOpeningConfirmLogic.ConfirmStatus.Pending, status);
+        Assert.Contains("grace", reason);
+    }
+
+    [Fact]
+    public void PartialFill_AfterGrace_StillMismatch()
+    {
+        var openStarted = new DateTime(2026, 7, 9, 7, 55, 6, DateTimeKind.Utc);
+        var now = openStarted.Add(CarryTradeOpeningConfirmLogic.PartialFillGracePeriod).AddSeconds(1);
+
+        var status = CarryTradeOpeningConfirmLogic.Evaluate(
+            longFound: true,
+            longIsOpen: true,
+            longOpenVolume: 70m,
+            shortFound: true,
+            shortIsOpen: true,
+            shortOpenVolume: 110m,
+            expectedAlignedVolume: 110m,
+            out _,
+            longHasActiveOpenOrder: false,
+            shortHasActiveOpenOrder: false,
+            openInProgressUtc: openStarted,
+            nowUtc: now);
+
+        Assert.Equal(CarryTradeOpeningConfirmLogic.ConfirmStatus.VolumeMismatch, status);
+    }
+
+    [Fact]
+    public void OpeningRollback_ResolveCloseSignal_DistinguishesReason()
+    {
+        Assert.Equal(
+            CarryTradeOpeningRollbackLogic.VolumeMismatchCloseSignal,
+            CarryTradeOpeningRollbackLogic.ResolveCloseSignal(volumeMismatch: true));
+        Assert.Equal(
+            CarryTradeOpeningRollbackLogic.OpeningTimeoutCloseSignal,
+            CarryTradeOpeningRollbackLogic.ResolveCloseSignal(volumeMismatch: false));
+    }
+
+    [Fact]
+    public void OpeningRollback_ResolveRollbackCloseVolume_UsesPortfolioWhenLarger()
+    {
+        decimal volume = CarryTradeOpeningRollbackLogic.ResolveRollbackCloseVolume(70m, 110m);
+        Assert.Equal(110m, volume);
+    }
+
+    [Fact]
+    public void OpeningRollback_CanClearOpeningStateAfterRollback_RequiresZeroResidual()
+    {
+        Assert.True(CarryTradeOpeningRollbackLogic.CanClearOpeningStateAfterRollback(
+            507, 508, longJournalClosed: true, shortJournalClosed: true, 0m, 0m));
+        Assert.False(CarryTradeOpeningRollbackLogic.CanClearOpeningStateAfterRollback(
+            507, 508, longJournalClosed: true, shortJournalClosed: true, 40m, 0m));
+    }
+
+    [Fact]
+    public void OpeningRollback_ReadPortfolioResidualVolume_LongLeg()
+    {
+        var rows = new List<PortfolioLegBoardRow>
+        {
+            new() { SecurityNameCode = "SLX-USDT-SWAP_LONG", ValueCurrent = 40m }
+        };
+
+        decimal residual = CarryTradeOpeningRollbackLogic.ReadPortfolioResidualVolume(rows, isLongLeg: true);
+        Assert.Equal(40m, residual);
+    }
+
+    [Fact]
+    public void OpeningRollback_HasActiveOpenOrder_DetectsActiveStates()
+    {
+        Assert.True(CarryTradeOpeningRollbackLogic.HasActiveOpenOrder(
+            true,
+            new[] { CarryTradeOpeningRollbackLogic.OrderStateActive }));
+        Assert.False(CarryTradeOpeningRollbackLogic.HasActiveOpenOrder(
+            true,
+            new[] { (int)4 }));
     }
 
     [Fact]

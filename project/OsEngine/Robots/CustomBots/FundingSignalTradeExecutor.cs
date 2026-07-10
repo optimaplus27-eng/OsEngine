@@ -640,14 +640,20 @@ namespace OsEngine.Robots.Arbitrage
                         continue;
                     }
 
+                    if (pair.OpenRollbackAttemptedUtc != DateTime.MinValue)
+                    {
+                        TryCompleteOpeningRollbackCleanup(pair, volumeMismatch: false);
+                        _bot.Ui.UpdatePairsTable();
+                        _bot.SavePairsTable();
+                        continue;
+                    }
+
                     if (!CarryTradeOpeningInProgressLogic.IsTimedOut(pair, now))
                     {
                         continue;
                     }
 
-                    RollbackOpeningPair(pair);
-                    CarryTradeReentryGuard.RegisterFail(pair, now);
-                    CarryTradeOpeningInProgressLogic.ClearOpeningState(pair);
+                    ExecuteOpeningRollback(pair, volumeMismatch: false, detailReason: null);
                     _bot.SendBotLog(
                         $"↩️ {pair.SecurityName}: таймаут открытия ({CarryTradeOpeningInProgressLogic.OpeningTimeout.TotalSeconds:F0}s) — откат ног",
                         LogMessageType.System);
@@ -687,9 +693,15 @@ namespace OsEngine.Robots.Arbitrage
             decimal shortVolume,
             string detailReason)
         {
-            RollbackOpeningPair(pair);
-            CarryTradeReentryGuard.RegisterFail(pair, DateTime.UtcNow);
-            CarryTradeOpeningInProgressLogic.ClearOpeningState(pair);
+            if (pair.OpenRollbackAttemptedUtc != DateTime.MinValue)
+            {
+                TryCompleteOpeningRollbackCleanup(pair, volumeMismatch: true);
+            }
+            else
+            {
+                ExecuteOpeningRollback(pair, volumeMismatch: true, detailReason);
+            }
+
             _bot.SendBotLog(
                 CarryTradeOpeningConfirmLogic.FormatVolumeMismatchRollbackMessage(
                     pair.SecurityName,
@@ -703,6 +715,239 @@ namespace OsEngine.Robots.Arbitrage
 
             _bot.Ui.UpdatePairsTable();
             _bot.SavePairsTable();
+        }
+
+        private void ExecuteOpeningRollback(CarryTradePair pair, bool volumeMismatch, string detailReason)
+        {
+            if (pair == null)
+            {
+                return;
+            }
+
+            string closeSignal = CarryTradeOpeningRollbackLogic.ResolveCloseSignal(volumeMismatch);
+            pair.OpenRollbackAttemptedUtc = DateTime.UtcNow;
+            CarryTradeReentryGuard.RegisterFail(pair, DateTime.UtcNow);
+
+            RollbackOpeningPair(pair, closeSignal);
+            TryCompleteOpeningRollbackCleanup(pair, volumeMismatch);
+
+            if (!string.IsNullOrWhiteSpace(detailReason))
+            {
+                LogDebug($"🔍 {pair.SecurityName}: {detailReason}");
+            }
+        }
+
+        private void TryCompleteOpeningRollbackCleanup(
+            CarryTradePair pair,
+            bool volumeMismatch)
+        {
+            if (pair == null)
+            {
+                return;
+            }
+
+            string closeSignal = CarryTradeOpeningRollbackLogic.ResolveCloseSignal(volumeMismatch);
+            VerifyAndSweepOpeningRollback(pair, closeSignal, out OpeningRollbackLegStatus longStatus, out OpeningRollbackLegStatus shortStatus);
+
+            bool canClear = CarryTradeOpeningRollbackLogic.CanClearOpeningStateAfterRollback(
+                pair.PosLong,
+                pair.PosShort,
+                longStatus.JournalClosed,
+                shortStatus.JournalClosed,
+                longStatus.PortfolioResidual,
+                shortStatus.PortfolioResidual);
+
+            if (canClear)
+            {
+                CarryTradeOpeningInProgressLogic.ClearOpeningState(pair);
+                return;
+            }
+
+            CarryTradeOpeningInProgressLogic.ClearOpeningInProgressFlagsOnly(pair);
+            _bot.SendBotLog(
+                $"⚠️ {pair.SecurityName}: откат не завершён — journal/portfolio residual " +
+                $"(long journal={(longStatus.JournalClosed ? "ok" : "open")} port={longStatus.PortfolioResidual:F4}, " +
+                $"short journal={(shortStatus.JournalClosed ? "ok" : "open")} port={shortStatus.PortfolioResidual:F4}); " +
+                $"повтор verify/sweep на следующем poll",
+                LogMessageType.Error);
+        }
+
+        private sealed class OpeningRollbackLegStatus
+        {
+            public bool JournalClosed { get; set; }
+            public decimal PortfolioResidual { get; set; }
+        }
+
+        private void VerifyAndSweepOpeningRollback(
+            CarryTradePair pair,
+            string closeSignal,
+            out OpeningRollbackLegStatus longStatus,
+            out OpeningRollbackLegStatus shortStatus)
+        {
+            longStatus = ProbeOpeningRollbackLeg(pair, isLong: true, closeSignal);
+            shortStatus = ProbeOpeningRollbackLeg(pair, isLong: false, closeSignal);
+
+            if (longStatus.PortfolioResidual > 0m)
+            {
+                SweepOpeningRollbackResidual(pair, isLong: true, longStatus.PortfolioResidual, closeSignal);
+                longStatus = ProbeOpeningRollbackLeg(pair, isLong: true, closeSignal);
+            }
+
+            if (shortStatus.PortfolioResidual > 0m)
+            {
+                SweepOpeningRollbackResidual(pair, isLong: false, shortStatus.PortfolioResidual, closeSignal);
+                shortStatus = ProbeOpeningRollbackLeg(pair, isLong: false, closeSignal);
+            }
+        }
+
+        private OpeningRollbackLegStatus ProbeOpeningRollbackLeg(
+            CarryTradePair pair,
+            bool isLong,
+            string closeSignal)
+        {
+            var status = new OpeningRollbackLegStatus();
+            int posNumber = isLong ? pair.PosLong : pair.PosShort;
+            if (posNumber <= 0)
+            {
+                status.JournalClosed = true;
+                status.PortfolioResidual = 0m;
+                return status;
+            }
+
+            BotTabSimple tab = _connections.ResolveLegTab(pair, isLong);
+            Position pos = ResolvePositionByNumber(
+                isLong ? pair.LongExIdx : pair.ShortExIdx,
+                pair.SecurityName,
+                posNumber);
+
+            status.PortfolioResidual = ReadPortfolioLegResidual(tab, isLong);
+            status.JournalClosed = pos == null
+                || CarryTradeOpeningRollbackLogic.IsJournalLegFullyClosed((int)pos.State);
+
+            if (!status.JournalClosed)
+            {
+                TryRollbackRegisteredLeg(pair, isLong, closeSignal, pos, status.PortfolioResidual);
+                pos = ResolvePositionByNumber(
+                    isLong ? pair.LongExIdx : pair.ShortExIdx,
+                    pair.SecurityName,
+                    posNumber);
+                status.JournalClosed = pos == null
+                    || CarryTradeOpeningRollbackLogic.IsJournalLegFullyClosed((int)pos.State);
+                status.PortfolioResidual = ReadPortfolioLegResidual(tab, isLong);
+            }
+
+            return status;
+        }
+
+        private void SweepOpeningRollbackResidual(
+            CarryTradePair pair,
+            bool isLong,
+            decimal portfolioResidual,
+            string closeSignal)
+        {
+            if (pair == null || portfolioResidual <= 0m)
+            {
+                return;
+            }
+
+            BotTabSimple tab = _connections.ResolveLegTab(pair, isLong);
+            int posNumber = isLong ? pair.PosLong : pair.PosShort;
+            Position pos = posNumber > 0
+                ? ResolvePositionByNumber(isLong ? pair.LongExIdx : pair.ShortExIdx, pair.SecurityName, posNumber)
+                : null;
+
+            if (pos != null && !CarryTradeOpeningRollbackLogic.IsJournalLegFullyClosed((int)pos.State))
+            {
+                TryRollbackRegisteredLeg(
+                    pair,
+                    isLong,
+                    CarryTradeOpeningRollbackLogic.ResidualSweepCloseSignal,
+                    pos,
+                    portfolioResidual);
+                return;
+            }
+
+            FlattenMarketExposure(
+                tab,
+                isLong ? Side.Buy : Side.Sell,
+                portfolioResidual,
+                CarryTradeOpeningRollbackLogic.ResidualSweepCloseSignal);
+            _bot.SendBotLog(
+                $"🧹 {pair.SecurityName}: post-rollback sweep {(isLong ? "long" : "short")} " +
+                $"residual={portfolioResidual:F4} ({closeSignal})",
+                LogMessageType.System);
+        }
+
+        private static void FlattenMarketExposure(
+            BotTabSimple tab,
+            Side openingDirection,
+            decimal volume,
+            string signalType)
+        {
+            if (tab == null || volume <= 0m)
+            {
+                return;
+            }
+
+            if (openingDirection == Side.Buy)
+            {
+                tab.SellAtMarket(volume, signalType);
+            }
+            else
+            {
+                tab.BuyAtMarket(volume, signalType);
+            }
+        }
+
+        private static List<PortfolioLegBoardRow> ReadPortfolioBoardRows(BotTabSimple tab)
+        {
+            var rows = new List<PortfolioLegBoardRow>();
+            if (tab?.PositionsOnBoard == null)
+            {
+                return rows;
+            }
+
+            foreach (PositionOnBoard pob in tab.PositionsOnBoard)
+            {
+                if (pob == null)
+                {
+                    continue;
+                }
+
+                rows.Add(new PortfolioLegBoardRow
+                {
+                    SecurityNameCode = pob.SecurityNameCode ?? string.Empty,
+                    ValueCurrent = pob.ValueCurrent
+                });
+            }
+
+            return rows;
+        }
+
+        private static decimal ReadPortfolioLegResidual(BotTabSimple tab, bool isLong)
+        {
+            return CarryTradeOpeningRollbackLogic.ReadPortfolioResidualVolume(
+                ReadPortfolioBoardRows(tab),
+                isLong);
+        }
+
+        private static bool PositionHasActiveOpenOrder(Position position)
+        {
+            if (position?.OpenOrders == null || position.OpenOrders.Count == 0)
+            {
+                return false;
+            }
+
+            var states = new List<int>(position.OpenOrders.Count);
+            foreach (Order order in position.OpenOrders)
+            {
+                if (order != null)
+                {
+                    states.Add((int)order.State);
+                }
+            }
+
+            return CarryTradeOpeningRollbackLogic.HasActiveOpenOrder(true, states);
         }
 
         private CarryTradeOpeningConfirmLogic.ConfirmStatus EvaluateRegisteredOpen(
@@ -732,7 +977,11 @@ namespace OsEngine.Robots.Arbitrage
                 shortPos?.State == PositionStateType.Open,
                 shortPos?.OpenVolume ?? 0m,
                 pair.OpenVolume,
-                out reason);
+                out reason,
+                PositionHasActiveOpenOrder(longPos),
+                PositionHasActiveOpenOrder(shortPos),
+                pair.OpenInProgressUtc,
+                DateTime.UtcNow);
         }
 
         private bool AreRegisteredLegsConfirmedOpen(CarryTradePair pair, out string reason)
@@ -742,7 +991,7 @@ namespace OsEngine.Robots.Arbitrage
             return status == CarryTradeOpeningConfirmLogic.ConfirmStatus.Confirmed;
         }
 
-        private void RollbackOpeningPair(CarryTradePair pair)
+        private void RollbackOpeningPair(CarryTradePair pair, string closeSignal)
         {
             if (pair == null)
             {
@@ -751,16 +1000,16 @@ namespace OsEngine.Robots.Arbitrage
 
             if (pair.PosLong > 0)
             {
-                TryRollbackRegisteredLeg(pair, isLong: true);
+                TryRollbackRegisteredLeg(pair, isLong: true, closeSignal);
             }
 
             if (pair.PosShort > 0)
             {
-                TryRollbackRegisteredLeg(pair, isLong: false);
+                TryRollbackRegisteredLeg(pair, isLong: false, closeSignal);
             }
         }
 
-        private void TryRollbackRegisteredLeg(CarryTradePair pair, bool isLong)
+        private void TryRollbackRegisteredLeg(CarryTradePair pair, bool isLong, string closeSignal)
         {
             int posNumber = isLong ? pair.PosLong : pair.PosShort;
             if (posNumber <= 0)
@@ -781,23 +1030,55 @@ namespace OsEngine.Robots.Arbitrage
                     continue;
                 }
 
-                if (pos.State == PositionStateType.Done)
-                {
-                    return;
-                }
-
-                try
-                {
-                    tab.CloseAtMarket(pos, pos.OpenVolume, "CarryTradeOpeningTimeout");
-                }
-                catch (Exception ex)
-                {
-                    _bot.SendBotLog(
-                        $"⚠️ {pair.SecurityName}: не удалось откатить {(isLong ? "long" : "short")} #{posNumber} — {ex.Message}",
-                        LogMessageType.Error);
-                }
-
+                decimal portfolioResidual = ReadPortfolioLegResidual(tab, isLong);
+                TryRollbackRegisteredLeg(pair, isLong, closeSignal, pos, portfolioResidual);
                 return;
+            }
+        }
+
+        private void TryRollbackRegisteredLeg(
+            CarryTradePair pair,
+            bool isLong,
+            string closeSignal,
+            Position pos,
+            decimal portfolioResidual)
+        {
+            if (pair == null || pos == null)
+            {
+                return;
+            }
+
+            if (CarryTradeOpeningRollbackLogic.IsJournalLegFullyClosed((int)pos.State)
+                && portfolioResidual <= 0m)
+            {
+                return;
+            }
+
+            int posNumber = isLong ? pair.PosLong : pair.PosShort;
+            BotTabSimple tab = _connections.ResolveLegTab(pair, isLong);
+            if (tab == null)
+            {
+                return;
+            }
+
+            decimal closeVolume = CarryTradeOpeningRollbackLogic.ResolveRollbackCloseVolume(
+                pos.OpenVolume,
+                portfolioResidual);
+            if (closeVolume <= 0m)
+            {
+                return;
+            }
+
+            try
+            {
+                tab.CloseAtMarket(pos, closeVolume, closeSignal);
+            }
+            catch (Exception ex)
+            {
+                _bot.SendBotLog(
+                    $"⚠️ {pair.SecurityName}: не удалось откатить {(isLong ? "long" : "short")} #{posNumber} " +
+                    $"(vol={closeVolume:F4}) — {ex.Message}",
+                    LogMessageType.Error);
             }
         }
 

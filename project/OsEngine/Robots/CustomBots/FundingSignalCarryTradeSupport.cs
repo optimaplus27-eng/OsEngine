@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.76";
+        public const string Version = "1.6.77";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -34,7 +34,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.64";
+        public const string Version = "1.3.65";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -5515,6 +5515,7 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             pair.OpenInProgressUtc = nowUtc;
+            pair.OpenRollbackAttemptedUtc = DateTime.MinValue;
             pair.HasOpenPosition = false;
         }
 
@@ -5537,9 +5538,21 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             pair.OpenInProgressUtc = DateTime.MinValue;
+            pair.OpenRollbackAttemptedUtc = DateTime.MinValue;
             pair.HasOpenPosition = false;
             pair.PosLong = 0;
             pair.PosShort = 0;
+        }
+
+        public static void ClearOpeningInProgressFlagsOnly(CarryTradePair pair)
+        {
+            if (pair == null)
+            {
+                return;
+            }
+
+            pair.OpenInProgressUtc = DateTime.MinValue;
+            pair.HasOpenPosition = false;
         }
 
         public static bool ShouldRollbackOnOpeningTimeout(CarryTradePair pair, DateTime nowUtc) =>
@@ -5551,6 +5564,8 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class CarryTradeOpeningConfirmLogic
     {
+        public static readonly TimeSpan PartialFillGracePeriod = TimeSpan.FromSeconds(15);
+
         public enum ConfirmStatus
         {
             Pending,
@@ -5567,6 +5582,35 @@ namespace OsEngine.Robots.Arbitrage
             decimal shortOpenVolume,
             decimal expectedAlignedVolume,
             out string reason)
+        {
+            return Evaluate(
+                longFound,
+                longIsOpen,
+                longOpenVolume,
+                shortFound,
+                shortIsOpen,
+                shortOpenVolume,
+                expectedAlignedVolume,
+                out reason,
+                longHasActiveOpenOrder: false,
+                shortHasActiveOpenOrder: false,
+                openInProgressUtc: default,
+                nowUtc: default);
+        }
+
+        public static ConfirmStatus Evaluate(
+            bool longFound,
+            bool longIsOpen,
+            decimal longOpenVolume,
+            bool shortFound,
+            bool shortIsOpen,
+            decimal shortOpenVolume,
+            decimal expectedAlignedVolume,
+            out string reason,
+            bool longHasActiveOpenOrder,
+            bool shortHasActiveOpenOrder,
+            DateTime openInProgressUtc,
+            DateTime nowUtc)
         {
             reason = string.Empty;
 
@@ -5587,6 +5631,21 @@ namespace OsEngine.Robots.Arbitrage
                     shortOpenVolume,
                     expectedAlignedVolume))
             {
+                if (CarryTradeOpeningRollbackLogic.ShouldDeferVolumeMismatchRollback(
+                        longOpenVolume,
+                        shortOpenVolume,
+                        expectedAlignedVolume,
+                        longHasActiveOpenOrder,
+                        shortHasActiveOpenOrder,
+                        openInProgressUtc,
+                        nowUtc,
+                        PartialFillGracePeriod,
+                        out string deferReason))
+                {
+                    reason = deferReason;
+                    return ConfirmStatus.Pending;
+                }
+
                 reason =
                     $"объём ног не совпадает (long={longOpenVolume}, short={shortOpenVolume}, " +
                     $"ожидали={expectedAlignedVolume})";
@@ -5607,6 +5666,159 @@ namespace OsEngine.Robots.Arbitrage
             string coin = string.IsNullOrWhiteSpace(securityName) ? "PAIR" : securityName.Trim();
             return $"↩️ {coin}: объём ног разошёлся (long={longOpenVolume}, short={shortOpenVolume}) — откат";
         }
+    }
+
+    /// <summary>
+    /// Откат in-flight open: объём закрытия, grace partial fill, post-rollback verify.
+    /// </summary>
+    public static class CarryTradeOpeningRollbackLogic
+    {
+        public const string OpeningTimeoutCloseSignal = "CarryTradeOpeningTimeout";
+        public const string VolumeMismatchCloseSignal = "CarryTradeVolumeMismatchRollback";
+        public const string ResidualSweepCloseSignal = "CarryTradeOpeningResidualSweep";
+
+        // OsEngine OrderStateType codes (без зависимости от Entity в unit-тестах).
+        public const int OrderStateActive = 2;
+        public const int OrderStatePending = 3;
+        public const int OrderStatePartial = 5;
+
+        public static string ResolveCloseSignal(bool volumeMismatch) =>
+            volumeMismatch ? VolumeMismatchCloseSignal : OpeningTimeoutCloseSignal;
+
+        public static bool IsActiveOpenOrderState(int orderStateCode) =>
+            orderStateCode == OrderStateActive
+            || orderStateCode == OrderStatePending
+            || orderStateCode == OrderStatePartial;
+
+        public static bool HasActiveOpenOrder(bool positionFound, IReadOnlyList<int> openOrderStateCodes)
+        {
+            if (!positionFound || openOrderStateCodes == null || openOrderStateCodes.Count == 0)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < openOrderStateCodes.Count; i++)
+            {
+                if (IsActiveOpenOrderState(openOrderStateCodes[i]))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        public static bool ShouldDeferVolumeMismatchRollback(
+            decimal longOpenVolume,
+            decimal shortOpenVolume,
+            decimal expectedAlignedVolume,
+            bool longHasActiveOpenOrder,
+            bool shortHasActiveOpenOrder,
+            DateTime openInProgressUtc,
+            DateTime nowUtc,
+            TimeSpan gracePeriod,
+            out string reason)
+        {
+            reason = string.Empty;
+
+            if (longHasActiveOpenOrder || shortHasActiveOpenOrder)
+            {
+                reason = "ожидание исполнения open-ордера (partial fill)";
+                return true;
+            }
+
+            if (openInProgressUtc == default || nowUtc == default || gracePeriod <= TimeSpan.Zero)
+            {
+                return false;
+            }
+
+            TimeSpan elapsed = nowUtc - openInProgressUtc;
+            if (elapsed < gracePeriod
+                && expectedAlignedVolume > 0
+                && (longOpenVolume < expectedAlignedVolume || shortOpenVolume < expectedAlignedVolume))
+            {
+                reason =
+                    $"ожидание дозаполнения ног (grace {gracePeriod.TotalSeconds:F0}s, elapsed={elapsed.TotalSeconds:F0}s)";
+                return true;
+            }
+
+            return false;
+        }
+
+        public static decimal ResolveRollbackCloseVolume(decimal journalOpenVolume, decimal portfolioResidualVolume)
+        {
+            decimal journal = Math.Abs(journalOpenVolume);
+            decimal portfolio = Math.Abs(portfolioResidualVolume);
+            return Math.Max(journal, portfolio);
+        }
+
+        public static bool IsJournalLegFullyClosed(int? positionStateCode)
+        {
+            if (!positionStateCode.HasValue)
+            {
+                return true;
+            }
+
+            const int done = 2;
+            const int openingFail = 3;
+            return positionStateCode.Value == done || positionStateCode.Value == openingFail;
+        }
+
+        public static bool CanClearOpeningStateAfterRollback(
+            int posLong,
+            int posShort,
+            bool longJournalClosed,
+            bool shortJournalClosed,
+            decimal longPortfolioResidual,
+            decimal shortPortfolioResidual,
+            decimal residualTolerance = 0m)
+        {
+            bool longOk = posLong <= 0 || (longJournalClosed && longPortfolioResidual <= residualTolerance);
+            bool shortOk = posShort <= 0 || (shortJournalClosed && shortPortfolioResidual <= residualTolerance);
+            return longOk && shortOk;
+        }
+
+        public static decimal ReadPortfolioResidualVolume(
+            IReadOnlyList<PortfolioLegBoardRow> rows,
+            bool isLongLeg)
+        {
+            if (rows == null || rows.Count == 0)
+            {
+                return 0m;
+            }
+
+            decimal residual = 0m;
+            for (int i = 0; i < rows.Count; i++)
+            {
+                PortfolioLegBoardRow row = rows[i];
+                if (row == null || row.ValueCurrent == 0m)
+                {
+                    continue;
+                }
+
+                decimal abs = Math.Abs(row.ValueCurrent);
+                if (isLongLeg && row.ValueCurrent > 0m)
+                {
+                    residual = Math.Max(residual, row.ValueCurrent);
+                }
+                else if (!isLongLeg && row.ValueCurrent < 0m)
+                {
+                    residual = Math.Max(residual, abs);
+                }
+                else if (abs > residual)
+                {
+                    residual = abs;
+                }
+            }
+
+            return residual;
+        }
+    }
+
+    public sealed class PortfolioLegBoardRow
+    {
+        public string SecurityNameCode { get; set; } = string.Empty;
+        public decimal ValueCurrent { get; set; }
     }
 
     /// <summary>
@@ -6118,6 +6330,9 @@ namespace OsEngine.Robots.Arbitrage
         // Runtime-only: in-flight open до State=Open обеих ног (не в SaveStr).
         public DateTime OpenInProgressUtc { get; set; }
 
+        // Runtime-only: откат уже отправлен — следующие poll только verify/sweep, не повторный mismatch-откат.
+        public DateTime OpenRollbackAttemptedUtc { get; set; }
+
         // Runtime-only: journal-recovery без CSV-строки; не участвует в funding-open.
         public bool IsRecoveryOnly { get; set; }
         public int OpenPriorityScore { get; set; }
@@ -6300,6 +6515,7 @@ namespace OsEngine.Robots.Arbitrage
             target.TradingExitArmed = source.TradingExitArmed;
             target.TradingExitArmedUtc = source.TradingExitArmedUtc;
             target.OpenInProgressUtc = source.OpenInProgressUtc;
+            target.OpenRollbackAttemptedUtc = source.OpenRollbackAttemptedUtc;
             target.LastProcessedSettlementUtc = source.LastProcessedSettlementUtc;
             target.LastSettlementReportUtc = source.LastSettlementReportUtc;
             target.LastSettlementFundingLongUsdt = source.LastSettlementFundingLongUsdt;
