@@ -1,9 +1,9 @@
 FundingSignalCarryTradePNLBot (production executor)
-Version: 1.3.68
+Version: 1.3.69
 Platform: OsEngine 2.0.1.8
 Date: 2026-07-11
 
-Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.82
+Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.83
 
+Changes: v1.3.69 — наследует core v1.6.83 (post-fill exposure confirm: notional + journal≠portfolio; ANKR-like mismatch → rollback). Память: без новых полей класса/static-коллекций/таймеров.
 Changes: v1.3.68 — наследует core v1.6.82 (liquidity_score tie-breaker очереди открытия). Память: decimal LiquidityScore на pair; без новых static-коллекций/таймеров.
-Changes: v1.3.67 — OI cascade exit: в HOLD и ARMED принудительное закрытие, если OI любой ноги упал >15% за 1h (live REST + oi_snapshots.csv; параметры на вкладке Exit). Память: batch OI session на close-poll tick; throttle LastOiCascadeSampleUtc на pair; без static-коллекций/таймеров.

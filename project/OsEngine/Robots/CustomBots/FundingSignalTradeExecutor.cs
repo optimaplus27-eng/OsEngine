@@ -161,17 +161,6 @@ namespace OsEngine.Robots.Arbitrage
                     return OpenPositionConnectionPolicy.PairHasOpenLegs(targetPair);
                 }
 
-                if (TryConfirmRegisteredOpen(targetPair, out _))
-                {
-                    if (relaxAgainstOpen &&
-                        TryResolveSettlementUtcForOpenGuard(targetPair, now, out DateTime liveSettlementUtc))
-                    {
-                        _shared.LastBestPnlBatchOpenSettlementUtc = liveSettlementUtc;
-                    }
-
-                    return true;
-                }
-
                 if (CarryTradeOpeningInProgressLogic.IsOpeningInProgress(targetPair))
                 {
                     skipReason = "ожидание подтверждения ног";
@@ -372,12 +361,6 @@ namespace OsEngine.Robots.Arbitrage
                         continue;
                     }
 
-                    if (TryConfirmRegisteredOpen(pair, out _))
-                    {
-                        openedCoins.Add(coin);
-                        continue;
-                    }
-
                     if (CarryTradeOpeningInProgressLogic.IsOpeningInProgress(pair))
                     {
                         skippedReasons[coin] = "ожидание подтверждения ног";
@@ -485,25 +468,6 @@ namespace OsEngine.Robots.Arbitrage
                     _shared.State = SignalBotState.PositionsOpen;
                 }
 
-                return;
-            }
-
-            if (TryConfirmRegisteredOpen(winner, out _))
-            {
-                openedCoins.Add(winnerCoin);
-                _shared.LastBestPnlBatchOpenSettlementUtc = settlementUtc;
-                _shared.PositionsOpened = _lifecycle.HasOpenCarryLegs();
-                if (_shared.PositionOpenTime == DateTime.MinValue)
-                {
-                    _shared.PositionOpenTime = now;
-                }
-
-                _shared.TargetFundingUtc = winner.TargetFundingUtc;
-                _shared.State = SignalBotState.PositionsOpen;
-                _bot.SendBotLog(
-                    $"✅ {winner.SecurityName} открыта в {now:HH:mm:ss} UTC, " +
-                    $"target funding {winner.TargetFundingUtc:HH:mm} UTC",
-                    LogMessageType.System);
                 return;
             }
 
@@ -970,6 +934,12 @@ namespace OsEngine.Robots.Arbitrage
             longPos = ResolvePositionByNumber(pair.LongExIdx, pair.SecurityName, pair.PosLong);
             shortPos = ResolvePositionByNumber(pair.ShortExIdx, pair.SecurityName, pair.PosShort);
 
+            _connections.ResolvePairTabs(pair, out BotTabSimple tLong, out BotTabSimple tShort);
+            decimal longPortfolio = tLong != null ? ReadPortfolioLegResidual(tLong, isLong: true) : 0m;
+            decimal shortPortfolio = tShort != null ? ReadPortfolioLegResidual(tShort, isLong: false) : 0m;
+            decimal longEntryPrice = longPos?.EntryPrice > 0 ? longPos.EntryPrice : pair.EntryPriceLong;
+            decimal shortEntryPrice = shortPos?.EntryPrice > 0 ? shortPos.EntryPrice : pair.EntryPriceShort;
+
             return CarryTradeOpeningConfirmLogic.Evaluate(
                 longPos != null,
                 longPos?.State == PositionStateType.Open,
@@ -982,7 +952,11 @@ namespace OsEngine.Robots.Arbitrage
                 PositionHasActiveOpenOrder(longPos),
                 PositionHasActiveOpenOrder(shortPos),
                 pair.OpenInProgressUtc,
-                DateTime.UtcNow);
+                DateTime.UtcNow,
+                longEntryPrice,
+                shortEntryPrice,
+                longPortfolio,
+                shortPortfolio);
         }
 
         private bool AreRegisteredLegsConfirmedOpen(CarryTradePair pair, out string reason)

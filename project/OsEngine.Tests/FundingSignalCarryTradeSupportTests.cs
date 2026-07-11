@@ -1936,6 +1936,63 @@ public class FundingSignalCarryTradeSupportTests
     }
 
     [Fact]
+    public void VolumeValidator_AnkrLikeNotionalMismatch_RejectsExposure()
+    {
+        const decimal longVol = 5122m;
+        const decimal shortVol = 3356m;
+        const decimal longPrice = 0.003906m;
+        const decimal shortPrice = 0.003891m;
+
+        Assert.False(CarryTradeVolumeValidator.OpenedLegNotionalMatch(
+            longVol, shortVol, longPrice, shortPrice));
+
+        Assert.False(CarryTradeVolumeValidator.OpenedLegExposureMatch(
+            longVol,
+            shortVol,
+            expectedAlignedVolume: 5122m,
+            longPrice,
+            shortPrice,
+            longPortfolioVolume: 0m,
+            shortPortfolioVolume: 0m,
+            out string reason));
+        Assert.Contains("контрактов", reason);
+    }
+
+    [Fact]
+    public void VolumeValidator_JournalPortfolioMismatch_RejectsStaleJournal()
+    {
+        Assert.False(CarryTradeVolumeValidator.OpenedLegExposureMatch(
+            longOpenVolume: 5122m,
+            shortOpenVolume: 5122m,
+            expectedAlignedVolume: 5122m,
+            longEntryPrice: 0.003906m,
+            shortEntryPrice: 0.003891m,
+            longPortfolioVolume: 5122m,
+            shortPortfolioVolume: 3356m,
+            out string reason));
+        Assert.Contains("short journal≠portfolio", reason);
+    }
+
+    [Fact]
+    public void VolumeValidator_OpenedLegExposureMatch_AcceptsBalancedAnkrNotional()
+    {
+        const decimal vol = 3356m;
+        const decimal longPrice = 0.003906m;
+        const decimal shortPrice = 0.003891m;
+
+        Assert.True(CarryTradeVolumeValidator.OpenedLegExposureMatch(
+            vol,
+            vol,
+            expectedAlignedVolume: vol,
+            longPrice,
+            shortPrice,
+            longPortfolioVolume: vol,
+            shortPortfolioVolume: vol,
+            out string reason));
+        Assert.True(string.IsNullOrEmpty(reason));
+    }
+
+    [Fact]
     public void Recovery_DeduplicateLegs_RemovesDuplicatePositionNumbers()
     {
         var group = new CarryTradePositionRecoveryLogic.RecoveredPairSnapshot
@@ -2914,6 +2971,87 @@ public class FundingSignalCarryTradeSupportTests
             nowUtc: now);
 
         Assert.Equal(CarryTradeOpeningConfirmLogic.ConfirmStatus.VolumeMismatch, status);
+    }
+
+    [Fact]
+    public void OpeningConfirmLogic_AnkrLikeMismatch_WithinGrace_DefersRollback()
+    {
+        var openStarted = new DateTime(2026, 7, 11, 15, 55, 11, DateTimeKind.Utc);
+        var now = openStarted.AddSeconds(7);
+
+        var status = CarryTradeOpeningConfirmLogic.Evaluate(
+            longFound: true,
+            longIsOpen: true,
+            longOpenVolume: 5122m,
+            shortFound: true,
+            shortIsOpen: true,
+            shortOpenVolume: 3356m,
+            expectedAlignedVolume: 5122m,
+            out string reason,
+            longHasActiveOpenOrder: false,
+            shortHasActiveOpenOrder: false,
+            openInProgressUtc: openStarted,
+            nowUtc: now,
+            longEntryPrice: 0.003906m,
+            shortEntryPrice: 0.003891m);
+
+        Assert.Equal(CarryTradeOpeningConfirmLogic.ConfirmStatus.Pending, status);
+        Assert.Contains("выравнивания объёма", reason);
+    }
+
+    [Fact]
+    public void OpeningConfirmLogic_AnkrLikeMismatch_AfterGrace_TriggersRollback()
+    {
+        var openStarted = new DateTime(2026, 7, 11, 15, 55, 11, DateTimeKind.Utc);
+        var now = openStarted.Add(CarryTradeOpeningConfirmLogic.PartialFillGracePeriod).AddSeconds(1);
+
+        var status = CarryTradeOpeningConfirmLogic.Evaluate(
+            longFound: true,
+            longIsOpen: true,
+            longOpenVolume: 5122m,
+            shortFound: true,
+            shortIsOpen: true,
+            shortOpenVolume: 3356m,
+            expectedAlignedVolume: 5122m,
+            out string reason,
+            longHasActiveOpenOrder: false,
+            shortHasActiveOpenOrder: false,
+            openInProgressUtc: openStarted,
+            nowUtc: now,
+            longEntryPrice: 0.003906m,
+            shortEntryPrice: 0.003891m);
+
+        Assert.Equal(CarryTradeOpeningConfirmLogic.ConfirmStatus.VolumeMismatch, status);
+        Assert.Contains("контрактов", reason);
+        Assert.True(CarryTradeOpeningConfirmLogic.ShouldRollbackOnVolumeMismatch(status));
+    }
+
+    [Fact]
+    public void OpeningConfirmLogic_StaleJournalShortPortfolio_AfterGrace_TriggersRollback()
+    {
+        var openStarted = new DateTime(2026, 7, 11, 15, 55, 11, DateTimeKind.Utc);
+        var now = openStarted.Add(CarryTradeOpeningConfirmLogic.PartialFillGracePeriod).AddSeconds(1);
+
+        var status = CarryTradeOpeningConfirmLogic.Evaluate(
+            longFound: true,
+            longIsOpen: true,
+            longOpenVolume: 5122m,
+            shortFound: true,
+            shortIsOpen: true,
+            shortOpenVolume: 5122m,
+            expectedAlignedVolume: 5122m,
+            out string reason,
+            longHasActiveOpenOrder: false,
+            shortHasActiveOpenOrder: false,
+            openInProgressUtc: openStarted,
+            nowUtc: now,
+            longEntryPrice: 0.003906m,
+            shortEntryPrice: 0.003891m,
+            longPortfolioVolume: 5122m,
+            shortPortfolioVolume: 3356m);
+
+        Assert.Equal(CarryTradeOpeningConfirmLogic.ConfirmStatus.VolumeMismatch, status);
+        Assert.Contains("short journal≠portfolio", reason);
     }
 
     [Fact]

@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.82";
+        public const string Version = "1.6.83";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -34,7 +34,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.68";
+        public const string Version = "1.3.69";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -5660,7 +5660,11 @@ namespace OsEngine.Robots.Arbitrage
             bool longHasActiveOpenOrder,
             bool shortHasActiveOpenOrder,
             DateTime openInProgressUtc,
-            DateTime nowUtc)
+            DateTime nowUtc,
+            decimal longEntryPrice = 0m,
+            decimal shortEntryPrice = 0m,
+            decimal longPortfolioVolume = 0m,
+            decimal shortPortfolioVolume = 0m)
         {
             reason = string.Empty;
 
@@ -5676,10 +5680,15 @@ namespace OsEngine.Robots.Arbitrage
                 return ConfirmStatus.Pending;
             }
 
-            if (!CarryTradeVolumeValidator.OpenedLegVolumesMatch(
+            if (!CarryTradeVolumeValidator.OpenedLegExposureMatch(
                     longOpenVolume,
                     shortOpenVolume,
-                    expectedAlignedVolume))
+                    expectedAlignedVolume,
+                    longEntryPrice,
+                    shortEntryPrice,
+                    longPortfolioVolume,
+                    shortPortfolioVolume,
+                    out string exposureReason))
             {
                 if (CarryTradeOpeningRollbackLogic.ShouldDeferVolumeMismatchRollback(
                         longOpenVolume,
@@ -5696,9 +5705,10 @@ namespace OsEngine.Robots.Arbitrage
                     return ConfirmStatus.Pending;
                 }
 
-                reason =
-                    $"объём ног не совпадает (long={longOpenVolume}, short={shortOpenVolume}, " +
-                    $"ожидали={expectedAlignedVolume})";
+                reason = string.IsNullOrWhiteSpace(exposureReason)
+                    ? $"объём ног не совпадает (long={longOpenVolume}, short={shortOpenVolume}, " +
+                      $"ожидали={expectedAlignedVolume})"
+                    : exposureReason;
                 return ConfirmStatus.VolumeMismatch;
             }
 
@@ -5783,13 +5793,22 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             TimeSpan elapsed = nowUtc - openInProgressUtc;
-            if (elapsed < gracePeriod
-                && expectedAlignedVolume > 0
-                && (longOpenVolume < expectedAlignedVolume || shortOpenVolume < expectedAlignedVolume))
+            if (elapsed < gracePeriod && expectedAlignedVolume > 0)
             {
-                reason =
-                    $"ожидание дозаполнения ног (grace {gracePeriod.TotalSeconds:F0}s, elapsed={elapsed.TotalSeconds:F0}s)";
-                return true;
+                if (longOpenVolume != shortOpenVolume)
+                {
+                    reason =
+                        $"ожидание выравнивания объёма ног (grace {gracePeriod.TotalSeconds:F0}s, " +
+                        $"elapsed={elapsed.TotalSeconds:F0}s, long={longOpenVolume}, short={shortOpenVolume})";
+                    return true;
+                }
+
+                if (longOpenVolume < expectedAlignedVolume || shortOpenVolume < expectedAlignedVolume)
+                {
+                    reason =
+                        $"ожидание дозаполнения ног (grace {gracePeriod.TotalSeconds:F0}s, elapsed={elapsed.TotalSeconds:F0}s)";
+                    return true;
+                }
             }
 
             return false;
@@ -6238,6 +6257,137 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return 0m;
+        }
+
+        /// <summary>Допуск notional USDT при post-fill confirm (ANKR-like partial fill).</summary>
+        public const decimal OpenedLegNotionalToleranceFraction = 0.02m;
+
+        /// <summary>Минимальный допуск notional USDT независимо от доли.</summary>
+        public const decimal MinOpenedLegNotionalToleranceUsdt = 0.50m;
+
+        /// <summary>Допуск journal vs portfolio board по объёму контрактов.</summary>
+        public const decimal JournalPortfolioVolumeToleranceFraction = 0.01m;
+
+        public static decimal CalculateLegNotional(decimal volume, decimal price)
+        {
+            if (volume <= 0 || price <= 0)
+            {
+                return 0m;
+            }
+
+            return volume * price;
+        }
+
+        public static decimal ResolveNotionalToleranceUsdt(
+            decimal longNotional,
+            decimal shortNotional,
+            decimal toleranceFraction = OpenedLegNotionalToleranceFraction,
+            decimal minToleranceUsdt = MinOpenedLegNotionalToleranceUsdt)
+        {
+            decimal avg = (longNotional + shortNotional) / 2m;
+            if (avg <= 0)
+            {
+                return minToleranceUsdt;
+            }
+
+            return Math.Max(minToleranceUsdt, avg * toleranceFraction);
+        }
+
+        public static bool OpenedLegNotionalMatch(
+            decimal longOpenVolume,
+            decimal shortOpenVolume,
+            decimal longEntryPrice,
+            decimal shortEntryPrice,
+            decimal toleranceFraction = OpenedLegNotionalToleranceFraction,
+            decimal minToleranceUsdt = MinOpenedLegNotionalToleranceUsdt)
+        {
+            decimal longNotional = CalculateLegNotional(longOpenVolume, longEntryPrice);
+            decimal shortNotional = CalculateLegNotional(shortOpenVolume, shortEntryPrice);
+            if (longNotional <= 0 || shortNotional <= 0)
+            {
+                return true;
+            }
+
+            decimal tolerance = ResolveNotionalToleranceUsdt(
+                longNotional,
+                shortNotional,
+                toleranceFraction,
+                minToleranceUsdt);
+            return Math.Abs(longNotional - shortNotional) <= tolerance;
+        }
+
+        public static bool JournalVolumeMatchesPortfolio(
+            decimal journalVolume,
+            decimal portfolioVolume,
+            decimal toleranceFraction = JournalPortfolioVolumeToleranceFraction)
+        {
+            if (portfolioVolume <= 0)
+            {
+                return true;
+            }
+
+            if (journalVolume <= 0)
+            {
+                return false;
+            }
+
+            decimal tolerance = Math.Max(1m, journalVolume * toleranceFraction);
+            return Math.Abs(journalVolume - portfolioVolume) <= tolerance;
+        }
+
+        /// <summary>
+        /// Post-fill: contract count + notional USDT + journal vs portfolio board.
+        /// </summary>
+        public static bool OpenedLegExposureMatch(
+            decimal longOpenVolume,
+            decimal shortOpenVolume,
+            decimal expectedAlignedVolume,
+            decimal longEntryPrice,
+            decimal shortEntryPrice,
+            decimal longPortfolioVolume,
+            decimal shortPortfolioVolume,
+            out string mismatchReason)
+        {
+            mismatchReason = string.Empty;
+
+            if (!OpenedLegVolumesMatch(longOpenVolume, shortOpenVolume, expectedAlignedVolume))
+            {
+                mismatchReason =
+                    $"объём контрактов не совпадает (long={longOpenVolume}, short={shortOpenVolume}, " +
+                    $"ожидали={expectedAlignedVolume})";
+                return false;
+            }
+
+            if (longEntryPrice > 0
+                && shortEntryPrice > 0
+                && !OpenedLegNotionalMatch(
+                    longOpenVolume,
+                    shortOpenVolume,
+                    longEntryPrice,
+                    shortEntryPrice))
+            {
+                decimal longNotional = CalculateLegNotional(longOpenVolume, longEntryPrice);
+                decimal shortNotional = CalculateLegNotional(shortOpenVolume, shortEntryPrice);
+                mismatchReason =
+                    $"notional USDT не совпадает (long={longNotional:F2}, short={shortNotional:F2})";
+                return false;
+            }
+
+            if (!JournalVolumeMatchesPortfolio(longOpenVolume, longPortfolioVolume))
+            {
+                mismatchReason =
+                    $"long journal≠portfolio (journal={longOpenVolume}, portfolio={longPortfolioVolume})";
+                return false;
+            }
+
+            if (!JournalVolumeMatchesPortfolio(shortOpenVolume, shortPortfolioVolume))
+            {
+                mismatchReason =
+                    $"short journal≠portfolio (journal={shortOpenVolume}, portfolio={shortPortfolioVolume})";
+                return false;
+            }
+
+            return true;
         }
 
         /// <summary>

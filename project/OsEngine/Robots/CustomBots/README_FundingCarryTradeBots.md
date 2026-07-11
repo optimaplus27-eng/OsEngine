@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.7`, **Executor PNL `v1.3.68`** (CarryTradeCore `v1.6.82`), FundingSignals `v1.3.1`, **Smart Money Scanner `v1.2.0` / Executor `v1.4.2`**, **ManagerBot `v1.0.6`**. MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.7`, **Executor PNL `v1.3.69`** (CarryTradeCore `v1.6.83`), FundingSignals `v1.3.1`, **Smart Money Scanner `v1.2.0` / Executor `v1.4.2`**, **ManagerBot `v1.0.6`**. MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -517,7 +517,7 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | Компонент | Класс | Версия | Лог OsEngine |
 |-----------|-------|--------|--------------|
 | Scanner | `FundingShortListSignalCarryTradeBot` | **v1.8.5** | `{имя_экземпляра}Log_*.txt` (часто `v140`) |
-| Executor (production) | `FundingSignalCarryTradePNLBot` | **v1.3.68** | `{имя_экземпляра}Log_*.txt` (часто `PricePNL`) |
+| Executor (production) | `FundingSignalCarryTradePNLBot` | **v1.3.69** | `{имя_экземпляра}Log_*.txt` (часто `PricePNL`) |
 | Core (CSV/connect/warm) | `CarryTradeCore` | **v1.6.78** | в init PricePNL: `CarryTradeCore v1.6.78` |
 
 > Имена экземпляров в UI (`v140`, `PricePNL`) — это **папки логов/параметров**, не версии ботов. Скрипты Phase 4 по умолчанию ищут `v140Log_*` и `PricePNLLog_*`; при других именах передайте пути в `Invoke-Phase4Check.ps1`.
@@ -533,8 +533,8 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 ### Подготовка (до старта)
 
 - [ ] `dotnet build OsEngine.sln -c Debug`; OsEngine.exe из `project/OsEngine/bin/Debug`
-- [ ] Scanner **v1.8.7** `Regime = On`, PricePNL **v1.3.68** `Regime = On`
-- [ ] В логе init: `FundingShortListSignalCarryTradeBot v1.8.7`, `FundingSignalCarryTradePNLBot v1.3.68`, `CarryTradeCore v1.6.82`, `funding ledger Engine\Log\FundingLedger`
+- [ ] Scanner **v1.8.7** `Regime = On`, PricePNL **v1.3.69** `Regime = On`
+- [ ] В логе init: `FundingShortListSignalCarryTradeBot v1.8.7`, `FundingSignalCarryTradePNLBot v1.3.69`, `CarryTradeCore v1.6.83`, `funding ledger Engine\Log\FundingLedger`
 - [ ] `Paper Trading = true` на executor (live balance filter **не** проверяется)
 - [ ] Один путь `current.csv` у scanner и executor (`Signals Path`)
 - [ ] Коннекторы Binance / Bybit / OKX / Bitget подключены, API валидны
@@ -641,7 +641,7 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 
 **Когда:** реальные ордера на **малых** объёмах; допустим старт с **уже открытыми** carry-парами. Инфраструктурные пункты (scanner, CSV diff, warm, settlement, ledger, память) — те же, что в [Фазе 4](#фаза-4--24ч-paper-валидация-чеклист); ниже — **только отличия live**.
 
-**Версии и скрипты:** Scanner v1.8.7, PNL v1.3.68, Core v1.6.82, FundingSignals v1.3.1. `Invoke-Phase4Check.ps1 -Live` — tail 3000, CSV 1 h, heartbeat <5 m.
+**Версии и скрипты:** Scanner v1.8.7, PNL v1.3.69, Core v1.6.83, FundingSignals v1.3.1. `Invoke-Phase4Check.ps1 -Live` — tail 3000, CSV 1 h, heartbeat <5 m.
 
 ```powershell
 cd C:\OsEngine-master\scripts
@@ -795,11 +795,27 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.7** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.82** |
-| FundingSignalCarryTradePNLBot | **1.3.68** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.83** |
+| FundingSignalCarryTradePNLBot | **1.3.69** |
 | FundingSignalsService | **1.3.1** |
 | SmartMoneyDivergenceScannerBot / ExecutorBot | **1.2.0 / 1.4.2** |
 | Microsoft.Playwright | 1.50.0 |
+
+### Carry v1.6.83 / PNL v1.3.69 (2026-07-11) — post-fill exposure confirm
+
+**Executor Core (v1.6.83):**
+- **Post-fill exposure confirm:** `OpenedLegExposureMatch` — contract count + **notional USDT** (допуск 2% / min $0.50) + **journal vs portfolio board** (ловит stale journal, инцидент ANKR 5122 vs 3356).
+- **Grace 15s:** откладывает откат при **любом** `long≠short` (не только partial &lt; expected).
+- **Confirm только poll:** убран мгновенный `TryConfirmRegisteredOpen` сразу после `ExecuteOpenPositions` — ждём `MonitorOpeningInProgress`.
+- Unit-тесты: `AnkrLikeNotionalMismatch`, `JournalPortfolioMismatch`, grace/after-grace rollback.
+
+**Executor PNL (v1.3.69):**
+- Наследует core v1.6.83 (exposure confirm; close-логика без изменений).
+
+**Память (аудит v1.6.83):**
+- `OpenedLegNotionalMatch` / `JournalVolumeMatchesPortfolio` — stateless static; const-допуски.
+- Portfolio probe — чтение `PositionsOnBoard` на confirm-tick, без кэша.
+- Без новых полей на `CarryTradePair`, static-коллекций, таймеров, event-подписок.
 
 ### Carry v1.6.82 / PNL v1.3.68 / Scanner v1.8.7 / FundingSignals v1.3.1 (2026-07-11)
 
@@ -1023,6 +1039,16 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 - **`TabEventThrottle`:** `ShouldProcess` / `PruneInactiveKeys` под `lock(_sync)`; null-safe prune (без `Remove(null)`).
 - **Инцидент:** poll tick `PruneInactiveKeys` vs candle/funding events — concurrent Dictionary + null key.
 - **Память:** без новых коллекций/таймеров/event-подписок; reuse существующего `_sync`.
+
+### Executor PnL v1.3.69 (2026-07-11) — `FundingSignalCarryTradePNLBot` (production)
+
+- **Наследует core v1.6.83** (post-fill exposure confirm: notional + journal≠portfolio; ANKR-like mismatch → rollback).
+- UI Version: `1.3.69 (core 1.6.83)`.
+
+### Executor v1.6.83 (2026-07-11) — post-fill exposure confirm (core)
+
+- `OpenedLegExposureMatch`, grace при `long≠short`, confirm только через poll.
+- Тесты в `FundingSignalCarryTradeSupportTests.cs`.
 
 ### Executor PnL v1.3.68 (2026-07-11) — `FundingSignalCarryTradePNLBot` (production)
 
