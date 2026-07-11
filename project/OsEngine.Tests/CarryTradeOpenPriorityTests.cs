@@ -312,6 +312,23 @@ public class CarryTradeOpenPriorityTests
     }
 
     [Fact]
+    public void SortByPnl_TiebreakerPrefersHigherLiquidityScore()
+    {
+        var candidates = new List<CarryTradeOpenCandidate>
+        {
+            Candidate("ETH", 0, 0.20m, liquidityScore: 0.05m),
+            Candidate("BTC", 0, 0.20m, liquidityScore: 0.20m),
+            Candidate("SOL", 0, 0.20m, liquidityScore: 0.10m)
+        };
+
+        var sorted = CarryTradeOpenSelection.SortByPnl(candidates);
+
+        Assert.Equal("BTC", sorted[0].Pair.SecurityName);
+        Assert.Equal("SOL", sorted[1].Pair.SecurityName);
+        Assert.Equal("ETH", sorted[2].Pair.SecurityName);
+    }
+
+    [Fact]
     public void EvaluatePnl_StoresPnlForBreakdown()
     {
         var result = CarryTradeOpenPriorityEvaluator.EvaluatePnl(0.214m, 100m, 100.01m, true);
@@ -336,6 +353,23 @@ public class CarryTradeOpenPriorityTests
 
         Assert.Equal("SOL", sorted[0].Pair.SecurityName);
         Assert.Equal("BTC", sorted[1].Pair.SecurityName);
+        Assert.Equal("ETH", sorted[2].Pair.SecurityName);
+    }
+
+    [Fact]
+    public void SortByPriority_TiebreakerPrefersHigherLiquidityScore()
+    {
+        var candidates = new List<CarryTradeOpenCandidate>
+        {
+            Candidate("ETH", 2, 0.15m, liquidityScore: 0.05m),
+            Candidate("BTC", 2, 0.15m, liquidityScore: 0.30m),
+            Candidate("SOL", 2, 0.15m, liquidityScore: 0.12m)
+        };
+
+        var sorted = CarryTradeOpenSelection.SortByPriority(candidates);
+
+        Assert.Equal("BTC", sorted[0].Pair.SecurityName);
+        Assert.Equal("SOL", sorted[1].Pair.SecurityName);
         Assert.Equal("ETH", sorted[2].Pair.SecurityName);
     }
 
@@ -397,7 +431,8 @@ public class CarryTradeOpenPriorityTests
         int score,
         decimal pnl,
         int longEx = 0,
-        int shortEx = 1)
+        int shortEx = 1,
+        decimal liquidityScore = 0m)
     {
         return new CarryTradeOpenCandidate
         {
@@ -405,7 +440,8 @@ public class CarryTradeOpenPriorityTests
             {
                 SecurityName = coin,
                 LongExIdx = longEx,
-                ShortExIdx = shortEx
+                ShortExIdx = shortEx,
+                LiquidityScore = liquidityScore
             },
             Pnl = pnl,
             Priority = new CarryTradeOpenPriorityResult { TotalScore = score }

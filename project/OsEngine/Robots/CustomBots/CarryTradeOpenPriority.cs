@@ -325,6 +325,7 @@ namespace OsEngine.Robots.Arbitrage
                 .OrderBy(c => c.Priority.TotalScore)
                 .ThenByDescending(c => c.Pnl)
                 .ThenBy(c => c.Priority.PriceLegSpreadPct)
+                .ThenByDescending(c => c.Pair.LiquidityScore)
                 .ThenBy(c => c.Pair.SecurityName, StringComparer.OrdinalIgnoreCase)
                 .ToList();
         }
@@ -334,6 +335,7 @@ namespace OsEngine.Robots.Arbitrage
             return candidates
                 .OrderByDescending(c => c.Pnl)
                 .ThenBy(c => c.Priority.PriceLegSpreadPct)
+                .ThenByDescending(c => c.Pair.LiquidityScore)
                 .ThenBy(c => c.Pair.SecurityName, StringComparer.OrdinalIgnoreCase)
                 .ToList();
         }

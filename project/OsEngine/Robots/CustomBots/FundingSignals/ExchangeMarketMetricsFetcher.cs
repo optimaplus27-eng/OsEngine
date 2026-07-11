@@ -51,7 +51,10 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
                     DateTime.UtcNow);
             }
 
-            row.LiquidityScore = FundingMetricsCalculator.CalculateLiquidityScore(row.OpenInterest, row.Volume24h);
+            row.LiquidityScore = FundingMetricsCalculator.CalculateLiquidityScore(
+                row.OpenInterest,
+                row.MarkPrice,
+                row.Volume24h);
         }
 
         private static async Task EnrichBinanceAsync(

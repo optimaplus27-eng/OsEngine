@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.6`, **Executor PNL `v1.3.67`** (CarryTradeCore `v1.6.81`), **Smart Money Scanner `v1.1.0` / Executor `v1.4.2`**, **ManagerBot `v1.0.6`**. MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.7`, **Executor PNL `v1.3.68`** (CarryTradeCore `v1.6.82`), FundingSignals `v1.3.1`, **Smart Money Scanner `v1.1.0` / Executor `v1.4.2`**, **ManagerBot `v1.0.6`**. MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -227,7 +227,7 @@ timestamp_utc;exchange;balance_usd
 | **Max Entry Price Spread Filter** | вкл./выкл. (чекбокс) | Блокировать вход, если long-нога дороже short (`askLong > bidShort`) и спред цены ног превышает порог — даже при хорошем funding PNL |
 | **Max Entry Price Spread %** | 0.1–20 (по умолч. **1.5**) | Порог спреда цены ног: `|askLong − bidShort| / mid × 100`; действует только при включённом фильтре |
 
-**Score (0–15):** PNL после комиссий (0–5, выше PNL → ниже score) + spread цены ног (0–5) + ликвидность стакана (0 или 15). Ликвидность — объём в `MarketDepth` до цены с **Slippage %** vs `GetVolume()`.
+**Score (0–15):** PNL после комиссий (0–5, выше PNL → ниже score) + spread цены ног (0–5) + ликвидность стакана (0 или 15). Ликвидность — объём в `MarketDepth` до цены с **Slippage %** vs `GetVolume()`. При равном PNL/spread/score — tie-breaker по CSV `liquidity_score` (v1.6.82).
 
 **Tier:** A (liq ok, PNL ≥ 2× min) → score 0; B (liq ok, PNL ≥ min) → 5; C → 10.
 
@@ -517,7 +517,7 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | Компонент | Класс | Версия | Лог OsEngine |
 |-----------|-------|--------|--------------|
 | Scanner | `FundingShortListSignalCarryTradeBot` | **v1.8.5** | `{имя_экземпляра}Log_*.txt` (часто `v140`) |
-| Executor (production) | `FundingSignalCarryTradePNLBot` | **v1.3.67** | `{имя_экземпляра}Log_*.txt` (часто `PricePNL`) |
+| Executor (production) | `FundingSignalCarryTradePNLBot` | **v1.3.68** | `{имя_экземпляра}Log_*.txt` (часто `PricePNL`) |
 | Core (CSV/connect/warm) | `CarryTradeCore` | **v1.6.78** | в init PricePNL: `CarryTradeCore v1.6.78` |
 
 > Имена экземпляров в UI (`v140`, `PricePNL`) — это **папки логов/параметров**, не версии ботов. Скрипты Phase 4 по умолчанию ищут `v140Log_*` и `PricePNLLog_*`; при других именах передайте пути в `Invoke-Phase4Check.ps1`.
@@ -533,8 +533,8 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 ### Подготовка (до старта)
 
 - [ ] `dotnet build OsEngine.sln -c Debug`; OsEngine.exe из `project/OsEngine/bin/Debug`
-- [ ] Scanner **v1.8.6** `Regime = On`, PricePNL **v1.3.67** `Regime = On`
-- [ ] В логе init: `FundingShortListSignalCarryTradeBot v1.8.6`, `FundingSignalCarryTradePNLBot v1.3.67`, `CarryTradeCore v1.6.81`, `funding ledger Engine\Log\FundingLedger`
+- [ ] Scanner **v1.8.7** `Regime = On`, PricePNL **v1.3.68** `Regime = On`
+- [ ] В логе init: `FundingShortListSignalCarryTradeBot v1.8.7`, `FundingSignalCarryTradePNLBot v1.3.68`, `CarryTradeCore v1.6.82`, `funding ledger Engine\Log\FundingLedger`
 - [ ] `Paper Trading = true` на executor (live balance filter **не** проверяется)
 - [ ] Один путь `current.csv` у scanner и executor (`Signals Path`)
 - [ ] Коннекторы Binance / Bybit / OKX / Bitget подключены, API валидны
@@ -641,7 +641,7 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 
 **Когда:** реальные ордера на **малых** объёмах; допустим старт с **уже открытыми** carry-парами. Инфраструктурные пункты (scanner, CSV diff, warm, settlement, ledger, память) — те же, что в [Фазе 4](#фаза-4--24ч-paper-валидация-чеклист); ниже — **только отличия live**.
 
-**Версии и скрипты:** Scanner v1.8.6, PNL v1.3.67, Core v1.6.81. `Invoke-Phase4Check.ps1 -Live` — tail 3000, CSV 1 h, heartbeat <5 m.
+**Версии и скрипты:** Scanner v1.8.7, PNL v1.3.68, Core v1.6.82, FundingSignals v1.3.1. `Invoke-Phase4Check.ps1 -Live` — tail 3000, CSV 1 h, heartbeat <5 m.
 
 ```powershell
 cd C:\OsEngine-master\scripts
@@ -794,12 +794,31 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 
 | Компонент | Версия |
 |-----------|--------|
-| FundingShortListSignalCarryTradeBot | **1.8.6** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.81** |
-| FundingSignalCarryTradePNLBot | **1.3.67** |
-| FundingSignalsService | **1.3.0** |
+| FundingShortListSignalCarryTradeBot | **1.8.7** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.82** |
+| FundingSignalCarryTradePNLBot | **1.3.68** |
+| FundingSignalsService | **1.3.1** |
 | SmartMoneyDivergenceScannerBot / ExecutorBot | **1.1.0 / 1.4.2** |
 | Microsoft.Playwright | 1.50.0 |
+
+### Carry v1.6.82 / PNL v1.3.68 / Scanner v1.8.7 / FundingSignals v1.3.1 (2026-07-11)
+
+**Executor Core (v1.6.82):**
+- **liquidity_score tie-breaker:** CSV `liquidity_score` → `CarryTradePair.LiquidityScore`; при равном PNL/spread/score очередь открытия предпочитает более ликвидную пару.
+- `SortByPnl` / `SortByPriority` / дедупликация по монете (`IsBetterPairForCoin`).
+- Debug-лог очереди: `liq=0.1234`. Вход по **стакану** (`HasBookLiquidity`) не заменяется.
+
+**Executor PNL (v1.3.68):**
+- Наследует core v1.6.82 (tie-breaker без изменений close-логики).
+
+**Scanner (v1.8.7) / FundingSignalsService (v1.3.1):**
+- **liquidity_score формула USDT/USDT:** `(OI × markPrice) / volume24h` (ранее OI/volume24h — несогласованные единицы).
+- Unit-тесты `CalculateLiquidityScore`, `EnrichLiquidity`.
+
+**Память (аудит v1.6.82 / v1.8.7):**
+- `LiquidityScore` — один `decimal` на `CarryTradePair` (из CSV, не SaveStr).
+- Сортировка кандидатов — эфемерные `List` на poll-tick; без static-коллекций/таймеров/event-подписок.
+- `CalculateLiquidityScore` / `EnrichLiquidity` — stateless; клоны строк эфемерны на вызов.
 
 ### Carry v1.6.81 / PNL v1.3.67 / Scanner v1.8.6 / Smart Money v1.1.0–1.4.2 (2026-07-11)
 
@@ -1004,6 +1023,23 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 - **`TabEventThrottle`:** `ShouldProcess` / `PruneInactiveKeys` под `lock(_sync)`; null-safe prune (без `Remove(null)`).
 - **Инцидент:** poll tick `PruneInactiveKeys` vs candle/funding events — concurrent Dictionary + null key.
 - **Память:** без новых коллекций/таймеров/event-подписок; reuse существующего `_sync`.
+
+### Executor PnL v1.3.68 (2026-07-11) — `FundingSignalCarryTradePNLBot` (production)
+
+- **Наследует core v1.6.82** (liquidity_score tie-breaker очереди открытия).
+- UI Version: `1.3.68 (core 1.6.82)`.
+
+### Executor v1.6.82 (2026-07-11) — liquidity_score tie-breaker (core)
+
+- CSV `liquidity_score` → `CarryTradePair.LiquidityScore`; `ApplyCsvRecord`.
+- `SortByPnl` / `SortByPriority` / `IsBetterPairForCoin` — при равном PNL/spread/score выше `liquidity_score`.
+- Debug-лог: `liq=` в очереди открытия и batch settlement.
+- **Память:** один `decimal` на pair; эфемерные списки кандидатов; без static-коллекций/таймеров/event-подписок.
+
+### Scanner v1.8.7 / FundingSignals v1.3.1 (2026-07-11)
+
+- **liquidity_score:** `(OI × markPrice) / volume24h` (USDT/USDT); unit-тесты.
+- **Память:** stateless `CalculateLiquidityScore`; `EnrichLiquidity` — эфемерные клоны строк.
 
 ### Executor PnL v1.3.67 (2026-07-11) — `FundingSignalCarryTradePNLBot` (production)
 

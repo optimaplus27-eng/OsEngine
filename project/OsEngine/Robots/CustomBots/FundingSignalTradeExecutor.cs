@@ -333,11 +333,11 @@ namespace OsEngine.Robots.Arbitrage
                 string queue = priorityMode == CarryTradeOpenPriorityModes.Pnl
                     ? string.Join(
                         " | ",
-                        selected.Select(p => $"{p.SecurityName} pnl={p.EstimatedPnl:F3}%"))
+                        selected.Select(p => $"{p.SecurityName} pnl={p.EstimatedPnl:F3}% liq={p.LiquidityScore:F4}"))
                     : string.Join(
                         " | ",
                         selected.Select(p =>
-                            $"{p.SecurityName} score={p.OpenPriorityScore} pnl={p.EstimatedPnl:F3}%"));
+                            $"{p.SecurityName} score={p.OpenPriorityScore} pnl={p.EstimatedPnl:F3}% liq={p.LiquidityScore:F4}"));
 
                 _bot.SendBotLog(
                     $"⭐ Settlement {targetFundingUtc:HH:mm} UTC — batch {passed.Count}/{pairsInSettlement.Count} " +
@@ -1230,11 +1230,12 @@ namespace OsEngine.Robots.Arbitrage
                 string queue = priorityMode == CarryTradeOpenPriorityModes.Pnl
                     ? string.Join(
                         " | ",
-                        selected.Select(c => $"{c.Pair.SecurityName} pnl={c.Pnl:F3}%"))
+                        selected.Select(c =>
+                            $"{c.Pair.SecurityName} pnl={c.Pnl:F3}% liq={c.Pair.LiquidityScore:F4}"))
                     : string.Join(
                         " | ",
                         selected.Select(c =>
-                            $"{c.Pair.SecurityName} score={c.Priority.TotalScore} pnl={c.Pnl:F3}%"));
+                            $"{c.Pair.SecurityName} score={c.Priority.TotalScore} pnl={c.Pnl:F3}% liq={c.Pair.LiquidityScore:F4}"));
                 LogDebug($"🔍 Очередь открытия ({selected.Count}): {queue}");
             }
 

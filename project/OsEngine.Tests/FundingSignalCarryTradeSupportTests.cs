@@ -18,14 +18,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.81", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.82", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.67", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.68", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -3354,6 +3354,24 @@ public class FundingSignalCarryTradeSupportTests
             true, 0.8m, 0.1m, 0m, 0.2m, out _);
 
         Assert.False(blocked);
+    }
+
+    [Fact]
+    public void LegMetricsLogic_ApplyCsvRecord_CopiesLiquidityScore()
+    {
+        var pair = new CarryTradePair();
+        var record = new SignalCsvRecord
+        {
+            LiquidityScore = 0.42m,
+            OiChange24hPctLong = 1.2m,
+            LsRatioAccounts = 0.8m
+        };
+
+        CarryTradeLegMetricsLogic.ApplyCsvRecord(pair, record);
+
+        Assert.Equal(0.42m, pair.LiquidityScore);
+        Assert.Equal(1.2m, pair.OiChange24hPctLong);
+        Assert.Equal(0.8m, pair.LsRatioAccountsShort);
     }
 
     [Fact]

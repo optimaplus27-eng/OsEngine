@@ -15,7 +15,7 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
 {
     public static class FundingSignalsVersion
     {
-        public const string Version = "1.3.0";
+        public const string Version = "1.3.1";
         public const string ServiceName = "FundingSignalsService";
     }
 
@@ -238,9 +238,15 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
 
     public static class FundingMetricsCalculator
     {
-        public static decimal CalculateLiquidityScore(decimal openInterest, decimal volume24h)
+        /// <summary>OI (USDT) / volume24h (USDT): openInterest × markPrice / volume24h.</summary>
+        public static decimal CalculateLiquidityScore(decimal openInterest, decimal markPrice, decimal volume24h)
         {
-            return volume24h > 0 ? openInterest / volume24h : 0m;
+            if (volume24h <= 0m || openInterest <= 0m || markPrice <= 0m)
+            {
+                return 0m;
+            }
+
+            return (openInterest * markPrice) / volume24h;
         }
 
         public static List<FundingMetricsRow> EnrichLiquidity(IReadOnlyList<FundingMetricsRow> rows)
@@ -249,7 +255,7 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
                 .Select(r =>
                 {
                     var copy = CloneRow(r);
-                    copy.LiquidityScore = CalculateLiquidityScore(copy.OpenInterest, copy.Volume24h);
+                    copy.LiquidityScore = CalculateLiquidityScore(copy.OpenInterest, copy.MarkPrice, copy.Volume24h);
                     copy.Symbol = FundingSymbolNormalizer.ToStandardSymbol(copy.Symbol);
                     return copy;
                 })

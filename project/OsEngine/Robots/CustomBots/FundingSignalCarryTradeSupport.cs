@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.81";
+        public const string Version = "1.6.82";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -34,7 +34,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.67";
+        public const string Version = "1.3.68";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -6393,6 +6393,9 @@ namespace OsEngine.Robots.Arbitrage
         public int SpreadPriorityScore { get; set; }
         public int LiquidityPriorityScore { get; set; }
 
+        // Из scanner CSV: min(OI_usdt/volume24h) по ногам пары.
+        public decimal LiquidityScore { get; set; }
+
         // Метрики L/S и OI с scanner CSV (по leg_long / leg_short до live swap).
         public decimal OiChange24hPctLong { get; set; }
         public decimal LsRatioAccountsLong { get; set; }
@@ -6696,6 +6699,7 @@ namespace OsEngine.Robots.Arbitrage
             pair.OiChange24hPctShort = record.OiChange24hPct;
             pair.LsRatioAccountsShort = record.LsRatioAccounts;
             pair.LsRatioTopShort = record.LsRatioTop;
+            pair.LiquidityScore = record.LiquidityScore;
         }
 
         public static void SwapLegMetrics(CarryTradePair pair)

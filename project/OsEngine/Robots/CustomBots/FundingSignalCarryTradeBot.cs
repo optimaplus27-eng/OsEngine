@@ -1600,7 +1600,17 @@ namespace OsEngine.Robots.Arbitrage
 
             double candDiff = SettlementDivergenceMinutes(candidate);
             double curDiff = SettlementDivergenceMinutes(current);
-            return candDiff < curDiff;
+            if (candDiff != curDiff)
+            {
+                return candDiff < curDiff;
+            }
+
+            if (candidate.LiquidityScore != current.LiquidityScore)
+            {
+                return candidate.LiquidityScore > current.LiquidityScore;
+            }
+
+            return false;
         }
 
         private static double SettlementDivergenceMinutes(CarryTradePair pair)

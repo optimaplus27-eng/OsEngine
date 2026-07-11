@@ -113,7 +113,7 @@ alwaysApply: false
 ## 11. Vol filter (ликвидность)
 
 - Executor: **order book depth**, не 24h volume.
-- CSV `liquidity_score` (= OI/volume24h) — informational; scanner export path **без** liquidity filter на export.
+- CSV `liquidity_score` (= OI×markPrice/volume24h, USDT/USDT) — на `CarryTradePair`; tie-breaker очереди открытия (после PNL/spread/score); вход по стакану не заменяет.
 - CSV `oi_24h_change`, `ls_ratio_accounts`, `ls_ratio_top` (+ `*_long`) — из REST enrich; `OiSnapshotStore` batch на цикл скана.
 
 ## 12. TradFi фильтр
@@ -178,6 +178,8 @@ alwaysApply: false
 - **TabEventThrottle (v1.6.78):** `ShouldProcess` / `PruneInactiveKeys` — lock на `_sync` / `_bot.Sync`; null-safe prune; без новых static-коллекций, таймеров, event-подписок.
 - **Market metrics + squeeze (v1.6.80):** `CarryTradeShortLegSqueezeFilterLogic`, `CarryTradeLegMetricsLogic`; `ExchangeMarketMetricsFetcher` stateless; `OiSnapshotBatchSession` — один List на REST-цикл, commit в Dispose; dedup snapshot 10m; prune 2d; без static-коллекций кроме `FileSync`.
 - **Live L/S squeeze (v1.6.81):** `TryFetchLsRatioAccounts` — stateless REST на кандидата входа; `ResolveShortLegLsAccountsForEntry` обновляет runtime `pair.LsRatioAccountsShort`; `using JsonDocument`; REST fail → CSV; без static-коллекций/таймеров/event-подписок.
+- **liquidity_score tie-breaker (v1.6.82):** `CarryTradePair.LiquidityScore` из CSV; `SortByPnl`/`SortByPriority`/`IsBetterPairForCoin`; debug `liq=` в очереди; вход по стакану не заменяет. Память: один `decimal` на pair; сортировка — эфемерные `List` кандидатов; без static-коллекций/таймеров/event-подписок.
+- **liquidity_score формула (scanner v1.8.7 / FundingSignals 1.3.1):** `(OI×markPrice)/volume24h` USDT/USDT; `CalculateLiquidityScore` stateless; `EnrichLiquidity` — клоны строк на вызов; без static-коллекций.
 - **OI cascade exit PNL (v1.3.67):** `TryRefreshOiCascadeForOpenPairs` в `OnBeforeClosePairsCheck`; `OiSnapshotBatchSession` на close-poll tick (`using`); throttle `LastOiCascadeSampleUtc` + OI runtime-поля на `CarryTradePair` (не SaveStr); без static-коллекций/таймеров/event-подписок.
 - **Smart Money Divergence (v1.1.0 / v1.4.2):** CoinGlass, trailing/funding flip, Bitget L/S; **Telegram (Smart Money)** — уровни + 3 доп. получателя (`SmartMoneyTelegramNotifier`); Phase 4: `RUNBOOK_SmartMoneyDivergence_Phase4.md`; правила: `.cursor/rules/smart-money-divergence.mdc`.
 - **Smart Money memory (v1.4.2):** один `_pollTimer` на бот + Dispose; scanner `_scanCts` cancel; executor `_reentryBlockedUntilByCoin` Prune; `SmartMoneyTelegramNotifier` — один background worker + `ConcurrentQueue`, rate-limit/retry, `Dispose` (join 2s + `HttpClient`), без command poll/static fanout; `ParametrsChangeByUser` unsubscribe; `DisposeUi` на PNL form; без static Dictionary.
@@ -198,7 +200,7 @@ alwaysApply: false
 
 ## 19. Фаза 4 — paper-валидация (24 ч)
 
-Целевые версии: Scanner **v1.8.6**, PNL **v1.3.67**, Core **v1.6.81**. Полный чеклист: `README_FundingCarryTradeBots.md` → «Фаза 4».
+Целевые версии: Scanner **v1.8.7**, PNL **v1.3.68**, Core **v1.6.82**, FundingSignals **v1.3.1**. Полный чеклист: `README_FundingCarryTradeBots.md` → «Фаза 4».
 
 Скрипты: `Start-Phase4Validation.ps1` → `Run-Phase4HourlyMonitor.ps1` → `Invoke-Phase4FinalSummary.ps1`; чек: `Invoke-Phase4Check.ps1 -WriteReport` (tail **3000**, CSV **1 h**, `Find-LogMatch` init/settlement, heartbeat **<5 m**).
 

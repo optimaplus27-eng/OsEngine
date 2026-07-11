@@ -10,8 +10,66 @@ public class FundingSignalsServiceTests
     [Fact]
     public void FundingSignalsVersion_IsSet()
     {
-        Assert.Equal("1.2.0", FundingSignalsVersion.Version);
+        Assert.Equal("1.3.1", FundingSignalsVersion.Version);
         Assert.Equal("FundingSignalsService", FundingSignalsVersion.ServiceName);
+    }
+
+    [Fact]
+    public void CalculateLiquidityScore_UsesOiUsdtOverVolume24h()
+    {
+        decimal score = FundingMetricsCalculator.CalculateLiquidityScore(
+            openInterest: 50_000m,
+            markPrice: 100_000m,
+            volume24h: 10_000_000_000m);
+
+        Assert.Equal(0.5m, score);
+    }
+
+    [Fact]
+    public void CalculateLiquidityScore_IsComparableAcrossPriceLevels()
+    {
+        decimal btc = FundingMetricsCalculator.CalculateLiquidityScore(50_000m, 100_000m, 10_000_000_000m);
+        decimal shib = FundingMetricsCalculator.CalculateLiquidityScore(100_000_000_000m, 0.00001m, 500_000_000m);
+
+        Assert.Equal(0.5m, btc);
+        Assert.Equal(0.002m, shib);
+        Assert.True(btc > shib);
+    }
+
+    [Theory]
+    [InlineData(0, 100_000, 1_000_000)]
+    [InlineData(1_000, 0, 1_000_000)]
+    [InlineData(1_000, 100_000, 0)]
+    public void CalculateLiquidityScore_ReturnsZero_WhenInputInvalid(
+        decimal openInterest,
+        decimal markPrice,
+        decimal volume24h)
+    {
+        Assert.Equal(0m, FundingMetricsCalculator.CalculateLiquidityScore(openInterest, markPrice, volume24h));
+    }
+
+    [Fact]
+    public void EnrichLiquidity_RecalculatesFromOiMarkPriceAndVolume()
+    {
+        var rows = new List<FundingMetricsRow>
+        {
+            new()
+            {
+                ExchangeId = "binance",
+                Symbol = "BTCUSDT",
+                BaseCoin = "BTC",
+                MarkPrice = 100_000m,
+                OpenInterest = 50_000m,
+                Volume24h = 10_000_000_000m,
+                LiquidityScore = 999m
+            }
+        };
+
+        var enriched = FundingMetricsCalculator.EnrichLiquidity(rows);
+
+        Assert.Single(enriched);
+        Assert.Equal(0.5m, enriched[0].LiquidityScore);
+        Assert.Equal("BTC/USDT", enriched[0].Symbol);
     }
 
     [Fact]
