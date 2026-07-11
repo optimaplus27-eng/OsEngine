@@ -1,6 +1,6 @@
 # Phase 4 Runbook — Smart Money Divergence (24h paper)
 
-Операционный прогон для **SmartMoneyDivergenceScannerBot** v1.1.0 + **SmartMoneyDivergenceExecutorBot** v1.4.0.
+Операционный прогон для **SmartMoneyDivergenceScannerBot** v1.2.0 + **SmartMoneyDivergenceExecutorBot** v1.4.2.
 
 Конфигурация под **4 биржи** (Binance Futures, Bybit, OKX, BitGet) + дефолты ботов.
 
@@ -85,7 +85,7 @@ C:\FundingArbitrageSignalsBot\data\snapshots\
 | Параметр | Значение Phase 4 | Комментарий |
 |----------|------------------|-------------|
 | **Regime** | `On` | |
-| **Screener Count** | `4` | |
+| **Exchange Count** | `4` | REST only, без screener |
 | **Signals Output Path** | `C:\FundingArbitrageSignalsBot\data\signals\smart_money_signals.csv` | |
 | **Scan Interval (min)** | `15` | CSV обновляется ≤15 мин |
 | **API Request Delay (ms)** | `300` | 4 биржи × N монет |
@@ -123,7 +123,7 @@ C:\FundingArbitrageSignalsBot\data\snapshots\
 ### Ожидаемые логи (System/User)
 
 ```
-✅ SmartMoneyDivergenceScannerBot v1.1.0 инициализирован
+✅ SmartMoneyDivergenceScannerBot v1.2.0 инициализирован
 📤 SmartMoney CSV: N сигналов → C:\...\smart_money_signals.csv (… universe=Manual/manual)
 ```
 
@@ -205,7 +205,7 @@ BTC/USDT, ETH/USDT, SOL/USDT, BNB/USDT, XRP/USDT, DOGE/USDT, AVAX/USDT, LINK/USD
 ## 6. Порядок запуска (T+0)
 
 ```
-1. OsEngine → Connect все 4 коннектора (scanner screeners)
+1. OsEngine → Connect коннектор **executor** screener (scanner screener не нужен с v1.2.0)
 2. SM-Scanner-Phase4 → Regime = On
 3. Дождаться первого 📤 SmartMoney CSV (≤15 мин)
 4. Проверить файл smart_money_signals.csv (не пустой, есть exchange=binance)

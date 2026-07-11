@@ -4,7 +4,7 @@
 
 | Роль | Бот | CSV |
 |------|-----|-----|
-| **Scanner (writer)** | `SmartMoneyDivergenceScannerBot` v1.1.0 | `smart_money_signals.csv` |
+| **Scanner (writer)** | `SmartMoneyDivergenceScannerBot` v1.2.0 | `smart_money_signals.csv` |
 | **Executor (reader)** | `SmartMoneyDivergenceExecutorBot` v1.4.2 | читает тот же файл |
 
 Связь — только через CSV. Не смешивать с `FundingSignalCarryTradeBot` / `current.csv`.
@@ -136,6 +136,7 @@ flowchart LR
 
 | Параметр | Default |
 |----------|---------|
+| Exchange Count | 4 (REST, без UI-screener) |
 | Coin Source | Manual / CoinGlass |
 | Coin List (CSV) | BTC,ETH,SOL (manual + CoinGlass fallback) |
 | CoinGlass Top N (0 = all) | 0 |
@@ -248,12 +249,12 @@ flowchart LR
 - Phase 4 runbook: [`RUNBOOK_SmartMoneyDivergence_Phase4.md`](RUNBOOK_SmartMoneyDivergence_Phase4.md)
 - Сборка: `dotnet build OsEngine.sln`
 
-### Память (аудит v1.4.2)
+### Память (аудит v1.2.0 scanner / v1.4.2 executor)
 
 | Компонент | Политика |
 |-----------|----------|
-| Scanner | один `_pollTimer`; `_scanCts` cancel+Dispose в `DeleteBot`; scan hang watchdog |
-| Executor | один `_pollTimer`; `ParametrsChangeByUser` unsubscribe; `_reentryBlockedUntilByCoin` + `Prune` каждый poll |
+| Scanner | один `_pollTimer`; `_scanCts` cancel+Dispose; **`DeleteEvent` unsubscribe**; **без screener** — нет `BotTabScreener`, коннекторов, tab events |
+| Executor | один `_pollTimer`; `ParametrsChangeByUser` unsubscribe; `_reentryBlockedUntilByCoin` + `Prune` |
 | Telegram (Smart Money) | `SmartMoneyTelegramNotifier` — один background worker + `ConcurrentQueue`; rate-limit/retry; `Dispose` (join worker 2s + `HttpClient`); без command poll/fanout static |
 | UI | `DisposeUi` закрывает PNL form |
 | Support | stateless logic; без static `Dictionary` |
@@ -263,6 +264,11 @@ flowchart LR
 ---
 
 ## Changelog
+
+### Scanner v1.2.0 (2026-07-11)
+
+- **Убран screener** — scan только через REST; `Exchange Count` вместо `Screener Count`
+- Меньше вкладок OsEngine, нет лишних коннекторов; `DeleteEvent` unsubscribe в `DeleteBot`
 
 ### Executor v1.4.2 (2026-07-11)
 

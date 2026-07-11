@@ -11,7 +11,6 @@ using OsEngine.Entity;
 using OsEngine.Logging;
 using OsEngine.OsTrader.Panels;
 using OsEngine.OsTrader.Panels.Attributes;
-using OsEngine.OsTrader.Panels.Tab;
 using OsEngine.Robots.Arbitrage.FundingSignals;
 
 namespace OsEngine.Robots.Arbitrage
@@ -19,15 +18,14 @@ namespace OsEngine.Robots.Arbitrage
     [Bot("SmartMoneyDivergenceScannerBot")]
     public class SmartMoneyDivergenceScannerBot : BotPanel
     {
-        private const int MaxScreeners = 4;
+        private const int MaxExchanges = 4;
         private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(10);
 
-        private readonly List<BotTabScreener> _screeners = new List<BotTabScreener>();
         private readonly List<StrategyParameterString> _exchangeIds = new List<StrategyParameterString>();
         private readonly List<StrategyParameterDecimal> _commissionPercents = new List<StrategyParameterDecimal>();
         private readonly object _sync = new object();
 
-        private StrategyParameterInt _screenerCount;
+        private StrategyParameterInt _exchangeCount;
         private StrategyParameterString _regime;
         private StrategyParameterString _signalsOutputPath;
         private StrategyParameterInt _scanIntervalMin;
@@ -60,13 +58,7 @@ namespace OsEngine.Robots.Arbitrage
 
             InitializeParameters();
 
-            int count = Math.Min(Math.Max(_screenerCount.ValueInt, 1), MaxScreeners);
-            for (int i = 0; i < count; i++)
-            {
-                TabCreate(BotTabType.Screener);
-                _screeners.Add(TabsScreener[i]);
-            }
-
+            int count = Math.Min(Math.Max(_exchangeCount.ValueInt, 1), MaxExchanges);
             for (int i = 0; i < count; i++)
             {
                 _exchangeIds.Add(CreateParameter($"Exchange Id {i + 1}", DefaultExchangeId(i), "Exchange Mapping"));
@@ -82,7 +74,7 @@ namespace OsEngine.Robots.Arbitrage
 
         private void InitializeParameters()
         {
-            _screenerCount = CreateParameter("Screener Count", 4, 1, MaxScreeners, 1, "Settings");
+            _exchangeCount = CreateParameter("Exchange Count", 4, 1, MaxExchanges, 1, "Exchange Mapping");
             _regime = CreateParameter("Regime", "Off", new[] { "Off", "On" }, "Settings");
             _signalsOutputPath = CreateParameter(
                 "Signals Output Path",
@@ -178,7 +170,7 @@ namespace OsEngine.Robots.Arbitrage
             try
             {
                 var exchangeIds = _exchangeIds
-                    .Take(_screenerCount.ValueInt)
+                    .Take(_exchangeCount.ValueInt)
                     .Select(p => p.ValueString?.Trim().ToLowerInvariant())
                     .Where(x => !string.IsNullOrEmpty(x))
                     .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -324,6 +316,7 @@ namespace OsEngine.Robots.Arbitrage
                 _isDisposed = true;
             }
 
+            DeleteEvent -= DeleteBot;
             _scanCts?.Cancel();
             _scanCts?.Dispose();
             _scanCts = null;

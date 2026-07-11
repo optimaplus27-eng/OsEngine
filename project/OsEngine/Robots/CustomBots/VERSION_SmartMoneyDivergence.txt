@@ -1,13 +1,13 @@
 SmartMoneyDivergenceScannerBot / SmartMoneyDivergenceExecutorBot
-Version: Scanner 1.1.0 / Executor 1.4.2
+Version: Scanner 1.2.0 / Executor 1.4.2
 Platform: OsEngine 2.0.1.8
 Date: 2026-07-11
 
-Scanner: REST metrics → smart_money_signals.csv (divergence score, composite).
+v1.2.0: Scanner без screener — только REST (Exchange Count вместо Screener Count).
 Executor: single-leg long/short; exit SL/TP/max hold/divergence collapse/trailing/funding flip; Smart Money TG.
 v1.4.2: Smart Money TG — уровень оповещений + 3 доп. получателя (как carry).
 v1.4.1: отдельный Telegram (Smart Money) — [PAPER] CLOSED.
 v1.4.0: CoinGlass universe, trailing stop, funding flip exit, Bybit/OKX/Bitget L/S normalization.
 v1.3.0: Signals UI + TradeHistory + PNL Report.
 v1.2.0: Re-fetch L/S + confirm cycles + reentry cooldown + max signal age.
-Память: один poll Timer на бот, Dispose в DeleteBot; SmartMoneyTelegramNotifier — один worker + queue, без command poll; stateless logic в SmartMoneyDivergenceSupport; без static-коллекций/event-подписок.
+Память: scanner — один `_pollTimer`, `_scanCts` Dispose, без screener (v1.2.0); executor — `_pollTimer` + `SmartMoneyTelegramNotifier`; stateless Support; без static-коллекций.

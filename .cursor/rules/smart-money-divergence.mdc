@@ -28,6 +28,7 @@ alwaysApply: false
 - Atomic write: `SmartMoneySignalCsvWriter` (`File.Replace`).
 - Reload executor по fingerprint (`SmartMoneySignalCsvParser.BuildFingerprint`).
 - Один `_pollTimer` на бот; `Dispose` в `DeleteBot`.
+- Scanner **без screener** — только REST (`FundingRestFetcher`); executor screener обязателен для котировок/ордеров.
 - Без static `Dictionary` без prune; без лишних event-подписок.
 
 ## 2. Скоринг и сигналы
@@ -115,7 +116,9 @@ alwaysApply: false
 | Компонент | OK |
 |-----------|-----|
 | Scanner `_pollTimer` | Dispose в DeleteBot |
+| Scanner screener | **нет** (v1.2.0+) — REST only |
 | Scanner `_scanCts` | Cancel + Dispose |
+| `DeleteEvent` | unsubscribe в DeleteBot (scanner + executor) |
 | Executor `_pollTimer` | Dispose в DeleteBot |
 | `_reentryBlockedUntilByCoin` | Prune каждый poll + Clear на DeleteBot |
 | `_smartMoneyTelegram` | `SmartMoneyTelegramNotifier`: один worker + queue; Dispose (join + HttpClient); без command poll |
