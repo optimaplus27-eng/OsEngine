@@ -18,6 +18,7 @@ using OsEngine.Logging;
 using OsEngine.OsTrader.Panels;
 using OsEngine.OsTrader.Panels.Attributes;
 using OsEngine.OsTrader.Panels.Tab;
+using OsEngine.Robots.Arbitrage.FundingSignals;
 
 namespace OsEngine.Robots.Arbitrage
 {
@@ -31,6 +32,10 @@ namespace OsEngine.Robots.Arbitrage
             $"{FundingSignalPnlBotVersion.Version} ({FundingSignalBotVersion.LogName} {FundingSignalBotVersion.Version})";
 
         private StrategyParameterInt _pnlExitBeforeMinuteOfHour;
+        private StrategyParameterBool _enableOiCascadeExit;
+        private StrategyParameterDecimal _oiCascadeDropPct;
+        private StrategyParameterInt _oiCascadeLookbackHours;
+        private StrategyParameterInt _oiCascadeSampleIntervalMin;
 
         private readonly Dictionary<string, ArmedExitDiagnostics> _armedExitDiagnostics =
             new Dictionary<string, ArmedExitDiagnostics>(StringComparer.OrdinalIgnoreCase);
@@ -54,12 +59,17 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             _pnlExitBeforeMinuteOfHour = CreateParameter("PNL Exit Before Minute Of Hour", 50, 1, 59, 1, "Settings");
+            _enableOiCascadeExit = CreateParameter("Enable OI Cascade Exit", true, "Exit");
+            _oiCascadeDropPct = CreateParameter("OI Cascade Drop %", 15m, 5m, 50m, 1m, "Exit");
+            _oiCascadeLookbackHours = CreateParameter("OI Cascade Lookback (hours)", 1, 1, 6, 1, "Exit");
+            _oiCascadeSampleIntervalMin = CreateParameter("OI Cascade Sample Interval (min)", 5, 1, 60, 1, "Exit");
             ParamGuiSettings.Title = "Funding Signal Carry Trade PNL Bot";
 
             SendBotLog(
                 $"✅ {FundingSignalPnlBotVersion.BotName} v{FundingSignalPnlBotVersion.Version} инициализирован — " +
                 $"двухфазный выход: PNL_funding gate после settlement, затем PNL_trading>0 " +
-                $"(дедлайн :{_pnlExitBeforeMinuteOfHour.ValueInt:D2} UTC); post-settlement отчёт в Telegram; " +
+                $"(дедлайн :{_pnlExitBeforeMinuteOfHour.ValueInt:D2} UTC); OI cascade exit " +
+                $"({_oiCascadeDropPct.ValueDecimal:F0}% / {_oiCascadeLookbackHours.ValueInt}h); post-settlement отчёт в Telegram; " +
                 $"funding ledger {CarryTradeFundingLedgerStore.DefaultDirectory}; " +
                 $"CSV/connect: {FundingSignalBotVersion.LogName} v{FundingSignalBotVersion.Version} (diff-only warm)",
                 LogMessageType.System);
@@ -81,6 +91,7 @@ namespace OsEngine.Robots.Arbitrage
         {
             EnsureFundingLedgersRestoredForOpenPairs();
             PruneArmedExitDiagnostics();
+            TryRefreshOiCascadeForOpenPairs(nowUtc);
             base.OnBeforeClosePairsCheck(nowUtc);
         }
 
@@ -147,6 +158,23 @@ namespace OsEngine.Robots.Arbitrage
         protected override bool ShouldCloseOpenPair(CarryTradePair pair, DateTime now, out string reason)
         {
             reason = string.Empty;
+
+            if (CarryTradeOiCascadeExitLogic.ShouldForceExit(
+                    _enableOiCascadeExit.ValueBool,
+                    _oiCascadeDropPct.ValueDecimal,
+                    pair.OiChangeLookbackLongKnown,
+                    pair.OiChangeLookbackPctLong,
+                    pair.OiChangeLookbackShortKnown,
+                    pair.OiChangeLookbackPctShort,
+                    _oiCascadeLookbackHours.ValueInt,
+                    out string oiReason))
+            {
+                reason = oiReason;
+                SendBotLog($"🌊 {pair.SecurityName}: OI cascade exit — {oiReason}", LogMessageType.System);
+                pair.FundingOpenWindowMissed = true;
+                return true;
+            }
+
             int exitBeforeMinute = _pnlExitBeforeMinuteOfHour?.ValueInt ?? 50;
 
             if (!pair.TradingExitArmed)
@@ -757,6 +785,162 @@ namespace OsEngine.Robots.Arbitrage
                     _armedExitDiagnostics.Remove(key);
                 }
             }
+        }
+
+        private void TryRefreshOiCascadeForOpenPairs(DateTime nowUtc)
+        {
+            if (!_enableOiCascadeExit.ValueBool)
+            {
+                return;
+            }
+
+            string storePath = OiSnapshotStore.ResolveDefaultPath(SignalsPath.ValueString);
+            if (string.IsNullOrWhiteSpace(storePath))
+            {
+                return;
+            }
+
+            var fetchOptions = new FundingRestFetchOptions
+            {
+                RequestDelayMs = 200,
+                TimeoutSeconds = 10,
+                FetchMarketMetrics = false
+            };
+
+            int lookbackHours = Math.Max(_oiCascadeLookbackHours.ValueInt, 1);
+
+            using (OiSnapshotBatchSession batch = OiSnapshotStore.BeginBatch(storePath))
+            {
+                foreach (CarryTradePair pair in Connections.GetActiveTradePairsSnapshot())
+                {
+                    if (!OpenPositionConnectionPolicy.PairHasOpenLegs(pair))
+                    {
+                        continue;
+                    }
+
+                    if (!CarryTradeOiCascadeExitLogic.ShouldSample(
+                            pair.LastOiCascadeSampleUtc,
+                            nowUtc,
+                            _oiCascadeSampleIntervalMin.ValueInt))
+                    {
+                        continue;
+                    }
+
+                    if (!TryResolveExchangeId(pair.LongExIdx, out string longEx) ||
+                        !TryResolveExchangeId(pair.ShortExIdx, out string shortEx))
+                    {
+                        continue;
+                    }
+
+                    Connections.ResolvePairTabs(pair, out BotTabSimple tLong, out BotTabSimple tShort);
+                    if (!TryGetOiMarkPrice(tLong, out decimal markLong) ||
+                        !TryGetOiMarkPrice(tShort, out decimal markShort))
+                    {
+                        continue;
+                    }
+
+                    string coin = CoinNameNormalizer.GetBaseCoinFromSignalSymbol(
+                        pair.SecurityName,
+                        SuffixesToStrip.ValueString);
+                    string stdSymbol = FundingSymbolNormalizer.ToStandardSymbol(coin + "/USDT");
+
+                    pair.OiChangeLookbackLongKnown = false;
+                    pair.OiChangeLookbackShortKnown = false;
+
+                    decimal oiLongContracts = ExchangeMarketMetricsFetcher.TryFetchOpenInterestContracts(
+                        longEx,
+                        stdSymbol,
+                        fetchOptions);
+                    if (oiLongContracts > 0m && markLong > 0m)
+                    {
+                        decimal? changeLong = OiSnapshotStore.TryRecordAndGetChangePct(
+                            batch,
+                            longEx,
+                            stdSymbol,
+                            oiLongContracts * markLong,
+                            nowUtc,
+                            lookbackHours);
+                        if (changeLong.HasValue)
+                        {
+                            pair.OiChangeLookbackPctLong = changeLong.Value;
+                            pair.OiChangeLookbackLongKnown = true;
+                        }
+                    }
+
+                    decimal oiShortContracts = ExchangeMarketMetricsFetcher.TryFetchOpenInterestContracts(
+                        shortEx,
+                        stdSymbol,
+                        fetchOptions);
+                    if (oiShortContracts > 0m && markShort > 0m)
+                    {
+                        decimal? changeShort = OiSnapshotStore.TryRecordAndGetChangePct(
+                            batch,
+                            shortEx,
+                            stdSymbol,
+                            oiShortContracts * markShort,
+                            nowUtc,
+                            lookbackHours);
+                        if (changeShort.HasValue)
+                        {
+                            pair.OiChangeLookbackPctShort = changeShort.Value;
+                            pair.OiChangeLookbackShortKnown = true;
+                        }
+                    }
+
+                    pair.LastOiCascadeSampleUtc = nowUtc;
+
+                    if (EnableDebugLogs.ValueBool &&
+                        (pair.OiChangeLookbackLongKnown || pair.OiChangeLookbackShortKnown))
+                    {
+                        SendBotLog(
+                            $"📉 {pair.SecurityName}: OI Δ{lookbackHours}h long=" +
+                            $"{(pair.OiChangeLookbackLongKnown ? $"{pair.OiChangeLookbackPctLong:F1}" : "n/a")}% " +
+                            $"short={(pair.OiChangeLookbackShortKnown ? $"{pair.OiChangeLookbackPctShort:F1}" : "n/a")}%",
+                            LogMessageType.System);
+                    }
+                }
+            }
+        }
+
+        private bool TryResolveExchangeId(int screenerIdx, out string exchangeId)
+        {
+            exchangeId = string.Empty;
+            if (screenerIdx < 0 || screenerIdx >= ExchangeIds.Count)
+            {
+                return false;
+            }
+
+            exchangeId = ExchangeIds[screenerIdx].ValueString?.Trim().ToLowerInvariant() ?? string.Empty;
+            return !string.IsNullOrEmpty(exchangeId);
+        }
+
+        private static bool TryGetOiMarkPrice(BotTabSimple tab, out decimal mark)
+        {
+            mark = 0m;
+            if (tab == null)
+            {
+                return false;
+            }
+
+            if (tab.PriceBestAsk > 0m && tab.PriceBestBid > 0m)
+            {
+                mark = (tab.PriceBestAsk + tab.PriceBestBid) / 2m;
+                return true;
+            }
+
+            if (tab.PriceBestAsk > 0m)
+            {
+                mark = tab.PriceBestAsk;
+                return true;
+            }
+
+            if (tab.PriceBestBid > 0m)
+            {
+                mark = tab.PriceBestBid;
+                return true;
+            }
+
+            return false;
         }
 
         private string FormatExchangeLabel(int exchangeIdx, string fallbackTabName)

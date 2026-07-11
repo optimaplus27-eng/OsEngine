@@ -1,0 +1,126 @@
+---
+description: Правила разработки Smart Money Divergence (отдельно от carry-trade)
+globs: project/OsEngine/Robots/CustomBots/SmartMoney*.cs
+alwaysApply: false
+---
+
+# Smart Money Divergence — правила разработки
+
+Эталон: `SmartMoneyDivergenceScannerBot` → `smart_money_signals.csv` → `SmartMoneyDivergenceExecutorBot`.
+Читай `README_SmartMoneyDivergence.md` перед правками.
+
+**Не смешивать** с carry-trade: другой CSV, другие боты, другая логика (single-leg, не пара long/short).
+
+| Слой | Файлы |
+|------|-------|
+| Support (чистая логика) | `SmartMoneyDivergenceSupport.cs` |
+| Scanner | `SmartMoneyDivergenceScannerBot.cs` |
+| Executor | `SmartMoneyDivergenceExecutorBot.cs` |
+| UI | `SmartMoneyDivergenceExecutorUi.cs`, `SmartMoneyPnlReportUi.cs` |
+| Market metrics (reuse) | `FundingSignals/ExchangeMarketMetricsFetcher.cs`, `OiSnapshotStore.cs`, `FundingRestFetcher.cs` |
+| Carry (только идеи) | `FundingSignalCarryTradeBot`, `FundingSignalConnectionManager` — не наследование |
+
+---
+
+## 1. Архитектура
+
+- Один scanner (writer) → один CSV → один executor (reader).
+- Atomic write: `SmartMoneySignalCsvWriter` (`File.Replace`).
+- Reload executor по fingerprint (`SmartMoneySignalCsvParser.BuildFingerprint`).
+- Один `_pollTimer` на бот; `Dispose` в `DeleteBot`.
+- Без static `Dictionary` без prune; без лишних event-подписок.
+
+## 2. Скоринг и сигналы
+
+- `div_score = ln(ls_top) - ln(ls_accounts)`.
+- LONG: top ≥ 1.2, accounts ≤ 0.95, div ≥ 0.18.
+- SHORT: top ≤ 0.83, accounts ≥ 1.05, div ≤ -0.18.
+- `composite = 0.45·div + 0.30·funding_align + 0.25·oi_align`.
+- Фильтры: OI_usdt ≥ 5M, |funding| ≤ 0.15%, composite ≥ порога.
+- Логика только в `SmartMoneyDivergenceLogic` + unit-тесты.
+
+## 3. Executor: вход
+
+- Single-leg: один screener, одна вкладка на монету.
+- Фильтр биржи: `Exchange Id` (executor) vs `exchange` в CSV.
+- Slippage default 0.05%: long `ask×(1+slip)`, short `bid×(1−slip)`.
+- `Regime`: Off / On / OnlyClose.
+- Max 1 позиция (текущая реализация) — не открывать при активной paper/live позиции.
+
+## 4. Executor: выход
+
+- `SmartMoneyExitLogic.TryGetExitReason` — единая точка для SL/TP/max hold/collapse/OnlyClose/trailing/funding flip.
+- **Trailing Stop %** (0 = off): peak PnL в executor, `SmartMoneyTrailingStopLogic`.
+- **Funding Flip Exit**: sign flip vs entry funding, live `tab.Funding.CurrentValue`.
+- Divergence collapse: `ShouldExitOnDivergenceCollapse` по L/S **сигнала при входе**.
+- PNL%: `SmartMoneyPnlLogic.CalculatePnlPct`.
+
+## 5. Paper mode (v1.1.0+)
+
+- Параметр `Paper Trading` default **true**.
+- Paper: `SmartMoneyPaperPosition` в памяти, без ордеров.
+- Логи: `[PAPER] LONG/SHORT`, `[PAPER] CLOSED` (Trade); live — `⚡ SmartMoney EXECUTE` (User).
+- **Fix E:** paper-close закрывает реальные позиции на вкладке, если они есть (`SM_*` / `SmartMoneyDiv`).
+- Balance filter skip в paper (как carry); `Deposit percent` без портфеля — fallback contract-currency.
+- UI: `SmartMoneyDivergenceExecutorUi` — вкладка Paper Positions; `DisposeUi` в `DeleteBot`.
+
+## 6. Вход v1.2.0
+
+- **Confirm Cycles** default 2 — `SmartMoneyConfirmLogic`; ключ `symbol:exchange:direction:created_at`.
+- **Max Signal Age (min)** default 10 — `SmartMoneyEntryValidationLogic.IsSignalFresh`.
+- **Re-fetch L/S Before Entry** default on — `FundingRestFetcher` single symbol; `ValidateLiveEntry`.
+- **Reentry Cooldown (min)** default 60 — `SmartMoneyReentryGuard` на instance `Dictionary` + `Prune` каждый poll.
+- Не привязывать вход только к смене CSV fingerprint.
+- `_entryInProgress` — один async refetch за раз; без второго таймера.
+
+## 7. CSV
+
+- Путь default: `C:\FundingArbitrageSignalsBot\data\signals\smart_money_signals.csv`.
+- Колонки фиксированы — см. README; roundtrip-тест обязателен при изменении схемы.
+- Scanner TTL: `valid_until_utc` из `Signal TTL (min)`.
+
+## 8. TradeHistory / PNL Report (v1.3.0)
+
+- **TradeHistory:** `Engine/Log/TradeHistory/smart_money_trades.csv` — append при close; dedup по `unique_comment`.
+- **Archiver:** `SmartMoneyTradeArchiver.BuildCloseRow` + `TryArchiveClose` в executor перед `ClearOpenState`.
+- **PNL Report:** вкладка + on-demand окно; закрытые из TradeHistory, открытая — runtime snapshot.
+- **Signals UI:** `SmartMoneySignalsUiLogic.BuildRows` — статусы OK/LOW/STALE/CONFIRM/READY/OPEN.
+- `DisposeUi` на `DeleteBot` — закрыть PNL form.
+
+## 9. Scanner v1.1.0 — CoinGlass universe
+
+- `Coin Source`: Manual / CoinGlass.
+- CoinGlass: `CoinGlassShortlistClient` + fallback `Coin List (CSV)`.
+- `SmartMoneyLsRatioNormalizer.NormalizeRow` после REST enrich.
+- Bitget: `account-long-short` → `longShortAccountRatio`; `position-long-short` → `longShortPositionRatio`; fallback `long-short`.
+- Scan hang watchdog + `_scanCts` cancel в `DeleteBot`.
+
+## 10. Версии и тесты
+
+- `SmartMoneyDivergenceVersion` + `VERSION_SmartMoneyDivergence.txt` + README changelog.
+- Тесты в `OsEngine.Tests` (linked `SmartMoneyDivergenceSupport.cs`).
+- `dotnet build OsEngine.sln` после правок.
+
+## 11. Roadmap (не ломать границы)
+
+- ~~Live re-fetch L/S, signal confirmation cycles~~ ✅ v1.2.0
+- ~~TradeHistory/PNL Report~~ ✅ v1.3.0
+- ~~CoinGlass universe~~ ✅ v1.1.0 scanner
+- ~~Funding flip exit, trailing stop, Bybit/OKX/Bitget normalization~~ ✅ v1.4.0
+- Следующий шаг: Фаза 4 paper validation (24 ч).
+
+### Антипаттерны
+
+- Писать в `current.csv` или читать carry-пары в Smart Money ботах.
+- Два executor на один `smart_money_signals.csv`.
+- Дублировать exit-логику в боте вместо `SmartMoneyExitLogic`.
+- Static-коллекции позиций без prune.
+- Второй poll timer или забытый `Dispose` таймера.
+
+## 12. Фаза 4 paper (24 ч)
+
+Чеклист: `README_SmartMoneyDivergence.md` → «Фаза 4».
+
+**Pass:** CSV fresh, paper entries/exits в логе, UI Paper Positions, zero poll/timer leaks, тесты green.
+
+После pass: `Paper Trading = false`, малый live-объём.

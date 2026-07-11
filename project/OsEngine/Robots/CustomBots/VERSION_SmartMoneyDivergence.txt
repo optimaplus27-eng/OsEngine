@@ -1,8 +1,11 @@
 SmartMoneyDivergenceScannerBot / SmartMoneyDivergenceExecutorBot
-Version: 1.0.0
+Version: Scanner 1.1.0 / Executor 1.4.0
 Platform: OsEngine 2.0.1.8
 Date: 2026-07-11
 
 Scanner: REST metrics → smart_money_signals.csv (divergence score, composite).
-Executor: single-leg long/short; exit SL/TP/max hold/divergence collapse.
+Executor: single-leg long/short; exit SL/TP/max hold/divergence collapse/trailing/funding flip.
+v1.4.0: CoinGlass universe, trailing stop, funding flip exit, Bybit/OKX/Bitget L/S normalization.
+v1.3.0: Signals UI + TradeHistory + PNL Report.
+v1.2.0: Re-fetch L/S + confirm cycles + reentry cooldown + max signal age.
 Память: один poll Timer на бот, Dispose в DeleteBot; stateless logic в SmartMoneyDivergenceSupport; без static-коллекций/event-подписок.

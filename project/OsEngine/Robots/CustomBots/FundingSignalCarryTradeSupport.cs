@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.80";
+        public const string Version = "1.6.81";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -34,7 +34,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.66";
+        public const string Version = "1.3.67";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -6401,6 +6401,13 @@ namespace OsEngine.Robots.Arbitrage
         public decimal LsRatioAccountsShort { get; set; }
         public decimal LsRatioTopShort { get; set; }
 
+        // Runtime-only (PNL OI cascade exit): live ΔOI за lookback-окно.
+        public DateTime LastOiCascadeSampleUtc { get; set; }
+        public bool OiChangeLookbackLongKnown { get; set; }
+        public bool OiChangeLookbackShortKnown { get; set; }
+        public decimal OiChangeLookbackPctLong { get; set; }
+        public decimal OiChangeLookbackPctShort { get; set; }
+
         public string SaveStr() => string.Join("%",
             SecurityName, LongExIdx, ShortExIdx, LongExName, ShortExName,
             FundingLong, FundingShort, EstimatedPnl,
@@ -6707,6 +6714,20 @@ namespace OsEngine.Robots.Arbitrage
         {
             return pair?.LsRatioAccountsShort ?? 0m;
         }
+
+        /// <summary>
+        /// Live L/S short-ноги перед squeeze gate; при ошибке REST — fallback на CSV (fail-open при 0).
+        /// </summary>
+        public static decimal ResolveShortLegLsAccountsForEntry(CarryTradePair pair, decimal liveLsAccounts)
+        {
+            if (liveLsAccounts > 0m)
+            {
+                pair.LsRatioAccountsShort = liveLsAccounts;
+                return liveLsAccounts;
+            }
+
+            return GetShortLegLsAccounts(pair);
+        }
     }
 
     /// <summary>
@@ -6747,6 +6768,63 @@ namespace OsEngine.Robots.Arbitrage
             blockReason =
                 $"L/S short={shortLegLsAccounts:F2} < {minShortLsAccounts:F2} и funding short={shortLegFundingOsEngine:F4}% > {maxShortFundingOsEnginePct:F4}%";
             return true;
+        }
+    }
+
+    /// <summary>
+    /// Досрочный выход при падении OI на ноге за lookback-окно (риск ликвидационного каскада).
+    /// </summary>
+    public static class CarryTradeOiCascadeExitLogic
+    {
+        public static bool ShouldSample(DateTime lastSampleUtc, DateTime nowUtc, int minIntervalMinutes)
+        {
+            if (minIntervalMinutes <= 0)
+            {
+                return true;
+            }
+
+            if (lastSampleUtc.Year <= 1970)
+            {
+                return true;
+            }
+
+            return (nowUtc.ToUniversalTime() - lastSampleUtc.ToUniversalTime()).TotalMinutes >= minIntervalMinutes;
+        }
+
+        public static bool ShouldForceExit(
+            bool filterEnabled,
+            decimal dropThresholdPct,
+            bool longKnown,
+            decimal oiChangeLongPct,
+            bool shortKnown,
+            decimal oiChangeShortPct,
+            int lookbackHours,
+            out string reason)
+        {
+            reason = string.Empty;
+
+            if (!filterEnabled || dropThresholdPct <= 0m)
+            {
+                return false;
+            }
+
+            decimal threshold = -Math.Abs(dropThresholdPct);
+
+            if (longKnown && oiChangeLongPct <= threshold)
+            {
+                reason =
+                    $"OI long {oiChangeLongPct:F1}% за {lookbackHours}h ≤ {threshold:F1}% (каскад)";
+                return true;
+            }
+
+            if (shortKnown && oiChangeShortPct <= threshold)
+            {
+                reason =
+                    $"OI short {oiChangeShortPct:F1}% за {lookbackHours}h ≤ {threshold:F1}% (каскад)";
+                return true;
+            }
+
+            return false;
         }
     }
 

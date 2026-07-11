@@ -18,14 +18,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.80", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.81", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.66", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.67", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -3312,6 +3312,27 @@ public class FundingSignalCarryTradeSupportTests
     }
 
     [Fact]
+    public void LegMetricsLogic_ResolveShortLegLs_PrefersLive()
+    {
+        var pair = new CarryTradePair { LsRatioAccountsShort = 0.72m };
+
+        decimal resolved = CarryTradeLegMetricsLogic.ResolveShortLegLsAccountsForEntry(pair, 0.95m);
+
+        Assert.Equal(0.95m, resolved);
+        Assert.Equal(0.95m, pair.LsRatioAccountsShort);
+    }
+
+    [Fact]
+    public void LegMetricsLogic_ResolveShortLegLs_FallbackCsvWhenLiveZero()
+    {
+        var pair = new CarryTradePair { LsRatioAccountsShort = 0.72m };
+
+        decimal resolved = CarryTradeLegMetricsLogic.ResolveShortLegLsAccountsForEntry(pair, 0m);
+
+        Assert.Equal(0.72m, resolved);
+    }
+
+    [Fact]
     public void ShortLegSqueezeFilter_BlocksCrowdedShortRisk()
     {
         bool blocked = CarryTradeShortLegSqueezeFilterLogic.ShouldBlockEntry(
@@ -3400,5 +3421,383 @@ public class FundingSignalCarryTradeSupportTests
         var signal = SmartMoneyDivergenceLogic.TryBuildSignal(row, new SmartMoneyDivergenceConfig(), DateTime.UtcNow);
 
         Assert.Null(signal);
+    }
+
+    [Fact]
+    public void SmartMoneyPnlLogic_Long_ProfitWhenMarkRises()
+    {
+        decimal pnl = SmartMoneyPnlLogic.CalculatePnlPct(SmartMoneyDirection.Long, 100m, 104m);
+        Assert.Equal(4m, pnl);
+    }
+
+    [Fact]
+    public void SmartMoneyExitLogic_StopLoss_Triggers()
+    {
+        string reason = SmartMoneyExitLogic.TryGetExitReason(
+            SmartMoneyDirection.Long,
+            pnlPct: -2.5m,
+            entryUtc: DateTime.UtcNow.AddHours(-1),
+            nowUtc: DateTime.UtcNow,
+            stopLossPct: 2m,
+            takeProfitPct: 4m,
+            maxHoldHours: 48,
+            onlyClose: false);
+
+        Assert.Contains("stop loss", reason);
+    }
+
+    [Fact]
+    public void SmartMoneyExitLogic_DivergenceCollapse_TriggersOnLong()
+    {
+        var signal = new SmartMoneySignalRecord
+        {
+            LsRatioTop = 1.04m,
+            LsRatioAccounts = 0.95m
+        };
+
+        string reason = SmartMoneyExitLogic.TryGetExitReason(
+            SmartMoneyDirection.Long,
+            pnlPct: 0.5m,
+            entryUtc: DateTime.UtcNow.AddHours(-1),
+            nowUtc: DateTime.UtcNow,
+            stopLossPct: 2m,
+            takeProfitPct: 4m,
+            maxHoldHours: 48,
+            onlyClose: false,
+            entrySignal: signal);
+
+        Assert.Equal("divergence collapse", reason);
+    }
+
+    [Fact]
+    public void SmartMoneyTrailingStopLogic_TriggersAfterPullbackFromPeak()
+    {
+        decimal peak = SmartMoneyTrailingStopLogic.UpdatePeakPnl(0m, 5m);
+        Assert.True(SmartMoneyTrailingStopLogic.ShouldTrigger(peak, 2.5m, 2m));
+        Assert.False(SmartMoneyTrailingStopLogic.ShouldTrigger(peak, 3.5m, 2m));
+    }
+
+    [Fact]
+    public void SmartMoneyExitLogic_TrailingStop_Triggers()
+    {
+        string reason = SmartMoneyExitLogic.TryGetExitReason(
+            SmartMoneyDirection.Long,
+            pnlPct: 2.8m,
+            entryUtc: DateTime.UtcNow.AddHours(-1),
+            nowUtc: DateTime.UtcNow,
+            new SmartMoneyExitOptions
+            {
+                StopLossPct = 2m,
+                TakeProfitPct = 10m,
+                MaxHoldHours = 48,
+                TrailingStopPct = 2m,
+                PeakPnlPct = 5m
+            });
+
+        Assert.Contains("trailing stop", reason);
+    }
+
+    [Fact]
+    public void SmartMoneyFundingFlipLogic_Long_ExitsWhenFundingTurnsPositive()
+    {
+        Assert.True(SmartMoneyFundingFlipLogic.ShouldExitOnFundingFlip(
+            SmartMoneyDirection.Long,
+            entryFundingRate: -0.0002m,
+            liveFundingRate: 0.0001m));
+    }
+
+    [Fact]
+    public void SmartMoneyExitLogic_FundingFlip_Triggers()
+    {
+        var signal = new SmartMoneySignalRecord { FundingRate = -0.0002m };
+
+        string reason = SmartMoneyExitLogic.TryGetExitReason(
+            SmartMoneyDirection.Long,
+            pnlPct: 0.5m,
+            entryUtc: DateTime.UtcNow.AddHours(-1),
+            nowUtc: DateTime.UtcNow,
+            new SmartMoneyExitOptions
+            {
+                StopLossPct = 2m,
+                TakeProfitPct = 4m,
+                MaxHoldHours = 48,
+                FundingFlipExitEnabled = true,
+                LiveFundingRate = 0.0001m
+            },
+            signal);
+
+        Assert.Equal("funding flip", reason);
+    }
+
+    [Fact]
+    public void SmartMoneyLsRatioNormalizer_ParseBitgetAccountRatio_UsesLongShortField()
+    {
+        decimal ratio = SmartMoneyLsRatioNormalizer.ParseBitgetAccountRatio(1.4764m, 0.5962m, 0.4038m);
+        Assert.Equal(1.4764m, ratio);
+    }
+
+    [Fact]
+    public void SmartMoneyLsRatioNormalizer_ParseBitgetAccountRatio_FallsBackToComponents()
+    {
+        decimal ratio = SmartMoneyLsRatioNormalizer.ParseBitgetAccountRatio(0m, 0.5962m, 0.4038m);
+        Assert.InRange(ratio, 1.47m, 1.48m);
+    }
+
+    [Fact]
+    public void SmartMoneyLsRatioNormalizer_ParseBitgetPositionRatio_UsesLongShortField()
+    {
+        decimal ratio = SmartMoneyLsRatioNormalizer.ParseBitgetPositionRatio(0.9837m, 0.4959m, 0.5041m);
+        Assert.Equal(0.9837m, ratio);
+    }
+
+    [Fact]
+    public void SmartMoneyLsRatioNormalizer_ParseBitgetLongShortRatio_FallsBackToComponents()
+    {
+        decimal ratio = SmartMoneyLsRatioNormalizer.ParseBitgetLongShortRatio(0m, 0.5735m, 0.4265m);
+        Assert.InRange(ratio, 1.34m, 1.35m);
+    }
+
+    [Fact]
+    public void SmartMoneyCsv_Roundtrip_PreservesFields()
+    {
+        var original = new SmartMoneySignalRecord
+        {
+            Symbol = "BTC/USDT",
+            ExchangeId = "binance",
+            Direction = "Long",
+            DivScore = 0.22m,
+            LsRatioAccounts = 0.9m,
+            LsRatioTop = 1.3m,
+            FundingRate = -0.0002m,
+            OiChange24hPct = 3.5m,
+            CompositeScore = 0.55m,
+            MarkPrice = 100000m,
+            CreatedAt = new DateTime(2026, 7, 11, 10, 0, 0, DateTimeKind.Utc),
+            ValidUntilUtc = new DateTime(2026, 7, 11, 11, 0, 0, DateTimeKind.Utc)
+        };
+
+        var lines = SmartMoneySignalCsvWriter.BuildLines(new[] { original });
+        var parsed = SmartMoneySignalCsvParser.ParseLines(lines);
+
+        Assert.Single(parsed);
+        Assert.Equal(original.Symbol, parsed[0].Symbol);
+        Assert.Equal(original.ExchangeId, parsed[0].ExchangeId);
+        Assert.Equal(original.Direction, parsed[0].Direction);
+        Assert.Equal(original.DivScore, parsed[0].DivScore);
+        Assert.Equal(original.CompositeScore, parsed[0].CompositeScore);
+        Assert.Equal(original.LsRatioTop, parsed[0].LsRatioTop);
+    }
+
+    [Fact]
+    public void SmartMoneyConfirmLogic_IncrementsAcrossCycles()
+    {
+        var state = new SmartMoneyConfirmState();
+        var signal = new SmartMoneySignalRecord
+        {
+            Symbol = "BTC/USDT",
+            ExchangeId = "binance",
+            Direction = "Long",
+            CreatedAt = DateTime.UtcNow
+        };
+
+        string key = SmartMoneyConfirmLogic.BuildSignalKey(signal);
+        DateTime now = DateTime.UtcNow;
+
+        Assert.Equal(1, SmartMoneyConfirmLogic.RegisterCycle(state, key, now));
+        Assert.Equal(2, SmartMoneyConfirmLogic.RegisterCycle(state, key, now.AddSeconds(5)));
+        Assert.True(SmartMoneyConfirmLogic.IsReady(state, 2));
+
+        string otherKey = key + ":other";
+        Assert.Equal(1, SmartMoneyConfirmLogic.RegisterCycle(state, otherKey, now.AddSeconds(10)));
+        Assert.False(SmartMoneyConfirmLogic.IsReady(state, 2));
+    }
+
+    [Fact]
+    public void SmartMoneyReentryGuard_BlocksUntilCooldownExpires()
+    {
+        var map = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        DateTime now = new DateTime(2026, 7, 11, 12, 0, 0, DateTimeKind.Utc);
+
+        SmartMoneyReentryGuard.RegisterClose(map, "ETH/USDT", now, cooldownMinutes: 60);
+        Assert.True(SmartMoneyReentryGuard.IsBlocked(map, "ETH/USDT", now.AddMinutes(30), out _));
+        Assert.False(SmartMoneyReentryGuard.IsBlocked(map, "ETH/USDT", now.AddMinutes(61), out _));
+
+        SmartMoneyReentryGuard.Prune(map, now.AddMinutes(61));
+        Assert.Empty(map);
+    }
+
+    [Fact]
+    public void SmartMoneyEntryValidation_RejectsStaleCsvSignal()
+    {
+        var csv = new SmartMoneySignalRecord
+        {
+            Symbol = "BTC/USDT",
+            ExchangeId = "binance",
+            Direction = "Long",
+            CreatedAt = DateTime.UtcNow.AddMinutes(-20)
+        };
+
+        Assert.False(SmartMoneyEntryValidationLogic.IsSignalFresh(csv, DateTime.UtcNow, maxAgeMinutes: 10));
+    }
+
+    [Fact]
+    public void SmartMoneyEntryValidation_RejectsLiveDirectionMismatch()
+    {
+        var csv = new SmartMoneySignalRecord
+        {
+            Symbol = "BTC/USDT",
+            ExchangeId = "binance",
+            Direction = "Long",
+            CreatedAt = DateTime.UtcNow
+        };
+
+        var live = new FundingMetricsRow
+        {
+            ExchangeId = "binance",
+            Symbol = "BTC/USDT",
+            MarkPrice = 100000m,
+            OpenInterest = 100m,
+            FundingRate = 0.0001m,
+            LsRatioTop = 0.8m,
+            LsRatioAccounts = 1.2m
+        };
+
+        var result = SmartMoneyEntryValidationLogic.ValidateLiveEntry(
+            csv,
+            live,
+            new SmartMoneyDivergenceConfig(),
+            minCompositeScore: 0.45m,
+            DateTime.UtcNow,
+            maxSignalAgeMinutes: 10);
+
+        Assert.False(result.IsValid);
+        Assert.Contains("direction mismatch", result.BlockReason);
+    }
+
+    [Fact]
+    public void SmartMoneyDivergence_CompositeScore_InRange()
+    {
+        decimal composite = SmartMoneyDivergenceLogic.CalculateCompositeScore(
+            SmartMoneyDirection.Long,
+            divScore: 0.36m,
+            fundingRate: -0.0002m,
+            oiChange24hPct: 5m,
+            new SmartMoneyDivergenceConfig());
+
+        Assert.InRange(composite, 0.45m, 1m);
+    }
+
+    [Fact]
+    public void SmartMoneyTradeHistory_Roundtrip_PreservesFields()
+    {
+        var row = new SmartMoneyTradeHistoryRow
+        {
+            UniqueComment = "SM_BTC_test",
+            Symbol = "BTC/USDT",
+            ExchangeId = "binance",
+            Direction = "Long",
+            OpenTimeUtc = new DateTime(2026, 7, 11, 10, 0, 0, DateTimeKind.Utc),
+            CloseTimeUtc = new DateTime(2026, 7, 11, 12, 0, 0, DateTimeKind.Utc),
+            HoldMinutes = 120m,
+            Volume = 0.01m,
+            EntryPrice = 100000m,
+            ExitPrice = 102000m,
+            PnlPct = 2m,
+            PnlUsdt = 20m,
+            CompositeAtEntry = 0.55m,
+            DivAtEntry = 0.22m,
+            FundingAtEntry = -0.0001m,
+            ExitReason = "take profit 2.00%",
+            IsPaper = true
+        };
+
+        string line = SmartMoneyTradeHistoryStore.FormatRow(row);
+        Assert.True(SmartMoneyTradeHistoryStore.TryParseFormattedRow(line, out SmartMoneyTradeHistoryRow parsed));
+        Assert.Equal(row.UniqueComment, parsed.UniqueComment);
+        Assert.Equal(row.Symbol, parsed.Symbol);
+        Assert.Equal(row.PnlPct, parsed.PnlPct);
+        Assert.Equal(row.ExitReason, parsed.ExitReason);
+    }
+
+    [Fact]
+    public void CarryTradeOiCascadeExitLogic_ShouldForceExit_LongLeg()
+    {
+        bool exit = CarryTradeOiCascadeExitLogic.ShouldForceExit(
+            filterEnabled: true,
+            dropThresholdPct: 15m,
+            longKnown: true,
+            oiChangeLongPct: -20m,
+            shortKnown: false,
+            oiChangeShortPct: 0m,
+            lookbackHours: 1,
+            out string reason);
+
+        Assert.True(exit);
+        Assert.Contains("OI long", reason);
+    }
+
+    [Fact]
+    public void CarryTradeOiCascadeExitLogic_ShouldForceExit_ShortLeg()
+    {
+        bool exit = CarryTradeOiCascadeExitLogic.ShouldForceExit(
+            filterEnabled: true,
+            dropThresholdPct: 15m,
+            longKnown: false,
+            oiChangeLongPct: 0m,
+            shortKnown: true,
+            oiChangeShortPct: -18m,
+            lookbackHours: 1,
+            out string reason);
+
+        Assert.True(exit);
+        Assert.Contains("OI short", reason);
+    }
+
+    [Fact]
+    public void CarryTradeOiCascadeExitLogic_FailOpen_NoBaseline()
+    {
+        bool exit = CarryTradeOiCascadeExitLogic.ShouldForceExit(
+            filterEnabled: true,
+            dropThresholdPct: 15m,
+            longKnown: false,
+            oiChangeLongPct: 0m,
+            shortKnown: false,
+            oiChangeShortPct: 0m,
+            lookbackHours: 1,
+            out string reason);
+
+        Assert.False(exit);
+        Assert.Empty(reason);
+    }
+
+    [Fact]
+    public void OiSnapshotStore_TryRecordAndGetChangePct_1h()
+    {
+        string tmp = Path.Combine(Path.GetTempPath(), "oi_test_" + Guid.NewGuid().ToString("N") + ".csv");
+        try
+        {
+            DateTime now = new DateTime(2026, 7, 11, 12, 0, 0, DateTimeKind.Utc);
+            DateTime baseline = now.AddHours(-2);
+
+            using (OiSnapshotBatchSession batch = OiSnapshotStore.BeginBatch(tmp))
+            {
+                OiSnapshotStore.TryRecordAndGetChangePct(batch, "binance", "BTC/USDT", 1000m, baseline, 1);
+            }
+
+            using (OiSnapshotBatchSession batch2 = OiSnapshotStore.BeginBatch(tmp))
+            {
+                decimal? change = OiSnapshotStore.TryRecordAndGetChangePct(
+                    batch2, "binance", "BTC/USDT", 800m, now, 1);
+                Assert.NotNull(change);
+                Assert.InRange(change.Value, -21m, -19m);
+            }
+        }
+        finally
+        {
+            if (File.Exists(tmp))
+            {
+                File.Delete(tmp);
+            }
+        }
     }
 }

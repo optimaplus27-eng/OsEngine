@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.6`, **Executor PNL `v1.3.66`** (CarryTradeCore `v1.6.80`), **Smart Money `v1.0.0`**, **ManagerBot `v1.0.5`**. MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.6`, **Executor PNL `v1.3.67`** (CarryTradeCore `v1.6.81`), **Smart Money Scanner `v1.1.0` / Executor `v1.4.0`**, **ManagerBot `v1.0.5`**. MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -517,7 +517,7 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | Компонент | Класс | Версия | Лог OsEngine |
 |-----------|-------|--------|--------------|
 | Scanner | `FundingShortListSignalCarryTradeBot` | **v1.8.5** | `{имя_экземпляра}Log_*.txt` (часто `v140`) |
-| Executor (production) | `FundingSignalCarryTradePNLBot` | **v1.3.66** | `{имя_экземпляра}Log_*.txt` (часто `PricePNL`) |
+| Executor (production) | `FundingSignalCarryTradePNLBot` | **v1.3.67** | `{имя_экземпляра}Log_*.txt` (часто `PricePNL`) |
 | Core (CSV/connect/warm) | `CarryTradeCore` | **v1.6.78** | в init PricePNL: `CarryTradeCore v1.6.78` |
 
 > Имена экземпляров в UI (`v140`, `PricePNL`) — это **папки логов/параметров**, не версии ботов. Скрипты Phase 4 по умолчанию ищут `v140Log_*` и `PricePNLLog_*`; при других именах передайте пути в `Invoke-Phase4Check.ps1`.
@@ -533,8 +533,8 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 ### Подготовка (до старта)
 
 - [ ] `dotnet build OsEngine.sln -c Debug`; OsEngine.exe из `project/OsEngine/bin/Debug`
-- [ ] Scanner **v1.8.5** `Regime = On`, PricePNL **v1.3.66** `Regime = On`
-- [ ] В логе init: `FundingShortListSignalCarryTradeBot v1.8.5`, `FundingSignalCarryTradePNLBot v1.3.66`, `CarryTradeCore v1.6.78`, `funding ledger Engine\Log\FundingLedger`
+- [ ] Scanner **v1.8.6** `Regime = On`, PricePNL **v1.3.67** `Regime = On`
+- [ ] В логе init: `FundingShortListSignalCarryTradeBot v1.8.6`, `FundingSignalCarryTradePNLBot v1.3.67`, `CarryTradeCore v1.6.81`, `funding ledger Engine\Log\FundingLedger`
 - [ ] `Paper Trading = true` на executor (live balance filter **не** проверяется)
 - [ ] Один путь `current.csv` у scanner и executor (`Signals Path`)
 - [ ] Коннекторы Binance / Bybit / OKX / Bitget подключены, API валидны
@@ -641,7 +641,7 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 
 **Когда:** реальные ордера на **малых** объёмах; допустим старт с **уже открытыми** carry-парами. Инфраструктурные пункты (scanner, CSV diff, warm, settlement, ledger, память) — те же, что в [Фазе 4](#фаза-4--24ч-paper-валидация-чеклист); ниже — **только отличия live**.
 
-**Версии и скрипты:** Scanner v1.8.5, PNL v1.3.66, Core v1.6.78. `Invoke-Phase4Check.ps1 -Live` — tail 3000, CSV 1 h, heartbeat <5 m.
+**Версии и скрипты:** Scanner v1.8.6, PNL v1.3.67, Core v1.6.81. `Invoke-Phase4Check.ps1 -Live` — tail 3000, CSV 1 h, heartbeat <5 m.
 
 ```powershell
 cd C:\OsEngine-master\scripts
@@ -795,11 +795,39 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.6** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.80** |
-| FundingSignalCarryTradePNLBot | **1.3.66** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.81** |
+| FundingSignalCarryTradePNLBot | **1.3.67** |
 | FundingSignalsService | **1.3.0** |
-| SmartMoneyDivergenceScannerBot / ExecutorBot | **1.0.0** |
+| SmartMoneyDivergenceScannerBot / ExecutorBot | **1.1.0 / 1.4.0** |
 | Microsoft.Playwright | 1.50.0 |
+
+### Carry v1.6.81 / PNL v1.3.67 / Scanner v1.8.6 / Smart Money v1.1.0–1.4.0 (2026-07-11)
+
+**Executor Core (v1.6.81):**
+- **Short Leg Squeeze Filter:** L/S short-ноги — **live REST** перед входом (после `EnsureFundingOrientation`); REST fail → CSV fallback; L/S=0 → fail-open.
+- `TryFetchLsRatioAccounts` — только L/S accounts (4 биржи), без OI/volume.
+- Debug: `📊 … L/S short live=… (CSV=…) @ exchange` при `Enable Debug Logs`.
+
+**Executor PNL (v1.3.67):**
+- **OI cascade exit** (default on): в HOLD и ARMED — принудительное закрытие, если OI long **или** short упал >15% за 1h.
+- Live REST OI + `oi_snapshots.csv` (общий store со сканером); sample interval 5 мин (параметр).
+- Параметры на вкладке **Exit**: Enable OI Cascade Exit, Drop %, Lookback (hours), Sample Interval (min).
+- Лог: `🌊 … OI cascade exit`.
+
+**Scanner (v1.8.6):**
+- REST enrich: OI, volume24h, `liquidity_score`, L/S accounts + top (4 биржи).
+- CSV: `oi_24h_change`, `ls_ratio_accounts`, `ls_ratio_top` (+ `*_long` для long-ноги).
+- `OiSnapshotStore` batch-сессия: один read/write OI CSV на цикл скана (не на символ); dedup 10 мин; prune 2 дня.
+
+**Smart Money Divergence (v1.1.0 / v1.4.0, отдельная схема):**
+- Scanner → `smart_money_signals.csv`; Executor — single-leg long/short.
+- v1.4.0: CoinGlass universe, trailing stop, funding flip exit, Bybit/OKX/Bitget L/S normalization.
+- v1.3.0+: Signals UI, TradeHistory, PNL Report (`README_SmartMoneyDivergence.md`).
+
+**Память (аудит v1.6.81 / v1.3.67):**
+- Live L/S fetch — stateless; `using JsonDocument`; без static-коллекций/таймеров.
+- OI cascade — `OiSnapshotBatchSession` на close-poll tick (`using` + commit в Dispose); throttle `LastOiCascadeSampleUtc` на `CarryTradePair` (runtime, не SaveStr); OI-поля pair сбрасываются каждый sample.
+- SmartMoney — один `_pollTimer`, `DisposeUi` на `DeleteBot`; без static-коллекций.
 
 ### Carry v1.6.80 / Scanner v1.8.6 / Smart Money v1.0.0 (2026-07-11)
 
@@ -809,7 +837,7 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 - `OiSnapshotStore` batch-сессия: один read/write OI CSV на цикл скана (не на символ); dedup 10 мин; prune 2 дня.
 
 **Executor Core (v1.6.80):**
-- **Short Leg Squeeze Filter** (default on): блок carry, если `ls_accounts_short < 0.8` и `funding_short > 0.1%` (OsEngine-единицы).
+- **Short Leg Squeeze Filter** (default on): блок carry, если `ls_accounts_short < 0.8` и `funding_short > 0.1%` (OsEngine-единицы). L/S — **live REST** short-ноги перед входом (после `EnsureFundingOrientation`); при ошибке REST — CSV fallback; L/S=0 → fail-open.
 - `CarryTradeLegMetricsLogic` + swap метрик при `EnsureFundingOrientation`.
 - Лог: `⛔ … фильтр Short Leg Squeeze`.
 
@@ -967,6 +995,18 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 - **`TabEventThrottle`:** `ShouldProcess` / `PruneInactiveKeys` под `lock(_sync)`; null-safe prune (без `Remove(null)`).
 - **Инцидент:** poll tick `PruneInactiveKeys` vs candle/funding events — concurrent Dictionary + null key.
 - **Память:** без новых коллекций/таймеров/event-подписок; reuse существующего `_sync`.
+
+### Executor PnL v1.3.67 (2026-07-11) — `FundingSignalCarryTradePNLBot` (production)
+
+- **OI cascade exit:** в HOLD и ARMED — закрытие, если OI long или short упал >15% за 1h (live REST + `oi_snapshots.csv`).
+- Параметры Exit: Enable OI Cascade Exit, Drop %, Lookback (hours), Sample Interval (min).
+- **Наследует core v1.6.81** (live L/S squeeze + OI fetch infra).
+- UI Version: `1.3.67 (core 1.6.81)`.
+
+### Executor v1.6.81 (2026-07-11) — live L/S squeeze (core)
+
+- **`TryFetchLsRatioAccounts`:** REST re-fetch L/S accounts short-ноги перед squeeze gate; CSV fallback; fail-open при L/S=0.
+- **Память:** stateless fetch; `using JsonDocument`; без static-коллекций/таймеров/event-подписок.
 
 ### Executor PnL v1.3.66 (2026-07-11) — `FundingSignalCarryTradePNLBot` (production)
 

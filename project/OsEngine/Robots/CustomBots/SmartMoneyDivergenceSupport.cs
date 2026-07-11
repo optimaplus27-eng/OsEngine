@@ -13,8 +13,8 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class SmartMoneyDivergenceVersion
     {
-        public const string ScannerVersion = "1.0.0";
-        public const string ExecutorVersion = "1.0.0";
+        public const string ScannerVersion = "1.1.0";
+        public const string ExecutorVersion = "1.4.0";
         public const string ScannerBotName = "SmartMoneyDivergenceScannerBot";
         public const string ExecutorBotName = "SmartMoneyDivergenceExecutorBot";
     }
@@ -40,6 +40,536 @@ namespace OsEngine.Robots.Arbitrage
         public decimal MarkPrice { get; set; }
         public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
         public DateTime ValidUntilUtc { get; set; }
+    }
+
+    public sealed class SmartMoneyPaperPosition
+    {
+        public string UniqueComment { get; set; } = string.Empty;
+        public string Symbol { get; set; } = string.Empty;
+        public string ExchangeId { get; set; } = string.Empty;
+        public SmartMoneyDirection Direction { get; set; }
+        public decimal EntryPrice { get; set; }
+        public decimal Volume { get; set; }
+        public DateTime EntryUtc { get; set; }
+        public SmartMoneySignalRecord EntrySignal { get; set; }
+        public decimal CompositeScoreAtEntry { get; set; }
+        public decimal DivScoreAtEntry { get; set; }
+    }
+
+    public static class SmartMoneyUniqueComment
+    {
+        private static int _sequence;
+
+        public static string Build(string symbol, DateTime entryUtc)
+        {
+            string coin = symbol?
+                .Replace("/USDT", string.Empty, StringComparison.OrdinalIgnoreCase)
+                .Trim() ?? "COIN";
+            int seq = System.Threading.Interlocked.Increment(ref _sequence);
+            return $"SM_{coin}_{entryUtc:yyyyMMdd_HHmmssfff}_{seq % 1000:D3}";
+        }
+    }
+
+    public static class SmartMoneyPnlLogic
+    {
+        public static decimal CalculatePnlPct(SmartMoneyDirection direction, decimal entryPrice, decimal markPrice)
+        {
+            if (entryPrice <= 0m || markPrice <= 0m)
+            {
+                return 0m;
+            }
+
+            return direction == SmartMoneyDirection.Long
+                ? (markPrice - entryPrice) / entryPrice * 100m
+                : (entryPrice - markPrice) / entryPrice * 100m;
+        }
+
+        public static decimal CalculatePnlUsdt(
+            SmartMoneyDirection direction,
+            decimal entryPrice,
+            decimal exitPrice,
+            decimal volume)
+        {
+            if (entryPrice <= 0m || exitPrice <= 0m || volume <= 0m)
+            {
+                return 0m;
+            }
+
+            return direction == SmartMoneyDirection.Long
+                ? (exitPrice - entryPrice) * volume
+                : (entryPrice - exitPrice) * volume;
+        }
+    }
+
+    public static class SmartMoneyExitLogic
+    {
+        public static string TryGetExitReason(
+            SmartMoneyDirection openedDirection,
+            decimal pnlPct,
+            DateTime entryUtc,
+            DateTime nowUtc,
+            decimal stopLossPct,
+            decimal takeProfitPct,
+            int maxHoldHours,
+            bool onlyClose,
+            SmartMoneySignalRecord entrySignal = null)
+        {
+            return TryGetExitReason(
+                openedDirection,
+                pnlPct,
+                entryUtc,
+                nowUtc,
+                new SmartMoneyExitOptions
+                {
+                    StopLossPct = stopLossPct,
+                    TakeProfitPct = takeProfitPct,
+                    MaxHoldHours = maxHoldHours,
+                    OnlyClose = onlyClose
+                },
+                entrySignal);
+        }
+
+        public static string TryGetExitReason(
+            SmartMoneyDirection openedDirection,
+            decimal pnlPct,
+            DateTime entryUtc,
+            DateTime nowUtc,
+            SmartMoneyExitOptions options,
+            SmartMoneySignalRecord entrySignal = null)
+        {
+            options ??= new SmartMoneyExitOptions();
+
+            if (options.OnlyClose)
+            {
+                return "OnlyClose";
+            }
+
+            if (pnlPct <= -options.StopLossPct)
+            {
+                return $"stop loss {pnlPct:F2}%";
+            }
+
+            if (options.TrailingStopPct > 0m &&
+                options.PeakPnlPct > 0m &&
+                SmartMoneyTrailingStopLogic.ShouldTrigger(options.PeakPnlPct, pnlPct, options.TrailingStopPct))
+            {
+                return $"trailing stop (peak {options.PeakPnlPct:F2}% → {pnlPct:F2}%)";
+            }
+
+            if (pnlPct >= options.TakeProfitPct)
+            {
+                return $"take profit {pnlPct:F2}%";
+            }
+
+            if (options.FundingFlipExitEnabled &&
+                entrySignal != null &&
+                options.LiveFundingRate.HasValue &&
+                SmartMoneyFundingFlipLogic.ShouldExitOnFundingFlip(
+                    openedDirection,
+                    entrySignal.FundingRate,
+                    options.LiveFundingRate.Value))
+            {
+                return "funding flip";
+            }
+
+            if ((nowUtc - entryUtc).TotalHours >= options.MaxHoldHours)
+            {
+                return "max hold";
+            }
+
+            if (entrySignal != null &&
+                SmartMoneyDivergenceLogic.ShouldExitOnDivergenceCollapse(
+                    openedDirection,
+                    entrySignal.LsRatioTop,
+                    entrySignal.LsRatioAccounts))
+            {
+                return "divergence collapse";
+            }
+
+            return null;
+        }
+    }
+
+    public sealed class SmartMoneyExitOptions
+    {
+        public decimal StopLossPct { get; set; }
+        public decimal TakeProfitPct { get; set; }
+        public int MaxHoldHours { get; set; }
+        public bool OnlyClose { get; set; }
+        public decimal TrailingStopPct { get; set; }
+        public bool FundingFlipExitEnabled { get; set; }
+        public decimal PeakPnlPct { get; set; }
+        public decimal? LiveFundingRate { get; set; }
+    }
+
+    public static class SmartMoneyTrailingStopLogic
+    {
+        public static decimal UpdatePeakPnl(decimal currentPeak, decimal pnlPct)
+        {
+            return pnlPct > currentPeak ? pnlPct : currentPeak;
+        }
+
+        public static bool ShouldTrigger(decimal peakPnlPct, decimal currentPnlPct, decimal trailingStopPct)
+        {
+            if (trailingStopPct <= 0m || peakPnlPct <= 0m)
+            {
+                return false;
+            }
+
+            return peakPnlPct - currentPnlPct >= trailingStopPct;
+        }
+    }
+
+    public static class SmartMoneyFundingFlipLogic
+    {
+        public static bool ShouldExitOnFundingFlip(
+            SmartMoneyDirection openedDirection,
+            decimal entryFundingRate,
+            decimal liveFundingRate)
+        {
+            if (openedDirection == SmartMoneyDirection.Long &&
+                entryFundingRate < 0m &&
+                liveFundingRate > 0m)
+            {
+                return true;
+            }
+
+            if (openedDirection == SmartMoneyDirection.Short &&
+                entryFundingRate > 0m &&
+                liveFundingRate < 0m)
+            {
+                return true;
+            }
+
+            return false;
+        }
+    }
+
+    public static class SmartMoneyLsRatioNormalizer
+    {
+        /// <summary>
+        /// Bybit: account-ratio = accounts, long-short-ratio = positions (buy/sell).
+        /// OKX top: position-ratio-contract-top-trader (fallback account top in fetcher).
+        /// Bitget: account-long-short → accounts; position-long-short → top (position-weighted proxy).
+        /// </summary>
+        public static void NormalizeRow(FundingMetricsRow row)
+        {
+            if (row == null)
+            {
+                return;
+            }
+
+            string exchange = row.ExchangeId?.Trim().ToLowerInvariant() ?? string.Empty;
+            if (exchange == "bybit" && row.LsRatioTop > 0m && row.LsRatioAccounts > 0m)
+            {
+                return;
+            }
+
+            if (exchange == "okx" && row.LsRatioTop > 0m)
+            {
+                return;
+            }
+
+            if (exchange == "bitget" && row.LsRatioTop > 0m && row.LsRatioAccounts > 0m)
+            {
+                return;
+            }
+        }
+
+        public static decimal ParseBitgetAccountRatio(
+            decimal longShortAccountRatio,
+            decimal longAccountRatio,
+            decimal shortAccountRatio)
+        {
+            if (longShortAccountRatio > 0m)
+            {
+                return longShortAccountRatio;
+            }
+
+            return shortAccountRatio > 0m ? longAccountRatio / shortAccountRatio : 0m;
+        }
+
+        public static decimal ParseBitgetPositionRatio(
+            decimal longShortPositionRatio,
+            decimal longPositionRatio,
+            decimal shortPositionRatio)
+        {
+            if (longShortPositionRatio > 0m)
+            {
+                return longShortPositionRatio;
+            }
+
+            return shortPositionRatio > 0m ? longPositionRatio / shortPositionRatio : 0m;
+        }
+
+        public static decimal ParseBitgetLongShortRatio(
+            decimal longShortRatio,
+            decimal longRatio,
+            decimal shortRatio)
+        {
+            if (longShortRatio > 0m)
+            {
+                return longShortRatio;
+            }
+
+            return shortRatio > 0m ? longRatio / shortRatio : 0m;
+        }
+    }
+
+    public sealed class SmartMoneyConfirmState
+    {
+        public string SignalKey { get; set; } = string.Empty;
+        public int CycleCount { get; set; }
+        public DateTime LastSeenUtc { get; set; }
+    }
+
+    public static class SmartMoneyConfirmLogic
+    {
+        public static string BuildSignalKey(SmartMoneySignalRecord signal)
+        {
+            if (signal == null)
+            {
+                return string.Empty;
+            }
+
+            return $"{signal.Symbol}:{signal.ExchangeId}:{signal.Direction}:" +
+                   signal.CreatedAt.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture);
+        }
+
+        public static int RegisterCycle(SmartMoneyConfirmState state, string signalKey, DateTime nowUtc)
+        {
+            state ??= new SmartMoneyConfirmState();
+            if (string.IsNullOrEmpty(signalKey))
+            {
+                Reset(state);
+                return 0;
+            }
+
+            if (string.Equals(state.SignalKey, signalKey, StringComparison.Ordinal))
+            {
+                state.CycleCount++;
+            }
+            else
+            {
+                state.SignalKey = signalKey;
+                state.CycleCount = 1;
+            }
+
+            state.LastSeenUtc = nowUtc;
+            return state.CycleCount;
+        }
+
+        public static void Reset(SmartMoneyConfirmState state)
+        {
+            if (state == null)
+            {
+                return;
+            }
+
+            state.SignalKey = string.Empty;
+            state.CycleCount = 0;
+            state.LastSeenUtc = DateTime.MinValue;
+        }
+
+        public static bool IsReady(SmartMoneyConfirmState state, int requiredCycles)
+        {
+            int need = Math.Max(requiredCycles, 1);
+            return state != null && state.CycleCount >= need;
+        }
+    }
+
+    public static class SmartMoneyReentryGuard
+    {
+        public static string BuildCoinKey(string symbol)
+        {
+            return FundingSymbolNormalizer.BaseCoinFromSymbol(symbol ?? string.Empty)
+                .Trim()
+                .ToUpperInvariant();
+        }
+
+        public static void Prune(IDictionary<string, DateTime> blockedUntilByCoin, DateTime nowUtc)
+        {
+            if (blockedUntilByCoin == null || blockedUntilByCoin.Count == 0)
+            {
+                return;
+            }
+
+            var expired = blockedUntilByCoin
+                .Where(kvp => kvp.Value <= nowUtc)
+                .Select(kvp => kvp.Key)
+                .ToList();
+
+            foreach (string key in expired)
+            {
+                blockedUntilByCoin.Remove(key);
+            }
+        }
+
+        public static bool IsBlocked(
+            IDictionary<string, DateTime> blockedUntilByCoin,
+            string symbol,
+            DateTime nowUtc,
+            out string reason)
+        {
+            reason = string.Empty;
+            if (blockedUntilByCoin == null || blockedUntilByCoin.Count == 0)
+            {
+                return false;
+            }
+
+            string coin = BuildCoinKey(symbol);
+            if (!blockedUntilByCoin.TryGetValue(coin, out DateTime untilUtc) || untilUtc <= nowUtc)
+            {
+                return false;
+            }
+
+            double minutes = (untilUtc - nowUtc).TotalMinutes;
+            reason = $"reentry cooldown ({minutes:F1} min)";
+            return true;
+        }
+
+        public static void RegisterClose(
+            IDictionary<string, DateTime> blockedUntilByCoin,
+            string symbol,
+            DateTime nowUtc,
+            int cooldownMinutes)
+        {
+            if (blockedUntilByCoin == null || cooldownMinutes <= 0)
+            {
+                return;
+            }
+
+            string coin = BuildCoinKey(symbol);
+            if (string.IsNullOrEmpty(coin))
+            {
+                return;
+            }
+
+            blockedUntilByCoin[coin] = nowUtc.AddMinutes(cooldownMinutes);
+        }
+    }
+
+    public sealed class SmartMoneyEntryValidationResult
+    {
+        public bool IsValid { get; set; }
+        public string BlockReason { get; set; } = string.Empty;
+        public SmartMoneySignalRecord LiveSignal { get; set; }
+    }
+
+    public static class SmartMoneyEntryValidationLogic
+    {
+        public static bool IsSignalFresh(SmartMoneySignalRecord signal, DateTime nowUtc, int maxAgeMinutes)
+        {
+            if (signal == null || maxAgeMinutes <= 0)
+            {
+                return true;
+            }
+
+            double ageMinutes = (nowUtc - signal.CreatedAt.ToUniversalTime()).TotalMinutes;
+            return ageMinutes <= maxAgeMinutes;
+        }
+
+        public static SmartMoneyEntryValidationResult ValidateLiveEntry(
+            SmartMoneySignalRecord csvSignal,
+            FundingMetricsRow liveRow,
+            SmartMoneyDivergenceConfig config,
+            decimal minCompositeScore,
+            DateTime nowUtc,
+            int maxSignalAgeMinutes)
+        {
+            if (csvSignal == null)
+            {
+                return Block("csv signal missing");
+            }
+
+            if (!IsSignalFresh(csvSignal, nowUtc, maxSignalAgeMinutes))
+            {
+                double age = (nowUtc - csvSignal.CreatedAt.ToUniversalTime()).TotalMinutes;
+                return Block($"signal age {age:F1} min > {maxSignalAgeMinutes} min");
+            }
+
+            if (liveRow == null)
+            {
+                return Block("live metrics missing");
+            }
+
+            if (liveRow.LsRatioAccounts <= 0m || liveRow.LsRatioTop <= 0m)
+            {
+                return Block("live L/S missing");
+            }
+
+            config ??= new SmartMoneyDivergenceConfig();
+            SmartMoneyDirection csvDirection = ParseDirection(csvSignal.Direction);
+            SmartMoneyDirection liveDirection = SmartMoneyDivergenceLogic.DetectDirection(
+                liveRow.LsRatioTop,
+                liveRow.LsRatioAccounts,
+                config);
+
+            if (liveDirection == SmartMoneyDirection.None || liveDirection != csvDirection)
+            {
+                return Block($"live direction mismatch ({liveDirection} vs {csvDirection})");
+            }
+
+            decimal divScore = SmartMoneyDivergenceLogic.CalculateDivScore(liveRow.LsRatioTop, liveRow.LsRatioAccounts);
+            decimal composite = SmartMoneyDivergenceLogic.CalculateCompositeScore(
+                liveDirection,
+                divScore,
+                liveRow.FundingRate,
+                liveRow.OiChange24hPct,
+                config);
+
+            if (composite < minCompositeScore)
+            {
+                return Block($"live composite {composite:F2} < {minCompositeScore:F2}");
+            }
+
+            if (Math.Abs(liveRow.FundingRate) > config.MaxAbsFundingRate)
+            {
+                return Block($"live |funding| {liveRow.FundingRate:P3} > limit");
+            }
+
+            decimal oiUsdt = liveRow.OpenInterest * liveRow.MarkPrice;
+            if (oiUsdt > 0m && oiUsdt < config.MinOpenInterestUsdt)
+            {
+                return Block($"live OI {oiUsdt:F0} < min");
+            }
+
+            return new SmartMoneyEntryValidationResult
+            {
+                IsValid = true,
+                LiveSignal = new SmartMoneySignalRecord
+                {
+                    Symbol = csvSignal.Symbol,
+                    ExchangeId = csvSignal.ExchangeId,
+                    Direction = csvSignal.Direction,
+                    DivScore = divScore,
+                    LsRatioAccounts = liveRow.LsRatioAccounts,
+                    LsRatioTop = liveRow.LsRatioTop,
+                    FundingRate = liveRow.FundingRate,
+                    OiChange24hPct = liveRow.OiChange24hPct ?? csvSignal.OiChange24hPct,
+                    CompositeScore = composite,
+                    MarkPrice = liveRow.MarkPrice > 0m ? liveRow.MarkPrice : csvSignal.MarkPrice,
+                    CreatedAt = csvSignal.CreatedAt,
+                    ValidUntilUtc = csvSignal.ValidUntilUtc
+                }
+            };
+        }
+
+        private static SmartMoneyEntryValidationResult Block(string reason)
+        {
+            return new SmartMoneyEntryValidationResult
+            {
+                IsValid = false,
+                BlockReason = reason
+            };
+        }
+
+        private static SmartMoneyDirection ParseDirection(string direction)
+        {
+            return string.Equals(direction, "Short", StringComparison.OrdinalIgnoreCase)
+                ? SmartMoneyDirection.Short
+                : SmartMoneyDirection.Long;
+        }
     }
 
     public sealed class SmartMoneyDivergenceConfig
@@ -432,6 +962,551 @@ namespace OsEngine.Robots.Arbitrage
         private static string FormatIso(DateTime dt)
         {
             return dt.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
+        }
+    }
+
+    public sealed class SmartMoneyExecutorStatusSnapshot
+    {
+        public string Regime { get; set; } = string.Empty;
+        public bool IsPaper { get; set; }
+        public bool HasOpenPosition { get; set; }
+        public string OpenSymbol { get; set; } = string.Empty;
+        public string OpenDirection { get; set; } = string.Empty;
+        public int ConfirmCycles { get; set; }
+        public int ConfirmRequired { get; set; }
+        public string ConfirmKey { get; set; } = string.Empty;
+        public int SignalCount { get; set; }
+        public int FilteredSignalCount { get; set; }
+        public string LastFingerprint { get; set; } = string.Empty;
+        public int ReentryBlockedCount { get; set; }
+        public bool EntryInProgress { get; set; }
+        public string ExchangeFilter { get; set; } = string.Empty;
+    }
+
+    public sealed class SmartMoneySignalUiRow
+    {
+        public string Symbol { get; set; } = string.Empty;
+        public string Exchange { get; set; } = string.Empty;
+        public string Direction { get; set; } = string.Empty;
+        public decimal CompositeScore { get; set; }
+        public decimal DivScore { get; set; }
+        public decimal FundingRate { get; set; }
+        public decimal OiChange24hPct { get; set; }
+        public DateTime ValidUntilUtc { get; set; }
+        public string Status { get; set; } = string.Empty;
+    }
+
+    public static class SmartMoneySignalsUiLogic
+    {
+        public static List<SmartMoneySignalUiRow> BuildRows(
+            IReadOnlyList<SmartMoneySignalRecord> records,
+            string exchangeFilter,
+            decimal minCompositeScore,
+            DateTime nowUtc,
+            SmartMoneyConfirmState confirmState,
+            int confirmRequired,
+            string openSymbol)
+        {
+            var result = new List<SmartMoneySignalUiRow>();
+            if (records == null || records.Count == 0)
+            {
+                return result;
+            }
+
+            string exchange = exchangeFilter?.Trim().ToLowerInvariant() ?? string.Empty;
+            SmartMoneySignalRecord best = records
+                .Where(r =>
+                    r.ValidUntilUtc.ToUniversalTime() > nowUtc &&
+                    (string.IsNullOrEmpty(exchange) ||
+                     string.Equals(r.ExchangeId, exchange, StringComparison.OrdinalIgnoreCase)) &&
+                    r.CompositeScore >= minCompositeScore)
+                .OrderByDescending(r => r.CompositeScore)
+                .FirstOrDefault();
+
+            string bestKey = best != null ? SmartMoneyConfirmLogic.BuildSignalKey(best) : string.Empty;
+
+            foreach (SmartMoneySignalRecord record in records.OrderByDescending(r => r.CompositeScore))
+            {
+                if (!string.IsNullOrEmpty(exchange) &&
+                    !string.Equals(record.ExchangeId, exchange, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                string key = SmartMoneyConfirmLogic.BuildSignalKey(record);
+                result.Add(new SmartMoneySignalUiRow
+                {
+                    Symbol = record.Symbol,
+                    Exchange = record.ExchangeId,
+                    Direction = record.Direction,
+                    CompositeScore = record.CompositeScore,
+                    DivScore = record.DivScore,
+                    FundingRate = record.FundingRate,
+                    OiChange24hPct = record.OiChange24hPct,
+                    ValidUntilUtc = record.ValidUntilUtc,
+                    Status = ResolveStatus(
+                        record,
+                        nowUtc,
+                        minCompositeScore,
+                        bestKey,
+                        key,
+                        confirmState,
+                        confirmRequired,
+                        openSymbol)
+                });
+            }
+
+            return result;
+        }
+
+        private static string ResolveStatus(
+            SmartMoneySignalRecord record,
+            DateTime nowUtc,
+            decimal minCompositeScore,
+            string bestKey,
+            string rowKey,
+            SmartMoneyConfirmState confirmState,
+            int confirmRequired,
+            string openSymbol)
+        {
+            if (!string.IsNullOrEmpty(openSymbol) &&
+                string.Equals(record.Symbol, openSymbol, StringComparison.OrdinalIgnoreCase))
+            {
+                return "OPEN";
+            }
+
+            if (record.ValidUntilUtc.ToUniversalTime() <= nowUtc)
+            {
+                return "STALE";
+            }
+
+            if (record.CompositeScore < minCompositeScore)
+            {
+                return "LOW";
+            }
+
+            if (!string.IsNullOrEmpty(bestKey) &&
+                string.Equals(rowKey, bestKey, StringComparison.Ordinal) &&
+                confirmState != null &&
+                string.Equals(confirmState.SignalKey, rowKey, StringComparison.Ordinal) &&
+                confirmState.CycleCount > 0 &&
+                confirmState.CycleCount < Math.Max(confirmRequired, 1))
+            {
+                return $"CONFIRM {confirmState.CycleCount}/{Math.Max(confirmRequired, 1)}";
+            }
+
+            if (!string.IsNullOrEmpty(bestKey) && string.Equals(rowKey, bestKey, StringComparison.Ordinal))
+            {
+                return "READY";
+            }
+
+            return "OK";
+        }
+    }
+
+    public sealed class SmartMoneyTradeHistoryRow
+    {
+        public string UniqueComment { get; set; } = string.Empty;
+        public string Symbol { get; set; } = string.Empty;
+        public string ExchangeId { get; set; } = string.Empty;
+        public string Direction { get; set; } = string.Empty;
+        public DateTime OpenTimeUtc { get; set; }
+        public DateTime CloseTimeUtc { get; set; }
+        public decimal HoldMinutes { get; set; }
+        public decimal Volume { get; set; }
+        public decimal EntryPrice { get; set; }
+        public decimal ExitPrice { get; set; }
+        public decimal PnlPct { get; set; }
+        public decimal PnlUsdt { get; set; }
+        public decimal CompositeAtEntry { get; set; }
+        public decimal DivAtEntry { get; set; }
+        public decimal FundingAtEntry { get; set; }
+        public string ExitReason { get; set; } = string.Empty;
+        public bool IsPaper { get; set; }
+    }
+
+    public static class SmartMoneyTradeHistoryStore
+    {
+        public const string DefaultDirectory = @"Engine\Log\TradeHistory";
+        public const string CsvFileName = "smart_money_trades.csv";
+
+        private const string Header =
+            "unique_comment,symbol,exchange,direction,open_time_utc,close_time_utc,hold_minutes,volume," +
+            "entry_price,exit_price,pnl_pct,pnl_usdt,composite_at_entry,div_at_entry,funding_at_entry," +
+            "exit_reason,is_paper";
+
+        private static readonly object FileSync = new object();
+
+        public static string BuildCsvPath(string directory = null) =>
+            Path.Combine(directory ?? DefaultDirectory, CsvFileName);
+
+        public static bool TryAppend(SmartMoneyTradeHistoryRow row, string directory = null)
+        {
+            if (row == null || string.IsNullOrWhiteSpace(row.UniqueComment))
+            {
+                return false;
+            }
+
+            string path = BuildCsvPath(directory);
+            string dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+
+            lock (FileSync)
+            {
+                if (!File.Exists(path))
+                {
+                    File.WriteAllText(path, Header + Environment.NewLine, Encoding.UTF8);
+                }
+
+                if (ContainsComment(path, row.UniqueComment))
+                {
+                    return false;
+                }
+
+                File.AppendAllText(path, FormatRow(row) + Environment.NewLine, Encoding.UTF8);
+            }
+
+            return true;
+        }
+
+        public static bool TryParseFormattedRow(string line, out SmartMoneyTradeHistoryRow row) =>
+            TryParseRow(line, out row);
+
+        public static List<SmartMoneyTradeHistoryRow> ReadAll(string directory = null)
+        {
+            string path = BuildCsvPath(directory);
+            var result = new List<SmartMoneyTradeHistoryRow>();
+            if (!File.Exists(path))
+            {
+                return result;
+            }
+
+            string[] lines;
+            lock (FileSync)
+            {
+                lines = File.ReadAllLines(path, Encoding.UTF8);
+            }
+
+            for (int i = 0; i < lines.Length; i++)
+            {
+                if (string.IsNullOrWhiteSpace(lines[i]) ||
+                    lines[i].StartsWith("unique_comment", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                if (TryParseRow(lines[i], out SmartMoneyTradeHistoryRow row))
+                {
+                    result.Add(row);
+                }
+            }
+
+            return result;
+        }
+
+        public static string FormatRow(SmartMoneyTradeHistoryRow row)
+        {
+            return string.Join(",",
+                row.UniqueComment,
+                row.Symbol,
+                row.ExchangeId,
+                row.Direction,
+                FormatIso(row.OpenTimeUtc),
+                FormatIso(row.CloseTimeUtc),
+                row.HoldMinutes.ToString(CultureInfo.InvariantCulture),
+                row.Volume.ToString(CultureInfo.InvariantCulture),
+                row.EntryPrice.ToString(CultureInfo.InvariantCulture),
+                row.ExitPrice.ToString(CultureInfo.InvariantCulture),
+                row.PnlPct.ToString(CultureInfo.InvariantCulture),
+                row.PnlUsdt.ToString(CultureInfo.InvariantCulture),
+                row.CompositeAtEntry.ToString(CultureInfo.InvariantCulture),
+                row.DivAtEntry.ToString(CultureInfo.InvariantCulture),
+                row.FundingAtEntry.ToString(CultureInfo.InvariantCulture),
+                EscapeCsv(row.ExitReason),
+                row.IsPaper ? "1" : "0");
+        }
+
+        private static bool TryParseRow(string line, out SmartMoneyTradeHistoryRow row)
+        {
+            row = null;
+            if (string.IsNullOrWhiteSpace(line))
+            {
+                return false;
+            }
+
+            string[] parts = SplitCsvLine(line);
+            if (parts.Length < 16)
+            {
+                return false;
+            }
+
+            row = new SmartMoneyTradeHistoryRow
+            {
+                UniqueComment = parts[0],
+                Symbol = parts[1],
+                ExchangeId = parts[2],
+                Direction = parts[3],
+                OpenTimeUtc = ParseDateTime(parts[4]) ?? DateTime.MinValue,
+                CloseTimeUtc = ParseDateTime(parts[5]) ?? DateTime.MinValue,
+                HoldMinutes = ParseDecimal(parts[6]),
+                Volume = ParseDecimal(parts[7]),
+                EntryPrice = ParseDecimal(parts[8]),
+                ExitPrice = ParseDecimal(parts[9]),
+                PnlPct = ParseDecimal(parts[10]),
+                PnlUsdt = ParseDecimal(parts[11]),
+                CompositeAtEntry = ParseDecimal(parts[12]),
+                DivAtEntry = ParseDecimal(parts[13]),
+                FundingAtEntry = ParseDecimal(parts[14]),
+                ExitReason = parts[15],
+                IsPaper = parts.Length > 16 && parts[16] == "1"
+            };
+            return !string.IsNullOrWhiteSpace(row.UniqueComment);
+        }
+
+        private static string[] SplitCsvLine(string line)
+        {
+            return line.Split(',');
+        }
+
+        private static string EscapeCsv(string value)
+        {
+            string text = value ?? string.Empty;
+            if (text.Contains(',') || text.Contains('"'))
+            {
+                return "\"" + text.Replace("\"", "\"\"") + "\"";
+            }
+
+            return text;
+        }
+
+        private static bool ContainsComment(string path, string uniqueComment)
+        {
+            foreach (string line in File.ReadAllLines(path, Encoding.UTF8))
+            {
+                if (string.IsNullOrWhiteSpace(line) ||
+                    line.StartsWith("unique_comment", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                if (line.StartsWith(uniqueComment + ",", StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static decimal ParseDecimal(string value) =>
+            decimal.TryParse(value, NumberStyles.Any, CultureInfo.InvariantCulture, out decimal result)
+                ? result
+                : 0m;
+
+        private static DateTime? ParseDateTime(string value)
+        {
+            if (DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out DateTimeOffset dto))
+            {
+                return dto.UtcDateTime;
+            }
+
+            return null;
+        }
+
+        private static string FormatIso(DateTime dt) =>
+            dt.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
+    }
+
+    public static class SmartMoneyTradeArchiver
+    {
+        public static SmartMoneyTradeHistoryRow BuildCloseRow(
+            string uniqueComment,
+            SmartMoneyDirection direction,
+            string symbol,
+            string exchangeId,
+            decimal entryPrice,
+            decimal exitPrice,
+            decimal volume,
+            DateTime entryUtc,
+            DateTime closeUtc,
+            SmartMoneySignalRecord entrySignal,
+            string exitReason,
+            bool isPaper)
+        {
+            decimal pnlPct = SmartMoneyPnlLogic.CalculatePnlPct(direction, entryPrice, exitPrice);
+            decimal pnlUsdt = SmartMoneyPnlLogic.CalculatePnlUsdt(direction, entryPrice, exitPrice, volume);
+            double holdMin = Math.Max(0d, (closeUtc - entryUtc).TotalMinutes);
+
+            return new SmartMoneyTradeHistoryRow
+            {
+                UniqueComment = uniqueComment ?? string.Empty,
+                Symbol = symbol ?? string.Empty,
+                ExchangeId = exchangeId ?? string.Empty,
+                Direction = direction == SmartMoneyDirection.Short ? "Short" : "Long",
+                OpenTimeUtc = entryUtc,
+                CloseTimeUtc = closeUtc,
+                HoldMinutes = (decimal)holdMin,
+                Volume = volume,
+                EntryPrice = entryPrice,
+                ExitPrice = exitPrice,
+                PnlPct = pnlPct,
+                PnlUsdt = pnlUsdt,
+                CompositeAtEntry = entrySignal?.CompositeScore ?? 0m,
+                DivAtEntry = entrySignal?.DivScore ?? 0m,
+                FundingAtEntry = entrySignal?.FundingRate ?? 0m,
+                ExitReason = exitReason ?? string.Empty,
+                IsPaper = isPaper
+            };
+        }
+
+        public static bool TryArchiveClose(SmartMoneyTradeHistoryRow row)
+        {
+            return SmartMoneyTradeHistoryStore.TryAppend(row);
+        }
+    }
+
+    public sealed class SmartMoneyPnlReportDeal
+    {
+        public bool IsOpen { get; set; }
+        public string UniqueComment { get; set; } = string.Empty;
+        public string Symbol { get; set; } = string.Empty;
+        public string ExchangeId { get; set; } = string.Empty;
+        public string Direction { get; set; } = string.Empty;
+        public DateTime OpenTimeUtc { get; set; }
+        public DateTime? CloseTimeUtc { get; set; }
+        public double HoldMinutes { get; set; }
+        public decimal Volume { get; set; }
+        public decimal EntryPrice { get; set; }
+        public decimal ExitPrice { get; set; }
+        public decimal PnlPct { get; set; }
+        public decimal PnlUsdt { get; set; }
+        public decimal CompositeAtEntry { get; set; }
+        public string ExitReason { get; set; } = string.Empty;
+        public bool IsPaper { get; set; }
+    }
+
+    public sealed class SmartMoneyPnlReportSummary
+    {
+        public int TotalDeals { get; set; }
+        public int OpenDeals { get; set; }
+        public int ClosedDeals { get; set; }
+        public int WinningDeals { get; set; }
+        public decimal WinRatePercent { get; set; }
+        public decimal TotalPnlUsdt { get; set; }
+        public decimal AveragePnlPct { get; set; }
+        public double AverageHoldMinutes { get; set; }
+    }
+
+    public sealed class SmartMoneyPnlReportResult
+    {
+        public List<SmartMoneyPnlReportDeal> Deals { get; set; } = new List<SmartMoneyPnlReportDeal>();
+        public SmartMoneyPnlReportSummary Summary { get; set; } = new SmartMoneyPnlReportSummary();
+    }
+
+    public sealed class SmartMoneyPnlOpenDealSnapshot
+    {
+        public string UniqueComment { get; set; } = string.Empty;
+        public string Symbol { get; set; } = string.Empty;
+        public string ExchangeId { get; set; } = string.Empty;
+        public string Direction { get; set; } = string.Empty;
+        public DateTime OpenTimeUtc { get; set; }
+        public decimal Volume { get; set; }
+        public decimal EntryPrice { get; set; }
+        public decimal MarkPrice { get; set; }
+        public decimal CompositeAtEntry { get; set; }
+        public bool IsPaper { get; set; }
+    }
+
+    public static class SmartMoneyPnlReportCollector
+    {
+        public static SmartMoneyPnlReportResult Build(
+            IReadOnlyList<SmartMoneyTradeHistoryRow> history,
+            SmartMoneyPnlOpenDealSnapshot openDeal = null)
+        {
+            var result = new SmartMoneyPnlReportResult();
+            var deals = new List<SmartMoneyPnlReportDeal>();
+
+            foreach (SmartMoneyTradeHistoryRow row in history ?? Array.Empty<SmartMoneyTradeHistoryRow>())
+            {
+                deals.Add(new SmartMoneyPnlReportDeal
+                {
+                    IsOpen = false,
+                    UniqueComment = row.UniqueComment,
+                    Symbol = row.Symbol,
+                    ExchangeId = row.ExchangeId,
+                    Direction = row.Direction,
+                    OpenTimeUtc = row.OpenTimeUtc,
+                    CloseTimeUtc = row.CloseTimeUtc,
+                    HoldMinutes = (double)row.HoldMinutes,
+                    Volume = row.Volume,
+                    EntryPrice = row.EntryPrice,
+                    ExitPrice = row.ExitPrice,
+                    PnlPct = row.PnlPct,
+                    PnlUsdt = row.PnlUsdt,
+                    CompositeAtEntry = row.CompositeAtEntry,
+                    ExitReason = row.ExitReason,
+                    IsPaper = row.IsPaper
+                });
+            }
+
+            if (openDeal != null)
+            {
+                SmartMoneyDirection dir = string.Equals(openDeal.Direction, "Short", StringComparison.OrdinalIgnoreCase)
+                    ? SmartMoneyDirection.Short
+                    : SmartMoneyDirection.Long;
+                decimal mark = openDeal.MarkPrice > 0m ? openDeal.MarkPrice : openDeal.EntryPrice;
+                deals.Add(new SmartMoneyPnlReportDeal
+                {
+                    IsOpen = true,
+                    UniqueComment = openDeal.UniqueComment,
+                    Symbol = openDeal.Symbol,
+                    ExchangeId = openDeal.ExchangeId,
+                    Direction = openDeal.Direction,
+                    OpenTimeUtc = openDeal.OpenTimeUtc,
+                    HoldMinutes = (DateTime.UtcNow - openDeal.OpenTimeUtc).TotalMinutes,
+                    Volume = openDeal.Volume,
+                    EntryPrice = openDeal.EntryPrice,
+                    ExitPrice = mark,
+                    PnlPct = SmartMoneyPnlLogic.CalculatePnlPct(dir, openDeal.EntryPrice, mark),
+                    PnlUsdt = SmartMoneyPnlLogic.CalculatePnlUsdt(dir, openDeal.EntryPrice, mark, openDeal.Volume),
+                    CompositeAtEntry = openDeal.CompositeAtEntry,
+                    ExitReason = "open",
+                    IsPaper = openDeal.IsPaper
+                });
+            }
+
+            result.Deals = deals
+                .OrderByDescending(d => d.CloseTimeUtc ?? DateTime.MaxValue)
+                .ThenByDescending(d => d.OpenTimeUtc)
+                .ToList();
+            result.Summary = BuildSummary(result.Deals);
+            return result;
+        }
+
+        private static SmartMoneyPnlReportSummary BuildSummary(IReadOnlyList<SmartMoneyPnlReportDeal> deals)
+        {
+            var summary = new SmartMoneyPnlReportSummary();
+            if (deals == null || deals.Count == 0)
+            {
+                return summary;
+            }
+
+            var closed = deals.Where(d => !d.IsOpen).ToList();
+            var open = deals.Where(d => d.IsOpen).ToList();
+            summary.TotalDeals = deals.Count;
+            summary.OpenDeals = open.Count;
+            summary.ClosedDeals = closed.Count;
+            summary.WinningDeals = closed.Count(d => d.PnlUsdt > 0m);
+            summary.WinRatePercent = closed.Count > 0
+                ? (decimal)summary.WinningDeals / closed.Count * 100m
+                : 0m;
+            summary.TotalPnlUsdt = deals.Sum(d => d.PnlUsdt);
+            summary.AveragePnlPct = closed.Count > 0 ? closed.Average(d => d.PnlPct) : 0m;
+            summary.AverageHoldMinutes = closed.Count > 0 ? closed.Average(d => d.HoldMinutes) : 0d;
+            return summary;
         }
     }
 }

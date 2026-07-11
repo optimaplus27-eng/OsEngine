@@ -4,6 +4,7 @@ using System.Linq;
 using OsEngine.Entity;
 using OsEngine.Logging;
 using OsEngine.OsTrader.Panels.Tab;
+using OsEngine.Robots.Arbitrage.FundingSignals;
 
 namespace OsEngine.Robots.Arbitrage
 {
@@ -1305,11 +1306,13 @@ namespace OsEngine.Robots.Arbitrage
                 fundingShort,
                 _bot.Screeners.Select(s => s.TabName).ToList());
 
+            decimal shortLegLs = ResolveShortLegLsAccountsForSqueeze(pair, coin);
+
             if (CarryTradeShortLegSqueezeFilterLogic.ShouldBlockEntry(
                     _bot.EnableShortLegSqueezeFilter.ValueBool,
                     _bot.ShortLegSqueezeMinLsAccounts.ValueDecimal,
                     _bot.ShortLegSqueezeMaxFundingPct.ValueDecimal,
-                    CarryTradeLegMetricsLogic.GetShortLegLsAccounts(pair),
+                    shortLegLs,
                     fundingShort,
                     out string squeezeReason))
             {
@@ -1915,6 +1918,48 @@ namespace OsEngine.Robots.Arbitrage
             });
 
             _bot.SendUserLog(CarryTradeOpenSnapshotBuilder.FormatTelegramMessage(snapshot));
+        }
+
+        private decimal ResolveShortLegLsAccountsForSqueeze(CarryTradePair pair, string coin)
+        {
+            decimal csvLs = CarryTradeLegMetricsLogic.GetShortLegLsAccounts(pair);
+
+            if (pair.ShortExIdx < 0 || pair.ShortExIdx >= _bot.ExchangeIds.Count)
+            {
+                return csvLs;
+            }
+
+            string exchangeId = _bot.ExchangeIds[pair.ShortExIdx].ValueString?.Trim().ToLowerInvariant();
+            if (string.IsNullOrEmpty(exchangeId))
+            {
+                return csvLs;
+            }
+
+            string stdSymbol = FundingSymbolNormalizer.ToStandardSymbol(
+                CoinNameNormalizer.GetBaseCoinFromSignalSymbol(coin, _bot.SuffixesToStrip.ValueString) + "/USDT");
+
+            var fetchOptions = new FundingRestFetchOptions
+            {
+                RequestDelayMs = 0,
+                TimeoutSeconds = 8,
+                FetchMarketMetrics = false
+            };
+
+            decimal liveLs = ExchangeMarketMetricsFetcher.TryFetchLsRatioAccounts(
+                exchangeId,
+                stdSymbol,
+                fetchOptions);
+
+            decimal resolved = CarryTradeLegMetricsLogic.ResolveShortLegLsAccountsForEntry(pair, liveLs);
+
+            if (_bot.EnableDebugLogs.ValueBool && liveLs > 0m && Math.Abs(liveLs - csvLs) >= 0.05m)
+            {
+                _bot.SendBotLog(
+                    $"📊 {pair.SecurityName}: L/S short live={liveLs:F2} (CSV={csvLs:F2}) @ {exchangeId}",
+                    LogMessageType.System);
+            }
+
+            return resolved;
         }
 
         private string FormatExchangeLabel(int exchangeIdx, string fallbackTabName)

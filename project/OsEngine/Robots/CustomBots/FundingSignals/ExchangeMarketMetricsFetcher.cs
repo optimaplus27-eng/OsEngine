@@ -7,6 +7,7 @@ using System.Net.Http;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using OsEngine.Robots.Arbitrage;
 
 namespace OsEngine.Robots.Arbitrage.FundingSignals
 {
@@ -221,11 +222,27 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
             }
 
             string topUrl =
-                $"https://www.okx.com/api/v5/rubik/stat/contracts/long-short-account-ratio-contract-top-trader?ccy={Uri.EscapeDataString(baseCoin)}&period=5m";
+                $"https://www.okx.com/api/v5/rubik/stat/contracts/long-short-position-ratio-contract-top-trader?ccy={Uri.EscapeDataString(baseCoin)}&period=5m";
             using (JsonDocument topDoc = await FundingRestFetcher.GetJsonDocumentAsync(topUrl, options.TimeoutSeconds, cancellationToken)
                        .ConfigureAwait(false))
             {
                 row.LsRatioTop = ParseOkxLatestRatio(topDoc.RootElement);
+            }
+
+            if (row.LsRatioTop <= 0m)
+            {
+                if (options.RequestDelayMs > 0)
+                {
+                    await Task.Delay(options.RequestDelayMs, cancellationToken).ConfigureAwait(false);
+                }
+
+                string topAccountsUrl =
+                    $"https://www.okx.com/api/v5/rubik/stat/contracts/long-short-account-ratio-contract-top-trader?ccy={Uri.EscapeDataString(baseCoin)}&period=5m";
+                using JsonDocument topAccountsDoc = await FundingRestFetcher.GetJsonDocumentAsync(
+                    topAccountsUrl,
+                    options.TimeoutSeconds,
+                    cancellationToken).ConfigureAwait(false);
+                row.LsRatioTop = ParseOkxLatestRatio(topAccountsDoc.RootElement);
             }
         }
 
@@ -240,12 +257,15 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
                 return;
             }
 
+            string productType = "productType=USDT-FUTURES";
+            string marketQuery = $"symbol={Uri.EscapeDataString(market)}&{productType}";
+
             string tickerUrl =
-                $"https://api.bitget.com/api/v2/mix/market/ticker?symbol={Uri.EscapeDataString(market)}&productType=USDT-FUTURES";
+                $"https://api.bitget.com/api/v2/mix/market/ticker?{marketQuery}";
             using (JsonDocument tickerDoc = await FundingRestFetcher.GetJsonDocumentAsync(tickerUrl, options.TimeoutSeconds, cancellationToken)
                        .ConfigureAwait(false))
             {
-                JsonElement item = GetBitgetDataItem(tickerDoc.RootElement);
+                JsonElement item = GetBitgetLatestDataItem(tickerDoc.RootElement);
                 row.OpenInterest = ParseDecimal(item, "holdingAmount");
                 if (row.OpenInterest <= 0m)
                 {
@@ -261,12 +281,12 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
             }
 
             string accountsUrl =
-                $"https://api.bitget.com/api/v2/mix/market/account-long-short?symbol={Uri.EscapeDataString(market)}&productType=USDT-FUTURES";
+                $"https://api.bitget.com/api/v2/mix/market/account-long-short?{marketQuery}&period=5m";
             using (JsonDocument accountsDoc = await FundingRestFetcher.GetJsonDocumentAsync(accountsUrl, options.TimeoutSeconds, cancellationToken)
                        .ConfigureAwait(false))
             {
-                JsonElement item = GetBitgetDataItem(accountsDoc.RootElement);
-                row.LsRatioAccounts = ParseDecimal(item, "longShortRatio");
+                JsonElement item = GetBitgetLatestDataItem(accountsDoc.RootElement);
+                row.LsRatioAccounts = ParseBitgetAccountRatio(item);
             }
 
             if (options.RequestDelayMs > 0)
@@ -275,12 +295,29 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
             }
 
             string topUrl =
-                $"https://api.bitget.com/api/v2/mix/market/position-long-short?symbol={Uri.EscapeDataString(market)}&productType=USDT-FUTURES";
+                $"https://api.bitget.com/api/v2/mix/market/position-long-short?{marketQuery}&period=5m";
             using (JsonDocument topDoc = await FundingRestFetcher.GetJsonDocumentAsync(topUrl, options.TimeoutSeconds, cancellationToken)
                        .ConfigureAwait(false))
             {
-                JsonElement item = GetBitgetDataItem(topDoc.RootElement);
-                row.LsRatioTop = ParseDecimal(item, "longShortRatio");
+                JsonElement item = GetBitgetLatestDataItem(topDoc.RootElement);
+                row.LsRatioTop = ParseBitgetPositionRatio(item);
+            }
+
+            if (row.LsRatioTop <= 0m)
+            {
+                if (options.RequestDelayMs > 0)
+                {
+                    await Task.Delay(options.RequestDelayMs, cancellationToken).ConfigureAwait(false);
+                }
+
+                string fallbackUrl =
+                    $"https://api.bitget.com/api/v2/mix/market/long-short?{marketQuery}&period=5m";
+                using JsonDocument fallbackDoc = await FundingRestFetcher.GetJsonDocumentAsync(
+                    fallbackUrl,
+                    options.TimeoutSeconds,
+                    cancellationToken).ConfigureAwait(false);
+                JsonElement item = GetBitgetLatestDataItem(fallbackDoc.RootElement);
+                row.LsRatioTop = ParseBitgetLongShortRatio(item);
             }
         }
 
@@ -328,6 +365,50 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
             }
 
             return data.ValueKind == JsonValueKind.Array && data.GetArrayLength() > 0 ? data[0] : data;
+        }
+
+        private static JsonElement GetBitgetLatestDataItem(JsonElement root)
+        {
+            if (!root.TryGetProperty("code", out JsonElement code) || code.GetString() != "00000")
+            {
+                return default;
+            }
+
+            if (!root.TryGetProperty("data", out JsonElement data))
+            {
+                return default;
+            }
+
+            if (data.ValueKind != JsonValueKind.Array || data.GetArrayLength() == 0)
+            {
+                return data.ValueKind == JsonValueKind.Object ? data : default;
+            }
+
+            return data[data.GetArrayLength() - 1];
+        }
+
+        private static decimal ParseBitgetAccountRatio(JsonElement item)
+        {
+            return SmartMoneyLsRatioNormalizer.ParseBitgetAccountRatio(
+                ParseDecimal(item, "longShortAccountRatio"),
+                ParseDecimal(item, "longAccountRatio"),
+                ParseDecimal(item, "shortAccountRatio"));
+        }
+
+        private static decimal ParseBitgetPositionRatio(JsonElement item)
+        {
+            return SmartMoneyLsRatioNormalizer.ParseBitgetPositionRatio(
+                ParseDecimal(item, "longShortPositionRatio"),
+                ParseDecimal(item, "longPositionRatio"),
+                ParseDecimal(item, "shortPositionRatio"));
+        }
+
+        private static decimal ParseBitgetLongShortRatio(JsonElement item)
+        {
+            return SmartMoneyLsRatioNormalizer.ParseBitgetLongShortRatio(
+                ParseDecimal(item, "longShortRatio"),
+                ParseDecimal(item, "longRatio"),
+                ParseDecimal(item, "shortRatio"));
         }
 
         private static decimal ParseRatioFromArray(JsonElement root, string propertyName)
@@ -389,6 +470,246 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
             return decimal.TryParse(text, NumberStyles.Any, CultureInfo.InvariantCulture, out decimal result)
                 ? result
                 : 0m;
+        }
+
+        /// <summary>Только open interest (контракты), без volume/L/S.</summary>
+        public static async Task<decimal> TryFetchOpenInterestContractsAsync(
+            string exchangeId,
+            string standardSymbol,
+            FundingRestFetchOptions options,
+            CancellationToken cancellationToken = default)
+        {
+            if (string.IsNullOrWhiteSpace(exchangeId) || string.IsNullOrWhiteSpace(standardSymbol))
+            {
+                return 0m;
+            }
+
+            options ??= new FundingRestFetchOptions();
+            string ex = exchangeId.Trim().ToLowerInvariant();
+
+            try
+            {
+                return ex switch
+                {
+                    "binance" => await FetchBinanceOpenInterestAsync(standardSymbol, options, cancellationToken)
+                        .ConfigureAwait(false),
+                    "bybit" => await FetchBybitOpenInterestAsync(standardSymbol, options, cancellationToken)
+                        .ConfigureAwait(false),
+                    "okx" => await FetchOkxOpenInterestAsync(standardSymbol, options, cancellationToken)
+                        .ConfigureAwait(false),
+                    "bitget" => await FetchBitgetOpenInterestAsync(standardSymbol, options, cancellationToken)
+                        .ConfigureAwait(false),
+                    _ => 0m
+                };
+            }
+            catch
+            {
+                return 0m;
+            }
+        }
+
+        public static decimal TryFetchOpenInterestContracts(
+            string exchangeId,
+            string standardSymbol,
+            FundingRestFetchOptions options = null)
+        {
+            return TryFetchOpenInterestContractsAsync(exchangeId, standardSymbol, options)
+                .GetAwaiter()
+                .GetResult();
+        }
+
+        private static async Task<decimal> FetchBinanceOpenInterestAsync(
+            string standardSymbol,
+            FundingRestFetchOptions options,
+            CancellationToken cancellationToken)
+        {
+            string market = FundingRestFetcher.ToMarketSymbol("binance", standardSymbol);
+            if (string.IsNullOrEmpty(market))
+            {
+                return 0m;
+            }
+
+            string url = $"https://fapi.binance.com/fapi/v1/openInterest?symbol={Uri.EscapeDataString(market)}";
+            using JsonDocument doc = await FundingRestFetcher.GetJsonDocumentAsync(url, options.TimeoutSeconds, cancellationToken)
+                .ConfigureAwait(false);
+            return ParseDecimal(doc.RootElement, "openInterest");
+        }
+
+        private static async Task<decimal> FetchBybitOpenInterestAsync(
+            string standardSymbol,
+            FundingRestFetchOptions options,
+            CancellationToken cancellationToken)
+        {
+            string market = FundingRestFetcher.ToMarketSymbol("bybit", standardSymbol);
+            if (string.IsNullOrEmpty(market))
+            {
+                return 0m;
+            }
+
+            string url =
+                $"https://api.bybit.com/v5/market/tickers?category=linear&symbol={Uri.EscapeDataString(market)}";
+            using JsonDocument doc = await FundingRestFetcher.GetJsonDocumentAsync(url, options.TimeoutSeconds, cancellationToken)
+                .ConfigureAwait(false);
+            return TryGetBybitListItem(doc.RootElement, out JsonElement item)
+                ? ParseDecimal(item, "openInterest")
+                : 0m;
+        }
+
+        private static async Task<decimal> FetchOkxOpenInterestAsync(
+            string standardSymbol,
+            FundingRestFetchOptions options,
+            CancellationToken cancellationToken)
+        {
+            string baseCoin = FundingRestFetcher.NormalizeBaseCoin(standardSymbol);
+            if (string.IsNullOrEmpty(baseCoin))
+            {
+                return 0m;
+            }
+
+            string url =
+                $"https://www.okx.com/api/v5/public/open-interest?instType=SWAP&instId={Uri.EscapeDataString(baseCoin + "-USDT-SWAP")}";
+            using JsonDocument doc = await FundingRestFetcher.GetJsonDocumentAsync(url, options.TimeoutSeconds, cancellationToken)
+                .ConfigureAwait(false);
+            return TryGetOkxDataItem(doc.RootElement, out JsonElement item) ? ParseDecimal(item, "oi") : 0m;
+        }
+
+        private static async Task<decimal> FetchBitgetOpenInterestAsync(
+            string standardSymbol,
+            FundingRestFetchOptions options,
+            CancellationToken cancellationToken)
+        {
+            string market = FundingRestFetcher.ToMarketSymbol("bitget", standardSymbol);
+            if (string.IsNullOrEmpty(market))
+            {
+                return 0m;
+            }
+
+            string url =
+                $"https://api.bitget.com/api/v2/mix/market/ticker?symbol={Uri.EscapeDataString(market)}&productType=USDT-FUTURES";
+            using JsonDocument doc = await FundingRestFetcher.GetJsonDocumentAsync(url, options.TimeoutSeconds, cancellationToken)
+                .ConfigureAwait(false);
+            JsonElement item = GetBitgetDataItem(doc.RootElement);
+            decimal oi = ParseDecimal(item, "holdingAmount");
+            return oi > 0m ? oi : ParseDecimal(item, "openInterest");
+        }
+
+        /// <summary>Только L/S accounts ratio (long/short), без OI/volume.</summary>
+        public static async Task<decimal> TryFetchLsRatioAccountsAsync(
+            string exchangeId,
+            string standardSymbol,
+            FundingRestFetchOptions options,
+            CancellationToken cancellationToken = default)
+        {
+            if (string.IsNullOrWhiteSpace(exchangeId) || string.IsNullOrWhiteSpace(standardSymbol))
+            {
+                return 0m;
+            }
+
+            options ??= new FundingRestFetchOptions();
+            string ex = exchangeId.Trim().ToLowerInvariant();
+
+            try
+            {
+                return ex switch
+                {
+                    "binance" => await FetchBinanceLsRatioAccountsAsync(standardSymbol, options, cancellationToken)
+                        .ConfigureAwait(false),
+                    "bybit" => await FetchBybitLsRatioAccountsAsync(standardSymbol, options, cancellationToken)
+                        .ConfigureAwait(false),
+                    "okx" => await FetchOkxLsRatioAccountsAsync(standardSymbol, options, cancellationToken)
+                        .ConfigureAwait(false),
+                    "bitget" => await FetchBitgetLsRatioAccountsAsync(standardSymbol, options, cancellationToken)
+                        .ConfigureAwait(false),
+                    _ => 0m
+                };
+            }
+            catch
+            {
+                return 0m;
+            }
+        }
+
+        public static decimal TryFetchLsRatioAccounts(
+            string exchangeId,
+            string standardSymbol,
+            FundingRestFetchOptions options = null)
+        {
+            return TryFetchLsRatioAccountsAsync(exchangeId, standardSymbol, options)
+                .GetAwaiter()
+                .GetResult();
+        }
+
+        private static async Task<decimal> FetchBinanceLsRatioAccountsAsync(
+            string standardSymbol,
+            FundingRestFetchOptions options,
+            CancellationToken cancellationToken)
+        {
+            string market = FundingRestFetcher.ToMarketSymbol("binance", standardSymbol);
+            if (string.IsNullOrEmpty(market))
+            {
+                return 0m;
+            }
+
+            string url =
+                $"https://fapi.binance.com/futures/data/globalLongShortAccountRatio?symbol={Uri.EscapeDataString(market)}&period=5m&limit=1";
+            using JsonDocument doc = await FundingRestFetcher.GetJsonDocumentAsync(url, options.TimeoutSeconds, cancellationToken)
+                .ConfigureAwait(false);
+            return ParseRatioFromArray(doc.RootElement, "longShortRatio");
+        }
+
+        private static async Task<decimal> FetchBybitLsRatioAccountsAsync(
+            string standardSymbol,
+            FundingRestFetchOptions options,
+            CancellationToken cancellationToken)
+        {
+            string market = FundingRestFetcher.ToMarketSymbol("bybit", standardSymbol);
+            if (string.IsNullOrEmpty(market))
+            {
+                return 0m;
+            }
+
+            string url =
+                $"https://api.bybit.com/v5/market/account-ratio?category=linear&symbol={Uri.EscapeDataString(market)}&period=5min&limit=1";
+            using JsonDocument doc = await FundingRestFetcher.GetJsonDocumentAsync(url, options.TimeoutSeconds, cancellationToken)
+                .ConfigureAwait(false);
+            return TryGetBybitListItem(doc.RootElement, out JsonElement item) ? ParseBuySellRatio(item) : 0m;
+        }
+
+        private static async Task<decimal> FetchOkxLsRatioAccountsAsync(
+            string standardSymbol,
+            FundingRestFetchOptions options,
+            CancellationToken cancellationToken)
+        {
+            string baseCoin = FundingRestFetcher.NormalizeBaseCoin(standardSymbol);
+            if (string.IsNullOrEmpty(baseCoin))
+            {
+                return 0m;
+            }
+
+            string url =
+                $"https://www.okx.com/api/v5/rubik/stat/contracts/long-short-account-ratio?ccy={Uri.EscapeDataString(baseCoin)}&period=5m";
+            using JsonDocument doc = await FundingRestFetcher.GetJsonDocumentAsync(url, options.TimeoutSeconds, cancellationToken)
+                .ConfigureAwait(false);
+            return ParseOkxLatestRatio(doc.RootElement);
+        }
+
+        private static async Task<decimal> FetchBitgetLsRatioAccountsAsync(
+            string standardSymbol,
+            FundingRestFetchOptions options,
+            CancellationToken cancellationToken)
+        {
+            string market = FundingRestFetcher.ToMarketSymbol("bitget", standardSymbol);
+            if (string.IsNullOrEmpty(market))
+            {
+                return 0m;
+            }
+
+            string url =
+                $"https://api.bitget.com/api/v2/mix/market/account-long-short?symbol={Uri.EscapeDataString(market)}&productType=USDT-FUTURES&period=5m";
+            using JsonDocument doc = await FundingRestFetcher.GetJsonDocumentAsync(url, options.TimeoutSeconds, cancellationToken)
+                .ConfigureAwait(false);
+            JsonElement item = GetBitgetLatestDataItem(doc.RootElement);
+            return ParseBitgetAccountRatio(item);
         }
     }
 }

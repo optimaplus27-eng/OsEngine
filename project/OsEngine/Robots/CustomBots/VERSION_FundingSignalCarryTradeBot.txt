@@ -1,9 +1,10 @@
 FundingSignalCarryTradeBot (CarryTradeCore)
-Version: 1.6.80
+Version: 1.6.81
 Platform: OsEngine 2.0.1.8
 Date: 2026-07-11
 
 Base bot: FundingSignalCarryTradeBot
+Changes: v1.6.81 — Short Leg Squeeze Filter: live REST re-fetch L/S accounts short-ноги перед входом (4 биржи); REST fail → CSV fallback; fail-open при L/S=0. Память: stateless fetch; using JsonDocument; без static-коллекций/таймеров/event-подписок.
 Changes: v1.6.80 — market-metrics protection: Short Leg Squeeze Filter (L/S short < 0.8 + funding short > 0.1%); CarryTradeLegMetricsLogic + swap при EnsureFundingOrientation; CSV колонки oi/ls на pair. Память: без новых static-коллекций/таймеров/event-подписок.
 Changes: v1.6.79 — (промежуточный) те же фильтры + enrich REST.
 Changes: v1.6.78 — TabEventThrottle: lock(_sync) на ShouldProcess/PruneInactiveKeys; null-safe prune; LastFundingEventByTab Clear/Remove под Sync. Память: без новых коллекций/таймеров/event-подписок.

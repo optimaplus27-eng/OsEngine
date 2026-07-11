@@ -77,10 +77,22 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
             decimal openInterestUsdt,
             DateTime nowUtc)
         {
+            return TryRecordAndGetChangePct(batch, exchangeId, symbol, openInterestUsdt, nowUtc, 24);
+        }
+
+        public static decimal? TryRecordAndGetChangePct(
+            OiSnapshotBatchSession batch,
+            string exchangeId,
+            string symbol,
+            decimal openInterestUsdt,
+            DateTime nowUtc,
+            int lookbackHours)
+        {
             if (batch == null ||
                 string.IsNullOrWhiteSpace(exchangeId) ||
                 string.IsNullOrWhiteSpace(symbol) ||
-                openInterestUsdt <= 0m)
+                openInterestUsdt <= 0m ||
+                lookbackHours <= 0)
             {
                 return null;
             }
@@ -90,7 +102,7 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
             DateTime now = nowUtc.ToUniversalTime();
 
             List<OiSnapshotRow> rows = batch.Rows;
-            DateTime cutoff = now.AddHours(-24);
+            DateTime cutoff = now.AddHours(-lookbackHours);
             OiSnapshotRow baseline = rows
                 .Where(r =>
                     r.ExchangeId == keyExchange &&
