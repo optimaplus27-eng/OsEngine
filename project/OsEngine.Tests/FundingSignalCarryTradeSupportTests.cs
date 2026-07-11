@@ -18,14 +18,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.77", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.78", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.65", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.66", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -1569,6 +1569,7 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void TabEventThrottle_PruneInactiveKeys_RemovesStaleTabs()
     {
+        var sync = new object();
         var retain = new HashSet<string> { "tab-a" };
         var lastByKey = new Dictionary<string, DateTime>
         {
@@ -1576,7 +1577,7 @@ public class FundingSignalCarryTradeSupportTests
             ["tab-b"] = DateTime.UtcNow
         };
 
-        TabEventThrottle.PruneInactiveKeys(lastByKey, retain);
+        TabEventThrottle.PruneInactiveKeys(sync, lastByKey, retain);
 
         Assert.Single(lastByKey);
         Assert.True(lastByKey.ContainsKey("tab-a"));
@@ -1585,14 +1586,15 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void TabEventThrottle_PerKey_IndependentIntervals()
     {
+        var sync = new object();
         var lastByKey = new Dictionary<string, DateTime>();
         var now = new DateTime(2026, 6, 24, 18, 0, 0, DateTimeKind.Utc);
         var interval = TimeSpan.FromSeconds(5);
 
-        Assert.True(TabEventThrottle.ShouldProcess(lastByKey, "tab-a", interval, now));
-        Assert.False(TabEventThrottle.ShouldProcess(lastByKey, "tab-a", interval, now.AddSeconds(2)));
-        Assert.True(TabEventThrottle.ShouldProcess(lastByKey, "tab-b", interval, now.AddSeconds(2)));
-        Assert.True(TabEventThrottle.ShouldProcess(lastByKey, "tab-a", interval, now.AddSeconds(5)));
+        Assert.True(TabEventThrottle.ShouldProcess(sync, lastByKey, "tab-a", interval, now));
+        Assert.False(TabEventThrottle.ShouldProcess(sync, lastByKey, "tab-a", interval, now.AddSeconds(2)));
+        Assert.True(TabEventThrottle.ShouldProcess(sync, lastByKey, "tab-b", interval, now.AddSeconds(2)));
+        Assert.True(TabEventThrottle.ShouldProcess(sync, lastByKey, "tab-a", interval, now.AddSeconds(5)));
     }
 
     [Fact]
@@ -2601,7 +2603,7 @@ public class FundingSignalCarryTradeSupportTests
         string message = CarryTradeOpenSnapshotBuilder.FormatSettlementSummaryMessage(summary);
 
         Assert.Contains("сводный отчёт после funding settlement", message);
-        Assert.Contains("Текущий settlement (модель):", message);
+        Assert.Contains("🟢 Текущий settlement (модель):", message);
         Assert.Contains("Накопленный funding (с открытия):", message);
         Assert.Contains("оценка по модели", message);
         Assert.Contains("Нереализованный PNL:", message);

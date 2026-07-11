@@ -1,9 +1,10 @@
 FundingSignalCarryTradeBot (CarryTradeCore)
-Version: 1.6.77
+Version: 1.6.78
 Platform: OsEngine 2.0.1.8
-Date: 2026-07-10
+Date: 2026-07-11
 
 Base bot: FundingSignalCarryTradeBot
+Changes: v1.6.78 — TabEventThrottle: lock(_sync) на ShouldProcess/PruneInactiveKeys; null-safe prune; LastFundingEventByTab Clear/Remove под Sync. Память: без новых коллекций/таймеров/event-подписок.
 Changes: v1.6.77 — partial-fill opening rollback: grace 15s + active open-order defer; rollback close max(journal, portfolio); post-rollback verify/sweep (`CarryTradeOpeningResidualSweep`); `OpenRollbackAttemptedUtc` на pair (runtime, не SaveStr). Память: без static-коллекций/таймеров/event-подписок; эфемерные List на poll-tick.
 Changes: v1.6.76 — Allow Best PNL With Open Position: relaxed coin-limit vs openPairs; 1 batch winner/settlement; LastBestPnlBatchOpenSettlementUtc. Память: одно DateTime на shared state; без таймеров/event-подписок.
 Changes: v1.6.75 — CarryTradeClosePnlLogic: ResolveNextTargetFundingAfterHold, ShouldResyncStuckTargetFundingUtc, ResolveStuckTargetFundingUtc (PNL settlement gate).

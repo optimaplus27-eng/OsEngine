@@ -434,7 +434,10 @@ namespace OsEngine.Robots.Arbitrage
                 TryUnsubscribeFundingEvents(tab);
             }
 
-            _shared.LastFundingEventByTab.Clear();
+            lock (_bot.Sync)
+            {
+                _shared.LastFundingEventByTab.Clear();
+            }
         }
 
         private void TrySubscribeFundingEvents(BotTabSimple tab, int screenerIdx)
@@ -456,7 +459,10 @@ namespace OsEngine.Robots.Arbitrage
                 {
                     DetachFundingSubscription(existing);
                     _fundingSubscriptions.Remove(tab);
-                    _shared.LastFundingEventByTab.Remove(tab);
+                    lock (_bot.Sync)
+                    {
+                        _shared.LastFundingEventByTab.Remove(tab);
+                    }
                 }
 
                 var subscription = new FundingTabSubscription
@@ -485,7 +491,10 @@ namespace OsEngine.Robots.Arbitrage
                 }
             }
 
-            _shared.LastFundingEventByTab.Remove(tab);
+            lock (_bot.Sync)
+            {
+                _shared.LastFundingEventByTab.Remove(tab);
+            }
         }
 
         private static void DetachFundingSubscription(FundingTabSubscription subscription)
@@ -506,7 +515,7 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             var now = DateTime.UtcNow;
-            if (!TabEventThrottle.ShouldProcess(_shared.LastFundingEventByTab, tab, FundingEventThrottle, now))
+            if (!TabEventThrottle.ShouldProcess(_bot.Sync, _shared.LastFundingEventByTab, tab, FundingEventThrottle, now))
             {
                 return;
             }
@@ -3146,8 +3155,8 @@ namespace OsEngine.Robots.Arbitrage
         public void TrimTabThrottleCaches()
         {
             var retainTabs = BuildActiveTabReferences();
-            TabEventThrottle.PruneInactiveKeys(_shared.LastHandleCandleCallByTab, retainTabs);
-            TabEventThrottle.PruneInactiveKeys(_shared.LastFundingEventByTab, retainTabs);
+            TabEventThrottle.PruneInactiveKeys(_bot.Sync, _shared.LastHandleCandleCallByTab, retainTabs);
+            TabEventThrottle.PruneInactiveKeys(_bot.Sync, _shared.LastFundingEventByTab, retainTabs);
             PruneFundingPinLogKeys(retainTabs);
             PruneConnectLogKeys(retainTabs);
         }

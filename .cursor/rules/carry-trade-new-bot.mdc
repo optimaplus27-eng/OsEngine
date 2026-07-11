@@ -170,7 +170,10 @@ alwaysApply: false
 - **Settlement TargetFunding resync (v1.3.63):** `TryResyncStuckTargetFundingIfNeeded` — только мутация `CarryTradePair.TargetFundingUtc`; static helpers без аллокаций коллекций; без новых полей класса/таймеров/event-подписок.
 - **Best PNL with open (v1.3.64):** `LastBestPnlBatchOpenSettlementUtc` — одно поле `DateTime` на shared state; эфемерные списки в `TryExecuteRelaxedBestPnlBatchOpen`; без таймеров/event-подписок.
 - **Partial-fill rollback (v1.6.77):** `OpenRollbackAttemptedUtc` — runtime `DateTime` на `CarryTradePair` (не в `SaveStr`); `CarryTradeOpeningRollbackLogic` / `PortfolioLegBoardRow` — stateless; эфемерные `List` на probe/rollback tick; без static-коллекций, таймеров, event-подписок.
-- **Phase 4 check script:** read-only log scan; tail/lines — эфемерно на вызов; без фоновых процессов и накопителей между hourly runs; `heartbeat_alive` — свежесть **<5 мин** (`-HeartbeatMaxMinutes`); settlement `PNL_funding=` — `Find-LogMatch` (tail + full file).
+- **TabEventThrottle (v1.6.78):** `ShouldProcess` / `PruneInactiveKeys` — lock на `_sync` / `_bot.Sync`; null-safe prune; без новых static-коллекций, таймеров, event-подписок.
+- **PNL UI (v1.3.66):** `Exit After Hour (min)` не создаётся для `FundingSignalCarryTradePNLBot`; init-лог без misleading time-exit.
+- **Settlement summary (v1.3.66):** `FormatSettlementSummaryMessage` — 🟢/🔴 на «Текущий settlement» по Net (`PnlEmoji`).
+- **Phase 4 check script:** HEDGE critical — только `🚨 HEDGE` / `⚠️ HEDGE`; ORPHAN — `🛑 ORPHAN` (не матчить `hedge only` info).
 
 ### Антипаттерны (из production-инцидентов)
 
@@ -184,7 +187,7 @@ alwaysApply: false
 
 ## 19. Фаза 4 — paper-валидация (24 ч)
 
-Целевые версии: Scanner **v1.8.5**, PNL **v1.3.65**, Core **v1.6.77**. Полный чеклист: `README_FundingCarryTradeBots.md` → «Фаза 4».
+Целевые версии: Scanner **v1.8.5**, PNL **v1.3.66**, Core **v1.6.78**. Полный чеклист: `README_FundingCarryTradeBots.md` → «Фаза 4».
 
 Скрипты: `Start-Phase4Validation.ps1` → `Run-Phase4HourlyMonitor.ps1` → `Invoke-Phase4FinalSummary.ps1`; чек: `Invoke-Phase4Check.ps1 -WriteReport` (tail **3000**, CSV **1 h**, `Find-LogMatch` init/settlement, heartbeat **<5 m**).
 

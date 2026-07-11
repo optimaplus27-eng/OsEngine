@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.77";
+        public const string Version = "1.6.78";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -34,7 +34,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.65";
+        public const string Version = "1.3.66";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -4594,31 +4594,46 @@ namespace OsEngine.Robots.Arbitrage
     public static class TabEventThrottle
     {
         public static bool ShouldProcess<TKey>(
+            object syncRoot,
             Dictionary<TKey, DateTime> lastCallByKey,
             TKey key,
             TimeSpan interval,
             DateTime nowUtc)
             where TKey : class
         {
-            if (key == null)
+            if (syncRoot == null)
+            {
+                throw new ArgumentNullException(nameof(syncRoot));
+            }
+
+            if (key == null || lastCallByKey == null)
             {
                 return false;
             }
 
-            if (lastCallByKey.TryGetValue(key, out DateTime last) && (nowUtc - last) < interval)
+            lock (syncRoot)
             {
-                return false;
-            }
+                if (lastCallByKey.TryGetValue(key, out DateTime last) && (nowUtc - last) < interval)
+                {
+                    return false;
+                }
 
-            lastCallByKey[key] = nowUtc;
-            return true;
+                lastCallByKey[key] = nowUtc;
+                return true;
+            }
         }
 
         public static void PruneInactiveKeys<TKey>(
+            object syncRoot,
             Dictionary<TKey, DateTime> lastCallByKey,
             IReadOnlyCollection<TKey> retainKeys)
             where TKey : class
         {
+            if (syncRoot == null)
+            {
+                throw new ArgumentNullException(nameof(syncRoot));
+            }
+
             if (lastCallByKey == null || lastCallByKey.Count == 0)
             {
                 return;
@@ -4628,11 +4643,33 @@ namespace OsEngine.Robots.Arbitrage
                 ? new HashSet<TKey>()
                 : new HashSet<TKey>(retainKeys.Where(key => key != null));
 
-            foreach (var key in lastCallByKey.Keys.ToList())
+            lock (syncRoot)
             {
-                if (key == null || !retain.Contains(key))
+                if (lastCallByKey.Count == 0)
                 {
-                    lastCallByKey.Remove(key);
+                    return;
+                }
+
+                if (lastCallByKey.Keys.Any(key => key == null))
+                {
+                    var retained = lastCallByKey
+                        .Where(kv => kv.Key != null && retain.Contains(kv.Key))
+                        .ToList();
+                    lastCallByKey.Clear();
+                    foreach (var kv in retained)
+                    {
+                        lastCallByKey[kv.Key] = kv.Value;
+                    }
+
+                    return;
+                }
+
+                foreach (var key in lastCallByKey.Keys.ToList())
+                {
+                    if (!retain.Contains(key))
+                    {
+                        lastCallByKey.Remove(key);
+                    }
                 }
             }
         }
@@ -5005,7 +5042,8 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             sb.AppendLine();
-            sb.AppendLine("Текущий settlement (модель):");
+            sb.AppendLine(
+                $"{CarryTradeSnapshotFormatting.PnlEmoji(summary.CurrentSettlementFundingNetUsdt)} Текущий settlement (модель):");
             sb.AppendLine(
                 $"   Long {FormatSignedUsd(summary.CurrentSettlementFundingLongUsdt)} | " +
                 $"Short {FormatSignedUsd(summary.CurrentSettlementFundingShortUsdt)} | " +

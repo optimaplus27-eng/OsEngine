@@ -7,8 +7,8 @@ param(
     [string]$ScannerParamFile = "v140Parametrs.txt",
     [string]$PnlParamFile = "PricePNLParametrs.txt",
     [string]$ExpectedScannerVersion = "1.8.5",
-    [string]$ExpectedPnlVersion = "1.3.65",
-    [string]$ExpectedCoreVersion = "1.6.77",
+    [string]$ExpectedPnlVersion = "1.3.66",
+    [string]$ExpectedCoreVersion = "1.6.78",
     [int]$PnlTailLines = 3000,
     [int]$ScannerTailLines = 3000,
     [double]$CsvLookbackHours = 1,
@@ -222,8 +222,8 @@ else {
 
 if ($Live) {
     $checks["live_execute_or_open_in_tail"] = ($liveExecute -gt 0) -or ($pairOpened -gt 0) -or $hasOpenActivity
-    $hedgeCritical = @($pnlRecent2h | Where-Object { $_ -match "HEDGE" -and $_ -notmatch "отложено" })
-    $orphanCritical = @($pnlRecent2h | Where-Object { $_ -match "ORPHAN" })
+    $hedgeCritical = @($pnlRecent2h | Where-Object { $_ -match '🚨\s*HEDGE' -or $_ -match '⚠️\s*HEDGE' })
+    $orphanCritical = @($pnlRecent2h | Where-Object { $_ -match '🛑\s*ORPHAN' })
     $checks["no_hedge_critical_recent"] = -not (Test-LinesRecent $hedgeCritical 2)
     $checks["no_orphan_critical_recent"] = -not (Test-LinesRecent $orphanCritical 2)
 }

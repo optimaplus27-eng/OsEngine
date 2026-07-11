@@ -240,7 +240,18 @@ namespace OsEngine.Robots.Arbitrage
             SendBotLog($"✅ {FundingSignalBotVersion.LogName} v{FundingSignalBotVersion.Version} инициализирован", LogMessageType.System);
             SendBotLog($"📁 Signals Path: {_signalsPath.ValueString}", LogMessageType.System);
             SendBotLog("🔌 Старт: все монеты Disconnect — Connect только по сигналу из CSV", LogMessageType.System);
-            SendBotLog($"⏱️ Вход за {_openAtMinutesBeforeFunding.ValueInt}–{_maxMinutesBeforeFunding.ValueInt} мин до funding (точное NextFundingTime обязательно), выход через {_exitAfterHourMinutes.ValueInt} мин после settlement", LogMessageType.System);
+            if (this is FundingSignalCarryTradePNLBot)
+            {
+                SendBotLog(
+                    $"⏱️ Вход за {_openAtMinutesBeforeFunding.ValueInt}–{_maxMinutesBeforeFunding.ValueInt} мин до funding (точное NextFundingTime обязательно); выход — двухфазный PNL (см. PNL Exit Before Minute Of Hour)",
+                    LogMessageType.System);
+            }
+            else
+            {
+                SendBotLog(
+                    $"⏱️ Вход за {_openAtMinutesBeforeFunding.ValueInt}–{_maxMinutesBeforeFunding.ValueInt} мин до funding (точное NextFundingTime обязательно), выход через {_exitAfterHourMinutes.ValueInt} мин после settlement",
+                    LogMessageType.System);
+            }
 
             MainWindow.GetDispatcher.BeginInvoke(new Action(() => Connections.MaybeWarnLargeScreener()));
         }
@@ -384,7 +395,10 @@ namespace OsEngine.Robots.Arbitrage
             _maxMinutesBeforeFunding = CreateParameter("Max Minutes Before Funding", 60, 1, 120, 1, tab);
             _openAtMinutesBeforeFunding = CreateParameter("Open At Minutes Before Funding", 5, 1, 60, 1, tab);
             _fundingLegToleranceMinutes = CreateParameter("Funding Leg Tolerance (min)", 60, 1, 240, 1, tab);
-            _exitAfterHourMinutes = CreateParameter("Exit After Hour (min)", 10, 10, 15, 1, tab);
+            if (this is not FundingSignalCarryTradePNLBot)
+            {
+                _exitAfterHourMinutes = CreateParameter("Exit After Hour (min)", 10, 10, 15, 1, tab);
+            }
             _staleCycleRecoveryMinutes = CreateParameter("Stale Cycle Recovery (min)", 30, 5, 120, 5, tab);
             _volumeType = CreateParameter("Volume Type", "Contract currency", new[] { "Contracts", "Contract currency", "Deposit percent" }, tab);
             _volume = CreateParameter("Volume", 100m, 0.0001m, 1000000m, 0.0001m, tab);
@@ -1907,17 +1921,19 @@ namespace OsEngine.Robots.Arbitrage
         {
             reason = string.Empty;
 
+            int exitAfterHourMinutes = _exitAfterHourMinutes?.ValueInt ?? 10;
+
             if (!FundingTimingLogic.ShouldCloseExit(
                     now,
                     pair.TargetFundingUtc,
-                    _exitAfterHourMinutes.ValueInt,
+                    exitAfterHourMinutes,
                     pairHasOpenPosition: true,
                     pairCloseCompleted: false))
             {
                 return false;
             }
 
-            var exitAt = FundingTimingLogic.GetExitDeadlineUtc(pair.TargetFundingUtc, _exitAfterHourMinutes.ValueInt);
+            var exitAt = FundingTimingLogic.GetExitDeadlineUtc(pair.TargetFundingUtc, exitAfterHourMinutes);
             reason = $"дедлайн {exitAt:HH:mm} UTC";
             return true;
         }
@@ -2111,7 +2127,7 @@ namespace OsEngine.Robots.Arbitrage
             // надёжный сторож: если poll-цикл «замолчал» при Regime=On, восстановим его здесь.
             MaybeRecoverStuckPoll(now, "candle");
 
-            if (!TabEventThrottle.ShouldProcess(_shared.LastHandleCandleCallByTab, tab, HandleCandleThrottle, now))
+            if (!TabEventThrottle.ShouldProcess(_sync, _shared.LastHandleCandleCallByTab, tab, HandleCandleThrottle, now))
             {
                 return;
             }

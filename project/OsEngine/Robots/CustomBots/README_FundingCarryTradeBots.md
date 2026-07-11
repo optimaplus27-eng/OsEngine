@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.5`, **Executor PNL `v1.3.65`** (CarryTradeCore `v1.6.77`). MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.5`, **Executor PNL `v1.3.66`** (CarryTradeCore `v1.6.78`). MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -510,14 +510,14 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | Компонент | Класс | Версия | Лог OsEngine |
 |-----------|-------|--------|--------------|
 | Scanner | `FundingShortListSignalCarryTradeBot` | **v1.8.5** | `{имя_экземпляра}Log_*.txt` (часто `v140`) |
-| Executor (production) | `FundingSignalCarryTradePNLBot` | **v1.3.65** | `{имя_экземпляра}Log_*.txt` (часто `PricePNL`) |
-| Core (CSV/connect/warm) | `CarryTradeCore` | **v1.6.77** | в init PricePNL: `CarryTradeCore v1.6.77` |
+| Executor (production) | `FundingSignalCarryTradePNLBot` | **v1.3.66** | `{имя_экземпляра}Log_*.txt` (часто `PricePNL`) |
+| Core (CSV/connect/warm) | `CarryTradeCore` | **v1.6.78** | в init PricePNL: `CarryTradeCore v1.6.78` |
 
 > Имена экземпляров в UI (`v140`, `PricePNL`) — это **папки логов/параметров**, не версии ботов. Скрипты Phase 4 по умолчанию ищут `v140Log_*` и `PricePNLLog_*`; при других именах передайте пути в `Invoke-Phase4Check.ps1`.
 
 **Автоматизация (paper):** `scripts/Start-Phase4Validation.ps1` → baseline + первый чек; `Run-Phase4HourlyMonitor.ps1` — каждый час; `Invoke-Phase4Check.ps1 -WriteReport` — ручной чек; `Invoke-Phase4FinalSummary.ps1` — сводка после 24 ч.
 
-**`Invoke-Phase4Check.ps1` (v1.6.77 tooling):** tail **3000**; CSV/diff/connect — **1 ч**; init + settlement `PNL_funding=` — `Find-LogMatch`; warm/HEDGE/ORPHAN — **2 ч**; soft-pass CSV reload; **`heartbeat_alive`** — **<5 мин**.
+**`Invoke-Phase4Check.ps1` (v1.6.78 tooling):** tail **3000**; CSV/diff/connect — **1 ч**; init + settlement `PNL_funding=` — `Find-LogMatch`; warm/HEDGE/ORPHAN — **2 ч**; soft-pass CSV reload; **`heartbeat_alive`** — **<5 мин**; HEDGE — `🚨`/`⚠️` only; ORPHAN — `🛑` only.
 
 > **Live на малых объёмах** — см. **[Фаза 4L](#фаза-4l--24ч-live-валидация-чеклист)** и `Start-Phase4Validation.ps1 -Live`.
 
@@ -526,8 +526,8 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 ### Подготовка (до старта)
 
 - [ ] `dotnet build OsEngine.sln -c Debug`; OsEngine.exe из `project/OsEngine/bin/Debug`
-- [ ] Scanner **v1.8.5** `Regime = On`, PricePNL **v1.3.65** `Regime = On`
-- [ ] В логе init: `FundingShortListSignalCarryTradeBot v1.8.5`, `FundingSignalCarryTradePNLBot v1.3.65`, `CarryTradeCore v1.6.77`, `funding ledger Engine\Log\FundingLedger`
+- [ ] Scanner **v1.8.5** `Regime = On`, PricePNL **v1.3.66** `Regime = On`
+- [ ] В логе init: `FundingShortListSignalCarryTradeBot v1.8.5`, `FundingSignalCarryTradePNLBot v1.3.66`, `CarryTradeCore v1.6.78`, `funding ledger Engine\Log\FundingLedger`
 - [ ] `Paper Trading = true` на executor (live balance filter **не** проверяется)
 - [ ] Один путь `current.csv` у scanner и executor (`Signals Path`)
 - [ ] Коннекторы Binance / Bybit / OKX / Bitget подключены, API валидны
@@ -634,7 +634,7 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 
 **Когда:** реальные ордера на **малых** объёмах; допустим старт с **уже открытыми** carry-парами. Инфраструктурные пункты (scanner, CSV diff, warm, settlement, ledger, память) — те же, что в [Фазе 4](#фаза-4--24ч-paper-валидация-чеклист); ниже — **только отличия live**.
 
-**Версии и скрипты:** Scanner v1.8.5, PNL v1.3.65, Core v1.6.77. `Invoke-Phase4Check.ps1 -Live` — tail 3000, CSV 1 h, heartbeat <5 m.
+**Версии и скрипты:** Scanner v1.8.5, PNL v1.3.66, Core v1.6.78. `Invoke-Phase4Check.ps1 -Live` — tail 3000, CSV 1 h, heartbeat <5 m.
 
 ```powershell
 cd C:\OsEngine-master\scripts
@@ -927,6 +927,20 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 
 - **Наследует core v1.6.31:** dead-code cleanup + сохранён fallback time-exit в ядре. Логика двухфазного PNL-выхода без изменений.
 - UI Version: `1.3.15 (core 1.6.31)`.
+
+### Executor v1.6.78 (2026-07-11) — TabEventThrottle thread-safety (core)
+
+- **`TabEventThrottle`:** `ShouldProcess` / `PruneInactiveKeys` под `lock(_sync)`; null-safe prune (без `Remove(null)`).
+- **Инцидент:** poll tick `PruneInactiveKeys` vs candle/funding events — concurrent Dictionary + null key.
+- **Память:** без новых коллекций/таймеров/event-подписок; reuse существующего `_sync`.
+
+### Executor PnL v1.3.66 (2026-07-11) — `FundingSignalCarryTradePNLBot` (production)
+
+- **Settlement summary:** 🟢/🔴 emoji на «Текущий settlement (модель)» по Net funding.
+- **UI cleanup:** `Exit After Hour (min)` скрыт для PNL; scanner — удалены мёртвые `Suffixes to Strip` / `Enable Debug Logs`.
+- **`Invoke-Phase4Check.ps1`:** HEDGE/ORPHAN — только critical emoji-строки.
+- **Наследует core v1.6.78.**
+- UI Version: `1.3.66 (core 1.6.78)`.
 
 ### Executor v1.6.77 (2026-07-10) — partial-fill opening rollback (core)
 

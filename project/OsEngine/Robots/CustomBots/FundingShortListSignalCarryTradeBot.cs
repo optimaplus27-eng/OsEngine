@@ -62,11 +62,9 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterInt _coinGlassCacheTtlMin;
         private StrategyParameterInt _coinGlassTimeoutSec;
         private StrategyParameterInt _scanHangTimeoutMin;
-        private StrategyParameterString _suffixesToStrip;
         private StrategyParameterInt _apiRequestDelayMs;
         private StrategyParameterBool _validateTradableInstruments;
         private StrategyParameterString _tradableRefreshTimes;
-        private StrategyParameterBool _enableDebugLogs;
 
         private StrategyParameterString _balanceReportRegime;
         private StrategyParameterString _balanceSnapshotsPath;
@@ -229,11 +227,9 @@ namespace OsEngine.Robots.Arbitrage
             _coinGlassCacheTtlMin = CreateParameter("CoinGlass Cache TTL (min)", 30, 5, 240, 5, coinglass);
             _coinGlassTimeoutSec = CreateParameter("CoinGlass Timeout (sec)", 120, 30, 300, 10, coinglass);
             _scanHangTimeoutMin = CreateParameter("Scan Hang Timeout (min)", 20, 0, 60, 1, coinglass);
-            _suffixesToStrip = CreateParameter("Suffixes to Strip", ".P, -USDT-SWAP, USDT, /USDT", tab);
             _apiRequestDelayMs = CreateParameter("API Request Delay (ms)", 500, 100, 5000, 100, "Advanced");
             _validateTradableInstruments = CreateParameter("Validate Tradable Instruments", true, "Advanced");
             _tradableRefreshTimes = CreateParameter("Tradable Refresh Times (UTC)", "00:45, 08:45, 16:45", "Advanced");
-            _enableDebugLogs = CreateParameter("Enable Debug Logs", false, "Advanced");
 
             const string balanceTab = "Balance Report";
             _balanceReportRegime = CreateParameter("Balance Report Regime", "Off", new[] { "Off", "On" }, balanceTab);

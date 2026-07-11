@@ -1,10 +1,11 @@
 FundingSignalCarryTradePNLBot (production executor)
-Version: 1.3.65
+Version: 1.3.66
 Platform: OsEngine 2.0.1.8
-Date: 2026-07-10
+Date: 2026-07-11
 
-Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.77
+Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.78
 
+Changes: v1.3.66 — settlement summary: 🟢/🔴 emoji на «Текущий settlement» по Net; UI: скрыт Exit After Hour (min) для PNL. Scanner: удалены мёртвые Suffixes to Strip / Enable Debug Logs. Phase4: HEDGE/ORPHAN — только 🚨/⚠️/🛑. Память: см. core v1.6.78.
 Changes: v1.3.65 — partial-fill opening rollback (grace + portfolio-aware close + post-sweep). Память: см. core v1.6.77.
 Changes: v1.3.64 — параметр Allow Best PNL With Open Position; relaxed batch pipeline (1 winner/settlement при открытых позициях). Память: см. core v1.6.76.
 Changes: v1.3.63 — settlement gate: RefreshPairFundingTimes + ResolveNextTargetFundingAfterHold; TryResyncStuckTargetFundingIfNeeded.
