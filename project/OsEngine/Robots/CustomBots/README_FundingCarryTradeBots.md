@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.6`, **Executor PNL `v1.3.67`** (CarryTradeCore `v1.6.81`), **Smart Money Scanner `v1.1.0` / Executor `v1.4.0`**, **ManagerBot `v1.0.5`**. MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.6`, **Executor PNL `v1.3.67`** (CarryTradeCore `v1.6.81`), **Smart Money Scanner `v1.1.0` / Executor `v1.4.0`**, **ManagerBot `v1.0.6`**. MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -33,7 +33,7 @@
 | `SmartMoneyDivergenceSupport.cs` | Логика divergence, CSV writer/parser |
 | `FundingSignals/ExchangeMarketMetricsFetcher.cs` | OI, volume24h, L/S ratios (REST) |
 | `FundingSignals/OiSnapshotStore.cs` | Снимки OI → `oi_24h_change` (batch на цикл скана) |
-| `ManagerBot.cs` / `ManagerBotSupport.cs` | Управление OsEngine/сервером (не торгует): Telegram/UI СТОП, РЕ-СТАРТ, СЕРВЕР, СТАТУС, **БОТЫ** (краткий отчёт carry-trade) |
+| `ManagerBot.cs` / `ManagerBotSupportCore.cs` (+ `ManagerBotSupport.cs` OsTrader adapter) | Управление OsEngine/сервером (не торгует): Telegram/UI СТОП, РЕ-СТАРТ, СЕРВЕР, СТАТУС, **БОТЫ** (краткий отчёт carry-trade) |
 | `DynamicCarryTradeBot.cs` | **НЕ эталон кода.** Legacy-монолит (скан + торговля в одном боте); только для ручной отладки и сравнения поведения, не для копирования логики в executor |
 
 ---
@@ -982,6 +982,13 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 
 - **Наследует core v1.6.31:** dead-code cleanup + сохранён fallback time-exit в ядре. Логика двухфазного PNL-выхода без изменений.
 - UI Version: `1.3.15 (core 1.6.31)`.
+
+### ManagerBot v1.0.6 (2026-07-11) — testable core split
+
+- **`ManagerBotSupportCore.cs`:** router, status, script executor, report formatter, `ManagerBotsReportCollectorCore.BuildSnapshot` — unit-тесты без OsTrader.
+- **`ManagerBotSupport.cs`:** OsTrader-адаптер (`ServerMaster` + `BotPanel` → `ManagerBotInstanceDescriptor`).
+- **`OsEngine.Tests`:** собирается и проходит 27 тестов ManagerBot.
+- **Память:** эфемерный `List` дескрипторов на `Collect()`; без static-коллекций/таймеров/event-подписок.
 
 ### ManagerBot v1.0.5 (2026-07-11) — платформа / Telegram
 

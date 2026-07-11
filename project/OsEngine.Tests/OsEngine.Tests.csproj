@@ -16,7 +16,7 @@
     <Compile Include="..\OsEngine\Logging\LogMessageType.cs" Link="Logging\LogMessageType.cs" />
     <Compile Include="..\OsEngine\Logging\TelegramApiEntities.cs" Link="Logging\TelegramApiEntities.cs" />
     <Compile Include="..\OsEngine\Robots\CustomBots\FundingSignalCarryTradeSupport.cs" Link="FundingSignalCarryTradeSupport.cs" />
-    <Compile Include="..\OsEngine\Robots\CustomBots\ManagerBotSupport.cs" Link="ManagerBotSupport.cs" />
+    <Compile Include="..\OsEngine\Robots\CustomBots\ManagerBotSupportCore.cs" Link="ManagerBotSupportCore.cs" />
     <Compile Include="..\OsEngine\Robots\CustomBots\CarryTradeOpenPriority.cs" Link="CarryTradeOpenPriority.cs" />
     <Compile Include="..\OsEngine\Robots\CustomBots\FundingSignals\FundingSignalsService.cs" Link="FundingSignals\FundingSignalsService.cs" />
     <Compile Include="..\OsEngine\Robots\CustomBots\FundingSignals\CoinGlassShortlistClient.cs" Link="FundingSignals\CoinGlassShortlistClient.cs" />

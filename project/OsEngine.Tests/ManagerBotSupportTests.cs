@@ -1,3 +1,4 @@
+using System.IO;
 using OsEngine.Robots.Management;
 using Xunit;
 
@@ -8,7 +9,7 @@ public class ManagerBotSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.0.5", ManagerBotVersion.Version);
+        Assert.Equal("1.0.6", ManagerBotVersion.Version);
         Assert.Equal("ManagerBot", ManagerBotVersion.BotName);
     }
 
@@ -175,12 +176,15 @@ public class ManagerBotSupportTests
     }
 
     [Fact]
-    public void BotsReportCollector_ReturnsSnapshot()
+    public void BotsReportCollector_BuildSnapshot_ReturnsSnapshot()
     {
-        ManagerBotsReportSnapshot snapshot = ManagerBotsReportCollector.Collect();
+        ManagerBotsReportSnapshot snapshot = ManagerBotsReportCollectorCore.BuildSnapshot(
+            Path.GetTempPath(),
+            Array.Empty<ManagerBotInstanceDescriptor>());
 
         Assert.NotNull(snapshot);
         Assert.NotEqual(default, snapshot.CollectedAtLocal);
+        Assert.Empty(snapshot.Bots);
     }
 
     [Fact]
