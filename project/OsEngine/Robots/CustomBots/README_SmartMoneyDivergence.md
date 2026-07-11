@@ -5,7 +5,7 @@
 | Роль | Бот | CSV |
 |------|-----|-----|
 | **Scanner (writer)** | `SmartMoneyDivergenceScannerBot` v1.2.0 | `smart_money_signals.csv` |
-| **Executor (reader)** | `SmartMoneyDivergenceExecutorBot` v1.4.2 | читает тот же файл |
+| **Executor (reader)** | `SmartMoneyDivergenceExecutorBot` v1.4.3 | читает тот же файл |
 
 Связь — только через CSV. Не смешивать с `FundingSignalCarryTradeBot` / `current.csv`.
 
@@ -249,21 +249,27 @@ flowchart LR
 - Phase 4 runbook: [`RUNBOOK_SmartMoneyDivergence_Phase4.md`](RUNBOOK_SmartMoneyDivergence_Phase4.md)
 - Сборка: `dotnet build OsEngine.sln`
 
-### Память (аудит v1.2.0 scanner / v1.4.2 executor)
+### Память (аудит v1.2.0 scanner / v1.4.3 executor)
 
 | Компонент | Политика |
 |-----------|----------|
 | Scanner | один `_pollTimer`; `_scanCts` cancel+Dispose; **`DeleteEvent` unsubscribe**; **без screener** — нет `BotTabScreener`, коннекторов, tab events |
-| Executor | один `_pollTimer`; `ParametrsChangeByUser` unsubscribe; `_reentryBlockedUntilByCoin` + `Prune` |
+| Executor | один `_pollTimer`; **`DeleteEvent` + `ParametrsChangeByUser` unsubscribe**; `_reentryBlockedUntilByCoin` + `Prune` |
 | Telegram (Smart Money) | `SmartMoneyTelegramNotifier` — один background worker + `ConcurrentQueue`; rate-limit/retry; `Dispose` (join worker 2s + `HttpClient`); без command poll/fanout static |
 | UI | `DisposeUi` закрывает PNL form |
 | Support | stateless logic; без static `Dictionary` |
+| OsEngine core | `CandleFactory` / `TimeFrameBuilder` — fallback `"Simple"` при пустом типе свечей (битые orphan `ScreenerSet.txt`) |
 
-Утечек не выявлено: нет второго poll timer, нет неограниченных static-коллекций, event-подписки снимаются в `DeleteBot`, TG-очередь не растёт после `Dispose` (воркер останавливается по `_disposed`).
+Аудит v1.4.3: исправлена утечка — executor не снимал `DeleteEvent` в `DeleteBot`. Остальное без замечаний.
 
 ---
 
 ## Changelog
+
+### Executor v1.4.3 (2026-07-11)
+
+- **Memory audit:** `DeleteEvent -= DeleteBot` в `DeleteBot` (executor удерживал ссылку на панель после удаления)
+- **OsEngine core:** `CandleFactory` / `TimeFrameBuilder` — fallback `"Simple"` при `null`/пустом типе свечей (orphan `ScreenerSet.txt`)
 
 ### Scanner v1.2.0 (2026-07-11)
 

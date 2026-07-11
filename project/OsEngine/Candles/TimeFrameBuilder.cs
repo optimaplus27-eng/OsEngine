@@ -82,6 +82,10 @@ namespace OsEngine.Entity
                     Enum.TryParse(reader.ReadLine(), out _candleCreateType);
 
                     string seriesName = reader.ReadLine();
+                    if (string.IsNullOrEmpty(seriesName))
+                    {
+                        seriesName = "Simple";
+                    }
                     CandleSeriesRealization = CandleFactory.CreateCandleSeriesRealization(seriesName);
                     CandleSeriesRealization.Init(_startProgram);
                     CandleSeriesRealization.SetSaveString(reader.ReadLine());

@@ -86,6 +86,11 @@ namespace OsEngine.Candles
 
         public static ACandlesSeriesRealization CreateCandleSeriesRealization(string nameClass)
         {
+            if (string.IsNullOrEmpty(nameClass))
+            {
+                nameClass = "Simple";
+            }
+
             ACandlesSeriesRealization series = null;
 
             try

@@ -957,6 +957,7 @@ namespace OsEngine.Robots.Arbitrage
         private void DeleteBot()
         {
             _isDisposed = true;
+            DeleteEvent -= DeleteBot;
             ParametrsChangeByUser -= OnParametersChangedByUser;
             _pollTimer?.Dispose();
             _pollTimer = null;
