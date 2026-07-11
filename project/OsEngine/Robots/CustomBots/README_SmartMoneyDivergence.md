@@ -5,7 +5,7 @@
 | Роль | Бот | CSV |
 |------|-----|-----|
 | **Scanner (writer)** | `SmartMoneyDivergenceScannerBot` v1.1.0 | `smart_money_signals.csv` |
-| **Executor (reader)** | `SmartMoneyDivergenceExecutorBot` v1.4.0 | читает тот же файл |
+| **Executor (reader)** | `SmartMoneyDivergenceExecutorBot` v1.4.1 | читает тот же файл |
 
 Связь — только через CSV. Не смешивать с `FundingSignalCarryTradeBot` / `current.csv`.
 
@@ -169,6 +169,9 @@ flowchart LR
 | Trailing Stop % | 0 (off) |
 | Funding Flip Exit | false |
 | Max Hold (hours) | 48 |
+| Smart Money TG вкл. | false |
+| Smart Money TG Bot Token | (отдельный бот) |
+| Smart Money TG Chat Id | (новый chat id) |
 | Slippage % | 0.05 |
 | Volume type | Deposit percent |
 | Volume | 1 |
@@ -186,6 +189,8 @@ flowchart LR
 ---
 
 ## Фаза 4 — 24ч paper-валидация (чеклист)
+
+Пошаговый runbook с параметрами под 4 биржи: [`RUNBOOK_SmartMoneyDivergence_Phase4.md`](RUNBOOK_SmartMoneyDivergence_Phase4.md)
 
 - [ ] Scanner `Regime = On`, executor `Paper Trading = true`, `Regime = On`
 - [ ] CSV обновляется каждые ≤ `Scan Interval` мин
@@ -219,11 +224,30 @@ flowchart LR
 - Правила: [`.cursor/rules/smart-money-divergence.mdc`](../../.cursor/rules/smart-money-divergence.mdc)
 - Carry-trade (отдельно): [`README_FundingCarryTradeBots.md`](README_FundingCarryTradeBots.md)
 - Логика + тесты: `SmartMoneyDivergenceSupport.cs`, `FundingSignalCarryTradeSupportTests.cs`
+- Phase 4 runbook: [`RUNBOOK_SmartMoneyDivergence_Phase4.md`](RUNBOOK_SmartMoneyDivergence_Phase4.md)
 - Сборка: `dotnet build OsEngine.sln`
+
+### Память (аудит v1.4.1)
+
+| Компонент | Политика |
+|-----------|----------|
+| Scanner | один `_pollTimer`; `_scanCts` cancel+Dispose в `DeleteBot`; scan hang watchdog |
+| Executor | один `_pollTimer`; `ParametrsChangeByUser` unsubscribe; `_reentryBlockedUntilByCoin` + `Prune` каждый poll |
+| Telegram (Smart Money) | `SecondaryTelegramNotifier` — только send, без polling/команд; `Dispose` в `DeleteBot` |
+| UI | `DisposeUi` закрывает PNL form |
+| Support | stateless logic; без static `Dictionary` |
+
+Утечек не выявлено: нет второго poll timer, нет неограниченных static-коллекций, event-подписки снимаются в `DeleteBot`.
 
 ---
 
 ## Changelog
+
+### Executor v1.4.1 (2026-07-11)
+
+- **Telegram (Smart Money)** — отдельный бот/token/chat id (вкладка параметров); оповещение только `[PAPER] CLOSED`
+- `SmartMoneyTelegramMessages.FormatPaperClosed` + unit-тест
+- Не затрагивает основной Telegram OsEngine и carry `Telegram (осн./доп.)`
 
 ### Scanner v1.1.0 / Executor v1.4.0 (2026-07-11)
 

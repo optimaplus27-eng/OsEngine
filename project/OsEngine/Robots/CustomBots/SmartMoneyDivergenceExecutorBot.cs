@@ -41,7 +41,11 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterDecimal _slippagePct;
         private StrategyParameterString _volumeType;
         private StrategyParameterDecimal _volumeValue;
+        private StrategyParameterBool _smTgEnabled;
+        private StrategyParameterString _smTgBotToken;
+        private StrategyParameterString _smTgChatId;
 
+        private readonly SecondaryTelegramNotifier _smartMoneyTelegram = new SecondaryTelegramNotifier();
         private System.Threading.Timer _pollTimer;
         private readonly object _sync = new object();
         private readonly Dictionary<string, DateTime> _reentryBlockedUntilByCoin = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
@@ -98,11 +102,18 @@ namespace OsEngine.Robots.Arbitrage
                 "Volume");
             _volumeValue = CreateParameter("Volume", 1m, 0.01m, 100m, 0.01m, "Volume");
 
+            const string smTelegramTab = "Telegram (Smart Money)";
+            _smTgEnabled = CreateParameter("Smart Money TG вкл.", false, smTelegramTab);
+            _smTgBotToken = CreateParameter("Smart Money TG Bot Token", string.Empty, smTelegramTab);
+            _smTgChatId = CreateParameter("Smart Money TG Chat Id", string.Empty, smTelegramTab);
+
             _ui.CreateAllTabs();
 
             SendNewLogMessage(
                 $"✅ {SmartMoneyDivergenceVersion.ExecutorBotName} v{SmartMoneyDivergenceVersion.ExecutorVersion} инициализирован",
                 LogMessageType.System);
+            ParametrsChangeByUser += OnParametersChangedByUser;
+            ConfigureSmartMoneyTelegram();
             DeleteEvent += DeleteBot;
             _pollTimer = new System.Threading.Timer(_ => PollTick(), null, PollInterval, PollInterval);
         }
@@ -617,7 +628,7 @@ namespace OsEngine.Robots.Arbitrage
                 return;
             }
 
-            ArchiveClosedTrade(uniqueComment, direction, signal, entryPrice, mark, volume, entryUtc, exitReason, isPaper: false);
+            ArchiveClosedTrade(uniqueComment, direction, signal, entryPrice, mark, volume, entryUtc, exitReason, isPaper: false, out _);
             tab.CloseAtMarket(livePosition, livePosition.OpenVolume, "SmartMoneyClose");
             SendNewLogMessage($"🔻 SmartMoney CLOSE {signal?.Symbol} — {exitReason}", LogMessageType.User);
             ClearOpenState(signal?.Symbol);
@@ -643,10 +654,45 @@ namespace OsEngine.Robots.Arbitrage
                 paper.Volume,
                 paper.EntryUtc,
                 exitReason,
-                isPaper: true);
+                isPaper: true,
+                out SmartMoneyTradeHistoryRow closeRow);
 
-            SendNewLogMessage($"[PAPER] CLOSED {paper.Symbol} — {exitReason}", LogMessageType.Trade);
+            string closeLog = $"[PAPER] CLOSED {paper.Symbol} — {exitReason}";
+            SendNewLogMessage(closeLog, LogMessageType.Trade);
+            NotifyPaperClosedTelegram(closeRow);
             ClearOpenState(paper.Symbol);
+        }
+
+        private void OnParametersChangedByUser()
+        {
+            ConfigureSmartMoneyTelegram();
+        }
+
+        private void ConfigureSmartMoneyTelegram()
+        {
+            if (_smTgEnabled == null)
+            {
+                return;
+            }
+
+            _smartMoneyTelegram.Configure(
+                _smTgEnabled.ValueBool,
+                _smTgBotToken.ValueString,
+                _smTgChatId.ValueString);
+        }
+
+        private void NotifyPaperClosedTelegram(SmartMoneyTradeHistoryRow row)
+        {
+            if (row == null || !_smartMoneyTelegram.IsConfigured)
+            {
+                return;
+            }
+
+            string message = SmartMoneyTelegramMessages.FormatPaperClosed(row);
+            if (!string.IsNullOrWhiteSpace(message))
+            {
+                _smartMoneyTelegram.Send(message);
+            }
         }
 
         private void ArchiveClosedTrade(
@@ -658,14 +704,16 @@ namespace OsEngine.Robots.Arbitrage
             decimal volume,
             DateTime entryUtc,
             string exitReason,
-            bool isPaper)
+            bool isPaper,
+            out SmartMoneyTradeHistoryRow row)
         {
+            row = null;
             if (string.IsNullOrWhiteSpace(uniqueComment) || entrySignal == null)
             {
                 return;
             }
 
-            SmartMoneyTradeHistoryRow row = SmartMoneyTradeArchiver.BuildCloseRow(
+            row = SmartMoneyTradeArchiver.BuildCloseRow(
                 uniqueComment,
                 direction,
                 entrySignal.Symbol,
@@ -834,11 +882,13 @@ namespace OsEngine.Robots.Arbitrage
         private void DeleteBot()
         {
             _isDisposed = true;
+            ParametrsChangeByUser -= OnParametersChangedByUser;
             _pollTimer?.Dispose();
             _pollTimer = null;
             _reentryBlockedUntilByCoin.Clear();
             SmartMoneyConfirmLogic.Reset(_confirmState);
             _ui.DisposeUi();
+            _smartMoneyTelegram.Dispose();
         }
 
         public override string GetNameStrategyType() => SmartMoneyDivergenceVersion.ExecutorBotName;

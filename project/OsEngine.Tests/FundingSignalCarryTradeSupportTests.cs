@@ -3688,6 +3688,29 @@ public class FundingSignalCarryTradeSupportTests
     }
 
     [Fact]
+    public void SmartMoneyTelegramMessages_FormatPaperClosed_ContainsKeyFields()
+    {
+        var row = new SmartMoneyTradeHistoryRow
+        {
+            Symbol = "GPS/USDT",
+            ExchangeId = "binance",
+            Direction = "Long",
+            EntryPrice = 0.01041m,
+            ExitPrice = 0.01052m,
+            PnlPct = 1.06m,
+            PnlUsdt = 0.11m,
+            ExitReason = "take profit 1.06%",
+            HoldMinutes = 18m
+        };
+
+        string message = SmartMoneyTelegramMessages.FormatPaperClosed(row);
+
+        Assert.Contains("[PAPER] CLOSED", message);
+        Assert.Contains("GPS/USDT", message);
+        Assert.Contains("take profit 1.06%", message);
+    }
+
+    [Fact]
     public void SmartMoneyTradeHistory_Roundtrip_PreservesFields()
     {
         var row = new SmartMoneyTradeHistoryRow

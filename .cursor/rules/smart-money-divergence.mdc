@@ -101,13 +101,35 @@ alwaysApply: false
 - Тесты в `OsEngine.Tests` (linked `SmartMoneyDivergenceSupport.cs`).
 - `dotnet build OsEngine.sln` после правок.
 
-## 11. Roadmap (не ломать границы)
+## 11. Telegram (Smart Money) v1.4.1
+
+- Вкладка **Telegram (Smart Money)** — отдельный bot token + chat id (не OsEngine, не carry).
+- Только **`[PAPER] CLOSED`** → `SmartMoneyTelegramMessages` + `SecondaryTelegramNotifier.Send`.
+- `Configure` на старте и при `ParametrsChangeByUser`; `Dispose` в `DeleteBot`.
+- Не использовать тот же token, что carry «Telegram (доп.)» — конфликт `getUpdates`.
+
+## 12. Память (аудит)
+
+| Компонент | OK |
+|-----------|-----|
+| Scanner `_pollTimer` | Dispose в DeleteBot |
+| Scanner `_scanCts` | Cancel + Dispose |
+| Executor `_pollTimer` | Dispose в DeleteBot |
+| `_reentryBlockedUntilByCoin` | Prune каждый poll + Clear на DeleteBot |
+| `_smartMoneyTelegram` | Dispose (outbound only, без command poll) |
+| `_ui` | DisposeUi |
+| `ParametrsChangeByUser` | unsubscribe в DeleteBot |
+
+Без static Dictionary; без второго poll timer.
+
+## 13. Roadmap (не ломать границы)
 
 - ~~Live re-fetch L/S, signal confirmation cycles~~ ✅ v1.2.0
 - ~~TradeHistory/PNL Report~~ ✅ v1.3.0
 - ~~CoinGlass universe~~ ✅ v1.1.0 scanner
 - ~~Funding flip exit, trailing stop, Bybit/OKX/Bitget normalization~~ ✅ v1.4.0
-- Следующий шаг: Фаза 4 paper validation (24 ч).
+- ~~Telegram (Smart Money) [PAPER] CLOSED~~ ✅ v1.4.1
+- **Фаза 4** paper validation (24 ч) — `RUNBOOK_SmartMoneyDivergence_Phase4.md`
 
 ### Антипаттерны
 
@@ -116,8 +138,9 @@ alwaysApply: false
 - Дублировать exit-логику в боте вместо `SmartMoneyExitLogic`.
 - Static-коллекции позиций без prune.
 - Второй poll timer или забытый `Dispose` таймера.
+- Использовать carry Telegram token для Smart Money TG.
 
-## 12. Фаза 4 paper (24 ч)
+## 14. Фаза 4 paper (24 ч)
 
 Чеклист: `README_SmartMoneyDivergence.md` → «Фаза 4».
 

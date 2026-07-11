@@ -14,7 +14,7 @@ namespace OsEngine.Robots.Arbitrage
     public static class SmartMoneyDivergenceVersion
     {
         public const string ScannerVersion = "1.1.0";
-        public const string ExecutorVersion = "1.4.0";
+        public const string ExecutorVersion = "1.4.1";
         public const string ScannerBotName = "SmartMoneyDivergenceScannerBot";
         public const string ExecutorBotName = "SmartMoneyDivergenceExecutorBot";
     }
@@ -1365,6 +1365,29 @@ namespace OsEngine.Robots.Arbitrage
         public static bool TryArchiveClose(SmartMoneyTradeHistoryRow row)
         {
             return SmartMoneyTradeHistoryStore.TryAppend(row);
+        }
+    }
+
+    public static class SmartMoneyTelegramMessages
+    {
+        public static string FormatPaperClosed(SmartMoneyTradeHistoryRow row)
+        {
+            if (row == null)
+            {
+                return string.Empty;
+            }
+
+            string pnlSign = row.PnlPct >= 0m ? "+" : string.Empty;
+            return
+                "📋 Smart Money [PAPER] CLOSED\n" +
+                $"Symbol: {row.Symbol}\n" +
+                $"Exchange: {row.ExchangeId}\n" +
+                $"Side: {row.Direction}\n" +
+                $"Entry: {row.EntryPrice.ToString(CultureInfo.InvariantCulture)} → " +
+                $"Exit: {row.ExitPrice.ToString(CultureInfo.InvariantCulture)}\n" +
+                $"PnL: {pnlSign}{row.PnlPct:F2}% ({pnlSign}{row.PnlUsdt:F2} USDT)\n" +
+                $"Reason: {row.ExitReason}\n" +
+                $"Hold: {row.HoldMinutes:F0} min";
         }
     }
 
