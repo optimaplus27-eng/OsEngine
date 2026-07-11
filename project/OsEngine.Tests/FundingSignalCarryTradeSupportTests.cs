@@ -18,7 +18,7 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.78", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.80", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
@@ -3309,5 +3309,96 @@ public class FundingSignalCarryTradeSupportTests
             CarryTradeLegIntegrityLogic.IntegrityAction.ClearBothGone,
             pairCloseInProgress: true,
             journal));
+    }
+
+    [Fact]
+    public void ShortLegSqueezeFilter_BlocksCrowdedShortRisk()
+    {
+        bool blocked = CarryTradeShortLegSqueezeFilterLogic.ShouldBlockEntry(
+            filterEnabled: true,
+            minShortLsAccounts: 0.8m,
+            maxShortFundingOsEnginePct: 0.1m,
+            shortLegLsAccounts: 0.72m,
+            shortLegFundingOsEngine: 0.12m,
+            out string reason);
+
+        Assert.True(blocked);
+        Assert.Contains("L/S short", reason);
+    }
+
+    [Fact]
+    public void ShortLegSqueezeFilter_FailOpenWhenNoLsData()
+    {
+        bool blocked = CarryTradeShortLegSqueezeFilterLogic.ShouldBlockEntry(
+            true, 0.8m, 0.1m, 0m, 0.2m, out _);
+
+        Assert.False(blocked);
+    }
+
+    [Fact]
+    public void LegMetricsLogic_SwapsOnOrientationFlip()
+    {
+        var pair = new CarryTradePair
+        {
+            LsRatioAccountsLong = 1.1m,
+            LsRatioAccountsShort = 0.7m,
+            LsRatioTopLong = 1.3m,
+            LsRatioTopShort = 0.9m
+        };
+
+        CarryTradeLegMetricsLogic.SwapLegMetrics(pair);
+
+        Assert.Equal(0.7m, pair.LsRatioAccountsLong);
+        Assert.Equal(1.1m, pair.LsRatioAccountsShort);
+        Assert.Equal(0.9m, pair.LsRatioTopLong);
+        Assert.Equal(1.3m, pair.LsRatioTopShort);
+    }
+
+    [Fact]
+    public void ParseLines_IncludesOptionalMarketMetricColumns()
+    {
+        const string header =
+            SampleCsvHeader +
+            ",oi_24h_change,ls_ratio_accounts,ls_ratio_top,oi_24h_change_long,ls_ratio_accounts_long,ls_ratio_top_long";
+        const string row =
+            SampleCsvRow + ",4.5,0.88,1.35,2.1,1.05,1.15";
+
+        var records = SignalCsvParser.ParseLines(new[] { header, row });
+
+        Assert.Single(records);
+        Assert.Equal(4.5m, records[0].OiChange24hPct);
+        Assert.Equal(0.88m, records[0].LsRatioAccounts);
+        Assert.Equal(1.35m, records[0].LsRatioTop);
+        Assert.Equal(2.1m, records[0].OiChange24hPctLong);
+    }
+
+    [Fact]
+    public void SmartMoneyDivergence_DetectsLongSetup()
+    {
+        var direction = SmartMoneyDivergenceLogic.DetectDirection(
+            lsTop: 1.35m,
+            lsAccounts: 0.88m,
+            new SmartMoneyDivergenceConfig());
+
+        Assert.Equal(SmartMoneyDirection.Long, direction);
+    }
+
+    [Fact]
+    public void SmartMoneyDivergence_BuildSignal_RejectsAlignedCrowd()
+    {
+        var row = new FundingMetricsRow
+        {
+            ExchangeId = "binance",
+            Symbol = "BTC/USDT",
+            MarkPrice = 100000m,
+            OpenInterest = 100m,
+            FundingRate = 0.0001m,
+            LsRatioTop = 1.25m,
+            LsRatioAccounts = 1.22m
+        };
+
+        var signal = SmartMoneyDivergenceLogic.TryBuildSignal(row, new SmartMoneyDivergenceConfig(), DateTime.UtcNow);
+
+        Assert.Null(signal);
     }
 }

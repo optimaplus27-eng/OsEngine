@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.78";
+        public const string Version = "1.6.80";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -1312,6 +1312,12 @@ namespace OsEngine.Robots.Arbitrage
         public DateTime? NextFundingLongTime { get; set; }
         public DateTime? NextFundingShortTime { get; set; }
         public DateTime? CreatedAt { get; set; }
+        public decimal OiChange24hPct { get; set; }
+        public decimal LsRatioAccounts { get; set; }
+        public decimal LsRatioTop { get; set; }
+        public decimal OiChange24hPctLong { get; set; }
+        public decimal LsRatioAccountsLong { get; set; }
+        public decimal LsRatioTopLong { get; set; }
     }
 
     public static class CoinNameNormalizer
@@ -1879,7 +1885,13 @@ namespace OsEngine.Robots.Arbitrage
                 FundingIntervalMinutes = ParseInt(GetField(fields, columnIndex, "funding_interval_minutes"), 480),
                 NextFundingLongTime = ParseDateTime(GetField(fields, columnIndex, "next_funding_long_time")),
                 NextFundingShortTime = ParseDateTime(GetField(fields, columnIndex, "next_funding_short_time")),
-                CreatedAt = ParseDateTime(GetField(fields, columnIndex, "created_at"))
+                CreatedAt = ParseDateTime(GetField(fields, columnIndex, "created_at")),
+                OiChange24hPct = ParseDecimal(GetField(fields, columnIndex, "oi_24h_change")),
+                LsRatioAccounts = ParseDecimal(GetField(fields, columnIndex, "ls_ratio_accounts")),
+                LsRatioTop = ParseDecimal(GetField(fields, columnIndex, "ls_ratio_top")),
+                OiChange24hPctLong = ParseDecimal(GetField(fields, columnIndex, "oi_24h_change_long")),
+                LsRatioAccountsLong = ParseDecimal(GetField(fields, columnIndex, "ls_ratio_accounts_long")),
+                LsRatioTopLong = ParseDecimal(GetField(fields, columnIndex, "ls_ratio_top_long"))
             };
         }
 
@@ -6381,6 +6393,14 @@ namespace OsEngine.Robots.Arbitrage
         public int SpreadPriorityScore { get; set; }
         public int LiquidityPriorityScore { get; set; }
 
+        // Метрики L/S и OI с scanner CSV (по leg_long / leg_short до live swap).
+        public decimal OiChange24hPctLong { get; set; }
+        public decimal LsRatioAccountsLong { get; set; }
+        public decimal LsRatioTopLong { get; set; }
+        public decimal OiChange24hPctShort { get; set; }
+        public decimal LsRatioAccountsShort { get; set; }
+        public decimal LsRatioTopShort { get; set; }
+
         public string SaveStr() => string.Join("%",
             SecurityName, LongExIdx, ShortExIdx, LongExName, ShortExName,
             FundingLong, FundingShort, EstimatedPnl,
@@ -6654,6 +6674,82 @@ namespace OsEngine.Robots.Arbitrage
         public bool IsLong { get; init; }
     }
 
+    public static class CarryTradeLegMetricsLogic
+    {
+        public static void ApplyCsvRecord(CarryTradePair pair, SignalCsvRecord record)
+        {
+            if (pair == null || record == null)
+            {
+                return;
+            }
+
+            pair.OiChange24hPctLong = record.OiChange24hPctLong;
+            pair.LsRatioAccountsLong = record.LsRatioAccountsLong;
+            pair.LsRatioTopLong = record.LsRatioTopLong;
+            pair.OiChange24hPctShort = record.OiChange24hPct;
+            pair.LsRatioAccountsShort = record.LsRatioAccounts;
+            pair.LsRatioTopShort = record.LsRatioTop;
+        }
+
+        public static void SwapLegMetrics(CarryTradePair pair)
+        {
+            if (pair == null)
+            {
+                return;
+            }
+
+            (pair.OiChange24hPctLong, pair.OiChange24hPctShort) = (pair.OiChange24hPctShort, pair.OiChange24hPctLong);
+            (pair.LsRatioAccountsLong, pair.LsRatioAccountsShort) = (pair.LsRatioAccountsShort, pair.LsRatioAccountsLong);
+            (pair.LsRatioTopLong, pair.LsRatioTopShort) = (pair.LsRatioTopShort, pair.LsRatioTopLong);
+        }
+
+        public static decimal GetShortLegLsAccounts(CarryTradePair pair)
+        {
+            return pair?.LsRatioAccountsShort ?? 0m;
+        }
+    }
+
+    /// <summary>
+    /// Блокирует carry-вход при риске short squeeze: мало шортов (L/S accounts) при высоком funding short-ноги.
+    /// </summary>
+    public static class CarryTradeShortLegSqueezeFilterLogic
+    {
+        public static bool ShouldBlockEntry(
+            bool filterEnabled,
+            decimal minShortLsAccounts,
+            decimal maxShortFundingOsEnginePct,
+            decimal shortLegLsAccounts,
+            decimal shortLegFundingOsEngine,
+            out string blockReason)
+        {
+            blockReason = string.Empty;
+
+            if (!filterEnabled)
+            {
+                return false;
+            }
+
+            if (shortLegLsAccounts <= 0m)
+            {
+                return false;
+            }
+
+            if (shortLegLsAccounts >= minShortLsAccounts)
+            {
+                return false;
+            }
+
+            if (shortLegFundingOsEngine <= maxShortFundingOsEnginePct)
+            {
+                return false;
+            }
+
+            blockReason =
+                $"L/S short={shortLegLsAccounts:F2} < {minShortLsAccounts:F2} и funding short={shortLegFundingOsEngine:F4}% > {maxShortFundingOsEnginePct:F4}%";
+            return true;
+        }
+    }
+
     public static class CarryTradeLegResolver
     {
         /// <summary>
@@ -6683,6 +6779,7 @@ namespace OsEngine.Robots.Arbitrage
             pair.FundingLong = fundingOnShortLeg;
             pair.FundingShort = fundingOnLongLeg;
             (pair.NextFundingTimeLong, pair.NextFundingTimeShort) = (pair.NextFundingTimeShort, pair.NextFundingTimeLong);
+            CarryTradeLegMetricsLogic.SwapLegMetrics(pair);
 
             if (pair.LongExIdx >= 0 && pair.LongExIdx < screenerTabNames.Count)
             {

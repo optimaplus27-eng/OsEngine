@@ -1,10 +1,6 @@
 FundingShortListSignalCarryTradeBot
-Version: 1.8.5
-Role: Scanner — CoinGlass shortlist → REST funding → CSV export (broad pairs, no PnL filters) + Balance Report module
+Version: 1.8.6
+Role: Scanner — CoinGlass shortlist → REST funding + OI/L/S metrics → CSV export + Balance Report module
+Changes: v1.8.6 — REST enrich: OI, volume24h, liquidity_score, ls_ratio_accounts, ls_ratio_top (4 биржи); CSV колонки oi_24h_change, ls_ratio_*, *_long; OiSnapshotStore batch (1 read/write на цикл скана, dedup 10m, prune 2d). Память: batch List эфемерный на FetchAllExchanges; JsonDocument using; без static-коллекций.
 Changes: v1.8.5 — Scan Hang Timeout default 20 мин (было 5); лог причины CoinGlass fallback в System-лог.
-Changes: v1.8.4 — Telegram «📋 Показать позиции»: live-отчёт по подключённым биржам и открытым позициям (ServerMaster / Portfolio.GetPositionOnBoard, как вкладка «Портфель»). PortfolioPositionsCollector + PortfolioPositionsReportBuilder в BalanceReportSupport. Память: on-demand snapshot в Task.Run, без статических коллекций/таймеров/подписок.
-Changes: v1.8.3 — Catch-up CSV export: если основной скан (:35) пропущен (ре-старт OsEngine), повторный экспорт при Regime=On, если до funding settlement остаётся ≥ openAt+warmLead мин (параметры Catch-up Open At / Max Minutes / Warm Lead). Primary grace :35–:39. Восстановление lastScan из created_at CSV. ShortListScanScheduleLogic — unit-тесты. Память: без новых коллекций.
-Changes: v1.8.2 — watchdog зависшего скана CoinGlass: параметр «Scan Hang Timeout (min)» (default 5). Если async-скан не завершился за N минут — отмена через CTS (TryAbortHungScan), сброс in-progress, лог предупреждения. ShortListScanWatchdogLogic — unit-тесты. Аудит памяти: без новых долгоживущих коллекций.
-Changes: v1.8.1 — захват TradFi-перпов Binance (TRADIFI_PERPETUAL) в tradable-фильтре; 107 equity/commodity/KR/pre-market инструментов.
-Changes: v1.8.0 — Scan Universe Size отдельно от Shortlist Size; ранжирование shortlist по SpreadFund после REST funding.
-Changes: v1.6.6 — Balance Report: исправлено расхождение отчёта час-к-часу с реальным live-балансом (отчёт показывал $100, а на счетах ~$300). Причина — ЧАСТИЧНЫЙ слепок: снимок брался один раз в HH:00, и если к этому моменту успела подключиться лишь часть бирж (например, только OKX), в CSV фиксировался заниженный итог. Решение — «лучший слепок за час»: снимок пишется, как только наступила минута снятия, и ДОПОЛНЯЕТСЯ в течение часа по мере подключения остальных бирж (UpsertSnapshot перезаписывает строки того же слота без дублей; обновление срабатывает при росте числа подключённых бирж). Добавлены BalanceSnapshotStore.UpsertSnapshot, TryUpdateBalanceSnapshot, CountConnectedExchanges; на рестарте текущий час самовосстанавливается.
+Changes: v1.8.4 — Telegram «📋 Показать позиции»: live-отчёт по подключённым биржам и открытым позициям.

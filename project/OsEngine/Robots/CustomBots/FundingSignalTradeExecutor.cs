@@ -1305,6 +1305,21 @@ namespace OsEngine.Robots.Arbitrage
                 fundingShort,
                 _bot.Screeners.Select(s => s.TabName).ToList());
 
+            if (CarryTradeShortLegSqueezeFilterLogic.ShouldBlockEntry(
+                    _bot.EnableShortLegSqueezeFilter.ValueBool,
+                    _bot.ShortLegSqueezeMinLsAccounts.ValueDecimal,
+                    _bot.ShortLegSqueezeMaxFundingPct.ValueDecimal,
+                    CarryTradeLegMetricsLogic.GetShortLegLsAccounts(pair),
+                    fundingShort,
+                    out string squeezeReason))
+            {
+                _bot.SendBotLog(
+                    $"⛔ {pair.SecurityName}: фильтр Short Leg Squeeze — {squeezeReason}",
+                    LogMessageType.System);
+                skipReason = "short squeeze risk";
+                return false;
+            }
+
             _connections.ResolvePairTabs(pair, out BotTabSimple tLong, out BotTabSimple tShort);
             if (!TryGetEntryPrices(tLong, tShort, out decimal askLong, out decimal bidShort, out string priceReason))
             {

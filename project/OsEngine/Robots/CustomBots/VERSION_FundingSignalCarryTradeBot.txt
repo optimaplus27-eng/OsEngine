@@ -1,12 +1,9 @@
 FundingSignalCarryTradeBot (CarryTradeCore)
-Version: 1.6.78
+Version: 1.6.80
 Platform: OsEngine 2.0.1.8
 Date: 2026-07-11
 
 Base bot: FundingSignalCarryTradeBot
+Changes: v1.6.80 — market-metrics protection: Short Leg Squeeze Filter (L/S short < 0.8 + funding short > 0.1%); CarryTradeLegMetricsLogic + swap при EnsureFundingOrientation; CSV колонки oi/ls на pair. Память: без новых static-коллекций/таймеров/event-подписок.
+Changes: v1.6.79 — (промежуточный) те же фильтры + enrich REST.
 Changes: v1.6.78 — TabEventThrottle: lock(_sync) на ShouldProcess/PruneInactiveKeys; null-safe prune; LastFundingEventByTab Clear/Remove под Sync. Память: без новых коллекций/таймеров/event-подписок.
-Changes: v1.6.77 — partial-fill opening rollback: grace 15s + active open-order defer; rollback close max(journal, portfolio); post-rollback verify/sweep (`CarryTradeOpeningResidualSweep`); `OpenRollbackAttemptedUtc` на pair (runtime, не SaveStr). Память: без static-коллекций/таймеров/event-подписок; эфемерные List на poll-tick.
-Changes: v1.6.76 — Allow Best PNL With Open Position: relaxed coin-limit vs openPairs; 1 batch winner/settlement; LastBestPnlBatchOpenSettlementUtc. Память: одно DateTime на shared state; без таймеров/event-подписок.
-Changes: v1.6.75 — CarryTradeClosePnlLogic: ResolveNextTargetFundingAfterHold, ShouldResyncStuckTargetFundingUtc, ResolveStuckTargetFundingUtc (PNL settlement gate).
-Changes: v1.6.74 — funding-window batch open: GroupByTargetFunding + TryOpenFundingWindowBatch (полный список кандидатов settlement → SelectPairsToOpen).
-Changes: v1.6.73 — settlement summary: CarryTradeSettlementSummaryBuilder + FormatSettlementSummaryMessage; OnAfterClosePairsCheck hook.

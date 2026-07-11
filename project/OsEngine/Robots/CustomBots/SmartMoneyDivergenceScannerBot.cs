@@ -1,0 +1,219 @@
+/**
+ * SmartMoneyDivergenceScannerBot — writer: REST metrics → smart_money_signals.csv
+ */
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Drawing;
+using System.Windows.Forms;
+using OsEngine;
+using OsEngine.Entity;
+using OsEngine.Logging;
+using OsEngine.OsTrader.Panels;
+using OsEngine.OsTrader.Panels.Attributes;
+using OsEngine.OsTrader.Panels.Tab;
+using OsEngine.Robots.Arbitrage.FundingSignals;
+
+namespace OsEngine.Robots.Arbitrage
+{
+    [Bot("SmartMoneyDivergenceScannerBot")]
+    public class SmartMoneyDivergenceScannerBot : BotPanel
+    {
+        private const int MaxScreeners = 4;
+        private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(10);
+
+        private readonly List<BotTabScreener> _screeners = new List<BotTabScreener>();
+        private readonly List<StrategyParameterString> _exchangeIds = new List<StrategyParameterString>();
+        private readonly List<StrategyParameterDecimal> _commissionPercents = new List<StrategyParameterDecimal>();
+        private readonly object _sync = new object();
+
+        private StrategyParameterInt _screenerCount;
+        private StrategyParameterString _regime;
+        private StrategyParameterString _signalsOutputPath;
+        private StrategyParameterInt _scanIntervalMin;
+        private StrategyParameterString _coinList;
+        private StrategyParameterInt _apiRequestDelayMs;
+        private StrategyParameterDecimal _minCompositeScore;
+        private StrategyParameterDecimal _topMinRatio;
+        private StrategyParameterInt _signalTtlMin;
+
+        private System.Threading.Timer _pollTimer;
+        private DateTime _lastScanUtc = DateTime.MinValue;
+        private volatile bool _scanInProgress;
+        private bool _isDisposed;
+
+        public SmartMoneyDivergenceScannerBot(string name, StartProgram startProgram) : base(name, startProgram)
+        {
+            if (startProgram is StartProgram.IsOsOptimizer or StartProgram.IsTester)
+            {
+                return;
+            }
+
+            InitializeParameters();
+
+            int count = Math.Min(Math.Max(_screenerCount.ValueInt, 1), MaxScreeners);
+            for (int i = 0; i < count; i++)
+            {
+                TabCreate(BotTabType.Screener);
+                _screeners.Add(TabsScreener[i]);
+            }
+
+            for (int i = 0; i < count; i++)
+            {
+                _exchangeIds.Add(CreateParameter($"Exchange Id {i + 1}", DefaultExchangeId(i), "Exchange Mapping"));
+                _commissionPercents.Add(CreateParameter($"Commission Ex {i + 1} %", 0.05m, 0m, 1m, 0.01m, "Exchange Mapping"));
+            }
+
+            SendLog(
+                $"✅ {SmartMoneyDivergenceVersion.ScannerBotName} v{SmartMoneyDivergenceVersion.ScannerVersion} инициализирован",
+                LogMessageType.System);
+            DeleteEvent += DeleteBot;
+            StartPollTimer();
+        }
+
+        private void InitializeParameters()
+        {
+            _screenerCount = CreateParameter("Screener Count", 4, 1, MaxScreeners, 1, "Settings");
+            _regime = CreateParameter("Regime", "Off", new[] { "Off", "On" }, "Settings");
+            _signalsOutputPath = CreateParameter(
+                "Signals Output Path",
+                @"C:\FundingArbitrageSignalsBot\data\signals\smart_money_signals.csv",
+                "Settings");
+            _scanIntervalMin = CreateParameter("Scan Interval (min)", 15, 1, 240, 1, "Settings");
+            _coinList = CreateParameter("Coin List (CSV)", "BTC,ETH,SOL", "Settings");
+            _apiRequestDelayMs = CreateParameter("API Request Delay (ms)", 300, 0, 5000, 50, "Settings");
+            _minCompositeScore = CreateParameter("Min Composite Score", 0.45m, 0.1m, 1m, 0.05m, "Signal Filters");
+            _topMinRatio = CreateParameter("Top Min L/S Ratio", 1.2m, 1.01m, 3m, 0.05m, "Signal Filters");
+            _signalTtlMin = CreateParameter("Signal TTL (min)", 60, 5, 480, 5, "Signal Filters");
+        }
+
+        private static string DefaultExchangeId(int index)
+        {
+            return index switch
+            {
+                0 => "binance",
+                1 => "bybit",
+                2 => "okx",
+                _ => "bitget"
+            };
+        }
+
+        private void StartPollTimer()
+        {
+            _pollTimer = new System.Threading.Timer(_ => PollTick(), null, PollInterval, PollInterval);
+        }
+
+        private void PollTick()
+        {
+            if (_isDisposed || _regime.ValueString != "On" || _scanInProgress)
+            {
+                return;
+            }
+
+            DateTime now = DateTime.UtcNow;
+            if ((now - _lastScanUtc).TotalMinutes < _scanIntervalMin.ValueInt)
+            {
+                return;
+            }
+
+            _ = RunScanAsync();
+        }
+
+        private async Task RunScanAsync()
+        {
+            if (_scanInProgress)
+            {
+                return;
+            }
+
+            _scanInProgress = true;
+            try
+            {
+                var exchangeIds = _exchangeIds
+                    .Take(_screenerCount.ValueInt)
+                    .Select(p => p.ValueString?.Trim().ToLowerInvariant())
+                    .Where(x => !string.IsNullOrEmpty(x))
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+
+                var coins = _coinList.ValueString
+                    .Split(new[] { ',', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries)
+                    .Select(c => c.Trim().ToUpperInvariant())
+                    .Where(c => !string.IsNullOrEmpty(c))
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .Select(c => c + "/USDT")
+                    .ToList();
+
+                if (exchangeIds.Count == 0 || coins.Count == 0)
+                {
+                    SendLog("⚠️ SmartMoney scan: пустой список бирж или монет", LogMessageType.System);
+                    return;
+                }
+
+                var commissions = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
+                for (int i = 0; i < Math.Min(exchangeIds.Count, _commissionPercents.Count); i++)
+                {
+                    commissions[exchangeIds[i]] = _commissionPercents[i].ValueDecimal / 100m;
+                }
+
+                var restOptions = new FundingRestFetchOptions
+                {
+                    RequestDelayMs = _apiRequestDelayMs.ValueInt,
+                    FetchMarketMetrics = true,
+                    OiSnapshotStorePath = OiSnapshotStore.ResolveDefaultPath(_signalsOutputPath.ValueString)
+                };
+
+                var restResult = await FundingRestFetcher.FetchAllExchangesAsync(
+                    exchangeIds,
+                    commissions,
+                    coins,
+                    restOptions,
+                    CancellationToken.None).ConfigureAwait(false);
+
+                var config = new SmartMoneyDivergenceConfig
+                {
+                    MinCompositeScore = _minCompositeScore.ValueDecimal,
+                    TopMinRatio = _topMinRatio.ValueDecimal,
+                    SignalTtlMinutes = _signalTtlMin.ValueInt
+                };
+
+                var signals = SmartMoneyDivergenceLogic.BuildSignals(restResult.Metrics, config);
+                string path = SmartMoneySignalCsvWriter.WriteFile(_signalsOutputPath.ValueString, signals);
+                _lastScanUtc = DateTime.UtcNow;
+
+                SendLog(
+                    $"📤 SmartMoney CSV: {signals.Count} сигналов → {path} " +
+                    $"({restResult.Metrics.Count} метрик, {restResult.RequestCount} REST)",
+                    LogMessageType.User);
+            }
+            catch (Exception ex)
+            {
+                SendLog($"⚠️ SmartMoney scan error: {ex.Message}", LogMessageType.Error);
+            }
+            finally
+            {
+                _scanInProgress = false;
+            }
+        }
+
+        private void SendLog(string message, LogMessageType type)
+        {
+            SendNewLogMessage(message, type);
+        }
+
+        private void DeleteBot()
+        {
+            lock (_sync)
+            {
+                _isDisposed = true;
+            }
+
+            _pollTimer?.Dispose();
+            _pollTimer = null;
+        }
+
+        public override string GetNameStrategyType() => SmartMoneyDivergenceVersion.ScannerBotName;
+    }
+}

@@ -15,7 +15,7 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
 {
     public static class FundingSignalsVersion
     {
-        public const string Version = "1.2.0";
+        public const string Version = "1.3.0";
         public const string ServiceName = "FundingSignalsService";
     }
 
@@ -37,6 +37,16 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
         public DateTime? NextFundingShortTime { get; set; }
         public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 
+        // Метрики short-ноги (leg_short_exchange в CSV).
+        public decimal OiChange24hPct { get; set; }
+        public decimal LsRatioAccounts { get; set; }
+        public decimal LsRatioTop { get; set; }
+
+        // Метрики long-ноги (leg_long_exchange) — для gate после live swap ориентации.
+        public decimal OiChange24hPctLong { get; set; }
+        public decimal LsRatioAccountsLong { get; set; }
+        public decimal LsRatioTopLong { get; set; }
+
         public SignalCsvRecord ToCsvRecord()
         {
             return new SignalCsvRecord
@@ -55,7 +65,13 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
                 FundingIntervalMinutes = FundingIntervalMinutes,
                 NextFundingLongTime = NextFundingLongTime,
                 NextFundingShortTime = NextFundingShortTime,
-                CreatedAt = CreatedAt
+                CreatedAt = CreatedAt,
+                OiChange24hPct = OiChange24hPct,
+                LsRatioAccounts = LsRatioAccounts,
+                LsRatioTop = LsRatioTop,
+                OiChange24hPctLong = OiChange24hPctLong,
+                LsRatioAccountsLong = LsRatioAccountsLong,
+                LsRatioTopLong = LsRatioTopLong
             };
         }
     }
@@ -73,6 +89,9 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
         public decimal LiquidityScore { get; set; }
         public int FundingIntervalMinutes { get; set; } = 480;
         public DateTime? NextFundingTime { get; set; }
+        public decimal LsRatioAccounts { get; set; }
+        public decimal LsRatioTop { get; set; }
+        public decimal? OiChange24hPct { get; set; }
     }
 
     public sealed class SignalEngineConfig
@@ -251,7 +270,10 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
                 Commission = r.Commission,
                 LiquidityScore = r.LiquidityScore,
                 FundingIntervalMinutes = r.FundingIntervalMinutes,
-                NextFundingTime = r.NextFundingTime
+                NextFundingTime = r.NextFundingTime,
+                LsRatioAccounts = r.LsRatioAccounts,
+                LsRatioTop = r.LsRatioTop,
+                OiChange24hPct = r.OiChange24hPct
             };
         }
     }
@@ -525,7 +547,13 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
                 NextFundingShortTime = FundingTimeHelper.ResolveNextFundingTime(
                     second.NextFundingTime,
                     second.FundingIntervalMinutes),
-                CreatedAt = DateTime.UtcNow
+                CreatedAt = DateTime.UtcNow,
+                OiChange24hPct = second.OiChange24hPct ?? 0m,
+                LsRatioAccounts = second.LsRatioAccounts,
+                LsRatioTop = second.LsRatioTop,
+                OiChange24hPctLong = first.OiChange24hPct ?? 0m,
+                LsRatioAccountsLong = first.LsRatioAccounts,
+                LsRatioTopLong = first.LsRatioTop
             };
         }
 
@@ -779,7 +807,9 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
             "net_profit", "pnl_pct", "capital", "total_commissions",
             "liquidity_score", "funding_interval_minutes",
             "long_funding_in", "short_funding_in",
-            "next_funding_long_time", "next_funding_short_time", "created_at"
+            "next_funding_long_time", "next_funding_short_time", "created_at",
+            "oi_24h_change", "ls_ratio_accounts", "ls_ratio_top",
+            "oi_24h_change_long", "ls_ratio_accounts_long", "ls_ratio_top_long"
         };
 
         public static string WriteFile(string path, IReadOnlyList<ArbitrageSignalRecord> signals, DateTime? now = null)
@@ -837,7 +867,13 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
                 ["short_funding_in"] = FundingTimeHelper.FormatTimeToFunding(signal.NextFundingShortTime, now),
                 ["next_funding_long_time"] = FormatIso(signal.NextFundingLongTime),
                 ["next_funding_short_time"] = FormatIso(signal.NextFundingShortTime),
-                ["created_at"] = FormatIso(signal.CreatedAt)
+                ["created_at"] = FormatIso(signal.CreatedAt),
+                ["oi_24h_change"] = FormatDecimal(signal.OiChange24hPct),
+                ["ls_ratio_accounts"] = FormatDecimal(signal.LsRatioAccounts),
+                ["ls_ratio_top"] = FormatDecimal(signal.LsRatioTop),
+                ["oi_24h_change_long"] = FormatDecimal(signal.OiChange24hPctLong),
+                ["ls_ratio_accounts_long"] = FormatDecimal(signal.LsRatioAccountsLong),
+                ["ls_ratio_top_long"] = FormatDecimal(signal.LsRatioTopLong)
             };
 
             return string.Join(",", CsvColumns.Select(col => values.TryGetValue(col, out string v) ? v : string.Empty));

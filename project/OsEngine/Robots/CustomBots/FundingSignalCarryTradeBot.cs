@@ -86,6 +86,9 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterBool _skipTradFiPerps;
         private StrategyParameterBool _enableMaxEntryPriceSpreadFilter;
         private StrategyParameterDecimal _maxEntryPriceSpreadPct;
+        private StrategyParameterBool _enableShortLegSqueezeFilter;
+        private StrategyParameterDecimal _shortLegSqueezeMinLsAccounts;
+        private StrategyParameterDecimal _shortLegSqueezeMaxFundingPct;
         private StrategyParameterString _tradFiCoins;
         private HashSet<string> _tradFiMergedSet;
         private string _tradFiMergedSetParamSource;
@@ -178,6 +181,9 @@ namespace OsEngine.Robots.Arbitrage
         internal StrategyParameterInt MaxTabsPerExchange => _maxTabsPerExchange;
         internal StrategyParameterBool EnableMaxEntryPriceSpreadFilter => _enableMaxEntryPriceSpreadFilter;
         internal StrategyParameterDecimal MaxEntryPriceSpreadPct => _maxEntryPriceSpreadPct;
+        internal StrategyParameterBool EnableShortLegSqueezeFilter => _enableShortLegSqueezeFilter;
+        internal StrategyParameterDecimal ShortLegSqueezeMinLsAccounts => _shortLegSqueezeMinLsAccounts;
+        internal StrategyParameterDecimal ShortLegSqueezeMaxFundingPct => _shortLegSqueezeMaxFundingPct;
 
         public FundingSignalCarryTradeBot(string name, StartProgram startProgram) : base(name, startProgram)
         {
@@ -458,6 +464,9 @@ namespace OsEngine.Robots.Arbitrage
             _skipTradFiPerps = CreateParameter("Skip TradFi Perps", true, openFilters);
             _enableMaxEntryPriceSpreadFilter = CreateParameter("Max Entry Price Spread Filter", false, openFilters);
             _maxEntryPriceSpreadPct = CreateParameter("Max Entry Price Spread %", 1.5m, 0.1m, 20m, 0.1m, openFilters);
+            _enableShortLegSqueezeFilter = CreateParameter("Short Leg Squeeze Filter", true, openFilters);
+            _shortLegSqueezeMinLsAccounts = CreateParameter("Short Leg Squeeze Min L/S Accounts", 0.8m, 0.1m, 3m, 0.05m, openFilters);
+            _shortLegSqueezeMaxFundingPct = CreateParameter("Short Leg Squeeze Max Funding %", 0.1m, 0.01m, 1m, 0.01m, openFilters);
             _tradFiCoins = CreateParameter("TradFi Coins (CSV)", TradFiCoinRegistry.DefaultTradFiCoins, openFilters);
 
             const string telegramTab = "Telegram (доп.)";
@@ -1499,6 +1508,7 @@ namespace OsEngine.Robots.Arbitrage
                     UniqueComment = CarryTradeUniqueComment.Build(coin)
                 };
 
+                CarryTradeLegMetricsLogic.ApplyCsvRecord(pair, record);
                 loadedPairs.Add(pair);
             }
 

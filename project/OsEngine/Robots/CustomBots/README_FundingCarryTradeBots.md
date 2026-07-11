@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.5`, **Executor PNL `v1.3.66`** (CarryTradeCore `v1.6.78`), **ManagerBot `v1.0.5`**. MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.6`, **Executor PNL `v1.3.66`** (CarryTradeCore `v1.6.80`), **Smart Money `v1.0.0`**, **ManagerBot `v1.0.5`**. MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -29,6 +29,10 @@
 | `FundingSignalPositionLifecycle.cs` | OpeningFail-откат, закрытие по `UniqueComment`, блок нового цикла при сиротах |
 | `FundingSignalCarryTradeSupport.cs` | CSV, тайминг, `CarryTradePair`, `CarryTradeClosePnlLogic` — unit-тестируемая логика |
 | `FundingShortListSignalCarryTradeBot.cs` | Production scanner — правится по необходимости |
+| `SmartMoneyDivergenceScannerBot.cs` / `SmartMoneyDivergenceExecutorBot.cs` | Отдельная схема Smart Money Divergence (single-leg, `smart_money_signals.csv`) |
+| `SmartMoneyDivergenceSupport.cs` | Логика divergence, CSV writer/parser |
+| `FundingSignals/ExchangeMarketMetricsFetcher.cs` | OI, volume24h, L/S ratios (REST) |
+| `FundingSignals/OiSnapshotStore.cs` | Снимки OI → `oi_24h_change` (batch на цикл скана) |
 | `ManagerBot.cs` / `ManagerBotSupport.cs` | Управление OsEngine/сервером (не торгует): Telegram/UI СТОП, РЕ-СТАРТ, СЕРВЕР, СТАТУС, **БОТЫ** (краткий отчёт carry-trade) |
 | `DynamicCarryTradeBot.cs` | **НЕ эталон кода.** Legacy-монолит (скан + торговля в одном боте); только для ручной отладки и сравнения поведения, не для копирования логики в executor |
 
@@ -358,11 +362,13 @@ PNL_trading = (BidЛонг − ВходЛонг)·qty + (ВходШорт − As
 Путь по умолчанию: `C:\FundingArbitrageSignalsBot\data\signals\current.csv`
 
 ```csv
-symbol,leg_long_exchange,leg_short_exchange,funding_rate_long,funding_rate_short,spread_fund,net_profit,pnl_pct,capital,total_commissions,liquidity_score,funding_interval_minutes,long_funding_in,short_funding_in,next_funding_long_time,next_funding_short_time,created_at
-BTC/USDT,binance,bybit,0.0,0.001,0.001,10.0,0.05,20000.0,0.0,2.0,480,1h 9m,1h 9m,2026-06-22T08:00:00+00:00,2026-06-22T08:00:00+00:00,2026-06-22T06:50:33+00:00
+symbol,leg_long_exchange,leg_short_exchange,funding_rate_long,funding_rate_short,spread_fund,net_profit,pnl_pct,capital,total_commissions,liquidity_score,funding_interval_minutes,long_funding_in,short_funding_in,next_funding_long_time,next_funding_short_time,created_at,oi_24h_change,ls_ratio_accounts,ls_ratio_top,oi_24h_change_long,ls_ratio_accounts_long,ls_ratio_top_long
+BTC/USDT,binance,bybit,0.0,0.001,0.001,0,0,0,0,2.0,480,1h 9m,1h 9m,2026-06-22T08:00:00+00:00,2026-06-22T08:00:00+00:00,2026-06-22T06:50:33+00:00,4.5,0.88,1.35,2.1,1.05,1.15
 ```
 
-Совместим с внешним `FundingArbitrageSignalsBot` (тот же формат колонок).
+Колонки `oi_24h_change`, `ls_ratio_*` — опциональны (старый CSV читается; поля = 0). Метрики short-ноги — без суффикса; long-ноги — `*_long` (для gate после live swap ориентации).
+
+Совместим с внешним `FundingArbitrageSignalsBot` (базовые колонки без изменений).
 
 ---
 
@@ -788,11 +794,31 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 
 | Компонент | Версия |
 |-----------|--------|
-| FundingShortListSignalCarryTradeBot | **1.8.4** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.56** |
-| FundingSignalCarryTradePNLBot | **1.3.40** |
-| FundingSignalsService | 1.2.0 |
+| FundingShortListSignalCarryTradeBot | **1.8.6** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.80** |
+| FundingSignalCarryTradePNLBot | **1.3.66** |
+| FundingSignalsService | **1.3.0** |
+| SmartMoneyDivergenceScannerBot / ExecutorBot | **1.0.0** |
 | Microsoft.Playwright | 1.50.0 |
+
+### Carry v1.6.80 / Scanner v1.8.6 / Smart Money v1.0.0 (2026-07-11)
+
+**Scanner (v1.8.6):**
+- REST enrich: OI, volume24h, `liquidity_score`, L/S accounts + top (4 биржи).
+- CSV: `oi_24h_change`, `ls_ratio_accounts`, `ls_ratio_top` (+ `*_long` для long-ноги).
+- `OiSnapshotStore` batch-сессия: один read/write OI CSV на цикл скана (не на символ); dedup 10 мин; prune 2 дня.
+
+**Executor Core (v1.6.80):**
+- **Short Leg Squeeze Filter** (default on): блок carry, если `ls_accounts_short < 0.8` и `funding_short > 0.1%` (OsEngine-единицы).
+- `CarryTradeLegMetricsLogic` + swap метрик при `EnsureFundingOrientation`.
+- Лог: `⛔ … фильтр Short Leg Squeeze`.
+
+**Smart Money Divergence (v1.0.0, отдельная схема):**
+- `SmartMoneyDivergenceScannerBot` → `smart_money_signals.csv`
+- `SmartMoneyDivergenceExecutorBot` — single-leg long/short по composite score
+- Логика: `SmartMoneyDivergenceLogic` (top vs accounts divergence + funding/OI score)
+
+**Память:** SmartMoney bots — один `_pollTimer`, dispose в `DeleteBot`; OI batch — эфемерный `List` на сессию; `ExchangeMarketMetricsFetcher` stateless + `using JsonDocument`; fail-open при L/S=0.
 
 ### Executor PnL v1.3.13 (2026-07-05) — `FundingSignalCarryTradePNLBot` (production)
 
@@ -2072,9 +2098,14 @@ CustomBots/
 ├── FundingSignals/
 │   ├── FundingSignalsService.cs
 │   ├── FundingRestFetcher.cs
+│   ├── ExchangeMarketMetricsFetcher.cs
+│   ├── OiSnapshotStore.cs
 │   ├── CoinGlassPlaywrightScraper.cs
 │   ├── CoinGlassShortlistClient.cs
 │   └── PlaywrightBootstrap.cs
+├── SmartMoneyDivergenceSupport.cs
+├── SmartMoneyDivergenceScannerBot.cs
+├── SmartMoneyDivergenceExecutorBot.cs
 ├── README_FundingCarryTradeBots.md          # этот файл
 └── VERSION_*.txt
 

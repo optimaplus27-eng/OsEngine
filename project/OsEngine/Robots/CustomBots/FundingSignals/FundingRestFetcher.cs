@@ -18,6 +18,12 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
         public int RequestDelayMs { get; set; } = 200;
         public int TimeoutSeconds { get; set; } = 15;
 
+        /// <summary>Путь к CSV снимков OI для oi_24h_change. Пусто — не считать.</summary>
+        public string OiSnapshotStorePath { get; set; } = string.Empty;
+
+        /// <summary>Запрашивать OI, volume24h и L/S ratios (доп. REST на символ).</summary>
+        public bool FetchMarketMetrics { get; set; } = true;
+
         /// <summary>
         /// Проверять, что инструмент реально торгуется на бирже (status=TRADING/live/normal),
         /// прежде чем запрашивать funding. Отсеивает делистнутые контракты, по которым биржа
@@ -83,6 +89,11 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
                 return result;
             }
 
+            using OiSnapshotBatchSession oiBatch = options.FetchMarketMetrics &&
+                                                     !string.IsNullOrWhiteSpace(options.OiSnapshotStorePath)
+                ? OiSnapshotStore.BeginBatch(options.OiSnapshotStorePath)
+                : null;
+
             foreach (string exchangeId in exchangeIds.Where(x => !string.IsNullOrWhiteSpace(x)))
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -97,7 +108,7 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
                 tradableByExchange?.TryGetValue(ex, out cachedTradable);
 
                 decimal commission = commissions != null && commissions.TryGetValue(ex, out decimal c) ? c : 0.001m;
-                var batch = await FetchExchangeAsync(ex, symbols, commission, options, cancellationToken, cachedTradable)
+                var batch = await FetchExchangeAsync(ex, symbols, commission, options, cancellationToken, cachedTradable, oiBatch)
                     .ConfigureAwait(false);
                 result.Metrics.AddRange(batch.Metrics);
                 result.RequestCount += batch.RequestCount;
@@ -220,7 +231,8 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
             decimal commission,
             FundingRestFetchOptions options,
             CancellationToken cancellationToken,
-            HashSet<string> cachedTradable = null)
+            HashSet<string> cachedTradable = null,
+            OiSnapshotBatchSession oiBatch = null)
         {
             var result = new FundingRestFetchResult();
 
@@ -269,6 +281,23 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
 
                     if (row != null)
                     {
+                        if (options.FetchMarketMetrics)
+                        {
+                            try
+                            {
+                                await ExchangeMarketMetricsFetcher.EnrichRowAsync(
+                                        row,
+                                        options,
+                                        oiBatch,
+                                        cancellationToken)
+                                    .ConfigureAwait(false);
+                            }
+                            catch
+                            {
+                                // fail-open: funding-строка остаётся, метрики = 0
+                            }
+                        }
+
                         result.Metrics.Add(row);
                     }
                     else
@@ -686,7 +715,7 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
             return BuildRow("bitget", symbol, rate, mark, commission, ParseNextFundingTime(item), 480);
         }
 
-        private static async Task<JsonDocument> GetJsonAsync(
+        internal static async Task<JsonDocument> GetJsonDocumentAsync(
             string url,
             int timeoutSeconds,
             CancellationToken cancellationToken)
@@ -697,6 +726,14 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
             response.EnsureSuccessStatusCode();
             string body = await response.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
             return JsonDocument.Parse(body);
+        }
+
+        private static async Task<JsonDocument> GetJsonAsync(
+            string url,
+            int timeoutSeconds,
+            CancellationToken cancellationToken)
+        {
+            return await GetJsonDocumentAsync(url, timeoutSeconds, cancellationToken).ConfigureAwait(false);
         }
 
         private static FundingMetricsRow BuildRow(

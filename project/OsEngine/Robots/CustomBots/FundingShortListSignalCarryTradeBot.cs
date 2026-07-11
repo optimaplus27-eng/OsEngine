@@ -896,7 +896,9 @@ namespace OsEngine.Robots.Arbitrage
                 {
                     RequestDelayMs = _apiRequestDelayMs.ValueInt,
                     TimeoutSeconds = 15,
-                    ValidateTradableInstruments = _validateTradableInstruments.ValueBool
+                    ValidateTradableInstruments = _validateTradableInstruments.ValueBool,
+                    FetchMarketMetrics = true,
+                    OiSnapshotStorePath = OiSnapshotStore.ResolveDefaultPath(_signalsOutputPath.ValueString)
                 };
 
                 // Первичная загрузка кэша торгуемых инструментов (один раз после старта);
@@ -1660,7 +1662,7 @@ namespace OsEngine.Robots.Arbitrage
 
     public static class ShortListScannerVersion
     {
-        public const string Version = "1.8.5";
+        public const string Version = "1.8.6";
         public const string BotName = "FundingShortListSignalCarryTradeBot";
     }
 
