@@ -101,14 +101,16 @@ alwaysApply: false
 - Тесты в `OsEngine.Tests` (linked `SmartMoneyDivergenceSupport.cs`).
 - `dotnet build OsEngine.sln` после правок.
 
-## 11. Telegram (Smart Money) v1.4.1
+## 11. Telegram (Smart Money) v1.4.2
 
-- Вкладка **Telegram (Smart Money)** — отдельный bot token + chat id (не OsEngine, не carry).
-- Только **`[PAPER] CLOSED`** → `SmartMoneyTelegramMessages` + `SecondaryTelegramNotifier.Send`.
-- `Configure` на старте и при `ParametrsChangeByUser`; `Dispose` в `DeleteBot`.
-- Не использовать тот же token, что carry «Telegram (доп.)» — конфликт `getUpdates`.
+- Вкладка **Telegram (Smart Money)** — отдельный bot token + основной chat id (не OsEngine, не carry).
+- **Smart Money TG уровень:** `Paper Close` (default) / `Paper Open+Close` / `All Trades` / `All Events`.
+- До **3 доп. получателей:** `Доп. получатель N Chat Id` + `Доп. получатель N уровень` (`Off` + те же уровни).
+- `SmartMoneyTelegramNotifier` + `SmartMoneyTelegramLevels.ShouldNotify` — фильтр по `SmartMoneyTelegramEventKind`.
+- `Configure` на старте и при `ParametrsChangeByUser`; `Dispose` в `DeleteBot` (worker join + `HttpClient`).
+- Outbound only — без command poll; не использовать тот же token, что carry «Telegram (доп.)».
 
-## 12. Память (аудит)
+## 12. Память (аудит v1.4.2)
 
 | Компонент | OK |
 |-----------|-----|
@@ -116,7 +118,7 @@ alwaysApply: false
 | Scanner `_scanCts` | Cancel + Dispose |
 | Executor `_pollTimer` | Dispose в DeleteBot |
 | `_reentryBlockedUntilByCoin` | Prune каждый poll + Clear на DeleteBot |
-| `_smartMoneyTelegram` | Dispose (outbound only, без command poll) |
+| `_smartMoneyTelegram` | `SmartMoneyTelegramNotifier`: один worker + queue; Dispose (join + HttpClient); без command poll |
 | `_ui` | DisposeUi |
 | `ParametrsChangeByUser` | unsubscribe в DeleteBot |
 
@@ -129,6 +131,7 @@ alwaysApply: false
 - ~~CoinGlass universe~~ ✅ v1.1.0 scanner
 - ~~Funding flip exit, trailing stop, Bybit/OKX/Bitget normalization~~ ✅ v1.4.0
 - ~~Telegram (Smart Money) [PAPER] CLOSED~~ ✅ v1.4.1
+- ~~Telegram уровни + доп. получатели~~ ✅ v1.4.2
 - **Фаза 4** paper validation (24 ч) — `RUNBOOK_SmartMoneyDivergence_Phase4.md`
 
 ### Антипаттерны

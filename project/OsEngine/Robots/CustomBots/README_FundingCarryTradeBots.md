@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.6`, **Executor PNL `v1.3.67`** (CarryTradeCore `v1.6.81`), **Smart Money Scanner `v1.1.0` / Executor `v1.4.0`**, **ManagerBot `v1.0.6`**. MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.6`, **Executor PNL `v1.3.67`** (CarryTradeCore `v1.6.81`), **Smart Money Scanner `v1.1.0` / Executor `v1.4.2`**, **ManagerBot `v1.0.6`**. MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -798,10 +798,10 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.81** |
 | FundingSignalCarryTradePNLBot | **1.3.67** |
 | FundingSignalsService | **1.3.0** |
-| SmartMoneyDivergenceScannerBot / ExecutorBot | **1.1.0 / 1.4.0** |
+| SmartMoneyDivergenceScannerBot / ExecutorBot | **1.1.0 / 1.4.2** |
 | Microsoft.Playwright | 1.50.0 |
 
-### Carry v1.6.81 / PNL v1.3.67 / Scanner v1.8.6 / Smart Money v1.1.0–1.4.0 (2026-07-11)
+### Carry v1.6.81 / PNL v1.3.67 / Scanner v1.8.6 / Smart Money v1.1.0–1.4.2 (2026-07-11)
 
 **Executor Core (v1.6.81):**
 - **Short Leg Squeeze Filter:** L/S short-ноги — **live REST** перед входом (после `EnsureFundingOrientation`); REST fail → CSV fallback; L/S=0 → fail-open.
@@ -819,15 +819,17 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 - CSV: `oi_24h_change`, `ls_ratio_accounts`, `ls_ratio_top` (+ `*_long` для long-ноги).
 - `OiSnapshotStore` batch-сессия: один read/write OI CSV на цикл скана (не на символ); dedup 10 мин; prune 2 дня.
 
-**Smart Money Divergence (v1.1.0 / v1.4.0, отдельная схема):**
+**Smart Money Divergence (v1.1.0 / v1.4.2, отдельная схема):**
 - Scanner → `smart_money_signals.csv`; Executor — single-leg long/short.
+- v1.4.2: Telegram (Smart Money) — уровни оповещений + 3 доп. получателя (`SmartMoneyTelegramNotifier`).
+- v1.4.1: отдельный TG-бот, `[PAPER] CLOSED`.
 - v1.4.0: CoinGlass universe, trailing stop, funding flip exit, Bybit/OKX/Bitget L/S normalization.
 - v1.3.0+: Signals UI, TradeHistory, PNL Report (`README_SmartMoneyDivergence.md`).
 
 **Память (аудит v1.6.81 / v1.3.67):**
 - Live L/S fetch — stateless; `using JsonDocument`; без static-коллекций/таймеров.
 - OI cascade — `OiSnapshotBatchSession` на close-poll tick (`using` + commit в Dispose); throttle `LastOiCascadeSampleUtc` на `CarryTradePair` (runtime, не SaveStr); OI-поля pair сбрасываются каждый sample.
-- SmartMoney — один `_pollTimer`, `DisposeUi` на `DeleteBot`; без static-коллекций.
+- SmartMoney — один `_pollTimer`, `SmartMoneyTelegramNotifier` Dispose в `DeleteBot`, `DisposeUi`; без static-коллекций.
 
 ### Carry v1.6.80 / Scanner v1.8.6 / Smart Money v1.0.0 (2026-07-11)
 

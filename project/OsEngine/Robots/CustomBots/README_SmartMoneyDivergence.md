@@ -5,7 +5,7 @@
 | Роль | Бот | CSV |
 |------|-----|-----|
 | **Scanner (writer)** | `SmartMoneyDivergenceScannerBot` v1.1.0 | `smart_money_signals.csv` |
-| **Executor (reader)** | `SmartMoneyDivergenceExecutorBot` v1.4.1 | читает тот же файл |
+| **Executor (reader)** | `SmartMoneyDivergenceExecutorBot` v1.4.2 | читает тот же файл |
 
 Связь — только через CSV. Не смешивать с `FundingSignalCarryTradeBot` / `current.csv`.
 
@@ -171,10 +171,31 @@ flowchart LR
 | Max Hold (hours) | 48 |
 | Smart Money TG вкл. | false |
 | Smart Money TG Bot Token | (отдельный бот) |
-| Smart Money TG Chat Id | (новый chat id) |
+| Smart Money TG Chat Id | (основной chat id) |
+| Smart Money TG уровень | Paper Close (см. ниже) |
+| Доп. получатель 1–3 Chat Id | (другие пользователи, тот же токен) |
+| Доп. получатель 1–3 уровень | Off / Paper Close / … |
 | Slippage % | 0.05 |
 | Volume type | Deposit percent |
 | Volume | 1 |
+
+---
+
+## Telegram (Smart Money) v1.4.2
+
+Отдельный бот/token — **не** OsEngine и **не** carry `Telegram (осн./доп.)`.
+
+| Уровень | События |
+|---------|---------|
+| **Paper Close** | только `[PAPER] CLOSED` (default) |
+| **Paper Open+Close** | paper open + paper close |
+| **All Trades** | + live open/close |
+| **All Events** | + confirm, entry blocked |
+| **Off** | для доп. получателей — отключить |
+
+До **3 доп. получателей** (chat id + свой уровень) на том же Smart Money bot token — как carry `Доп. получатель N`.
+
+События: `SmartMoneyTelegramNotifier` + `SmartMoneyTelegramLevels.ShouldNotify`; outbound only, без command poll.
 
 ---
 
@@ -227,21 +248,28 @@ flowchart LR
 - Phase 4 runbook: [`RUNBOOK_SmartMoneyDivergence_Phase4.md`](RUNBOOK_SmartMoneyDivergence_Phase4.md)
 - Сборка: `dotnet build OsEngine.sln`
 
-### Память (аудит v1.4.1)
+### Память (аудит v1.4.2)
 
 | Компонент | Политика |
 |-----------|----------|
 | Scanner | один `_pollTimer`; `_scanCts` cancel+Dispose в `DeleteBot`; scan hang watchdog |
 | Executor | один `_pollTimer`; `ParametrsChangeByUser` unsubscribe; `_reentryBlockedUntilByCoin` + `Prune` каждый poll |
-| Telegram (Smart Money) | `SecondaryTelegramNotifier` — только send, без polling/команд; `Dispose` в `DeleteBot` |
+| Telegram (Smart Money) | `SmartMoneyTelegramNotifier` — один background worker + `ConcurrentQueue`; rate-limit/retry; `Dispose` (join worker 2s + `HttpClient`); без command poll/fanout static |
 | UI | `DisposeUi` закрывает PNL form |
 | Support | stateless logic; без static `Dictionary` |
 
-Утечек не выявлено: нет второго poll timer, нет неограниченных static-коллекций, event-подписки снимаются в `DeleteBot`.
+Утечек не выявлено: нет второго poll timer, нет неограниченных static-коллекций, event-подписки снимаются в `DeleteBot`, TG-очередь не растёт после `Dispose` (воркер останавливается по `_disposed`).
 
 ---
 
 ## Changelog
+
+### Executor v1.4.2 (2026-07-11)
+
+- **Telegram (Smart Money)** — уровень оповещений для основного chat id + до 3 доп. получателей (chat id + уровень), паттерн как carry
+- `SmartMoneyTelegramNotifier`, `SmartMoneyTelegramLevels`, `SmartMoneyTelegramEventKind`
+- События: paper open/close, live open/close, entry blocked, confirm progress
+- Unit-тесты `SmartMoneyTelegramLevels_ShouldNotify_FiltersByLevel`
 
 ### Executor v1.4.1 (2026-07-11)
 

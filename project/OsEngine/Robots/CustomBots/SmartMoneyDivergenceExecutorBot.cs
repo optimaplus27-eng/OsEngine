@@ -21,6 +21,7 @@ namespace OsEngine.Robots.Arbitrage
     {
         private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(5);
         private const string PositionCommentPrefix = "SmartMoneyDiv";
+        private const int SmTgExtraRecipientSlots = 3;
 
         private BotTabScreener _screener;
         private StrategyParameterString _regime;
@@ -44,8 +45,11 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterBool _smTgEnabled;
         private StrategyParameterString _smTgBotToken;
         private StrategyParameterString _smTgChatId;
+        private StrategyParameterString _smTgLevel;
+        private readonly List<StrategyParameterString> _smTgExtraChatIds = new List<StrategyParameterString>();
+        private readonly List<StrategyParameterString> _smTgExtraLevels = new List<StrategyParameterString>();
 
-        private readonly SecondaryTelegramNotifier _smartMoneyTelegram = new SecondaryTelegramNotifier();
+        private readonly SmartMoneyTelegramNotifier _smartMoneyTelegram = new SmartMoneyTelegramNotifier();
         private System.Threading.Timer _pollTimer;
         private readonly object _sync = new object();
         private readonly Dictionary<string, DateTime> _reentryBlockedUntilByCoin = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
@@ -106,6 +110,22 @@ namespace OsEngine.Robots.Arbitrage
             _smTgEnabled = CreateParameter("Smart Money TG вкл.", false, smTelegramTab);
             _smTgBotToken = CreateParameter("Smart Money TG Bot Token", string.Empty, smTelegramTab);
             _smTgChatId = CreateParameter("Smart Money TG Chat Id", string.Empty, smTelegramTab);
+            _smTgLevel = CreateParameter(
+                "Smart Money TG уровень",
+                SmartMoneyTelegramLevels.PaperCloseOnly,
+                SmartMoneyTelegramLevels.PrimaryLevels,
+                smTelegramTab);
+
+            for (int i = 1; i <= SmTgExtraRecipientSlots; i++)
+            {
+                _smTgExtraChatIds.Add(CreateParameter(
+                    $"Доп. получатель {i} Chat Id", string.Empty, smTelegramTab));
+                _smTgExtraLevels.Add(CreateParameter(
+                    $"Доп. получатель {i} уровень",
+                    SmartMoneyTelegramLevels.Off,
+                    SmartMoneyTelegramLevels.WithOff,
+                    smTelegramTab));
+            }
 
             _ui.CreateAllTabs();
 
@@ -362,6 +382,9 @@ namespace OsEngine.Robots.Arbitrage
 
             _lastConfirmLogKey = logKey;
             SendNewLogMessage($"⏳ SmartMoney confirm {cycles}/{required}", LogMessageType.System);
+            NotifySmartMoneyTelegram(
+                SmartMoneyTelegramEventKind.ConfirmProgress,
+                SmartMoneyTelegramMessages.FormatConfirmProgress(cycles, required));
         }
 
         private async Task RunRefetchAndOpenAsync(SmartMoneySignalRecord csvSignal)
@@ -410,6 +433,9 @@ namespace OsEngine.Robots.Arbitrage
                 if (!validation.IsValid)
                 {
                     SendNewLogMessage($"⛔ SmartMoney entry blocked: {validation.BlockReason}", LogMessageType.System);
+                    NotifySmartMoneyTelegram(
+                        SmartMoneyTelegramEventKind.EntryBlocked,
+                        SmartMoneyTelegramMessages.FormatEntryBlocked(csvSignal.Symbol, validation.BlockReason));
                     SmartMoneyConfirmLogic.Reset(_confirmState);
                     return;
                 }
@@ -494,6 +520,14 @@ namespace OsEngine.Robots.Arbitrage
             SendNewLogMessage(
                 $"⚡ SmartMoney EXECUTE {signal.Symbol} {signal.Direction} score={signal.CompositeScore:F2} div={signal.DivScore:F2}",
                 LogMessageType.User);
+            NotifySmartMoneyTelegram(
+                SmartMoneyTelegramEventKind.LiveOpen,
+                SmartMoneyTelegramMessages.FormatLiveOpened(
+                    signal.Symbol,
+                    signal.ExchangeId,
+                    signal.Direction,
+                    signal.CompositeScore,
+                    signal.DivScore));
         }
 
         private void OpenPaperPosition(
@@ -537,6 +571,14 @@ namespace OsEngine.Robots.Arbitrage
             SendNewLogMessage(
                 $"[PAPER] {sideLabel} {signal.Symbol} @ {signal.ExchangeId} score={signal.CompositeScore:F2} div={signal.DivScore:F2}",
                 LogMessageType.Trade);
+            NotifySmartMoneyTelegram(
+                SmartMoneyTelegramEventKind.PaperOpen,
+                SmartMoneyTelegramMessages.FormatPaperOpened(
+                    signal.Symbol,
+                    signal.ExchangeId,
+                    sideLabel,
+                    signal.CompositeScore,
+                    signal.DivScore));
         }
 
         private void TryManageExit()
@@ -631,6 +673,9 @@ namespace OsEngine.Robots.Arbitrage
             ArchiveClosedTrade(uniqueComment, direction, signal, entryPrice, mark, volume, entryUtc, exitReason, isPaper: false, out _);
             tab.CloseAtMarket(livePosition, livePosition.OpenVolume, "SmartMoneyClose");
             SendNewLogMessage($"🔻 SmartMoney CLOSE {signal?.Symbol} — {exitReason}", LogMessageType.User);
+            NotifySmartMoneyTelegram(
+                SmartMoneyTelegramEventKind.LiveClose,
+                SmartMoneyTelegramMessages.FormatLiveClosed(signal?.Symbol ?? string.Empty, exitReason));
             ClearOpenState(signal?.Symbol);
         }
 
@@ -678,21 +723,51 @@ namespace OsEngine.Robots.Arbitrage
             _smartMoneyTelegram.Configure(
                 _smTgEnabled.ValueBool,
                 _smTgBotToken.ValueString,
-                _smTgChatId.ValueString);
+                _smTgChatId.ValueString,
+                _smTgLevel.ValueString,
+                BuildSmartMoneyExtraRecipients());
+        }
+
+        private List<SmartMoneyTelegramRecipientConfig> BuildSmartMoneyExtraRecipients()
+        {
+            var list = new List<SmartMoneyTelegramRecipientConfig>();
+            for (int i = 0; i < SmTgExtraRecipientSlots; i++)
+            {
+                string chatId = _smTgExtraChatIds[i].ValueString;
+                string level = _smTgExtraLevels[i].ValueString;
+                var recipient = new SmartMoneyTelegramRecipientConfig
+                {
+                    ChatId = chatId,
+                    Level = level
+                };
+                if (recipient.IsActive)
+                {
+                    list.Add(recipient);
+                }
+            }
+
+            return list;
+        }
+
+        private void NotifySmartMoneyTelegram(SmartMoneyTelegramEventKind kind, string message)
+        {
+            if (string.IsNullOrWhiteSpace(message))
+            {
+                return;
+            }
+
+            _smartMoneyTelegram.Send(kind, message);
         }
 
         private void NotifyPaperClosedTelegram(SmartMoneyTradeHistoryRow row)
         {
-            if (row == null || !_smartMoneyTelegram.IsConfigured)
+            if (row == null)
             {
                 return;
             }
 
             string message = SmartMoneyTelegramMessages.FormatPaperClosed(row);
-            if (!string.IsNullOrWhiteSpace(message))
-            {
-                _smartMoneyTelegram.Send(message);
-            }
+            NotifySmartMoneyTelegram(SmartMoneyTelegramEventKind.PaperClose, message);
         }
 
         private void ArchiveClosedTrade(

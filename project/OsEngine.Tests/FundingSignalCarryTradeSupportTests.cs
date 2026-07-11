@@ -3710,6 +3710,22 @@ public class FundingSignalCarryTradeSupportTests
         Assert.Contains("take profit 1.06%", message);
     }
 
+    [Theory]
+    [InlineData(SmartMoneyTelegramLevels.PaperCloseOnly, SmartMoneyTelegramEventKind.PaperClose, true)]
+    [InlineData(SmartMoneyTelegramLevels.PaperCloseOnly, SmartMoneyTelegramEventKind.PaperOpen, false)]
+    [InlineData(SmartMoneyTelegramLevels.PaperTrades, SmartMoneyTelegramEventKind.PaperOpen, true)]
+    [InlineData(SmartMoneyTelegramLevels.AllTrades, SmartMoneyTelegramEventKind.LiveOpen, true)]
+    [InlineData(SmartMoneyTelegramLevels.AllTrades, SmartMoneyTelegramEventKind.ConfirmProgress, false)]
+    [InlineData(SmartMoneyTelegramLevels.AllEvents, SmartMoneyTelegramEventKind.ConfirmProgress, true)]
+    [InlineData(SmartMoneyTelegramLevels.Off, SmartMoneyTelegramEventKind.PaperClose, false)]
+    public void SmartMoneyTelegramLevels_ShouldNotify_FiltersByLevel(
+        string level,
+        SmartMoneyTelegramEventKind kind,
+        bool expected)
+    {
+        Assert.Equal(expected, SmartMoneyTelegramLevels.ShouldNotify(level, kind));
+    }
+
     [Fact]
     public void SmartMoneyTradeHistory_Roundtrip_PreservesFields()
     {

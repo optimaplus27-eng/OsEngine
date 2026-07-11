@@ -2,11 +2,14 @@
  * Smart Money Divergence — чистая логика, CSV и скоринг.
  */
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Net.Http;
 using System.Text;
+using System.Threading;
 using OsEngine.Robots.Arbitrage.FundingSignals;
 
 namespace OsEngine.Robots.Arbitrage
@@ -14,7 +17,7 @@ namespace OsEngine.Robots.Arbitrage
     public static class SmartMoneyDivergenceVersion
     {
         public const string ScannerVersion = "1.1.0";
-        public const string ExecutorVersion = "1.4.1";
+        public const string ExecutorVersion = "1.4.2";
         public const string ScannerBotName = "SmartMoneyDivergenceScannerBot";
         public const string ExecutorBotName = "SmartMoneyDivergenceExecutorBot";
     }
@@ -1370,6 +1373,21 @@ namespace OsEngine.Robots.Arbitrage
 
     public static class SmartMoneyTelegramMessages
     {
+        public static string FormatPaperOpened(
+            string symbol,
+            string exchangeId,
+            string side,
+            decimal compositeScore,
+            decimal divScore)
+        {
+            return
+                "📋 Smart Money [PAPER] OPEN\n" +
+                $"Symbol: {symbol}\n" +
+                $"Exchange: {exchangeId}\n" +
+                $"Side: {side}\n" +
+                $"Score: {compositeScore:F2} div: {divScore:F2}";
+        }
+
         public static string FormatPaperClosed(SmartMoneyTradeHistoryRow row)
         {
             if (row == null)
@@ -1388,6 +1406,318 @@ namespace OsEngine.Robots.Arbitrage
                 $"PnL: {pnlSign}{row.PnlPct:F2}% ({pnlSign}{row.PnlUsdt:F2} USDT)\n" +
                 $"Reason: {row.ExitReason}\n" +
                 $"Hold: {row.HoldMinutes:F0} min";
+        }
+
+        public static string FormatLiveOpened(
+            string symbol,
+            string exchangeId,
+            string side,
+            decimal compositeScore,
+            decimal divScore)
+        {
+            return
+                "⚡ Smart Money [LIVE] OPEN\n" +
+                $"Symbol: {symbol}\n" +
+                $"Exchange: {exchangeId}\n" +
+                $"Side: {side}\n" +
+                $"Score: {compositeScore:F2} div: {divScore:F2}";
+        }
+
+        public static string FormatLiveClosed(string symbol, string exitReason)
+        {
+            return
+                "🔻 Smart Money [LIVE] CLOSED\n" +
+                $"Symbol: {symbol}\n" +
+                $"Reason: {exitReason}";
+        }
+
+        public static string FormatEntryBlocked(string symbol, string reason)
+        {
+            return
+                "⛔ Smart Money entry blocked\n" +
+                $"Symbol: {symbol}\n" +
+                $"Reason: {reason}";
+        }
+
+        public static string FormatConfirmProgress(int cycles, int required)
+        {
+            return $"⏳ SmartMoney confirm {cycles}/{required}";
+        }
+    }
+
+    public enum SmartMoneyTelegramEventKind
+    {
+        PaperOpen,
+        PaperClose,
+        LiveOpen,
+        LiveClose,
+        EntryBlocked,
+        ConfirmProgress,
+        SystemInfo
+    }
+
+    public static class SmartMoneyTelegramLevels
+    {
+        public const string Off = "Off";
+        public const string PaperCloseOnly = "Paper Close";
+        public const string PaperTrades = "Paper Open+Close";
+        public const string AllTrades = "All Trades";
+        public const string AllEvents = "All Events";
+
+        public static readonly string[] PrimaryLevels =
+        {
+            PaperCloseOnly,
+            PaperTrades,
+            AllTrades,
+            AllEvents
+        };
+
+        public static readonly string[] WithOff =
+        {
+            Off,
+            PaperCloseOnly,
+            PaperTrades,
+            AllTrades,
+            AllEvents
+        };
+
+        public static bool ShouldNotify(string level, SmartMoneyTelegramEventKind kind)
+        {
+            switch (level ?? Off)
+            {
+                case Off:
+                    return false;
+                case PaperCloseOnly:
+                    return kind == SmartMoneyTelegramEventKind.PaperClose;
+                case PaperTrades:
+                    return kind == SmartMoneyTelegramEventKind.PaperOpen
+                        || kind == SmartMoneyTelegramEventKind.PaperClose;
+                case AllTrades:
+                    return kind == SmartMoneyTelegramEventKind.PaperOpen
+                        || kind == SmartMoneyTelegramEventKind.PaperClose
+                        || kind == SmartMoneyTelegramEventKind.LiveOpen
+                        || kind == SmartMoneyTelegramEventKind.LiveClose;
+                case AllEvents:
+                default:
+                    return true;
+            }
+        }
+    }
+
+    public sealed class SmartMoneyTelegramRecipientConfig
+    {
+        public string ChatId { get; set; } = string.Empty;
+        public string Level { get; set; } = SmartMoneyTelegramLevels.Off;
+
+        public bool IsActive =>
+            !string.IsNullOrWhiteSpace(ChatId)
+            && !string.Equals(Level, SmartMoneyTelegramLevels.Off, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Отдельный Telegram Smart Money: основной chat + доп. получатели, фильтр по типу события.
+    /// </summary>
+    public sealed class SmartMoneyTelegramNotifier : IDisposable
+    {
+        private readonly ConcurrentQueue<string> _queue = new ConcurrentQueue<string>();
+        private readonly object _sync = new object();
+        private readonly HttpClient _httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+
+        private volatile bool _enabled;
+        private volatile bool _disposed;
+        private string _botToken = string.Empty;
+        private SmartMoneyTelegramRecipientConfig[] _recipients = Array.Empty<SmartMoneyTelegramRecipientConfig>();
+        private Thread _worker;
+
+        private const int SendMaxRetries = 3;
+        private const int SendMinIntervalMs = 1100;
+        private DateTime _lastSendUtc = DateTime.MinValue;
+
+        public void Configure(
+            bool enabled,
+            string botToken,
+            string primaryChatId,
+            string primaryLevel,
+            IReadOnlyList<SmartMoneyTelegramRecipientConfig> extraRecipients)
+        {
+            _enabled = enabled;
+            _botToken = botToken?.Trim() ?? string.Empty;
+
+            var list = new List<SmartMoneyTelegramRecipientConfig>();
+            if (!string.IsNullOrWhiteSpace(primaryChatId))
+            {
+                list.Add(new SmartMoneyTelegramRecipientConfig
+                {
+                    ChatId = primaryChatId.Trim(),
+                    Level = primaryLevel ?? SmartMoneyTelegramLevels.PaperCloseOnly
+                });
+            }
+
+            if (extraRecipients != null)
+            {
+                foreach (SmartMoneyTelegramRecipientConfig extra in extraRecipients)
+                {
+                    if (extra != null && extra.IsActive)
+                    {
+                        list.Add(new SmartMoneyTelegramRecipientConfig
+                        {
+                            ChatId = extra.ChatId.Trim(),
+                            Level = extra.Level ?? SmartMoneyTelegramLevels.Off
+                        });
+                    }
+                }
+            }
+
+            _recipients = list.ToArray();
+        }
+
+        public void Send(SmartMoneyTelegramEventKind kind, string message)
+        {
+            if (!_enabled || _disposed || string.IsNullOrWhiteSpace(message) || _botToken.Length == 0)
+            {
+                return;
+            }
+
+            SmartMoneyTelegramRecipientConfig[] recipients = _recipients;
+            if (recipients.Length == 0)
+            {
+                return;
+            }
+
+            bool enqueued = false;
+            foreach (SmartMoneyTelegramRecipientConfig recipient in recipients)
+            {
+                if (!SmartMoneyTelegramLevels.ShouldNotify(recipient.Level, kind))
+                {
+                    continue;
+                }
+
+                _queue.Enqueue($"{recipient.ChatId}\t{message}");
+                enqueued = true;
+            }
+
+            if (enqueued)
+            {
+                EnsureWorker();
+            }
+        }
+
+        public void Dispose()
+        {
+            _disposed = true;
+            Thread worker = _worker;
+            if (worker != null && worker.IsAlive)
+            {
+                try
+                {
+                    worker.Join(TimeSpan.FromSeconds(2));
+                }
+                catch
+                {
+                    // ignored
+                }
+            }
+
+            _httpClient.Dispose();
+        }
+
+        private void EnsureWorker()
+        {
+            if (_worker != null || _disposed)
+            {
+                return;
+            }
+
+            lock (_sync)
+            {
+                if (_worker != null || _disposed)
+                {
+                    return;
+                }
+
+                _worker = new Thread(Pump)
+                {
+                    IsBackground = true,
+                    Name = "SmartMoneyTelegramNotifier"
+                };
+                _worker.Start();
+            }
+        }
+
+        private void Pump()
+        {
+            while (!_disposed)
+            {
+                if (!_queue.TryDequeue(out string item))
+                {
+                    Thread.Sleep(50);
+                    continue;
+                }
+
+                int tab = item.IndexOf('\t');
+                if (tab <= 0)
+                {
+                    continue;
+                }
+
+                string chatId = item.Substring(0, tab);
+                string text = item.Substring(tab + 1);
+                SendNow(chatId, text);
+            }
+        }
+
+        private void SendNow(string chatId, string text)
+        {
+            string token = _botToken;
+            if (token.Length == 0 || string.IsNullOrWhiteSpace(chatId))
+            {
+                return;
+            }
+
+            try
+            {
+                TimeSpan elapsed = DateTime.UtcNow - _lastSendUtc;
+                if (elapsed.TotalMilliseconds < SendMinIntervalMs)
+                {
+                    Thread.Sleep(SendMinIntervalMs - (int)elapsed.TotalMilliseconds);
+                }
+
+                string url = $"https://api.telegram.org/bot{token}/sendMessage" +
+                             $"?chat_id={Uri.EscapeDataString(chatId)}" +
+                             $"&text={Uri.EscapeDataString(text)}" +
+                             $"&disable_web_page_preview=true";
+
+                for (int attempt = 0; attempt <= SendMaxRetries; attempt++)
+                {
+                    HttpResponseMessage response = _httpClient.GetAsync(url).Result;
+                    _lastSendUtc = DateTime.UtcNow;
+
+                    if (response.IsSuccessStatusCode)
+                    {
+                        _ = response.Content.ReadAsStringAsync().Result;
+                        return;
+                    }
+
+                    if ((int)response.StatusCode == 429)
+                    {
+                        int retryAfter = 5;
+                        if (response.Headers.RetryAfter?.Delta != null)
+                        {
+                            retryAfter = (int)response.Headers.RetryAfter.Delta.Value.TotalSeconds + 1;
+                        }
+
+                        Thread.Sleep(retryAfter * 1000);
+                        continue;
+                    }
+
+                    _ = response.Content.ReadAsStringAsync().Result;
+                    return;
+                }
+            }
+            catch
+            {
+                // Сетевые ошибки TG не должны влиять на торговлю.
+            }
         }
     }
 
