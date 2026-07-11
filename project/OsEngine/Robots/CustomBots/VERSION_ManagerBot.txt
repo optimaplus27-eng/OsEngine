@@ -1,6 +1,8 @@
 Bot: ManagerBot
-Version: 1.0.4
-Role: Управление платформой OsEngine и Windows-сервером (не торгует). Команды из Telegram и UI: стоп/рестарт OsEngine, перезагрузка сервера, статус.
+Version: 1.0.5
+Role: Управление платформой OsEngine и Windows-сервером (не торгует). Команды из Telegram и UI: стоп/рестарт OsEngine, перезагрузка сервера, статус, краткий отчёт по ботам.
+
+Changes: v1.0.5 — кнопка 🤖 БОТЫ в Telegram (отдельная строка клавиатуры) и UI «Управление»; краткий отчёт carry-trade: regime/версии экземпляров, сканер, CSV, heartbeat, открытые пары, settlement, HEDGE/ORPHAN за 2ч. Сбор через ServerMaster + tail логов Engine. Память: без новых таймеров/подписок; чтение логов по запросу команды; static compiled Regex для HEDGE/ORPHAN; эфемерные List/snapshot без удержания в полях класса; DeleteBot/Dispose без изменений.
 
 Changes: v1.0.4 — СТАТУС (и ответы команд из Telegram): убрано двойное сообщение — NotifyUser + SendLog дублировали secondary Telegram. DeliverUserFacingMessage: Telegram → NotifyUser + лог OsEngine; UI → SendLog. Память: без новых подписок/таймеров/коллекций; DeleteBot/Dispose без изменений.
 

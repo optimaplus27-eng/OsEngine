@@ -8,20 +8,21 @@ public class ManagerBotSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.0.4", ManagerBotVersion.Version);
+        Assert.Equal("1.0.5", ManagerBotVersion.Version);
         Assert.Equal("ManagerBot", ManagerBotVersion.BotName);
     }
 
     [Fact]
-    public void TelegramMenu_HasFourCommands()
+    public void TelegramMenu_HasFiveCommands()
     {
         var menu = ManagerTelegramMenuFactory.Create();
 
-        Assert.Equal(4, menu.Length);
+        Assert.Equal(5, menu.Length);
         Assert.Contains(menu, c => c.Command == ManagerBotCommandIds.Stop && c.Description.Contains("СТОП"));
         Assert.Contains(menu, c => c.Command == ManagerBotCommandIds.Restart && c.Description.Contains("РЕ-СТАРТ"));
         Assert.Contains(menu, c => c.Command == ManagerBotCommandIds.ServerReboot && c.Description.Contains("СЕРВЕР"));
         Assert.Contains(menu, c => c.Command == ManagerBotCommandIds.Status && c.Description.Contains("СТАТУС"));
+        Assert.Contains(menu, c => c.Command == ManagerBotCommandIds.Bots && c.Description.Contains("БОТЫ"));
     }
 
     [Theory]
@@ -29,6 +30,7 @@ public class ManagerBotSupportTests
     [InlineData(ManagerBotCommandIds.Restart, ManagerBotAction.RestartOsEngine)]
     [InlineData(ManagerBotCommandIds.ServerReboot, ManagerBotAction.RebootServer)]
     [InlineData(ManagerBotCommandIds.Status, ManagerBotAction.ShowStatus)]
+    [InlineData(ManagerBotCommandIds.Bots, ManagerBotAction.ShowBotsReport)]
     public void CommandRouter_ResolvesKnownCommands(string command, ManagerBotAction expected)
     {
         Assert.True(ManagerCommandRouter.TryResolve(command, out ManagerBotAction action));
@@ -68,7 +70,8 @@ public class ManagerBotSupportTests
                      ManagerBotAction.StopOsEngine,
                      ManagerBotAction.RestartOsEngine,
                      ManagerBotAction.RebootServer,
-                     ManagerBotAction.ShowStatus
+                     ManagerBotAction.ShowStatus,
+                     ManagerBotAction.ShowBotsReport
                  })
         {
             Assert.False(string.IsNullOrWhiteSpace(ManagerBotUiHints.GetButtonCaption(action)));
@@ -121,6 +124,63 @@ public class ManagerBotSupportTests
         string text = ManagerStatusFormatter.Format(snapshot);
 
         Assert.Contains("❌ Не запущен", text);
+    }
+
+    [Fact]
+    public void BotsReportFormatter_IncludesKeySections()
+    {
+        var snapshot = new ManagerBotsReportSnapshot
+        {
+            CollectedAtLocal = new DateTime(2026, 7, 11, 6, 16, 30),
+            Bots =
+            {
+                new ManagerBotEntrySnapshot
+                {
+                    InstanceName = "v140",
+                    BotType = "FundingShortListSignalCarryTradeBot",
+                    Regime = "On",
+                    Version = "1.8.5"
+                },
+                new ManagerBotEntrySnapshot
+                {
+                    InstanceName = "PricePNL",
+                    BotType = "FundingSignalCarryTradePNLBot",
+                    Regime = "On",
+                    Version = "1.3.66"
+                }
+            },
+            ScannerInstance = "v140",
+            ScannerLastCycleAgeMinutes = 12,
+            PnlInstance = "PricePNL",
+            PnlVersion = "1.3.66",
+            CoreVersion = "1.6.78",
+            PaperTrading = "False",
+            HeartbeatAgeMinutes = 2,
+            OpenPairsLabel = "1 (SKL)",
+            LedgerFileCount = 1,
+            LastSettlementLine = "PNL_funding=+0.1558 USDT ≥ 0",
+            CsvExists = true,
+            CsvAgeMinutes = 8,
+            CsvPath = @"C:\FundingArbitrageSignalsBot\data\signals\current.csv"
+        };
+
+        string text = ManagerBotsReportFormatter.Format(snapshot);
+
+        Assert.Contains("Краткий отчёт по ботам", text);
+        Assert.Contains("v140", text);
+        Assert.Contains("PricePNL", text);
+        Assert.Contains("1.3.66 / core 1.6.78", text);
+        Assert.Contains("PNL_funding=", text);
+        Assert.Contains("HEDGE/ORPHAN", text);
+    }
+
+    [Fact]
+    public void BotsReportCollector_ReturnsSnapshot()
+    {
+        ManagerBotsReportSnapshot snapshot = ManagerBotsReportCollector.Collect();
+
+        Assert.NotNull(snapshot);
+        Assert.NotEqual(default, snapshot.CollectedAtLocal);
     }
 
     [Fact]

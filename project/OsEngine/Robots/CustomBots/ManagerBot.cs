@@ -328,6 +328,11 @@ namespace OsEngine.Robots.CustomBots
                         string status = ManagerStatusFormatter.Format(ManagerStatusCollector.Collect());
                         DeliverUserFacingMessage(status, LogMessageType.User, fromTelegram);
                         break;
+
+                    case ManagerBotAction.ShowBotsReport:
+                        string botsReport = ManagerBotsReportFormatter.Format(ManagerBotsReportCollector.Collect());
+                        DeliverUserFacingMessage(botsReport, LogMessageType.User, fromTelegram);
+                        break;
                 }
             }
             catch (Exception ex)
@@ -460,6 +465,7 @@ namespace OsEngine.Robots.CustomBots
                 AddControlButton(ManagerBotAction.RestartOsEngine);
                 AddControlButton(ManagerBotAction.RebootServer);
                 AddControlButton(ManagerBotAction.ShowStatus);
+                AddControlButton(ManagerBotAction.ShowBotsReport);
 
                 _controlHost.Child = _controlPanel;
                 ParamGuiSettings.CreateCustomTab("Управление").AddChildren(_controlHost);

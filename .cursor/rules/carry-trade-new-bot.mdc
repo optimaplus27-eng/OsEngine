@@ -20,6 +20,7 @@ alwaysApply: false
 | PNL-выход | `FundingSignalCarryTradePNLBot.cs` (override close only) |
 | PNL Report | `FundingSignalCarryTradePnlReportSupport.cs`, `FundingSignalCarryTradePnlReportUi.cs` |
 | TradeHistory archive | `FundingSignalCarryTradeTradeHistoryArchiver.cs` |
+| Manager (platform) | `ManagerBot.cs`, `ManagerBotSupport.cs` — OsEngine/сервер, **не торгует**; Telegram СТОП/РЕ-СТАРТ/СЕРВЕР/СТАТУС/**БОТЫ** |
 
 ---
 
@@ -174,6 +175,7 @@ alwaysApply: false
 - **PNL UI (v1.3.66):** `Exit After Hour (min)` не создаётся для `FundingSignalCarryTradePNLBot`; init-лог без misleading time-exit.
 - **Settlement summary (v1.3.66):** `FormatSettlementSummaryMessage` — 🟢/🔴 на «Текущий settlement» по Net (`PnlEmoji`).
 - **Phase 4 check script:** HEDGE critical — только `🚨 HEDGE` / `⚠️ HEDGE`; ORPHAN — `🛑 ORPHAN` (не матчить `hedge only` info).
+- **ManagerBot (v1.0.5):** краткий отчёт по ботам — on-demand (`ShowBotsReport`); `ServerMaster.GetAllBotsFromBotStation` + tail логов (2500 строк); static compiled Regex для HEDGE/ORPHAN; без новых таймеров/event-подписок/static-коллекций; snapshot эфемерный на команду; `DeleteBot`/`Dispose` без изменений.
 
 ### Антипаттерны (из production-инцидентов)
 

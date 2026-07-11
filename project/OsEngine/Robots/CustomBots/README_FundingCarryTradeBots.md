@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.5`, **Executor PNL `v1.3.66`** (CarryTradeCore `v1.6.78`). MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.5`, **Executor PNL `v1.3.66`** (CarryTradeCore `v1.6.78`), **ManagerBot `v1.0.5`**. MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -29,6 +29,7 @@
 | `FundingSignalPositionLifecycle.cs` | OpeningFail-откат, закрытие по `UniqueComment`, блок нового цикла при сиротах |
 | `FundingSignalCarryTradeSupport.cs` | CSV, тайминг, `CarryTradePair`, `CarryTradeClosePnlLogic` — unit-тестируемая логика |
 | `FundingShortListSignalCarryTradeBot.cs` | Production scanner — правится по необходимости |
+| `ManagerBot.cs` / `ManagerBotSupport.cs` | Управление OsEngine/сервером (не торгует): Telegram/UI СТОП, РЕ-СТАРТ, СЕРВЕР, СТАТУС, **БОТЫ** (краткий отчёт carry-trade) |
 | `DynamicCarryTradeBot.cs` | **НЕ эталон кода.** Legacy-монолит (скан + торговля в одном боте); только для ручной отладки и сравнения поведения, не для копирования логики в executor |
 
 ---
@@ -927,6 +928,13 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 
 - **Наследует core v1.6.31:** dead-code cleanup + сохранён fallback time-exit в ядре. Логика двухфазного PNL-выхода без изменений.
 - UI Version: `1.3.15 (core 1.6.31)`.
+
+### ManagerBot v1.0.5 (2026-07-11) — платформа / Telegram
+
+- **Кнопка 🤖 БОТЫ** в reply-клавиатуре (отдельная строка) и на вкладке UI «Управление».
+- **Краткий отчёт carry-trade:** regime и версии экземпляров (Scanner/PNL/Manager), свежесть сканера и CSV, heartbeat PNL, открытые пары, ledger, последний `PNL_funding=`, HEDGE/ORPHAN за 2 ч.
+- **Сбор:** `ServerMaster.GetAllBotsFromBotStation` + tail логов `Engine/Log/{instance}Log_*.txt` (on-demand, без фонового polling).
+- **Память:** без новых таймеров/event-подписок; static compiled Regex; эфемерный snapshot на команду; `DeleteBot`/`Dispose` без изменений.
 
 ### Executor v1.6.78 (2026-07-11) — TabEventThrottle thread-safety (core)
 
