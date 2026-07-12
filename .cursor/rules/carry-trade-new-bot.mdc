@@ -189,7 +189,8 @@ alwaysApply: false
 - **PNL UI (v1.3.66):** `Exit After Hour (min)` не создаётся для `FundingSignalCarryTradePNLBot`; init-лог без misleading time-exit.
 - **Settlement summary (v1.3.66):** `FormatSettlementSummaryMessage` — 🟢/🔴 на «Текущий settlement» по Net (`PnlEmoji`).
 - **Phase 4 check script:** HEDGE critical — только `🚨 HEDGE` / `⚠️ HEDGE`; ORPHAN — `🛑 ORPHAN` (не матчить `hedge only` info).
-- **ManagerBot (v1.0.6):** testable-логика в `ManagerBotSupportCore.cs` (unit-тесты без OsTrader); `ManagerBotSupport.cs` — только `ManagerBotsReportCollector` + `ServerMaster`/`BotPanel`; эфемерный `List` на Collect; без static-коллекций/таймеров/event-подписок.
+- **ManagerBot (v1.0.7):** отчёт БОТЫ — `ManagerBotLogMatch` (raw line + age); Heartbeat/сканер age по timestamp в raw-строке; версии PNL/SmScanner/SmExecutor — init по всему дневному логу + compiled fallback; эфемерный snapshot на команду; `File.ReadLines` без накопления; без static-коллекций/таймеров/event-подписок.
+- **ManagerBot (v1.0.6):** testable-логика в `ManagerBotSupportCore.cs` (unit-тесты без OsTrader); `ManagerBotSupport.cs` — только `ManagerBotsReportCollector` + `ServerMaster`/`BotPanel`; эфемерный `List` на Collect.
 
 ### Антипаттерны (из production-инцидентов)
 

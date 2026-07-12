@@ -4,7 +4,7 @@
 
 | Версия | Файл |
 |--------|------|
-| **ManagerBot `v1.0.6`** | `ManagerBot.cs`, `ManagerBotSupportCore.cs`, `ManagerBotSupport.cs` (OsTrader adapter) |
+| **ManagerBot `v1.0.7`** | `ManagerBot.cs`, `ManagerBotSupportCore.cs`, `ManagerBotSupport.cs` (OsTrader adapter) |
 
 > **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). MCP health: `server_management_get_health`. Вся логика в `CustomBots`, ядро не модифицируется.
 
@@ -71,6 +71,7 @@ dotnet test project/OsEngine.Tests/OsEngine.Tests.csproj --filter "FullyQualifie
 - `DeleteBot`: отписка от событий, `Dispose` UI, `SecondaryTelegramNotifier`, `TelegramFanoutNotifier` (осн./доп.).
 - Worker-потоки команд — `IsBackground`, без бесконечных таймеров в боте.
 - `SecondaryTelegramNotifier` — единственный long-poll поток Telegram.
+- **v1.0.7:** отчёт БОТЫ — `ManagerBotLogMatch` (raw line + age); Heartbeat/сканер age по timestamp; версии PNL/SmartMoney — init по всему дневному логу + fallback; `File.ReadLines` без накопления. Утечек не добавлено.
 - **v1.0.6:** `ManagerBotSupportCore` + тонкий OsTrader-адаптер; unit-тесты без `ProjectReference` на OsEngine.dll; эфемерный `List` на `Collect()`. Утечек не добавлено.
 - **v1.0.4:** **СТАТУС** и ответы команд из Telegram — одно сообщение (`DeliverUserFacingMessage`: Telegram → `NotifyUser` + лог OsEngine; UI → `SendLog`). Утечек не добавлено.
 - **v1.0.3:** **СЕРВЕР** — как **РЕ-СТАРТ**: сначала штатное закрытие OsEngine, PowerShell-watcher ждёт выход процесса, затем `shutdown /r`. Без `taskkill`/stop.bat. Ошибки shutdown: `%TEMP%\ManagerBot-reboot.log`. Требуются права администратора.

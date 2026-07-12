@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.7`, **Executor PNL `v1.3.69`** (CarryTradeCore `v1.6.83`), FundingSignals `v1.3.1`, **Smart Money Scanner `v1.2.0` / Executor `v1.4.2`**, **ManagerBot `v1.0.6`**. MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.7`, **Executor PNL `v1.3.69`** (CarryTradeCore `v1.6.83`), FundingSignals `v1.3.1`, **Smart Money Scanner `v1.2.0` / Executor `v1.4.3`**, **ManagerBot `v1.0.7`**. MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -1019,6 +1019,13 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 
 - **Наследует core v1.6.31:** dead-code cleanup + сохранён fallback time-exit в ядре. Логика двухфазного PNL-выхода без изменений.
 - UI Version: `1.3.15 (core 1.6.31)`.
+
+### ManagerBot v1.0.7 (2026-07-12) — отчёт БОТЫ: пустые поля
+
+- **Heartbeat / сканер:** возраст по raw-строке лога (timestamp до `ExtractMessage`) — исправлено «нет данных» при живом watchdog.
+- **Версии:** PNL/core init — поиск по всему дневному логу; SmScanner/SmExecutor + compiled fallback.
+- **`ManagerBotLogMatch`:** raw line + message + age; эфемерен на команду.
+- **Память:** `File.ReadLines` без накопления; без static-коллекций/таймеров/event-подписок; 28 unit-тестов ManagerBot.
 
 ### ManagerBot v1.0.6 (2026-07-11) — testable core split
 

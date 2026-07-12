@@ -1,6 +1,8 @@
 Bot: ManagerBot
-Version: 1.0.6
+Version: 1.0.7
 Role: Управление платформой OsEngine и Windows-сервером (не торгует). Команды из Telegram и UI: стоп/рестарт OsEngine, перезагрузка сервера, статус, краткий отчёт по ботам.
+
+Changes: v1.0.7 — краткий отчёт БОТЫ: возраст Heartbeat/сканера по raw-строке лога (timestamp до ExtractMessage); версии PNL/core — поиск init по всему дневному логу (вне tail 2500); SmartMoney SmScanner/SmExecutor в ResolveVersion + compiled fallback; ManagerBotLogMatch эфемерен на команду. Память: без static-коллекций/таймеров/event-подписок; File.ReadLines без накопления; DeleteBot/Dispose без изменений.
 
 Changes: v1.0.6 — рефакторинг: testable-логика в ManagerBotSupportCore.cs; ManagerBotSupport.cs — только OsTrader-адаптер (ManagerBotsReportCollector + ServerMaster/BotPanel). OsEngine.Tests собирается без ссылки на OsEngine.dll. Память: эфемерный List дескрипторов на Collect(); без static-коллекций/таймеров/event-подписок; DeleteBot/Dispose без изменений.
 

@@ -14,7 +14,7 @@ namespace OsEngine.Robots.Management
 {
     public static class ManagerBotVersion
     {
-        public const string Version = "1.0.6";
+        public const string Version = "1.0.7";
         public const string BotName = "ManagerBot";
         public const string LogName = "ManagerBot";
     }
@@ -867,7 +867,11 @@ namespace OsEngine.Robots.Management
         private const string ScannerTypeName = "FundingShortListSignalCarryTradeBot";
         private const string PnlTypeName = "FundingSignalCarryTradePNLBot";
         private const string ManagerTypeName = "ManagerBot";
+        private const string SmScannerTypeName = "SmartMoneyDivergenceScannerBot";
+        private const string SmExecutorTypeName = "SmartMoneyDivergenceExecutorBot";
         private const string CoreLogName = "CarryTradeCore";
+        /// <summary>Синхронизировать с <c>ShortListScannerVersion.Version</c>.</summary>
+        private const string KnownScannerVersion = "1.8.7";
         private const int LogTailLines = 2500;
         private static readonly Regex WatchdogOpenPairsRegex = new Regex(
             @"с позициями (\d+)",
@@ -942,8 +946,12 @@ namespace OsEngine.Robots.Management
             if (!string.IsNullOrWhiteSpace(scannerInstance))
             {
                 string scannerLog = BuildTodayLogPath(engineDir, scannerInstance);
-                scannerLastCycleLine = ManagerBotLogProbe.FindLastMatch(scannerLog, "Цикл shortlist-сканера завершён", LogTailLines) ?? string.Empty;
-                scannerLastCycleAgeMinutes = ManagerBotLogProbe.GetLineAgeMinutes(scannerLastCycleLine);
+                ManagerBotLogMatch scannerCycle = ManagerBotLogProbe.FindLastMatch(
+                    scannerLog,
+                    "Цикл shortlist-сканера завершён",
+                    LogTailLines);
+                scannerLastCycleLine = scannerCycle?.Message ?? string.Empty;
+                scannerLastCycleAgeMinutes = scannerCycle?.AgeMinutes;
             }
 
             string pnlVersion = string.Empty;
@@ -960,22 +968,16 @@ namespace OsEngine.Robots.Management
             if (!string.IsNullOrWhiteSpace(pnlInstance))
             {
                 string pnlLog = BuildTodayLogPath(engineDir, pnlInstance);
-                string pnlInit = ManagerBotLogProbe.FindLastMatch(
-                    pnlLog,
-                    PnlTypeName + " v",
-                    LogTailLines);
-                string coreInit = ManagerBotLogProbe.FindLastMatch(
-                    pnlLog,
-                    CoreLogName + " v",
-                    LogTailLines);
-                string heartbeat = ManagerBotLogProbe.FindLastMatch(pnlLog, "Heartbeat:", LogTailLines);
-                if (string.IsNullOrEmpty(heartbeat))
+                ManagerBotLogMatch pnlInit = ManagerBotLogProbe.FindLastVersionMatch(pnlLog, PnlTypeName + " v");
+                ManagerBotLogMatch coreInit = ManagerBotLogProbe.FindLastVersionMatch(pnlLog, CoreLogName + " v");
+                ManagerBotLogMatch heartbeatMatch = ManagerBotLogProbe.FindLastMatch(pnlLog, "Heartbeat:", LogTailLines);
+                if (heartbeatMatch == null)
                 {
-                    heartbeat = ManagerBotLogProbe.FindLastMatch(pnlLog, "watchdog", LogTailLines);
+                    heartbeatMatch = ManagerBotLogProbe.FindLastMatch(pnlLog, "watchdog", LogTailLines);
                 }
 
-                watchdogLine = ManagerBotLogProbe.FindLastMatch(pnlLog, "watchdog", LogTailLines) ?? string.Empty;
-                lastSettlementLine = ManagerBotLogProbe.FindLastMatch(pnlLog, "PNL_funding=", LogTailLines) ?? string.Empty;
+                ManagerBotLogMatch watchdogMatch = ManagerBotLogProbe.FindLastMatch(pnlLog, "watchdog", LogTailLines);
+                ManagerBotLogMatch settlementMatch = ManagerBotLogProbe.FindLastMatch(pnlLog, "PNL_funding=", LogTailLines);
                 hedgeCriticalRecent = ManagerBotLogProbe.HasRecentMatch(
                     pnlLog,
                     ManagerBotLogProbe.HedgeCriticalRegex,
@@ -987,10 +989,12 @@ namespace OsEngine.Robots.Management
                     LogTailLines,
                     TimeSpan.FromHours(2));
 
-                pnlVersion = ExtractVersion(pnlInit) ?? string.Empty;
-                coreVersion = ExtractVersion(coreInit) ?? string.Empty;
-                heartbeatLine = heartbeat ?? string.Empty;
-                heartbeatAgeMinutes = ManagerBotLogProbe.GetLineAgeMinutes(heartbeat);
+                pnlVersion = ExtractVersion(pnlInit?.Message) ?? string.Empty;
+                coreVersion = ExtractVersion(coreInit?.Message) ?? string.Empty;
+                heartbeatLine = heartbeatMatch?.Message ?? string.Empty;
+                heartbeatAgeMinutes = heartbeatMatch?.AgeMinutes;
+                watchdogLine = watchdogMatch?.Message ?? string.Empty;
+                lastSettlementLine = settlementMatch?.Message ?? string.Empty;
                 openPairsCount = ParseOpenPairsCount(watchdogLine);
             }
 
@@ -1064,24 +1068,74 @@ namespace OsEngine.Robots.Management
         private static string ResolveVersion(string botType, string instanceName, string engineDir)
         {
             string logPath = BuildTodayLogPath(engineDir, instanceName);
-            string line = botType switch
+            string pattern = GetVersionLogPattern(botType);
+            string fromLog = null;
+            if (!string.IsNullOrEmpty(pattern))
             {
-                ScannerTypeName => ManagerBotLogProbe.FindLastMatch(
-                    logPath,
-                    ScannerTypeName + " v",
-                    LogTailLines),
-                PnlTypeName => ManagerBotLogProbe.FindLastMatch(
-                    logPath,
-                    PnlTypeName + " v",
-                    LogTailLines),
-                ManagerTypeName => ManagerBotLogProbe.FindLastMatch(
-                    logPath,
-                    ManagerBotVersion.LogName + " v",
-                    LogTailLines),
-                _ => null
-            };
+                fromLog = ExtractVersion(ManagerBotLogProbe.FindLastVersionMatch(logPath, pattern)?.Message);
+            }
 
-            return ExtractVersion(line) ?? "—";
+            return fromLog ?? GetCompiledVersion(botType) ?? "—";
+        }
+
+        private static string GetVersionLogPattern(string botType)
+        {
+            if (string.Equals(botType, ScannerTypeName, StringComparison.Ordinal))
+            {
+                return ScannerTypeName + " v";
+            }
+
+            if (string.Equals(botType, PnlTypeName, StringComparison.Ordinal))
+            {
+                return PnlTypeName + " v";
+            }
+
+            if (string.Equals(botType, ManagerTypeName, StringComparison.Ordinal))
+            {
+                return ManagerBotVersion.LogName + " v";
+            }
+
+            if (string.Equals(botType, SmScannerTypeName, StringComparison.Ordinal))
+            {
+                return SmScannerTypeName + " v";
+            }
+
+            if (string.Equals(botType, SmExecutorTypeName, StringComparison.Ordinal))
+            {
+                return SmExecutorTypeName + " v";
+            }
+
+            return null;
+        }
+
+        private static string GetCompiledVersion(string botType)
+        {
+            if (string.Equals(botType, ScannerTypeName, StringComparison.Ordinal))
+            {
+                return KnownScannerVersion;
+            }
+
+            if (string.Equals(botType, PnlTypeName, StringComparison.Ordinal))
+            {
+                return FundingSignalPnlBotVersion.Version;
+            }
+
+            if (string.Equals(botType, ManagerTypeName, StringComparison.Ordinal))
+            {
+                return ManagerBotVersion.Version;
+            }
+
+            if (string.Equals(botType, SmScannerTypeName, StringComparison.Ordinal))
+            {
+                return SmartMoneyDivergenceVersion.ScannerVersion;
+            }
+
+            if (string.Equals(botType, SmExecutorTypeName, StringComparison.Ordinal))
+            {
+                return SmartMoneyDivergenceVersion.ExecutorVersion;
+            }
+
+            return null;
         }
 
         private static string ExtractVersion(string line)
@@ -1192,6 +1246,16 @@ namespace OsEngine.Robots.Management
         }
     }
 
+    /// <summary>
+    /// Совпадение в логе бота: сырая строка (с timestamp), сообщение и возраст.
+    /// </summary>
+    public sealed class ManagerBotLogMatch
+    {
+        public string RawLine { get; init; } = string.Empty;
+        public string Message { get; init; } = string.Empty;
+        public double? AgeMinutes { get; init; }
+    }
+
     internal static class ManagerBotLogProbe
     {
         private static readonly Regex LogLineTimeRegex = new Regex(
@@ -1206,7 +1270,7 @@ namespace OsEngine.Robots.Management
             @"🛑\s*ORPHAN",
             RegexOptions.Compiled);
 
-        public static string FindLastMatch(string logPath, string pattern, int tailLines)
+        public static ManagerBotLogMatch FindLastMatch(string logPath, string pattern, int tailLines)
         {
             if (string.IsNullOrWhiteSpace(logPath) || !File.Exists(logPath) || string.IsNullOrWhiteSpace(pattern))
             {
@@ -1215,21 +1279,44 @@ namespace OsEngine.Robots.Management
 
             try
             {
-                string last = null;
+                string lastRaw = null;
                 foreach (string line in File.ReadLines(logPath).TakeLast(tailLines))
                 {
                     if (line.IndexOf(pattern, StringComparison.OrdinalIgnoreCase) >= 0)
                     {
-                        last = ExtractMessage(line);
+                        lastRaw = line;
                     }
                 }
 
-                return last;
+                return BuildMatch(lastRaw);
             }
             catch
             {
                 return null;
             }
+        }
+
+        /// <summary>
+        /// Поиск строки инициализации версии по всему дневному логу (init может быть вне tail).
+        /// </summary>
+        public static ManagerBotLogMatch FindLastVersionMatch(string logPath, string pattern)
+        {
+            return FindLastMatch(logPath, pattern, int.MaxValue);
+        }
+
+        private static ManagerBotLogMatch BuildMatch(string rawLine)
+        {
+            if (string.IsNullOrWhiteSpace(rawLine))
+            {
+                return null;
+            }
+
+            return new ManagerBotLogMatch
+            {
+                RawLine = rawLine,
+                Message = ExtractMessage(rawLine),
+                AgeMinutes = GetLineAgeMinutes(rawLine)
+            };
         }
 
         public static bool HasRecentMatch(string logPath, Regex pattern, int tailLines, TimeSpan maxAge)
@@ -1404,6 +1491,16 @@ namespace OsEngine.Robots.Management
             if (string.Equals(botType, "ManagerBot", StringComparison.Ordinal))
             {
                 return "Manager";
+            }
+
+            if (string.Equals(botType, "SmartMoneyDivergenceScannerBot", StringComparison.Ordinal))
+            {
+                return "SmScanner";
+            }
+
+            if (string.Equals(botType, "SmartMoneyDivergenceExecutorBot", StringComparison.Ordinal))
+            {
+                return "SmExecutor";
             }
 
             return string.IsNullOrWhiteSpace(botType) ? "Bot" : botType;

@@ -1,4 +1,5 @@
 using System.IO;
+using OsEngine.Robots.Arbitrage;
 using OsEngine.Robots.Management;
 using Xunit;
 
@@ -9,7 +10,7 @@ public class ManagerBotSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.0.6", ManagerBotVersion.Version);
+        Assert.Equal("1.0.7", ManagerBotVersion.Version);
         Assert.Equal("ManagerBot", ManagerBotVersion.BotName);
     }
 
@@ -280,6 +281,55 @@ public class ManagerBotSupportTests
 
         Assert.False(result.Success);
         Assert.Contains("OsEngine.exe", result.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void BotsReportCollector_HeartbeatAndScannerAge_UseLogTimestamp()
+    {
+        string engineDir = Path.Combine(Path.GetTempPath(), "mgr_report_" + Guid.NewGuid().ToString("N"));
+        string logDir = Path.Combine(engineDir, "Log");
+        Directory.CreateDirectory(logDir);
+
+        DateTime stamp = DateTime.Now.AddMinutes(-3);
+        string dateSuffix = $"{stamp.Year}_{stamp.Month}_{stamp.Day}";
+        string scannerLog = Path.Combine(logDir, $"v140Log_{dateSuffix}.txt");
+        string pnlLog = Path.Combine(logDir, $"PricePNLLog_{dateSuffix}.txt");
+
+        File.WriteAllText(
+            scannerLog,
+            $"{stamp:dd.MM.yyyy H:mm:ss};System;✅ Цикл shortlist-сканера завершён. Следующий скан в :35 UTC;");
+        File.WriteAllText(
+            pnlLog,
+            $"{stamp:dd.MM.yyyy H:mm:ss};System;💓 watchdog {stamp:HH:mm:ss} UTC — жив, state=Closing, пар активно 36 (с позициями 0);");
+
+        try
+        {
+            var instances = new[]
+            {
+                new ManagerBotInstanceDescriptor { InstanceName = "v140", BotType = "FundingShortListSignalCarryTradeBot" },
+                new ManagerBotInstanceDescriptor { InstanceName = "PricePNL", BotType = "FundingSignalCarryTradePNLBot" },
+                new ManagerBotInstanceDescriptor { InstanceName = "SmScanner", BotType = "SmartMoneyDivergenceScannerBot" },
+            };
+
+            ManagerBotsReportSnapshot snapshot = ManagerBotsReportCollectorCore.BuildSnapshot(engineDir, instances);
+
+            Assert.NotNull(snapshot.ScannerLastCycleAgeMinutes);
+            Assert.InRange(snapshot.ScannerLastCycleAgeMinutes.Value, 2.5, 4.5);
+            Assert.NotNull(snapshot.HeartbeatAgeMinutes);
+            Assert.InRange(snapshot.HeartbeatAgeMinutes.Value, 2.5, 4.5);
+            Assert.Equal(SmartMoneyDivergenceVersion.ScannerVersion, snapshot.Bots.Find(b => b.InstanceName == "SmScanner")?.Version);
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(engineDir, true);
+            }
+            catch
+            {
+                // ignore
+            }
+        }
     }
 
     [Fact]
