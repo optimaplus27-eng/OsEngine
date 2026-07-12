@@ -10,13 +10,14 @@ using System.Linq;
 using System.Net.Http;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using OsEngine.Robots.Arbitrage.FundingSignals;
 
 namespace OsEngine.Robots.Arbitrage
 {
     public static class SmartMoneyDivergenceVersion
     {
-        public const string ScannerVersion = "1.2.0";
+        public const string ScannerVersion = "1.3.0";
         public const string ExecutorVersion = "1.4.4";
         public const string ScannerBotName = "SmartMoneyDivergenceScannerBot";
         public const string ExecutorBotName = "SmartMoneyDivergenceExecutorBot";
@@ -573,6 +574,211 @@ namespace OsEngine.Robots.Arbitrage
                 ? SmartMoneyDirection.Short
                 : SmartMoneyDirection.Long;
         }
+    }
+
+    public static class SmartMoneyUniverseResolver
+    {
+        public static List<string> Resolve(
+            IReadOnlyDictionary<string, HashSet<string>> tradableByExchange,
+            int minExchanges,
+            bool skipTradFi,
+            string tradFiCoinsCsv,
+            IReadOnlySet<string> dynamicTradFiBaseCoins = null)
+        {
+            if (tradableByExchange == null || tradableByExchange.Count == 0)
+            {
+                return new List<string>();
+            }
+
+            int required = Math.Max(1, minExchanges);
+            var exchangesBySymbol = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+            HashSet<string> tradFiSet = skipTradFi
+                ? TradFiCoinRegistry.BuildMergedSet(tradFiCoinsCsv, dynamicTradFiBaseCoins)
+                : null;
+
+            foreach (KeyValuePair<string, HashSet<string>> exchangeEntry in tradableByExchange)
+            {
+                string exchangeId = exchangeEntry.Key?.Trim().ToLowerInvariant() ?? string.Empty;
+                if (string.IsNullOrEmpty(exchangeId) || exchangeEntry.Value == null)
+                {
+                    continue;
+                }
+
+                foreach (string marketSymbol in exchangeEntry.Value)
+                {
+                    string standard = MarketSymbolToStandard(exchangeId, marketSymbol);
+                    if (string.IsNullOrEmpty(standard))
+                    {
+                        continue;
+                    }
+
+                    string baseCoin = FundingSymbolNormalizer.BaseCoinFromSymbol(standard);
+                    if (skipTradFi && TradFiCoinRegistry.IsTradFiCoin(baseCoin, tradFiSet))
+                    {
+                        continue;
+                    }
+
+                    if (!exchangesBySymbol.TryGetValue(standard, out HashSet<string> exchanges))
+                    {
+                        exchanges = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        exchangesBySymbol[standard] = exchanges;
+                    }
+
+                    exchanges.Add(exchangeId);
+                }
+            }
+
+            return exchangesBySymbol
+                .Where(p => p.Value.Count >= required)
+                .Select(p => p.Key)
+                .OrderBy(s => s, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+
+        public static string MarketSymbolToStandard(string exchangeId, string marketSymbol)
+        {
+            if (string.IsNullOrWhiteSpace(marketSymbol))
+            {
+                return string.Empty;
+            }
+
+            string market = marketSymbol.Trim();
+            string ex = exchangeId?.Trim().ToLowerInvariant() ?? string.Empty;
+
+            if (ex == "okx")
+            {
+                if (market.EndsWith("-USDT-SWAP", StringComparison.OrdinalIgnoreCase))
+                {
+                    string baseCoin = market.Substring(0, market.Length - "-USDT-SWAP".Length);
+                    return FundingSymbolNormalizer.ToStandardSymbol(baseCoin + "/USDT");
+                }
+
+                return string.Empty;
+            }
+
+            if (market.EndsWith("USDT", StringComparison.OrdinalIgnoreCase) && market.Length > 4)
+            {
+                string baseCoin = market.Substring(0, market.Length - 4);
+                return FundingSymbolNormalizer.ToStandardSymbol(baseCoin + "/USDT");
+            }
+
+            return string.Empty;
+        }
+    }
+
+    public static class SmartMoneyScanPipeline
+    {
+        public sealed class ScanResult
+        {
+            public List<SmartMoneySignalRecord> Signals { get; set; } = new List<SmartMoneySignalRecord>();
+            public int UniverseCount { get; set; }
+            public int LightFilteredCount { get; set; }
+            public int DeepMetricsCount { get; set; }
+            public int RestRequestCount { get; set; }
+            public string UniverseSource { get; set; } = string.Empty;
+        }
+
+        public static async Task<ScanResult> RunAsync(
+            IReadOnlyList<string> exchangeIds,
+            IReadOnlyDictionary<string, decimal> commissions,
+            IReadOnlyList<string> universe,
+            SmartMoneyDivergenceConfig signalConfig,
+            SmartMoneyScanPipelineOptions options,
+            CancellationToken cancellationToken)
+        {
+            options ??= new SmartMoneyScanPipelineOptions();
+            signalConfig ??= new SmartMoneyDivergenceConfig();
+
+            var output = new ScanResult
+            {
+                UniverseCount = universe?.Count ?? 0,
+                UniverseSource = options.UniverseSource ?? string.Empty
+            };
+
+            if (exchangeIds == null || exchangeIds.Count == 0 || universe == null || universe.Count == 0)
+            {
+                return output;
+            }
+
+            List<string> deepCoins = universe.ToList();
+            if (options.LightPassEnabled)
+            {
+                var lightOptions = new FundingRestFetchOptions
+                {
+                    TimeoutSeconds = options.TimeoutSeconds,
+                    RequestDelayMs = 0
+                };
+
+                Dictionary<string, SmartMoneyLightSnapshot> light =
+                    await SmartMoneyLightMetricsFetcher.FetchMergedAsync(exchangeIds, lightOptions, cancellationToken)
+                        .ConfigureAwait(false);
+
+                deepCoins = SmartMoneyLightMetricsFetcher.FilterUniverse(
+                    universe,
+                    light,
+                    options.MinOpenInterestUsdt,
+                    options.MinVolume24hUsdt,
+                    options.FailOpenWithoutLightData);
+
+                output.LightFilteredCount = deepCoins.Count;
+            }
+
+            if (options.MaxDeepCoins > 0 && deepCoins.Count > options.MaxDeepCoins)
+            {
+                deepCoins = deepCoins.Take(options.MaxDeepCoins).ToList();
+            }
+
+            var restOptions = new FundingRestFetchOptions
+            {
+                RequestDelayMs = options.RequestDelayMs,
+                FetchMarketMetrics = true,
+                ValidateTradableInstruments = true,
+                OiSnapshotStorePath = options.OiSnapshotStorePath,
+                TimeoutSeconds = options.TimeoutSeconds
+            };
+
+            FundingRestFetchResult restResult = options.ParallelExchanges > 1
+                ? await FundingRestFetcher.FetchAllExchangesParallelAsync(
+                    exchangeIds,
+                    commissions,
+                    deepCoins,
+                    restOptions,
+                    cancellationToken,
+                    options.TradableByExchange,
+                    options.ParallelExchanges).ConfigureAwait(false)
+                : await FundingRestFetcher.FetchAllExchangesAsync(
+                    exchangeIds,
+                    commissions,
+                    deepCoins,
+                    restOptions,
+                    cancellationToken,
+                    options.TradableByExchange).ConfigureAwait(false);
+
+            foreach (FundingMetricsRow row in restResult.Metrics)
+            {
+                SmartMoneyLsRatioNormalizer.NormalizeRow(row);
+            }
+
+            output.DeepMetricsCount = restResult.Metrics.Count;
+            output.RestRequestCount = restResult.RequestCount;
+            output.Signals = SmartMoneyDivergenceLogic.BuildSignals(restResult.Metrics, signalConfig);
+            return output;
+        }
+    }
+
+    public sealed class SmartMoneyScanPipelineOptions
+    {
+        public string UniverseSource { get; set; } = string.Empty;
+        public bool LightPassEnabled { get; set; } = true;
+        public decimal MinOpenInterestUsdt { get; set; } = 5_000_000m;
+        public decimal MinVolume24hUsdt { get; set; }
+        public bool FailOpenWithoutLightData { get; set; } = true;
+        public int MaxDeepCoins { get; set; }
+        public int RequestDelayMs { get; set; } = 300;
+        public int TimeoutSeconds { get; set; } = 15;
+        public int ParallelExchanges { get; set; } = 4;
+        public string OiSnapshotStorePath { get; set; } = string.Empty;
+        public IReadOnlyDictionary<string, HashSet<string>> TradableByExchange { get; set; }
     }
 
     public sealed class SmartMoneyDivergenceConfig

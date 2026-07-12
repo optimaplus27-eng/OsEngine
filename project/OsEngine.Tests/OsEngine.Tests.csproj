@@ -25,6 +25,7 @@
     <Compile Include="..\OsEngine\Robots\CustomBots\FundingSignals\FundingRestFetcher.cs" Link="FundingSignals\FundingRestFetcher.cs" />
     <Compile Include="..\OsEngine\Robots\CustomBots\FundingSignals\OiSnapshotStore.cs" Link="FundingSignals\OiSnapshotStore.cs" />
     <Compile Include="..\OsEngine\Robots\CustomBots\FundingSignals\ExchangeMarketMetricsFetcher.cs" Link="FundingSignals\ExchangeMarketMetricsFetcher.cs" />
+    <Compile Include="..\OsEngine\Robots\CustomBots\FundingSignals\SmartMoneyLightMetricsFetcher.cs" Link="FundingSignals\SmartMoneyLightMetricsFetcher.cs" />
     <Compile Include="..\OsEngine\Robots\CustomBots\SmartMoneyDivergenceSupport.cs" Link="SmartMoneyDivergenceSupport.cs" />
   </ItemGroup>
 </Project>

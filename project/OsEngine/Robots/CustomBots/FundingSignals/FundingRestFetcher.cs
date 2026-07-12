@@ -32,6 +32,9 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
         /// применяется (fail-open), чтобы временный сбой endpoint не обнулил все сигналы.
         /// </summary>
         public bool ValidateTradableInstruments { get; set; } = true;
+
+        /// <summary>Синхронизация при параллельном deep-fetch (OI batch + merge metrics).</summary>
+        public object ParallelSync { get; set; }
     }
 
     public sealed class FundingRestFetchResult
@@ -116,6 +119,86 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
                 result.FilteredCount += batch.FilteredCount;
             }
 
+            result.Elapsed = DateTime.UtcNow - started;
+            return result;
+        }
+
+        public static async Task<FundingRestFetchResult> FetchAllExchangesParallelAsync(
+            IReadOnlyList<string> exchangeIds,
+            IReadOnlyDictionary<string, decimal> commissions,
+            IReadOnlyList<string> standardSymbols,
+            FundingRestFetchOptions options = null,
+            CancellationToken cancellationToken = default,
+            IReadOnlyDictionary<string, HashSet<string>> tradableByExchange = null,
+            int maxParallelExchanges = 4)
+        {
+            options ??= new FundingRestFetchOptions();
+            var result = new FundingRestFetchResult();
+            var started = DateTime.UtcNow;
+            var symbols = NormalizeSymbolList(standardSymbols);
+
+            if (symbols.Count == 0)
+            {
+                result.Elapsed = DateTime.UtcNow - started;
+                return result;
+            }
+
+            object syncRoot = options.ParallelSync ?? new object();
+            options.ParallelSync = syncRoot;
+            int parallel = Math.Max(1, maxParallelExchanges);
+
+            using OiSnapshotBatchSession oiBatch = options.FetchMarketMetrics &&
+                                                     !string.IsNullOrWhiteSpace(options.OiSnapshotStorePath)
+                ? OiSnapshotStore.BeginBatch(options.OiSnapshotStorePath)
+                : null;
+
+            var exchangeList = exchangeIds
+                .Where(x => !string.IsNullOrWhiteSpace(x))
+                .Select(x => x.Trim().ToLowerInvariant())
+                .Where(SupportedExchanges.Contains)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            using var gate = new SemaphoreSlim(parallel, parallel);
+            var tasks = new List<Task>();
+
+            foreach (string ex in exchangeList)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+
+                tasks.Add(Task.Run(async () =>
+                {
+                    try
+                    {
+                        HashSet<string> cachedTradable = null;
+                        tradableByExchange?.TryGetValue(ex, out cachedTradable);
+                        decimal commission = commissions != null && commissions.TryGetValue(ex, out decimal c) ? c : 0.001m;
+                        FundingRestFetchResult batch = await FetchExchangeAsync(
+                            ex,
+                            symbols,
+                            commission,
+                            options,
+                            cancellationToken,
+                            cachedTradable,
+                            oiBatch).ConfigureAwait(false);
+
+                        lock (syncRoot)
+                        {
+                            result.Metrics.AddRange(batch.Metrics);
+                            result.RequestCount += batch.RequestCount;
+                            result.FailedCount += batch.FailedCount;
+                            result.FilteredCount += batch.FilteredCount;
+                        }
+                    }
+                    finally
+                    {
+                        gate.Release();
+                    }
+                }, cancellationToken));
+            }
+
+            await Task.WhenAll(tasks).ConfigureAwait(false);
             result.Elapsed = DateTime.UtcNow - started;
             return result;
         }

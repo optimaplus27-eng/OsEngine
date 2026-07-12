@@ -3979,6 +3979,69 @@ public class FundingSignalCarryTradeSupportTests
     }
 
     [Fact]
+    public void SmartMoneyUniverseResolver_RequiresMinExchanges()
+    {
+        var tradable = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["binance"] = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "BTCUSDT", "ETHUSDT", "SOLUSDT" },
+            ["bybit"] = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "BTCUSDT", "ETHUSDT" },
+            ["okx"] = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "BTC-USDT-SWAP", "DOGE-USDT-SWAP" }
+        };
+
+        List<string> min2 = SmartMoneyUniverseResolver.Resolve(tradable, minExchanges: 2, skipTradFi: false, tradFiCoinsCsv: string.Empty);
+        Assert.Equal(2, min2.Count);
+        Assert.Contains("BTC/USDT", min2);
+        Assert.Contains("ETH/USDT", min2);
+        Assert.DoesNotContain("SOL/USDT", min2);
+        Assert.DoesNotContain("DOGE/USDT", min2);
+    }
+
+    [Fact]
+    public void SmartMoneyUniverseResolver_MarketSymbolToStandard_OkxSwap()
+    {
+        Assert.Equal("BTC/USDT", SmartMoneyUniverseResolver.MarketSymbolToStandard("okx", "BTC-USDT-SWAP"));
+        Assert.Equal("ETH/USDT", SmartMoneyUniverseResolver.MarketSymbolToStandard("binance", "ETHUSDT"));
+    }
+
+    [Fact]
+    public void SmartMoneyLightMetricsFetcher_FilterUniverse_FailOpenWithoutLightData()
+    {
+        var universe = new List<string> { "BTC/USDT", "ETH/USDT" };
+        var snapshots = new Dictionary<string, SmartMoneyLightSnapshot>(StringComparer.OrdinalIgnoreCase);
+
+        List<string> filtered = SmartMoneyLightMetricsFetcher.FilterUniverse(
+            universe,
+            snapshots,
+            minOpenInterestUsdt: 5_000_000m,
+            minVolume24hUsdt: 0m,
+            failOpenWithoutLightData: true);
+
+        Assert.Equal(2, filtered.Count);
+    }
+
+    [Fact]
+    public void SmartMoneyLightMetricsFetcher_FilterUniverse_AppliesOiAndVolume()
+    {
+        var universe = new List<string> { "BTC/USDT", "ETH/USDT", "SOL/USDT" };
+        var snapshots = new Dictionary<string, SmartMoneyLightSnapshot>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["BTC/USDT"] = new SmartMoneyLightSnapshot { MaxOpenInterestUsdt = 10_000_000m, MaxVolume24hUsdt = 50_000_000m, ExchangeCount = 2 },
+            ["ETH/USDT"] = new SmartMoneyLightSnapshot { MaxOpenInterestUsdt = 1_000_000m, MaxVolume24hUsdt = 50_000_000m, ExchangeCount = 2 },
+            ["SOL/USDT"] = new SmartMoneyLightSnapshot { MaxOpenInterestUsdt = 8_000_000m, MaxVolume24hUsdt = 100_000m, ExchangeCount = 2 }
+        };
+
+        List<string> filtered = SmartMoneyLightMetricsFetcher.FilterUniverse(
+            universe,
+            snapshots,
+            minOpenInterestUsdt: 5_000_000m,
+            minVolume24hUsdt: 1_000_000m,
+            failOpenWithoutLightData: false);
+
+        Assert.Single(filtered);
+        Assert.Equal("BTC/USDT", filtered[0]);
+    }
+
+    [Fact]
     public void CarryTradeOiCascadeExitLogic_ShouldForceExit_LongLeg()
     {
         bool exit = CarryTradeOiCascadeExitLogic.ShouldForceExit(

@@ -21,7 +21,7 @@ alwaysApply: false
 | PNL Report | `FundingSignalCarryTradePnlReportSupport.cs`, `FundingSignalCarryTradePnlReportUi.cs` |
 | TradeHistory archive | `FundingSignalCarryTradeTradeHistoryArchiver.cs` |
 | Market metrics (OI/L/S) | `FundingSignals/ExchangeMarketMetricsFetcher.cs`, `OiSnapshotStore.cs` |
-| Smart Money (отдельно) | `SmartMoneyDivergenceSupport.cs`, `SmartMoneyDivergenceScannerBot.cs`, `SmartMoneyDivergenceExecutorBot.cs` |
+| Smart Money (отдельно) | `SmartMoneyDivergenceSupport.cs`, `SmartMoneyDivergenceScannerBot.cs`, `SmartMoneyDivergenceExecutorBot.cs`, `FundingSignals/SmartMoneyLightMetricsFetcher.cs` |
 | Manager (platform) | `ManagerBot.cs`, `ManagerBotSupportCore.cs` (+ `ManagerBotSupport.cs` OsTrader adapter) — OsEngine/сервер, **не торгует**; Telegram СТОП/РЕ-СТАРТ/СЕРВЕР/СТАТУС/**БОТЫ** |
 
 ---
@@ -185,9 +185,10 @@ alwaysApply: false
 - **Best PNL with open re-entry guard (v1.6.84):** `CoinAlreadyHasOpenLegs` — relaxed mode: другая монета OK, повтор на coin с `PairHasOpenLegs` — блок; `BlocksNewEntry` через `PairHasOpenLegs`. Память: stateless; без static-коллекций/таймеров.
 - **liquidity_score формула (scanner v1.8.7 / FundingSignals 1.3.1):** `(OI×markPrice)/volume24h` USDT/USDT; `CalculateLiquidityScore` stateless; `EnrichLiquidity` — клоны строк на вызов; без static-коллекций.
 - **OI cascade exit PNL (v1.3.67):** `TryRefreshOiCascadeForOpenPairs` в `OnBeforeClosePairsCheck`; `OiSnapshotBatchSession` на close-poll tick (`using`); throttle `LastOiCascadeSampleUtc` + OI runtime-поля на `CarryTradePair` (не SaveStr); без static-коллекций/таймеров/event-подписок.
+- **Smart Money scanner Exchange Catalog (v1.3.0):** `TradableInstrumentsCache` + `SmartMoneyUniverseResolver`; light pass `SmartMoneyLightMetricsFetcher`; deep `SmartMoneyScanPipeline` + `FetchAllExchangesParallelAsync`; CoinGlass → legacy; `_catalogRefreshCts` + `_scanCts` Dispose; `TradableInstrumentsCache.Clear`; `_dynamicTradFiBaseCoins=null`; `_isDisposed` guard в async; `DeleteEvent` unsubscribe; без screener/static Dictionary.
 - **Smart Money scanner REST-only (v1.2.0):** убран `BotTabScreener` / `TabCreate`; `Exchange Count` + REST `FundingRestFetcher`; без screener event-подписок и лишних коннекторов; `_pollTimer` + `_scanCts` Dispose; `DeleteEvent` unsubscribe в `DeleteBot`.
-- **Smart Money Divergence (v1.2.0 / v1.4.4):** scanner REST-only; CoinGlass; TG levels + extras; Phase 4: `RUNBOOK_SmartMoneyDivergence_Phase4.md`.
-- **Smart Money memory (v1.4.4 / scanner v1.2.0):** scanner — `_pollTimer` + `_scanCts`, `DeleteEvent` unsubscribe; executor — `_pollTimer`, `DeleteEvent`+`ParametrsChangeByUser` unsubscribe, `_reentryBlockedUntilByCoin` Prune, `_loggedMissingTabSymbols` Clear в DeleteBot, `SmartMoneyOpenPositionStore` (1 файл/бот, clear on close), `SmartMoneyTelegramNotifier` Dispose; без static Dictionary.
+- **Smart Money Divergence (v1.3.0 / v1.4.4):** scanner Exchange Catalog + light/deep pipeline; executor TG levels + extras; Phase 4: `RUNBOOK_SmartMoneyDivergence_Phase4.md`.
+- **Smart Money memory (v1.4.4 / scanner v1.3.0):** scanner — `_pollTimer`, `_scanCts`, `_catalogRefreshCts`, `TradableInstrumentsCache.Clear`, `_dynamicTradFiBaseCoins` null; executor — `_pollTimer`, `DeleteEvent`+`ParametrsChangeByUser` unsubscribe, `_reentryBlockedUntilByCoin` Prune, `_loggedMissingTabSymbols` Clear в DeleteBot, `SmartMoneyOpenPositionStore` (1 файл/бот, clear on close), `SmartMoneyTelegramNotifier` Dispose; pipeline/light — stateless, эфемерные коллекции на scan; без static Dictionary.
 - **Smart Money Phase 4 ops (v1.4.4):** confirm `2/2` log перед open; `SmartMoneyOpenPositionStore` — paper restore после restart; throttle `вкладка не найдена` 1×/symbol/session; `CandleFactory`/`TimeFrameBuilder` null-guard (v1.4.3).
 - **PNL UI (v1.3.66):** `Exit After Hour (min)` не создаётся для `FundingSignalCarryTradePNLBot`; init-лог без misleading time-exit.
 - **Settlement summary (v1.3.66):** `FormatSettlementSummaryMessage` — 🟢/🔴 на «Текущий settlement» по Net (`PnlEmoji`).

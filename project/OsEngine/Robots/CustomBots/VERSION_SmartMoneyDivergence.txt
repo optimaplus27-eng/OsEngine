@@ -1,8 +1,9 @@
 SmartMoneyDivergenceScannerBot / SmartMoneyDivergenceExecutorBot
-Version: Scanner 1.2.0 / Executor 1.4.4
+Version: Scanner 1.3.0 / Executor 1.4.4
 Platform: OsEngine 2.0.1.8
 Date: 2026-07-12
 
+v1.3.0 Scanner: Exchange Catalog universe (TradableInstrumentsCache + min exchanges); CoinGlass → legacy; light pass bulk OI/volume; parallel deep fetch (FetchAllExchangesParallelAsync); SmartMoneyScanPipeline.
 v1.4.4: confirm 2/2 log; paper open restore после restart; throttle «вкладка не найдена».
 v1.4.3: Executor — DeleteEvent unsubscribe в DeleteBot (memory audit); CandleFactory null-guard для битых screener-конфигов.
 v1.2.0: Scanner без screener — только REST (Exchange Count вместо Screener Count).
@@ -12,4 +13,4 @@ v1.4.1: отдельный Telegram (Smart Money) — [PAPER] CLOSED.
 v1.4.0: CoinGlass universe, trailing stop, funding flip exit, Bybit/OKX/Bitget L/S normalization.
 v1.3.0: Signals UI + TradeHistory + PNL Report.
 v1.2.0: Re-fetch L/S + confirm cycles + reentry cooldown + max signal age.
-Память: scanner — `_pollTimer`, `_scanCts`, `DeleteEvent` unsubscribe (v1.2.0); executor — `_pollTimer`, event unsubscribe (v1.4.3), `_loggedMissingTabSymbols` Clear (v1.4.4), `SmartMoneyOpenPositionStore` 1 файл/бот, `SmartMoneyTelegramNotifier` Dispose; без static-коллекций.
+Память: scanner — `_pollTimer`, `_scanCts`, `_catalogRefreshCts` (cancel+Dispose), `TradableInstrumentsCache.Clear`, `_dynamicTradFiBaseCoins=null`, `_isDisposed` guard в async, `DeleteEvent` unsubscribe; executor — `_pollTimer`, event unsubscribe (v1.4.3), `_loggedMissingTabSymbols` Clear (v1.4.4), `SmartMoneyOpenPositionStore` 1 файл/бот, `SmartMoneyTelegramNotifier` Dispose; pipeline/light fetch — stateless, эфемерные коллекции на цикл скана; без static-коллекций.

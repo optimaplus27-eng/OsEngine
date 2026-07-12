@@ -4,7 +4,7 @@
 
 | Роль | Бот | CSV |
 |------|-----|-----|
-| **Scanner (writer)** | `SmartMoneyDivergenceScannerBot` v1.2.0 | `smart_money_signals.csv` |
+| **Scanner (writer)** | `SmartMoneyDivergenceScannerBot` v1.3.0 | `smart_money_signals.csv` |
 | **Executor (reader)** | `SmartMoneyDivergenceExecutorBot` v1.4.4 | читает тот же файл |
 
 Связь — только через CSV. Не смешивать с `FundingSignalCarryTradeBot` / `current.csv`.
@@ -15,12 +15,14 @@
 
 ```mermaid
 flowchart LR
-    subgraph Scanner["SmartMoneyDivergenceScannerBot"]
-        REST[FundingRestFetcher\n+ ExchangeMarketMetricsFetcher]
+    subgraph Scanner["SmartMoneyDivergenceScannerBot v1.3.0"]
+        CAT[TradableInstrumentsCache\nExchange Catalog]
+        LIGHT[SmartMoneyLightMetricsFetcher\nbulk OI/volume]
+        REST[FundingRestFetcher\nparallel deep fetch]
         OI[OiSnapshotStore\nbatch OI 24h]
         LOGIC[SmartMoneyDivergenceLogic]
         CSVW[SmartMoneySignalCsvWriter]
-        REST --> OI --> LOGIC --> CSVW
+        CAT --> LIGHT --> REST --> OI --> LOGIC --> CSVW
     end
 
     CSV[(smart_money_signals.csv)]
@@ -53,7 +55,7 @@ flowchart LR
 | `SmartMoneyDivergenceExecutorUi.cs` | Signals, Paper Positions |
 | `SmartMoneyPnlReportUi.cs` | PNL Report |
 | `VERSION_SmartMoneyDivergence.txt` | Версии |
-| Переиспользуется | `FundingRestFetcher`, `ExchangeMarketMetricsFetcher`, `OiSnapshotStore` |
+| Переиспользуется | `FundingRestFetcher`, `ExchangeMarketMetricsFetcher`, `OiSnapshotStore`, `SmartMoneyLightMetricsFetcher`, `TradableInstrumentsCache` |
 
 ---
 
@@ -137,9 +139,18 @@ flowchart LR
 | Параметр | Default |
 |----------|---------|
 | Exchange Count | 4 (REST, без UI-screener) |
-| Coin Source | Manual / CoinGlass |
+| Coin Source | **Exchange Catalog** / Manual / CoinGlass (legacy) |
+| Catalog Min Exchanges | 2 |
+| Skip TradFi Perps | true |
+| TradFi Coins (CSV) | как carry |
+| Catalog Refresh Times (UTC) | 00:30, 12:30 |
+| Min OI USDT (light pass) | 5_000_000 |
+| Min Volume 24h USDT (0=off) | 0 |
+| Max Deep Coins (0=all) | 0 |
+| Parallel Exchanges | 4 |
+| Light Pass (bulk OI) | true |
 | Coin List (CSV) | BTC,ETH,SOL (manual + CoinGlass fallback) |
-| CoinGlass Top N (0 = all) | 0 |
+| CoinGlass Top N (0 = all) | 30 (legacy) |
 | CoinGlass URL | CoinGlass FrArbitrage |
 | CoinGlass Timeout (sec) | 120 |
 | CoinGlass Cache TTL (min) | 30 |
@@ -202,7 +213,7 @@ flowchart LR
 
 ## Быстрый старт (paper)
 
-1. Добавить **SmartMoneyDivergenceScannerBot** → `Regime = On`, настроить Coin List и биржи.
+1. Добавить **SmartMoneyDivergenceScannerBot** → `Regime = On`, `Coin Source = Exchange Catalog` (default), настроить биржи.
 2. Добавить **SmartMoneyDivergenceExecutorBot** → screener с монетами на нужной бирже, `Paper Trading = true`, `Regime = On`.
 3. Убедиться, что пути CSV совпадают.
 4. Дождаться `📤 SmartMoney CSV: N сигналов` в логе scanner.
@@ -249,11 +260,15 @@ flowchart LR
 - Phase 4 runbook: [`RUNBOOK_SmartMoneyDivergence_Phase4.md`](RUNBOOK_SmartMoneyDivergence_Phase4.md)
 - Сборка: `dotnet build OsEngine.sln`
 
-### Память (аудит v1.2.0 scanner / v1.4.4 executor)
+### Память (аудит v1.3.0 scanner / v1.4.4 executor)
 
 | Компонент | Политика |
 |-----------|----------|
-| Scanner | один `_pollTimer`; `_scanCts` cancel+Dispose; **`DeleteEvent` unsubscribe**; **без screener** |
+| Scanner | один `_pollTimer`; `_scanCts` + `_catalogRefreshCts` cancel+Dispose; **`DeleteEvent` unsubscribe**; **без screener** |
+| `TradableInstrumentsCache` | instance на бот; **Clear** в `DeleteBot`; keep-last-good на refresh |
+| `_dynamicTradFiBaseCoins` | instance `HashSet`; **null** в `DeleteBot` |
+| Light / pipeline | `SmartMoneyLightMetricsFetcher`, `SmartMoneyScanPipeline` — stateless; эфемерные `Dictionary`/`Task` на цикл скана |
+| Parallel deep fetch | `FetchAllExchangesParallelAsync` — `SemaphoreSlim` + `ParallelSync` на цикл; без static-коллекций |
 | Executor | один `_pollTimer`; **`DeleteEvent` + `ParametrsChangeByUser` unsubscribe**; `_reentryBlockedUntilByCoin` + `Prune` |
 | `_loggedMissingTabSymbols` | instance `HashSet`, **Clear** в `DeleteBot`; throttle 1× на symbol/session |
 | `SmartMoneyOpenPositionStore` | один файл на экземпляр бота; **TryClear** на close; без static-коллекций |
@@ -261,11 +276,20 @@ flowchart LR
 | UI | `DisposeUi` закрывает PNL form |
 | Support | stateless logic; `SmartMoneyOpenPositionStore.FileSync` только на I/O |
 
-Аудит v1.4.4: `_loggedMissingTabSymbols` bounded (символы screener); open-position file — один на бот, delete on close; без новых таймеров/event-подписок.
+Аудит v1.3.0 scanner: `_isDisposed` guard в async refresh/scan; fire-and-forget из poll — только при `Regime=On` и живом таймере; без static Dictionary.
 
 ---
 
 ## Changelog
+
+### Scanner v1.3.0 (2026-07-12)
+
+- **Exchange Catalog universe** — `TradableInstrumentsCache` + `SmartMoneyUniverseResolver` (union, min exchanges, TradFi filter); default `Coin Source = Exchange Catalog`
+- **Light pass** — `SmartMoneyLightMetricsFetcher` bulk ticker/OI/volume до deep L/S; `Min OI USDT` / optional volume
+- **Parallel deep fetch** — `FundingRestFetcher.FetchAllExchangesParallelAsync` + `SmartMoneyScanPipeline`
+- CoinGlass → **legacy** (`CoinGlass (legacy)`)
+- **Memory audit:** `_catalogRefreshCts` Dispose; `TradableInstrumentsCache.Clear`; `_dynamicTradFiBaseCoins = null`; `_isDisposed` guard в async
+- Unit-тесты: `SmartMoneyUniverseResolver_*`, `SmartMoneyLightMetricsFetcher_FilterUniverse_*`
 
 ### Executor v1.4.4 (2026-07-12)
 

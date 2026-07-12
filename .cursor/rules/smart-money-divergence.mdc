@@ -17,7 +17,7 @@ alwaysApply: false
 | Scanner | `SmartMoneyDivergenceScannerBot.cs` |
 | Executor | `SmartMoneyDivergenceExecutorBot.cs` |
 | UI | `SmartMoneyDivergenceExecutorUi.cs`, `SmartMoneyPnlReportUi.cs` |
-| Market metrics (reuse) | `FundingSignals/ExchangeMarketMetricsFetcher.cs`, `OiSnapshotStore.cs`, `FundingRestFetcher.cs` |
+| Market metrics (reuse) | `FundingSignals/ExchangeMarketMetricsFetcher.cs`, `OiSnapshotStore.cs`, `FundingRestFetcher.cs`, `SmartMoneyLightMetricsFetcher.cs` |
 | Carry (только идеи) | `FundingSignalCarryTradeBot`, `FundingSignalConnectionManager` — не наследование |
 
 ---
@@ -88,7 +88,17 @@ alwaysApply: false
 - **Signals UI:** `SmartMoneySignalsUiLogic.BuildRows` — статусы OK/LOW/STALE/CONFIRM/READY/OPEN.
 - `DisposeUi` на `DeleteBot` — закрыть PNL form.
 
-## 9. Scanner v1.1.0 — CoinGlass universe
+## 9. Scanner v1.3.0 — Exchange Catalog + light pass
+
+- `Coin Source`: **Exchange Catalog** (default) / Manual / CoinGlass (legacy).
+- Catalog: `TradableInstrumentsCache` + `SmartMoneyUniverseResolver` (`Catalog Min Exchanges`, `Skip TradFi Perps`, scheduled `Catalog Refresh Times (UTC)`).
+- Pass 1: `SmartMoneyLightMetricsFetcher` — bulk OI/volume; `Min OI USDT`, optional `Min Volume 24h`.
+- Pass 2: `SmartMoneyScanPipeline` → `FetchAllExchangesParallelAsync` (`Parallel Exchanges`).
+- Binance light pass: volume only (no bulk OI) — fail-open to deep pass when OI=0.
+- `SmartMoneyLsRatioNormalizer.NormalizeRow` после REST enrich.
+- Scan hang watchdog + `_scanCts` / `_catalogRefreshCts` cancel в `DeleteBot`.
+
+## 9b. Scanner v1.1.0 — CoinGlass universe (legacy)
 
 - `Coin Source`: Manual / CoinGlass.
 - CoinGlass: `CoinGlassShortlistClient` + fallback `Coin List (CSV)`.
@@ -116,6 +126,9 @@ alwaysApply: false
 | Компонент | OK |
 |-----------|-----|
 | Scanner `_pollTimer` | Dispose в DeleteBot |
+| Scanner `_catalogRefreshCts` | Cancel + Dispose |
+| `TradableInstrumentsCache` | Clear в DeleteBot |
+| `_dynamicTradFiBaseCoins` | null в DeleteBot |
 | Scanner screener | **нет** (v1.2.0+) — REST only |
 | Scanner `_scanCts` | Cancel + Dispose |
 | `DeleteEvent` | unsubscribe в DeleteBot (scanner + executor) |

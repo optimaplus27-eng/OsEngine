@@ -43,12 +43,27 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
             if (row.OpenInterest > 0m && oiBatch != null)
             {
                 decimal oiUsdt = row.OpenInterest * row.MarkPrice;
-                row.OiChange24hPct = OiSnapshotStore.TryRecordAndGetChangePct24h(
-                    oiBatch,
-                    row.ExchangeId,
-                    row.Symbol,
-                    oiUsdt,
-                    DateTime.UtcNow);
+                if (options?.ParallelSync != null)
+                {
+                    lock (options.ParallelSync)
+                    {
+                        row.OiChange24hPct = OiSnapshotStore.TryRecordAndGetChangePct24h(
+                            oiBatch,
+                            row.ExchangeId,
+                            row.Symbol,
+                            oiUsdt,
+                            DateTime.UtcNow);
+                    }
+                }
+                else
+                {
+                    row.OiChange24hPct = OiSnapshotStore.TryRecordAndGetChangePct24h(
+                        oiBatch,
+                        row.ExchangeId,
+                        row.Symbol,
+                        oiUsdt,
+                        DateTime.UtcNow);
+                }
             }
 
             row.LiquidityScore = FundingMetricsCalculator.CalculateLiquidityScore(

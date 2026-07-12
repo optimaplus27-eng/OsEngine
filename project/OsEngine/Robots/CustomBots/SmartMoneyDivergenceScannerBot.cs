@@ -18,11 +18,12 @@ namespace OsEngine.Robots.Arbitrage
     [Bot("SmartMoneyDivergenceScannerBot")]
     public class SmartMoneyDivergenceScannerBot : BotPanel
     {
-        private const int MaxExchanges = 4;
+        private const int MaxExchanges = 8;
         private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(10);
 
         private readonly List<StrategyParameterString> _exchangeIds = new List<StrategyParameterString>();
         private readonly List<StrategyParameterDecimal> _commissionPercents = new List<StrategyParameterDecimal>();
+        private readonly TradableInstrumentsCache _tradableCache = new TradableInstrumentsCache();
         private readonly object _sync = new object();
 
         private StrategyParameterInt _exchangeCount;
@@ -31,6 +32,15 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterInt _scanIntervalMin;
         private StrategyParameterString _coinSource;
         private StrategyParameterString _coinList;
+        private StrategyParameterInt _catalogMinExchanges;
+        private StrategyParameterBool _skipTradFiPerps;
+        private StrategyParameterString _tradFiCoins;
+        private StrategyParameterString _catalogRefreshTimes;
+        private StrategyParameterDecimal _minOpenInterestUsdt;
+        private StrategyParameterDecimal _minVolume24hUsdt;
+        private StrategyParameterInt _maxDeepCoins;
+        private StrategyParameterInt _parallelExchanges;
+        private StrategyParameterBool _lightPassEnabled;
         private StrategyParameterInt _coinGlassTopN;
         private StrategyParameterString _coinGlassUrl;
         private StrategyParameterInt _coinGlassTimeoutSec;
@@ -43,11 +53,14 @@ namespace OsEngine.Robots.Arbitrage
 
         private System.Threading.Timer _pollTimer;
         private CancellationTokenSource _scanCts;
+        private CancellationTokenSource _catalogRefreshCts;
         private DateTime _lastScanUtc = DateTime.MinValue;
         private DateTime _scanStartedUtc = DateTime.MinValue;
         private volatile bool _scanInProgress;
+        private volatile int _catalogRefreshInProgress;
         private bool _isDisposed;
-        private string _lastCoinGlassSource = string.Empty;
+        private string _lastUniverseSource = string.Empty;
+        private HashSet<string> _dynamicTradFiBaseCoins;
 
         public SmartMoneyDivergenceScannerBot(string name, StartProgram startProgram) : base(name, startProgram)
         {
@@ -81,15 +94,28 @@ namespace OsEngine.Robots.Arbitrage
                 @"C:\FundingArbitrageSignalsBot\data\signals\smart_money_signals.csv",
                 "Settings");
             _scanIntervalMin = CreateParameter("Scan Interval (min)", 15, 1, 240, 1, "Settings");
-            _coinSource = CreateParameter("Coin Source", "Manual", new[] { "Manual", "CoinGlass" }, "Coin Universe");
+            _coinSource = CreateParameter(
+                "Coin Source",
+                "Exchange Catalog",
+                new[] { "Exchange Catalog", "Manual", "CoinGlass (legacy)" },
+                "Coin Universe");
             _coinList = CreateParameter("Coin List (CSV)", "BTC,ETH,SOL", "Coin Universe");
-            _coinGlassTopN = CreateParameter("CoinGlass Top N (0 = all)", 0, 0, 500, 10, "Coin Universe");
+            _catalogMinExchanges = CreateParameter("Catalog Min Exchanges", 2, 1, MaxExchanges, 1, "Coin Universe");
+            _skipTradFiPerps = CreateParameter("Skip TradFi Perps", true, "Coin Universe");
+            _tradFiCoins = CreateParameter("TradFi Coins (CSV)", TradFiCoinRegistry.DefaultTradFiCoins, "Coin Universe");
+            _catalogRefreshTimes = CreateParameter("Catalog Refresh Times (UTC)", "00:30, 12:30", "Coin Universe");
+            _minOpenInterestUsdt = CreateParameter("Min OI USDT (light pass)", 5_000_000m, 0m, 500_000_000m, 500_000m, "Coin Universe");
+            _minVolume24hUsdt = CreateParameter("Min Volume 24h USDT (0=off)", 0m, 0m, 500_000_000m, 1_000_000m, "Coin Universe");
+            _maxDeepCoins = CreateParameter("Max Deep Coins (0=all)", 0, 0, 2000, 10, "Coin Universe");
+            _parallelExchanges = CreateParameter("Parallel Exchanges", 4, 1, MaxExchanges, 1, "Coin Universe");
+            _lightPassEnabled = CreateParameter("Light Pass (bulk OI)", true, "Coin Universe");
+            _coinGlassTopN = CreateParameter("CoinGlass Top N (0 = all)", 30, 0, 500, 10, "CoinGlass (legacy)");
             _coinGlassUrl = CreateParameter(
                 "CoinGlass URL",
                 CoinGlassScrapeOptions.DefaultUrl,
-                "Coin Universe");
-            _coinGlassTimeoutSec = CreateParameter("CoinGlass Timeout (sec)", 120, 30, 300, 10, "Coin Universe");
-            _coinGlassCacheTtlMin = CreateParameter("CoinGlass Cache TTL (min)", 30, 5, 240, 5, "Coin Universe");
+                "CoinGlass (legacy)");
+            _coinGlassTimeoutSec = CreateParameter("CoinGlass Timeout (sec)", 120, 30, 300, 10, "CoinGlass (legacy)");
+            _coinGlassCacheTtlMin = CreateParameter("CoinGlass Cache TTL (min)", 30, 5, 240, 5, "CoinGlass (legacy)");
             _scanHangTimeoutMin = CreateParameter("Scan Hang Timeout (min)", 20, 5, 120, 5, "Coin Universe");
             _apiRequestDelayMs = CreateParameter("API Request Delay (ms)", 300, 0, 5000, 50, "Settings");
             _minCompositeScore = CreateParameter("Min Composite Score", 0.45m, 0.1m, 1m, 0.05m, "Signal Filters");
@@ -104,6 +130,10 @@ namespace OsEngine.Robots.Arbitrage
                 0 => "binance",
                 1 => "bybit",
                 2 => "okx",
+                3 => "bitget",
+                4 => "binance",
+                5 => "bybit",
+                6 => "okx",
                 _ => "bitget"
             };
         }
@@ -119,6 +149,8 @@ namespace OsEngine.Robots.Arbitrage
             {
                 return;
             }
+
+            _ = EnsureTradableCatalogAsync();
 
             if (_scanInProgress)
             {
@@ -153,9 +185,89 @@ namespace OsEngine.Robots.Arbitrage
             SendLog($"⚠️ SmartMoney scan watchdog: abort after {_scanHangTimeoutMin.ValueInt} min", LogMessageType.System);
         }
 
+        private async Task EnsureTradableCatalogAsync()
+        {
+            if (_isDisposed || _coinSource.ValueString != "Exchange Catalog")
+            {
+                return;
+            }
+
+            var exchangeIds = GetActiveExchangeIds();
+            if (exchangeIds.Count == 0)
+            {
+                return;
+            }
+
+            var restOptions = new FundingRestFetchOptions
+            {
+                RequestDelayMs = _apiRequestDelayMs.ValueInt,
+                TimeoutSeconds = 30
+            };
+
+            if (_tradableCache.IsEmpty)
+            {
+                await RefreshTradableCatalogAsync(exchangeIds, restOptions).ConfigureAwait(false);
+                return;
+            }
+
+            var times = TradableInstrumentsCache.ParseRefreshTimes(_catalogRefreshTimes.ValueString);
+            if (TradableInstrumentsCache.IsScheduledRefreshDue(DateTime.UtcNow, _tradableCache.LastRefreshUtc, times))
+            {
+                await RefreshTradableCatalogAsync(exchangeIds, restOptions).ConfigureAwait(false);
+            }
+        }
+
+        private async Task RefreshTradableCatalogAsync(
+            IReadOnlyList<string> exchangeIds,
+            FundingRestFetchOptions restOptions)
+        {
+            if (_isDisposed)
+            {
+                return;
+            }
+
+            if (Interlocked.CompareExchange(ref _catalogRefreshInProgress, 1, 0) != 0)
+            {
+                return;
+            }
+
+            _catalogRefreshCts?.Cancel();
+            _catalogRefreshCts?.Dispose();
+            _catalogRefreshCts = new CancellationTokenSource();
+            CancellationToken token = _catalogRefreshCts.Token;
+
+            try
+            {
+                int ok = await _tradableCache.RefreshAsync(exchangeIds, restOptions, token).ConfigureAwait(false);
+                if (_skipTradFiPerps.ValueBool && exchangeIds.Any(x => x.Equals("binance", StringComparison.OrdinalIgnoreCase)))
+                {
+                    HashSet<string> dynamic = await FundingRestFetcher.FetchBinanceTradFiBaseCoinsAsync(restOptions, token)
+                        .ConfigureAwait(false);
+                    if (dynamic != null && dynamic.Count > 0)
+                    {
+                        _dynamicTradFiBaseCoins = dynamic;
+                    }
+                }
+
+                SendLog($"📋 SmartMoney catalog refresh: {ok}/{exchangeIds.Count} бирж", LogMessageType.System);
+            }
+            catch (OperationCanceledException)
+            {
+                // ignored
+            }
+            catch (Exception ex)
+            {
+                SendLog($"⚠️ SmartMoney catalog refresh: {ex.Message}", LogMessageType.System);
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _catalogRefreshInProgress, 0);
+            }
+        }
+
         private async Task RunScanAsync()
         {
-            if (_scanInProgress)
+            if (_isDisposed || _scanInProgress)
             {
                 return;
             }
@@ -169,14 +281,8 @@ namespace OsEngine.Robots.Arbitrage
 
             try
             {
-                var exchangeIds = _exchangeIds
-                    .Take(_exchangeCount.ValueInt)
-                    .Select(p => p.ValueString?.Trim().ToLowerInvariant())
-                    .Where(x => !string.IsNullOrEmpty(x))
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
-                    .ToList();
-
-                List<string> coins = await ResolveCoinListAsync(cancellationToken).ConfigureAwait(false);
+                var exchangeIds = GetActiveExchangeIds();
+                List<string> coins = await ResolveCoinListAsync(exchangeIds, cancellationToken).ConfigureAwait(false);
                 if (exchangeIds.Count == 0 || coins.Count == 0)
                 {
                     SendLog("⚠️ SmartMoney scan: пустой список бирж или монет", LogMessageType.System);
@@ -189,40 +295,46 @@ namespace OsEngine.Robots.Arbitrage
                     commissions[exchangeIds[i]] = _commissionPercents[i].ValueDecimal / 100m;
                 }
 
-                var restOptions = new FundingRestFetchOptions
-                {
-                    RequestDelayMs = _apiRequestDelayMs.ValueInt,
-                    FetchMarketMetrics = true,
-                    OiSnapshotStorePath = OiSnapshotStore.ResolveDefaultPath(_signalsOutputPath.ValueString)
-                };
-
-                var restResult = await FundingRestFetcher.FetchAllExchangesAsync(
-                    exchangeIds,
-                    commissions,
-                    coins,
-                    restOptions,
-                    cancellationToken).ConfigureAwait(false);
-
-                foreach (FundingMetricsRow row in restResult.Metrics)
-                {
-                    SmartMoneyLsRatioNormalizer.NormalizeRow(row);
-                }
-
-                var config = new SmartMoneyDivergenceConfig
+                var signalConfig = new SmartMoneyDivergenceConfig
                 {
                     MinCompositeScore = _minCompositeScore.ValueDecimal,
                     TopMinRatio = _topMinRatio.ValueDecimal,
-                    SignalTtlMinutes = _signalTtlMin.ValueInt
+                    SignalTtlMinutes = _signalTtlMin.ValueInt,
+                    MinOpenInterestUsdt = _minOpenInterestUsdt.ValueDecimal
                 };
 
-                var signals = SmartMoneyDivergenceLogic.BuildSignals(restResult.Metrics, config);
-                string path = SmartMoneySignalCsvWriter.WriteFile(_signalsOutputPath.ValueString, signals);
+                var pipelineOptions = new SmartMoneyScanPipelineOptions
+                {
+                    UniverseSource = _lastUniverseSource,
+                    LightPassEnabled = _lightPassEnabled.ValueBool,
+                    MinOpenInterestUsdt = _minOpenInterestUsdt.ValueDecimal,
+                    MinVolume24hUsdt = _minVolume24hUsdt.ValueDecimal,
+                    MaxDeepCoins = _maxDeepCoins.ValueInt,
+                    RequestDelayMs = _apiRequestDelayMs.ValueInt,
+                    ParallelExchanges = _parallelExchanges.ValueInt,
+                    OiSnapshotStorePath = OiSnapshotStore.ResolveDefaultPath(_signalsOutputPath.ValueString),
+                    TradableByExchange = _tradableCache.Snapshot() as IReadOnlyDictionary<string, HashSet<string>>
+                };
+
+                SmartMoneyScanPipeline.ScanResult scanResult = await SmartMoneyScanPipeline.RunAsync(
+                    exchangeIds,
+                    commissions,
+                    coins,
+                    signalConfig,
+                    pipelineOptions,
+                    cancellationToken).ConfigureAwait(false);
+
+                string path = SmartMoneySignalCsvWriter.WriteFile(_signalsOutputPath.ValueString, scanResult.Signals);
                 _lastScanUtc = DateTime.UtcNow;
 
+                string lightInfo = _lightPassEnabled.ValueBool
+                    ? $", light={scanResult.LightFilteredCount}"
+                    : string.Empty;
+
                 SendLog(
-                    $"📤 SmartMoney CSV: {signals.Count} сигналов → {path} " +
-                    $"({restResult.Metrics.Count} метрик, {coins.Count} монет, {restResult.RequestCount} REST, " +
-                    $"universe={_coinSource.ValueString}/{_lastCoinGlassSource})",
+                    $"📤 SmartMoney CSV: {scanResult.Signals.Count} сигналов → {path} " +
+                    $"({scanResult.DeepMetricsCount} метрик, universe={scanResult.UniverseCount}{lightInfo}, " +
+                    $"{scanResult.RestRequestCount} REST, source={_lastUniverseSource})",
                     LogMessageType.User);
             }
             catch (OperationCanceledException)
@@ -240,15 +352,72 @@ namespace OsEngine.Robots.Arbitrage
             }
         }
 
-        private async Task<List<string>> ResolveCoinListAsync(CancellationToken cancellationToken)
+        private List<string> GetActiveExchangeIds()
         {
-            if (_coinSource.ValueString == "Manual")
+            return _exchangeIds
+                .Take(_exchangeCount.ValueInt)
+                .Select(p => p.ValueString?.Trim().ToLowerInvariant())
+                .Where(x => !string.IsNullOrEmpty(x))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+
+        private async Task<List<string>> ResolveCoinListAsync(
+            IReadOnlyList<string> exchangeIds,
+            CancellationToken cancellationToken)
+        {
+            string source = _coinSource.ValueString ?? string.Empty;
+
+            if (source == "Manual")
             {
-                _lastCoinGlassSource = "manual";
+                _lastUniverseSource = "manual";
                 return ParseManualCoinList();
             }
 
-            SendLog("📡 SmartMoney: запрос CoinGlass FrArbitrage...", LogMessageType.System);
+            if (source.StartsWith("CoinGlass", StringComparison.OrdinalIgnoreCase))
+            {
+                return await ResolveCoinGlassListAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            return await ResolveExchangeCatalogListAsync(exchangeIds, cancellationToken).ConfigureAwait(false);
+        }
+
+        private async Task<List<string>> ResolveExchangeCatalogListAsync(
+            IReadOnlyList<string> exchangeIds,
+            CancellationToken cancellationToken)
+        {
+            if (_tradableCache.IsEmpty)
+            {
+                var restOptions = new FundingRestFetchOptions { TimeoutSeconds = 30 };
+                await RefreshTradableCatalogAsync(exchangeIds, restOptions).ConfigureAwait(false);
+            }
+
+            IReadOnlyDictionary<string, HashSet<string>> snapshot = _tradableCache.Snapshot();
+            if (snapshot.Count == 0)
+            {
+                _lastUniverseSource = "catalog_empty";
+                SendLog("⚠️ SmartMoney catalog пуст — fallback на Manual Coin List", LogMessageType.System);
+                return ParseManualCoinList();
+            }
+
+            List<string> universe = SmartMoneyUniverseResolver.Resolve(
+                snapshot,
+                _catalogMinExchanges.ValueInt,
+                _skipTradFiPerps.ValueBool,
+                _tradFiCoins.ValueString,
+                _dynamicTradFiBaseCoins);
+
+            _lastUniverseSource = $"catalog/minEx={_catalogMinExchanges.ValueInt}";
+            SendLog(
+                $"📋 SmartMoney universe: {universe.Count} монет ({exchangeIds.Count} бирж, minEx={_catalogMinExchanges.ValueInt})",
+                LogMessageType.System);
+
+            return universe;
+        }
+
+        private async Task<List<string>> ResolveCoinGlassListAsync(CancellationToken cancellationToken)
+        {
+            SendLog("📡 SmartMoney: запрос CoinGlass FrArbitrage (legacy)...", LogMessageType.System);
 
             var options = new CoinGlassShortlistOptions
             {
@@ -263,7 +432,7 @@ namespace OsEngine.Robots.Arbitrage
 
             CoinGlassShortlistResult result = await CoinGlassShortlistClient.FetchShortlistAsync(options, cancellationToken)
                 .ConfigureAwait(false);
-            _lastCoinGlassSource = result.Source ?? string.Empty;
+            _lastUniverseSource = $"coinglass/{result.Source}";
 
             if (result.Symbols == null || result.Symbols.Count == 0)
             {
@@ -313,15 +482,25 @@ namespace OsEngine.Robots.Arbitrage
         {
             lock (_sync)
             {
+                if (_isDisposed)
+                {
+                    return;
+                }
+
                 _isDisposed = true;
             }
 
             DeleteEvent -= DeleteBot;
+            _catalogRefreshCts?.Cancel();
+            _catalogRefreshCts?.Dispose();
+            _catalogRefreshCts = null;
             _scanCts?.Cancel();
             _scanCts?.Dispose();
             _scanCts = null;
             _pollTimer?.Dispose();
             _pollTimer = null;
+            _tradableCache.Clear();
+            _dynamicTradFiBaseCoins = null;
         }
 
         public override string GetNameStrategyType() => SmartMoneyDivergenceVersion.ScannerBotName;
