@@ -1,8 +1,10 @@
 SmartMoneyDivergenceScannerBot / SmartMoneyDivergenceExecutorBot
-Version: Scanner 1.3.0 / Executor 1.4.4
+Version: Scanner 1.3.0 / Executor 1.5.1
 Platform: OsEngine 2.0.1.8
 Date: 2026-07-12
 
+v1.5.1 Executor fix-pack: MaxPoses exposure guard (live); hard-block order book depth; ValidateTradableInstruments on L/S refetch; reentry key symbol@exchange; block duplicate base coin across exchanges.
+v1.5.0 Executor: multi-exchange (Exchange Mapping binance/bybit/okx/bitget); Max Open Positions; SmartMoneyVolumeLogic (carry-style sizing); Open Filters (Priority Mode, Global/Per-Exchange Coin Mode); multi paper persist (TrySaveAll).
 v1.3.0 Scanner: Exchange Catalog universe (TradableInstrumentsCache + min exchanges); CoinGlass → legacy; light pass bulk OI/volume; parallel deep fetch (FetchAllExchangesParallelAsync); SmartMoneyScanPipeline.
 v1.4.4: confirm 2/2 log; paper open restore после restart; throttle «вкладка не найдена».
 v1.4.3: Executor — DeleteEvent unsubscribe в DeleteBot (memory audit); CandleFactory null-guard для битых screener-конфигов.

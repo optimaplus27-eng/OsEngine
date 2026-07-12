@@ -5,7 +5,7 @@
 | Роль | Бот | CSV |
 |------|-----|-----|
 | **Scanner (writer)** | `SmartMoneyDivergenceScannerBot` v1.3.0 | `smart_money_signals.csv` |
-| **Executor (reader)** | `SmartMoneyDivergenceExecutorBot` v1.4.4 | читает тот же файл |
+| **Executor (reader)** | `SmartMoneyDivergenceExecutorBot` v1.5.1 | читает тот же файл |
 
 Связь — только через CSV. Не смешивать с `FundingSignalCarryTradeBot` / `current.csv`.
 
@@ -119,16 +119,17 @@ flowchart LR
 
 ---
 
-## Вход executor (v1.2.0)
+## Вход executor (v1.5.0)
 
-Каждый poll (5 сек), если нет открытой позиции и `Regime = On`:
+Каждый poll (5 сек), `Regime = On`:
 
-1. Читает CSV → лучший сигнал для `Exchange Id` + `Min Composite Score` + TTL
-2. **Max Signal Age** — отклоняет сигнал старше N минут (по `created_at`)
-3. **Reentry Cooldown** — блокирует монету после close на N минут
-4. **Confirm Cycles** — счётчик совпадений подряд (`symbol:exchange:direction:created_at`); лог `⏳ confirm 1/2` → `⏳ confirm 2/2` перед open (v1.4.4)
-5. **Re-fetch L/S** (если on) — REST `FundingRestFetcher` + `ExchangeMarketMetricsFetcher`; пересчёт direction/composite по live L/S
-6. Open paper или live
+1. Управление выходом **всех** открытых позиций (до `Max Open Positions`)
+2. Читает CSV → кандидаты по **Exchange Id 1–N** + `Min Composite Score` + TTL
+3. **Max Signal Age**, **Reentry Cooldown**, **Confirm Cycles** (per-signal key)
+4. **Open Filters** — Priority Mode / Global Coin Mode / Per Exchange Coin Mode → batch open
+5. **Re-fetch L/S** (если on) — очередь, по одному сигналу
+6. Объём через `SmartMoneyVolumeLogic` (VolumeStep/Lot, как PricePNL)
+7. Open paper или live
 
 Логи блокировки: `⛔ SmartMoney entry blocked: …`
 
@@ -168,12 +169,20 @@ flowchart LR
 | Параметр | Default |
 |----------|---------|
 | Paper Trading | **true** |
+| Max Open Positions | 4 (0 = без лимита) |
 | Re-fetch L/S Before Entry | **true** |
 | Max Signal Age (min) | 10 |
 | Confirm Cycles | 2 |
 | Reentry Cooldown (min) | 60 |
+| Priority Mode | Score |
+| Max Open Priority Score | < 6 |
+| Per Exchange Coin Mode | Any coins |
+| Global Coin Mode | Any coins |
 | API Request Delay (ms) | 300 |
-| Exchange Id | binance |
+| Exchange Count | 4 |
+| Exchange Id 1–4 | binance / bybit / okx / bitget |
+| Symbol Example Ex 1–4 | BTCUSDT / BTCUSDT / BTC-USDT-SWAP / BTCUSDT |
+| Suffixes to Strip | .P, -USDT-SWAP, USDT, /USDT |
 | Regime | Off / On / OnlyClose |
 | Min Composite Score | 0.45 |
 | Stop Loss % | 2 |
@@ -190,6 +199,8 @@ flowchart LR
 | Slippage % | 0.05 |
 | Volume type | Deposit percent |
 | Volume | 1 |
+| Asset in portfolio | Prime |
+| Max Portfolio Exposure % | 70 (live only) |
 
 ---
 
@@ -290,6 +301,22 @@ flowchart LR
 - CoinGlass → **legacy** (`CoinGlass (legacy)`)
 - **Memory audit:** `_catalogRefreshCts` Dispose; `TradableInstrumentsCache.Clear`; `_dynamicTradFiBaseCoins = null`; `_isDisposed` guard в async
 - Unit-тесты: `SmartMoneyUniverseResolver_*`, `SmartMoneyLightMetricsFetcher_FilterUniverse_*`
+
+### Executor v1.5.1 (2026-07-12) — fix-pack E1–E5
+
+- **E1 MaxPoses** — `Max Portfolio Exposure %` guard на live (как PricePNL)
+- **E2 Liquidity** — hard-block входа без depth стакана (все Priority Mode)
+- **E3 Tradable filter** — `ValidateTradableInstruments = true` на L/S re-fetch
+- **E4 Reentry** — cooldown по `symbol@exchange`, не только base coin
+- **E5 One coin** — `SmartMoneyOpenEntryGuard` блокирует вторую ногу на ту же base coin
+
+### Executor v1.5.0 (2026-07-12)
+
+- **Multi-exchange** — `Exchange Count` + `Exchange Mapping` (binance/bybit/okx/bitget), `Symbol Example Ex N`, `Suffixes to Strip`
+- **Multi-position** — `Max Open Positions`; runtime slots; paper `TrySaveAll`/`TryLoadAll`
+- **Volume** — `SmartMoneyVolumeLogic` (carry/PricePNL: VolumeStep, Lot, Deposit percent + Asset in portfolio)
+- **Open Filters** — Priority Mode, Max Open Priority Score, Global/Per-Exchange Coin Mode (`SmartMoneyOpenSelection`)
+- UI: Paper Positions — несколько строк; PNL Report — все open deals
 
 ### Executor v1.4.4 (2026-07-12)
 

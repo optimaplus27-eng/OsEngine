@@ -3838,12 +3838,21 @@ public class FundingSignalCarryTradeSupportTests
         var map = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         DateTime now = new DateTime(2026, 7, 11, 12, 0, 0, DateTimeKind.Utc);
 
-        SmartMoneyReentryGuard.RegisterClose(map, "ETH/USDT", now, cooldownMinutes: 60);
-        Assert.True(SmartMoneyReentryGuard.IsBlocked(map, "ETH/USDT", now.AddMinutes(30), out _));
-        Assert.False(SmartMoneyReentryGuard.IsBlocked(map, "ETH/USDT", now.AddMinutes(61), out _));
+        SmartMoneyReentryGuard.RegisterClose(map, "ETH/USDT", "binance", now, cooldownMinutes: 60);
+        Assert.True(SmartMoneyReentryGuard.IsBlocked(map, "ETH/USDT", "binance", now.AddMinutes(30), out _));
+        Assert.False(SmartMoneyReentryGuard.IsBlocked(map, "ETH/USDT", "binance", now.AddMinutes(61), out _));
+        Assert.False(SmartMoneyReentryGuard.IsBlocked(map, "ETH/USDT", "bybit", now.AddMinutes(30), out _));
 
         SmartMoneyReentryGuard.Prune(map, now.AddMinutes(61));
         Assert.Empty(map);
+    }
+
+    [Fact]
+    public void SmartMoneyOpenEntryGuard_BlocksDuplicateBaseCoinAcrossExchanges()
+    {
+        var openCoins = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "BTC" };
+        Assert.True(SmartMoneyOpenEntryGuard.CoinAlreadyHasOpenPosition("BTC/USDT", openCoins));
+        Assert.False(SmartMoneyOpenEntryGuard.CoinAlreadyHasOpenPosition("ETH/USDT", openCoins));
     }
 
     [Fact]
@@ -3976,6 +3985,52 @@ public class FundingSignalCarryTradeSupportTests
         Assert.Equal(row.Symbol, parsed.Symbol);
         Assert.Equal(row.PnlPct, parsed.PnlPct);
         Assert.Equal(row.ExitReason, parsed.ExitReason);
+    }
+
+    [Fact]
+    public void SmartMoneyOpenSelection_SelectToOpen_RespectsCoinLimitsAndMaxPositions()
+    {
+        var signals = new[]
+        {
+            new SmartMoneySignalRecord { Symbol = "BTC/USDT", ExchangeId = "binance", Direction = "Long", CompositeScore = 0.9m },
+            new SmartMoneySignalRecord { Symbol = "ETH/USDT", ExchangeId = "binance", Direction = "Long", CompositeScore = 0.8m },
+            new SmartMoneySignalRecord { Symbol = "SOL/USDT", ExchangeId = "bybit", Direction = "Long", CompositeScore = 0.7m }
+        };
+
+        var candidates = signals.Select((s, i) => new SmartMoneyOpenCandidate
+        {
+            Signal = s,
+            ExchangeIndex = i % 2,
+            CompositeScore = s.CompositeScore,
+            BaseCoin = FundingSymbolNormalizer.BaseCoinFromSymbol(s.Symbol),
+            Priority = new CarryTradeOpenPriorityResult { TotalScore = 0, Mode = CarryTradeOpenPriorityModes.Off }
+        }).ToList();
+
+        List<SmartMoneyOpenCandidate> selected = SmartMoneyOpenSelection.SelectToOpen(
+            candidates,
+            CarryTradeOpenPriorityModes.Off,
+            maxScoreExclusive: 6,
+            oneCoinPerExchange: false,
+            oneCoinGlobal: false,
+            maxOpenPositions: 2,
+            openPositionKeys: Array.Empty<string>());
+
+        Assert.Equal(2, selected.Count);
+    }
+
+    [Fact]
+    public void SmartMoneyVolumeLogic_Contracts_UsesVolumeStep()
+    {
+        decimal volume = SmartMoneyVolumeLogic.ResolveVolume(new SmartMoneyVolumeRequest
+        {
+            VolumeType = "Contracts",
+            VolumeValue = 1.23m,
+            PriceBestAsk = 100m,
+            VolumeStep = 0.1m,
+            DecimalsVolume = 1
+        });
+
+        Assert.Equal(1.2m, volume);
     }
 
     [Fact]

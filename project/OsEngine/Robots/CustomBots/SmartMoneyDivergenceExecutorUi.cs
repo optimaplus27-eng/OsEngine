@@ -160,7 +160,7 @@ namespace OsEngine.Robots.Arbitrage
 
             _statusLabel.Text =
                 $"Regime: {status.Regime} | Paper: {(status.IsPaper ? "on" : "off")} | " +
-                $"Position: {(status.HasOpenPosition ? status.OpenSymbol + " " + status.OpenDirection : "—")} | " +
+                $"Positions: {status.OpenPositionCount} | " +
                 $"Confirm: {status.ConfirmCycles}/{status.ConfirmRequired} | " +
                 $"CSV: {status.FilteredSignalCount}/{status.SignalCount} @ {status.ExchangeFilter} | " +
                 $"Reentry blocked: {status.ReentryBlockedCount} | " +
@@ -236,14 +236,14 @@ namespace OsEngine.Robots.Arbitrage
             grid.SuspendLayout();
             try
             {
-                SmartMoneyPaperPosition paper = _bot.GetPaperPositionSnapshot();
                 if (grid.Columns.Count == 0)
                 {
                     BuildPaperColumns();
                 }
 
                 grid.Rows.Clear();
-                if (paper == null)
+                List<SmartMoneyPaperPosition> papers = _bot.GetPaperPositionsSnapshot();
+                if (papers.Count == 0)
                 {
                     var emptyRow = new DataGridViewRow();
                     emptyRow.CreateCells(grid, "—", "—", "—", "—", "—", "—", "—", "—", "—");
@@ -252,25 +252,28 @@ namespace OsEngine.Robots.Arbitrage
                     return;
                 }
 
-                decimal pnlPct = _bot.GetPaperPnlPctSnapshot();
-                TimeSpan duration = DateTime.UtcNow - paper.EntryUtc;
-                string side = paper.Direction == SmartMoneyDirection.Short ? "SHORT" : "LONG";
+                foreach (SmartMoneyPaperPosition paper in papers)
+                {
+                    decimal pnlPct = _bot.GetPaperPnlPctFor(paper);
+                    TimeSpan duration = DateTime.UtcNow - paper.EntryUtc;
+                    string side = paper.Direction == SmartMoneyDirection.Short ? "SHORT" : "LONG";
 
-                var row = new DataGridViewRow();
-                row.CreateCells(
-                    grid,
-                    paper.Symbol,
-                    paper.ExchangeId,
-                    side,
-                    paper.EntryPrice.ToString("F6"),
-                    paper.Volume.ToString("F4"),
-                    paper.CompositeScoreAtEntry.ToString("F2"),
-                    paper.DivScoreAtEntry.ToString("F2"),
-                    $"{pnlPct:F2}%",
-                    $"{(int)duration.TotalMinutes} мин");
-                row.DefaultCellStyle.BackColor = OsRowOpen;
-                row.DefaultCellStyle.ForeColor = OsTextWhite;
-                grid.Rows.Add(row);
+                    var row = new DataGridViewRow();
+                    row.CreateCells(
+                        grid,
+                        paper.Symbol,
+                        paper.ExchangeId,
+                        side,
+                        paper.EntryPrice.ToString("F6"),
+                        paper.Volume.ToString("F4"),
+                        paper.CompositeScoreAtEntry.ToString("F2"),
+                        paper.DivScoreAtEntry.ToString("F2"),
+                        $"{pnlPct:F2}%",
+                        $"{(int)duration.TotalMinutes} мин");
+                    row.DefaultCellStyle.BackColor = OsRowOpen;
+                    row.DefaultCellStyle.ForeColor = OsTextWhite;
+                    grid.Rows.Add(row);
+                }
             }
             finally
             {

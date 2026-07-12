@@ -18,7 +18,7 @@ namespace OsEngine.Robots.Arbitrage
     public static class SmartMoneyDivergenceVersion
     {
         public const string ScannerVersion = "1.3.0";
-        public const string ExecutorVersion = "1.4.4";
+        public const string ExecutorVersion = "1.5.1";
         public const string ScannerBotName = "SmartMoneyDivergenceScannerBot";
         public const string ExecutorBotName = "SmartMoneyDivergenceExecutorBot";
     }
@@ -391,38 +391,44 @@ namespace OsEngine.Robots.Arbitrage
                 .ToUpperInvariant();
         }
 
-        public static void Prune(IDictionary<string, DateTime> blockedUntilByCoin, DateTime nowUtc)
+        public static string BuildReentryKey(string symbol, string exchangeId) =>
+            SmartMoneyOpenSlot.BuildPositionKey(symbol, exchangeId);
+
+        public static void Prune(IDictionary<string, DateTime> blockedUntilByKey, DateTime nowUtc)
         {
-            if (blockedUntilByCoin == null || blockedUntilByCoin.Count == 0)
+            if (blockedUntilByKey == null || blockedUntilByKey.Count == 0)
             {
                 return;
             }
 
-            var expired = blockedUntilByCoin
+            var expired = blockedUntilByKey
                 .Where(kvp => kvp.Value <= nowUtc)
                 .Select(kvp => kvp.Key)
                 .ToList();
 
             foreach (string key in expired)
             {
-                blockedUntilByCoin.Remove(key);
+                blockedUntilByKey.Remove(key);
             }
         }
 
         public static bool IsBlocked(
-            IDictionary<string, DateTime> blockedUntilByCoin,
+            IDictionary<string, DateTime> blockedUntilByKey,
             string symbol,
+            string exchangeId,
             DateTime nowUtc,
             out string reason)
         {
             reason = string.Empty;
-            if (blockedUntilByCoin == null || blockedUntilByCoin.Count == 0)
+            if (blockedUntilByKey == null || blockedUntilByKey.Count == 0)
             {
                 return false;
             }
 
-            string coin = BuildCoinKey(symbol);
-            if (!blockedUntilByCoin.TryGetValue(coin, out DateTime untilUtc) || untilUtc <= nowUtc)
+            string key = BuildReentryKey(symbol, exchangeId);
+            if (string.IsNullOrEmpty(key) ||
+                !blockedUntilByKey.TryGetValue(key, out DateTime untilUtc) ||
+                untilUtc <= nowUtc)
             {
                 return false;
             }
@@ -433,23 +439,76 @@ namespace OsEngine.Robots.Arbitrage
         }
 
         public static void RegisterClose(
-            IDictionary<string, DateTime> blockedUntilByCoin,
+            IDictionary<string, DateTime> blockedUntilByKey,
             string symbol,
+            string exchangeId,
             DateTime nowUtc,
             int cooldownMinutes)
         {
-            if (blockedUntilByCoin == null || cooldownMinutes <= 0)
+            if (blockedUntilByKey == null || cooldownMinutes <= 0)
             {
                 return;
             }
 
-            string coin = BuildCoinKey(symbol);
+            string key = BuildReentryKey(symbol, exchangeId);
+            if (string.IsNullOrEmpty(key))
+            {
+                return;
+            }
+
+            blockedUntilByKey[key] = nowUtc.AddMinutes(cooldownMinutes);
+        }
+    }
+
+    public static class SmartMoneyOpenEntryGuard
+    {
+        public static string BuildBaseCoinKey(string symbol, string suffixesToStrip = null)
+        {
+            return CoinNameNormalizer.GetBaseCoinFromSignalSymbol(symbol, suffixesToStrip ?? "/USDT,USDT")
+                .Trim()
+                .ToUpperInvariant();
+        }
+
+        /// <summary>Блок повторного входа на ту же base coin, если уже есть open leg (любая биржа).</summary>
+        public static bool CoinAlreadyHasOpenPosition(
+            string symbol,
+            IReadOnlyCollection<string> openBaseCoins,
+            string suffixesToStrip = null)
+        {
+            if (openBaseCoins == null || openBaseCoins.Count == 0)
+            {
+                return false;
+            }
+
+            string coin = BuildBaseCoinKey(symbol, suffixesToStrip);
             if (string.IsNullOrEmpty(coin))
             {
-                return;
+                return false;
             }
 
-            blockedUntilByCoin[coin] = nowUtc.AddMinutes(cooldownMinutes);
+            return openBaseCoins.Contains(coin, StringComparer.OrdinalIgnoreCase);
+        }
+
+        public static HashSet<string> CollectOpenBaseCoins(
+            IEnumerable<string> openSymbols,
+            string suffixesToStrip = null)
+        {
+            var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (openSymbols == null)
+            {
+                return result;
+            }
+
+            foreach (string symbol in openSymbols)
+            {
+                string coin = BuildBaseCoinKey(symbol, suffixesToStrip);
+                if (!string.IsNullOrEmpty(coin))
+                {
+                    result.Add(coin);
+                }
+            }
+
+            return result;
         }
     }
 
@@ -1189,7 +1248,342 @@ namespace OsEngine.Robots.Arbitrage
         public string LastFingerprint { get; set; } = string.Empty;
         public int ReentryBlockedCount { get; set; }
         public bool EntryInProgress { get; set; }
+        public int OpenPositionCount { get; set; }
         public string ExchangeFilter { get; set; } = string.Empty;
+    }
+
+    public sealed class SmartMoneyOpenSlot
+    {
+        public string UniqueComment { get; set; } = string.Empty;
+        public SmartMoneySignalRecord Signal { get; set; }
+        public SmartMoneyPaperPosition Paper { get; set; }
+        public int ExchangeIndex { get; set; }
+        public decimal PeakPnlPct { get; set; }
+        public DateTime EntryUtc { get; set; }
+
+        public static string BuildPositionKey(string symbol, string exchangeId) =>
+            $"{symbol?.Trim()}@{exchangeId?.Trim().ToLowerInvariant()}";
+
+        public string PositionKey => BuildPositionKey(Signal?.Symbol, Signal?.ExchangeId);
+    }
+
+    public sealed class SmartMoneyOpenCandidate
+    {
+        public SmartMoneySignalRecord Signal { get; set; }
+        public int ExchangeIndex { get; set; }
+        public decimal CompositeScore { get; set; }
+        public string BaseCoin { get; set; } = string.Empty;
+        public CarryTradeOpenPriorityResult Priority { get; set; }
+    }
+
+    public sealed class SmartMoneyVolumeRequest
+    {
+        public string VolumeType { get; set; } = "Deposit percent";
+        public decimal VolumeValue { get; set; }
+        public decimal PriceBestAsk { get; set; }
+        public decimal PriceBestBid { get; set; }
+        public decimal VolumeStep { get; set; }
+        public int DecimalsVolume { get; set; }
+        public decimal Lot { get; set; } = 1m;
+        public decimal PortfolioValue { get; set; }
+        public bool UseLotForContractCurrency { get; set; }
+        public bool UsePriceStepCost { get; set; }
+        public decimal PriceStep { get; set; }
+        public decimal PriceStepCost { get; set; }
+        public bool PaperFallback { get; set; }
+    }
+
+    public static class SmartMoneyVolumeLogic
+    {
+        public static decimal ResolveVolume(SmartMoneyVolumeRequest request)
+        {
+            request ??= new SmartMoneyVolumeRequest();
+            decimal price = request.PriceBestAsk > 0m ? request.PriceBestAsk : request.PriceBestBid;
+            if (price <= 0m)
+            {
+                return 0m;
+            }
+
+            string type = request.VolumeType ?? string.Empty;
+            if (type == "Contracts")
+            {
+                return NormalizeStep(request.VolumeValue, request.VolumeStep, request.DecimalsVolume);
+            }
+
+            if (type == "Contract currency")
+            {
+                decimal volume = request.VolumeValue / price;
+                if (request.UseLotForContractCurrency && request.Lot > 1m)
+                {
+                    volume = request.VolumeValue / (price * request.Lot);
+                }
+
+                volume = Math.Round(volume, Math.Max(request.DecimalsVolume, 0));
+                return NormalizeStep(volume, request.VolumeStep, request.DecimalsVolume);
+            }
+
+            if (request.PaperFallback)
+            {
+                return NormalizeStep(request.VolumeValue / price, request.VolumeStep, request.DecimalsVolume);
+            }
+
+            if (request.PortfolioValue <= 0m)
+            {
+                return 0m;
+            }
+
+            decimal moneyOnPosition = request.PortfolioValue * (request.VolumeValue / 100m);
+            decimal qty = moneyOnPosition / price / Math.Max(request.Lot, 1m);
+            if (request.UsePriceStepCost &&
+                request.PriceStep > 0m &&
+                request.PriceStepCost > 0m &&
+                request.PriceStep != request.PriceStepCost)
+            {
+                qty = moneyOnPosition / (price / request.PriceStep * request.PriceStepCost);
+            }
+
+            qty = Math.Round(qty, Math.Max(request.DecimalsVolume, 0));
+            return NormalizeStep(qty, request.VolumeStep, request.DecimalsVolume);
+        }
+
+        private static decimal NormalizeStep(decimal volume, decimal volumeStep, int decimalsVolume)
+        {
+            if (volume <= 0m)
+            {
+                return 0m;
+            }
+
+            return CarryTradeVolumeValidator.NormalizeToSecurityStep(volume, volumeStep, decimalsVolume);
+        }
+    }
+
+    public static class SmartMoneyOpenPriorityEvaluator
+    {
+        public static decimal CalculateTabSpreadPct(decimal ask, decimal bid)
+        {
+            if (ask <= 0m || bid <= 0m)
+            {
+                return 100m;
+            }
+
+            decimal mid = (ask + bid) / 2m;
+            return mid > 0m ? Math.Abs(ask - bid) / mid * 100m : 100m;
+        }
+
+        public static bool HasSingleLegLiquidity(
+            SmartMoneyDirection direction,
+            decimal ask,
+            decimal bid,
+            decimal slippagePct,
+            decimal volume,
+            IReadOnlyList<(decimal Price, decimal Volume)> asks,
+            IReadOnlyList<(decimal Price, decimal Volume)> bids)
+        {
+            if (volume <= 0m || ask <= 0m || bid <= 0m)
+            {
+                return false;
+            }
+
+            decimal slip = slippagePct / 100m;
+            if (direction == SmartMoneyDirection.Long)
+            {
+                decimal buyLimit = ask * (1m + slip);
+                return OrderBookLiquidityHelper.HasLiquidityForBuyLevels(asks, buyLimit, volume);
+            }
+
+            decimal sellLimit = bid * (1m - slip);
+            return OrderBookLiquidityHelper.HasLiquidityForSellLevels(bids, sellLimit, volume);
+        }
+
+        public static CarryTradeOpenPriorityResult Evaluate(
+            string priorityMode,
+            SmartMoneySignalRecord signal,
+            decimal minCompositeScore,
+            SmartMoneyDirection direction,
+            decimal ask,
+            decimal bid,
+            bool hasBookLiquidity)
+        {
+            decimal composite = signal?.CompositeScore ?? 0m;
+            decimal spreadPct = CalculateTabSpreadPct(ask, bid);
+            decimal pnlProxy = composite * 100m;
+
+            if (string.Equals(priorityMode, CarryTradeOpenPriorityModes.Tier, StringComparison.OrdinalIgnoreCase))
+            {
+                return CarryTradeOpenPriorityEvaluator.EvaluateTier(
+                    pnlProxy,
+                    minCompositeScore * 100m,
+                    ask,
+                    bid,
+                    hasBookLiquidity);
+            }
+
+            if (string.Equals(priorityMode, CarryTradeOpenPriorityModes.Pnl, StringComparison.OrdinalIgnoreCase))
+            {
+                return CarryTradeOpenPriorityEvaluator.EvaluatePnl(pnlProxy, ask, bid, hasBookLiquidity);
+            }
+
+            if (string.Equals(priorityMode, CarryTradeOpenPriorityModes.Score, StringComparison.OrdinalIgnoreCase))
+            {
+                return CarryTradeOpenPriorityEvaluator.EvaluateScore(
+                    pnlProxy,
+                    minCompositeScore * 100m,
+                    ask,
+                    bid,
+                    hasBookLiquidity);
+            }
+
+            return new CarryTradeOpenPriorityResult
+            {
+                Mode = CarryTradeOpenPriorityModes.Off,
+                PnlPct = pnlProxy,
+                PriceLegSpreadPct = spreadPct,
+                HasBookLiquidity = hasBookLiquidity
+            };
+        }
+    }
+
+    public static class SmartMoneyOpenSelection
+    {
+        public static List<SmartMoneyOpenCandidate> SortCandidates(
+            IReadOnlyList<SmartMoneyOpenCandidate> candidates,
+            string priorityMode)
+        {
+            if (candidates == null || candidates.Count == 0)
+            {
+                return new List<SmartMoneyOpenCandidate>();
+            }
+
+            if (string.Equals(priorityMode, CarryTradeOpenPriorityModes.Pnl, StringComparison.OrdinalIgnoreCase))
+            {
+                return candidates
+                    .OrderByDescending(c => c.CompositeScore)
+                    .ThenBy(c => c.Priority?.PriceLegSpreadPct ?? 100m)
+                    .ThenBy(c => c.Signal?.Symbol, StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+            }
+
+            if (string.Equals(priorityMode, CarryTradeOpenPriorityModes.Off, StringComparison.OrdinalIgnoreCase))
+            {
+                return candidates
+                    .OrderByDescending(c => c.CompositeScore)
+                    .ThenBy(c => c.Signal?.Symbol, StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+            }
+
+            return candidates
+                .OrderBy(c => c.Priority?.TotalScore ?? int.MaxValue)
+                .ThenByDescending(c => c.CompositeScore)
+                .ThenBy(c => c.Priority?.PriceLegSpreadPct ?? 100m)
+                .ThenBy(c => c.Signal?.Symbol, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+
+        public static List<SmartMoneyOpenCandidate> ApplyOneCoinPerSymbol(IReadOnlyList<SmartMoneyOpenCandidate> sorted)
+        {
+            if (sorted == null || sorted.Count == 0)
+            {
+                return new List<SmartMoneyOpenCandidate>();
+            }
+
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var result = new List<SmartMoneyOpenCandidate>();
+            foreach (SmartMoneyOpenCandidate candidate in sorted)
+            {
+                string coin = candidate.BaseCoin;
+                if (string.IsNullOrEmpty(coin) || !seen.Add(coin))
+                {
+                    continue;
+                }
+
+                result.Add(candidate);
+            }
+
+            return result;
+        }
+
+        public static List<SmartMoneyOpenCandidate> ApplyCoinLimits(
+            IReadOnlyList<SmartMoneyOpenCandidate> sortedCandidates,
+            bool oneCoinPerExchange,
+            bool oneCoinGlobal)
+        {
+            if (sortedCandidates == null || sortedCandidates.Count == 0)
+            {
+                return new List<SmartMoneyOpenCandidate>();
+            }
+
+            List<SmartMoneyOpenCandidate> working = sortedCandidates.ToList();
+            if (oneCoinGlobal)
+            {
+                string bestCoin = working[0].BaseCoin;
+                working = working
+                    .Where(c => string.Equals(c.BaseCoin, bestCoin, StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+            }
+
+            if (!oneCoinPerExchange)
+            {
+                return working;
+            }
+
+            var selected = new List<SmartMoneyOpenCandidate>();
+            var exchangeCoins = new Dictionary<int, string>();
+            foreach (SmartMoneyOpenCandidate candidate in working)
+            {
+                if (exchangeCoins.TryGetValue(candidate.ExchangeIndex, out string existingCoin) &&
+                    !string.Equals(existingCoin, candidate.BaseCoin, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                selected.Add(candidate);
+                exchangeCoins[candidate.ExchangeIndex] = candidate.BaseCoin;
+            }
+
+            return selected;
+        }
+
+        public static List<SmartMoneyOpenCandidate> SelectToOpen(
+            IReadOnlyList<SmartMoneyOpenCandidate> candidates,
+            string priorityMode,
+            int maxScoreExclusive,
+            bool oneCoinPerExchange,
+            bool oneCoinGlobal,
+            int maxOpenPositions,
+            IReadOnlyCollection<string> openPositionKeys)
+        {
+            openPositionKeys ??= Array.Empty<string>();
+            var available = candidates
+                .Where(c =>
+                    c?.Signal != null &&
+                    !openPositionKeys.Contains(SmartMoneyOpenSlot.BuildPositionKey(c.Signal.Symbol, c.Signal.ExchangeId)))
+                .ToList();
+
+            if (available.Count == 0)
+            {
+                return new List<SmartMoneyOpenCandidate>();
+            }
+
+            if (!string.Equals(priorityMode, CarryTradeOpenPriorityModes.Off, StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(priorityMode, CarryTradeOpenPriorityModes.Pnl, StringComparison.OrdinalIgnoreCase))
+            {
+                int threshold = CarryTradeOpenPriorityEvaluator.ParseMaxScoreThreshold($"< {maxScoreExclusive}");
+                available = available
+                    .Where(c => c.Priority != null && CarryTradeOpenPriorityEvaluator.PassesThreshold(c.Priority, threshold))
+                    .ToList();
+            }
+
+            List<SmartMoneyOpenCandidate> sorted = SortCandidates(available, priorityMode);
+            sorted = ApplyOneCoinPerSymbol(sorted);
+            sorted = ApplyCoinLimits(sorted, oneCoinPerExchange, oneCoinGlobal);
+
+            if (maxOpenPositions > 0 && sorted.Count > maxOpenPositions)
+            {
+                sorted = sorted.Take(maxOpenPositions).ToList();
+            }
+
+            return sorted;
+        }
     }
 
     public sealed class SmartMoneySignalUiRow
@@ -1568,8 +1962,169 @@ namespace OsEngine.Robots.Arbitrage
                 return false;
             }
 
+            var papers = new List<SmartMoneyPaperPosition>();
+            var peaks = new List<decimal>();
+            if (TryLoadAll(botInstanceName, out List<SmartMoneyPaperPosition> existing, out List<decimal> existingPeaks))
+            {
+                for (int i = 0; i < existing.Count; i++)
+                {
+                    if (string.Equals(existing[i].UniqueComment, paper.UniqueComment, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    papers.Add(existing[i]);
+                    peaks.Add(i < existingPeaks.Count ? existingPeaks[i] : 0m);
+                }
+            }
+
+            papers.Add(paper);
+            peaks.Add(peakPnlPct);
+            return TrySaveAll(papers, peaks, botInstanceName);
+        }
+
+        public static bool TryLoad(
+            string botInstanceName,
+            out SmartMoneyPaperPosition paper,
+            out decimal peakPnlPct)
+        {
+            if (TryLoadAll(botInstanceName, out List<SmartMoneyPaperPosition> papers, out List<decimal> peaks) &&
+                papers.Count > 0)
+            {
+                paper = papers[0];
+                peakPnlPct = peaks[0];
+                return true;
+            }
+
+            paper = null;
+            peakPnlPct = 0m;
+            return false;
+        }
+
+        public static bool TryLoadAll(
+            string botInstanceName,
+            out List<SmartMoneyPaperPosition> papers,
+            out List<decimal> peakPnlValues)
+        {
+            papers = new List<SmartMoneyPaperPosition>();
+            peakPnlValues = new List<decimal>();
+            if (string.IsNullOrWhiteSpace(botInstanceName))
+            {
+                return false;
+            }
+
+            string path = BuildPath(botInstanceName);
+            if (!File.Exists(path))
+            {
+                return false;
+            }
+
+            string[] lines;
+            lock (FileSync)
+            {
+                lines = File.ReadAllLines(path, Encoding.UTF8);
+            }
+
+            foreach (string line in lines)
+            {
+                if (string.IsNullOrWhiteSpace(line))
+                {
+                    continue;
+                }
+
+                if (TryParseLine(line, out SmartMoneyPaperPosition paper, out decimal peakPnl))
+                {
+                    papers.Add(paper);
+                    peakPnlValues.Add(peakPnl);
+                }
+            }
+
+            return papers.Count > 0;
+        }
+
+        public static bool TrySaveAll(
+            IReadOnlyList<SmartMoneyPaperPosition> papers,
+            IReadOnlyList<decimal> peakPnlValues,
+            string botInstanceName)
+        {
+            if (papers == null || papers.Count == 0 || string.IsNullOrWhiteSpace(botInstanceName))
+            {
+                TryClear(botInstanceName);
+                return false;
+            }
+
+            var lines = new List<string>();
+            for (int i = 0; i < papers.Count; i++)
+            {
+                SmartMoneyPaperPosition paper = papers[i];
+                if (paper == null || string.IsNullOrWhiteSpace(paper.UniqueComment))
+                {
+                    continue;
+                }
+
+                decimal peak = peakPnlValues != null && i < peakPnlValues.Count ? peakPnlValues[i] : 0m;
+                lines.Add(FormatLine(paper, peak));
+            }
+
+            if (lines.Count == 0)
+            {
+                TryClear(botInstanceName);
+                return false;
+            }
+
+            string path = BuildPath(botInstanceName);
+            string dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+
+            lock (FileSync)
+            {
+                File.WriteAllLines(path, lines, Encoding.UTF8);
+            }
+
+            return true;
+        }
+
+        public static void TryRemove(string botInstanceName, string uniqueComment)
+        {
+            if (string.IsNullOrWhiteSpace(botInstanceName) || string.IsNullOrWhiteSpace(uniqueComment))
+            {
+                return;
+            }
+
+            if (!TryLoadAll(botInstanceName, out List<SmartMoneyPaperPosition> papers, out List<decimal> peaks))
+            {
+                return;
+            }
+
+            var keepPapers = new List<SmartMoneyPaperPosition>();
+            var keepPeaks = new List<decimal>();
+            for (int i = 0; i < papers.Count; i++)
+            {
+                if (string.Equals(papers[i].UniqueComment, uniqueComment, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                keepPapers.Add(papers[i]);
+                keepPeaks.Add(i < peaks.Count ? peaks[i] : 0m);
+            }
+
+            if (keepPapers.Count == 0)
+            {
+                TryClear(botInstanceName);
+                return;
+            }
+
+            TrySaveAll(keepPapers, keepPeaks, botInstanceName);
+        }
+
+        private static string FormatLine(SmartMoneyPaperPosition paper, decimal peakPnlPct)
+        {
             SmartMoneySignalRecord signal = paper.EntrySignal ?? new SmartMoneySignalRecord();
-            string line = string.Join("|", new[]
+            return string.Join("|", new[]
             {
                 paper.UniqueComment,
                 paper.Symbol,
@@ -1591,46 +2146,12 @@ namespace OsEngine.Robots.Arbitrage
                 FormatIso(signal.ValidUntilUtc),
                 peakPnlPct.ToString(CultureInfo.InvariantCulture)
             });
-
-            string path = BuildPath(botInstanceName);
-            string dir = Path.GetDirectoryName(path);
-            if (!string.IsNullOrEmpty(dir))
-            {
-                Directory.CreateDirectory(dir);
-            }
-
-            lock (FileSync)
-            {
-                File.WriteAllText(path, line + Environment.NewLine, Encoding.UTF8);
-            }
-
-            return true;
         }
 
-        public static bool TryLoad(
-            string botInstanceName,
-            out SmartMoneyPaperPosition paper,
-            out decimal peakPnlPct)
+        private static bool TryParseLine(string line, out SmartMoneyPaperPosition paper, out decimal peakPnlPct)
         {
             paper = null;
             peakPnlPct = 0m;
-            if (string.IsNullOrWhiteSpace(botInstanceName))
-            {
-                return false;
-            }
-
-            string path = BuildPath(botInstanceName);
-            if (!File.Exists(path))
-            {
-                return false;
-            }
-
-            string line;
-            lock (FileSync)
-            {
-                line = File.ReadAllLines(path, Encoding.UTF8).FirstOrDefault(x => !string.IsNullOrWhiteSpace(x));
-            }
-
             if (string.IsNullOrWhiteSpace(line))
             {
                 return false;
@@ -2190,6 +2711,13 @@ namespace OsEngine.Robots.Arbitrage
             IReadOnlyList<SmartMoneyTradeHistoryRow> history,
             SmartMoneyPnlOpenDealSnapshot openDeal = null)
         {
+            return Build(history, openDeal != null ? new[] { openDeal } : null);
+        }
+
+        public static SmartMoneyPnlReportResult Build(
+            IReadOnlyList<SmartMoneyTradeHistoryRow> history,
+            IReadOnlyList<SmartMoneyPnlOpenDealSnapshot> openDeals)
+        {
             var result = new SmartMoneyPnlReportResult();
             var deals = new List<SmartMoneyPnlReportDeal>();
 
@@ -2216,8 +2744,13 @@ namespace OsEngine.Robots.Arbitrage
                 });
             }
 
-            if (openDeal != null)
+            foreach (SmartMoneyPnlOpenDealSnapshot openDeal in openDeals ?? Array.Empty<SmartMoneyPnlOpenDealSnapshot>())
             {
+                if (openDeal == null)
+                {
+                    continue;
+                }
+
                 SmartMoneyDirection dir = string.Equals(openDeal.Direction, "Short", StringComparison.OrdinalIgnoreCase)
                     ? SmartMoneyDirection.Short
                     : SmartMoneyDirection.Long;

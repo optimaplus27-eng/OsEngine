@@ -42,8 +42,12 @@ alwaysApply: false
 
 ## 3. Executor: вход
 
-- Single-leg: один screener, одна вкладка на монету.
-- Фильтр биржи: `Exchange Id` (executor) vs `exchange` в CSV.
+- Single-leg: один screener, вкладки по `Exchange Mapping` + `Symbol Example Ex N`.
+- Фильтр биржи: `Exchange Id 1–N` vs `exchange` в CSV (multi-exchange в одном боте).
+- **Max Open Positions** (default 4) — несколько одновременных сделок.
+- **Open Filters:** Priority Mode / Global Coin Mode / Per Exchange Coin Mode (как PricePNL).
+- Объём: `SmartMoneyVolumeLogic` — Contracts / Contract currency / Deposit percent + VolumeStep/Lot.
+- **Live guard (v1.5.1):** `Max Portfolio Exposure %`; hard-block order book depth; `ValidateTradableInstruments` на refetch; reentry `symbol@exchange`; one base coin open (`SmartMoneyOpenEntryGuard`).
 - Slippage default 0.05%: long `ask×(1+slip)`, short `bid×(1−slip)`.
 - `Regime`: Off / On / OnlyClose.
 - Max 1 позиция (текущая реализация) — не открывать при активной paper/live позиции.

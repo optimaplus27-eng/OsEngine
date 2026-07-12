@@ -1,5 +1,5 @@
 /**
- * SmartMoneyDivergenceExecutorBot — reader: smart_money_signals.csv → single-leg perp.
+ * SmartMoneyDivergenceExecutorBot — reader: smart_money_signals.csv → single-leg perp (multi-position v1.5.0).
  */
 using System;
 using System.Collections.Generic;
@@ -9,6 +9,8 @@ using System.Threading.Tasks;
 using OsEngine;
 using OsEngine.Entity;
 using OsEngine.Logging;
+using OsEngine.Market;
+using OsEngine.Market.Servers;
 using OsEngine.OsTrader.Panels;
 using OsEngine.OsTrader.Panels.Attributes;
 using OsEngine.OsTrader.Panels.Tab;
@@ -19,6 +21,7 @@ namespace OsEngine.Robots.Arbitrage
     [Bot("SmartMoneyDivergenceExecutorBot")]
     public class SmartMoneyDivergenceExecutorBot : BotPanel
     {
+        private const int MaxExchanges = 8;
         private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(5);
         private const string PositionCommentPrefix = "SmartMoneyDiv";
         private const int SmTgExtraRecipientSlots = 3;
@@ -28,7 +31,13 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterBool _usePaperTrading;
         private StrategyParameterBool _refetchLsBeforeEntry;
         private StrategyParameterString _signalsPath;
-        private StrategyParameterString _exchangeId;
+        private StrategyParameterInt _exchangeCount;
+        private StrategyParameterString _suffixesToStrip;
+        private StrategyParameterInt _maxOpenPositions;
+        private StrategyParameterString _priorityMode;
+        private StrategyParameterString _maxOpenPriorityScore;
+        private StrategyParameterString _perExchangeCoinMode;
+        private StrategyParameterString _globalCoinMode;
         private StrategyParameterDecimal _minCompositeScore;
         private StrategyParameterInt _maxSignalAgeMin;
         private StrategyParameterInt _confirmCycles;
@@ -42,10 +51,14 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterDecimal _slippagePct;
         private StrategyParameterString _volumeType;
         private StrategyParameterDecimal _volumeValue;
+        private StrategyParameterString _tradeAssetInPortfolio;
+        private StrategyParameterDecimal _maxPoses;
         private StrategyParameterBool _smTgEnabled;
         private StrategyParameterString _smTgBotToken;
         private StrategyParameterString _smTgChatId;
         private StrategyParameterString _smTgLevel;
+        private readonly List<StrategyParameterString> _exchangeIds = new List<StrategyParameterString>();
+        private readonly List<StrategyParameterString> _symbolExamples = new List<StrategyParameterString>();
         private readonly List<StrategyParameterString> _smTgExtraChatIds = new List<StrategyParameterString>();
         private readonly List<StrategyParameterString> _smTgExtraLevels = new List<StrategyParameterString>();
 
@@ -53,25 +66,28 @@ namespace OsEngine.Robots.Arbitrage
         private System.Threading.Timer _pollTimer;
         private readonly object _sync = new object();
         private readonly Dictionary<string, DateTime> _reentryBlockedUntilByCoin = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
-        private readonly SmartMoneyConfirmState _confirmState = new SmartMoneyConfirmState();
+        private readonly Dictionary<string, SmartMoneyConfirmState> _confirmStates =
+            new Dictionary<string, SmartMoneyConfirmState>(StringComparer.Ordinal);
+        private readonly List<RuntimeOpenSlot> _openSlots = new List<RuntimeOpenSlot>();
+        private readonly Queue<SmartMoneyOpenCandidate> _refetchQueue = new Queue<SmartMoneyOpenCandidate>();
+        private readonly HashSet<string> _pendingRestoreComments = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly SmartMoneyDivergenceExecutorUi _ui;
         private readonly string _botInstanceName;
         private readonly HashSet<string> _loggedMissingTabSymbols = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private string _lastLoggedFingerprint = string.Empty;
-        private string _lastConfirmLogKey = string.Empty;
-        private string _lastConfirmReadyLogKey = string.Empty;
-        private bool _hasPendingOpenRestore;
-        private SmartMoneySignalRecord _activeSignal;
-        private Position _activePosition;
-        private SmartMoneyPaperPosition _paperPosition;
-        private BotTabSimple _activeTab;
-        private string _activeUniqueComment = string.Empty;
-        private DateTime _entryUtc = DateTime.MinValue;
-        private decimal _peakPnlPct;
-        private volatile bool _entryInProgress;
+        private readonly Dictionary<string, string> _lastConfirmLogKeys = new Dictionary<string, string>(StringComparer.Ordinal);
+        private readonly Dictionary<string, string> _lastConfirmReadyLogKeys = new Dictionary<string, string>(StringComparer.Ordinal);
+        private volatile bool _refetchInProgress;
         private bool _isDisposed;
 
         internal StrategyParameterBool UsePaperTrading => _usePaperTrading;
+
+        private sealed class RuntimeOpenSlot
+        {
+            public SmartMoneyOpenSlot Slot { get; set; }
+            public BotTabSimple Tab { get; set; }
+            public Position LivePosition { get; set; }
+        }
 
         public SmartMoneyDivergenceExecutorBot(string name, StartProgram startProgram) : base(name, startProgram)
         {
@@ -87,18 +103,40 @@ namespace OsEngine.Robots.Arbitrage
 
             _regime = CreateParameter("Regime", "Off", new[] { "Off", "On", "OnlyClose" }, "Settings");
             _usePaperTrading = CreateParameter("Paper Trading", true, "Settings");
-            _refetchLsBeforeEntry = CreateParameter("Re-fetch L/S Before Entry", true, "Open Filters");
             _signalsPath = CreateParameter(
                 "Signals Path",
                 @"C:\FundingArbitrageSignalsBot\data\signals\smart_money_signals.csv",
                 "Settings");
-            _exchangeId = CreateParameter("Exchange Id", "binance", "Settings");
+            _exchangeCount = CreateParameter("Exchange Count", 4, 1, MaxExchanges, 1, "Exchange Mapping");
+            _suffixesToStrip = CreateParameter("Suffixes to Strip", ".P, -USDT-SWAP, USDT, /USDT", "Exchange Mapping");
+            _maxOpenPositions = CreateParameter("Max Open Positions", 4, 0, 32, 1, "Settings");
+            _refetchLsBeforeEntry = CreateParameter("Re-fetch L/S Before Entry", true, "Open Filters");
             _minCompositeScore = CreateParameter("Min Composite Score", 0.45m, 0.1m, 1m, 0.05m, "Open Filters");
             _maxSignalAgeMin = CreateParameter("Max Signal Age (min)", 10, 1, 120, 1, "Open Filters");
             _confirmCycles = CreateParameter("Confirm Cycles", 2, 1, 5, 1, "Open Filters");
             _reentryCooldownMin = CreateParameter("Reentry Cooldown (min)", 60, 0, 480, 5, "Open Filters");
             _apiRequestDelayMs = CreateParameter("API Request Delay (ms)", 300, 0, 5000, 50, "Open Filters");
             _slippagePct = CreateParameter("Slippage %", 0.05m, 0m, 2m, 0.01m, "Open Filters");
+            _priorityMode = CreateParameter(
+                "Priority Mode",
+                "Score",
+                new[] { "Off", "Score", "Tier", "Best PNL" },
+                "Open Filters");
+            _maxOpenPriorityScore = CreateParameter(
+                "Max Open Priority Score",
+                "< 6",
+                new[] { "< 6", "< 5", "< 4", "< 3", "< 2", "< 1", "< 0" },
+                "Open Filters");
+            _perExchangeCoinMode = CreateParameter(
+                "Per Exchange Coin Mode",
+                "Any coins",
+                new[] { "One coin only", "Any coins" },
+                "Open Filters");
+            _globalCoinMode = CreateParameter(
+                "Global Coin Mode",
+                "Any coins",
+                new[] { "One coin only", "Any coins" },
+                "Open Filters");
             _stopLossPct = CreateParameter("Stop Loss %", 2m, 0.1m, 20m, 0.1m, "Exit");
             _takeProfitPct = CreateParameter("Take Profit %", 4m, 0.1m, 50m, 0.1m, "Exit");
             _trailingStopPct = CreateParameter("Trailing Stop %", 0m, 0m, 20m, 0.1m, "Exit");
@@ -110,6 +148,18 @@ namespace OsEngine.Robots.Arbitrage
                 new[] { "Contracts", "Contract currency", "Deposit percent" },
                 "Volume");
             _volumeValue = CreateParameter("Volume", 1m, 0.01m, 100m, 0.01m, "Volume");
+            _tradeAssetInPortfolio = CreateParameter("Asset in portfolio", "Prime", "Volume");
+            _maxPoses = CreateParameter("Max Portfolio Exposure %", 70m, 1m, 100m, 0.1m, "Volume");
+
+            int exchangeParamCount = Math.Min(Math.Max(_exchangeCount.ValueInt, 1), MaxExchanges);
+            for (int i = 0; i < exchangeParamCount; i++)
+            {
+                _exchangeIds.Add(CreateParameter($"Exchange Id {i + 1}", DefaultExchangeId(i), "Exchange Mapping"));
+                _symbolExamples.Add(CreateParameter(
+                    $"Symbol Example Ex {i + 1}",
+                    DefaultSymbolExample(i),
+                    "Exchange Mapping"));
+            }
 
             const string smTelegramTab = "Telegram (Smart Money)";
             _smTgEnabled = CreateParameter("Smart Money TG вкл.", false, smTelegramTab);
@@ -139,7 +189,7 @@ namespace OsEngine.Robots.Arbitrage
                 LogMessageType.System);
             ParametrsChangeByUser += OnParametersChangedByUser;
             ConfigureSmartMoneyTelegram();
-            TryRestoreOpenPaperPosition();
+            TryRestoreAllOpenPaperPositions();
             DeleteEvent += DeleteBot;
             _pollTimer = new System.Threading.Timer(_ => PollTick(), null, PollInterval, PollInterval);
         }
@@ -148,7 +198,18 @@ namespace OsEngine.Robots.Arbitrage
         {
             lock (_sync)
             {
-                return _paperPosition;
+                return _openSlots.FirstOrDefault(s => s.Slot?.Paper != null)?.Slot?.Paper;
+            }
+        }
+
+        internal List<SmartMoneyPaperPosition> GetPaperPositionsSnapshot()
+        {
+            lock (_sync)
+            {
+                return _openSlots
+                    .Where(s => s.Slot?.Paper != null)
+                    .Select(s => s.Slot.Paper)
+                    .ToList();
             }
         }
 
@@ -156,50 +217,90 @@ namespace OsEngine.Robots.Arbitrage
         {
             lock (_sync)
             {
-                if (_paperPosition == null || _activeTab == null)
-                {
-                    return 0m;
-                }
-
-                decimal mark = GetMarkPrice(_activeTab, _paperPosition.Direction);
-                return SmartMoneyPnlLogic.CalculatePnlPct(_paperPosition.Direction, _paperPosition.EntryPrice, mark);
+                RuntimeOpenSlot slot = _openSlots.FirstOrDefault(s => s.Slot?.Paper != null);
+                return slot?.Slot?.Paper == null ? 0m : GetPaperPnlPctFor(slot.Slot.Paper, slot.Tab);
             }
+        }
+
+        internal decimal GetPaperPnlPctFor(SmartMoneyPaperPosition paper)
+        {
+            if (paper == null)
+            {
+                return 0m;
+            }
+
+            lock (_sync)
+            {
+                RuntimeOpenSlot slot = _openSlots.FirstOrDefault(s =>
+                    s.Slot?.Paper != null &&
+                    string.Equals(s.Slot.Paper.UniqueComment, paper.UniqueComment, StringComparison.OrdinalIgnoreCase));
+                return GetPaperPnlPctFor(paper, slot?.Tab);
+            }
+        }
+
+        private decimal GetPaperPnlPctFor(SmartMoneyPaperPosition paper, BotTabSimple tab)
+        {
+            if (paper == null)
+            {
+                return 0m;
+            }
+
+            tab ??= ResolveTab(paper.Symbol, paper.ExchangeId);
+            if (tab == null)
+            {
+                return 0m;
+            }
+
+            decimal mark = GetMarkPrice(tab, paper.Direction);
+            return SmartMoneyPnlLogic.CalculatePnlPct(paper.Direction, paper.EntryPrice, mark);
         }
 
         internal SmartMoneyPnlReportResult BuildPnlReportSnapshot()
         {
-            SmartMoneyPnlOpenDealSnapshot openDeal = BuildOpenDealSnapshot();
-            return SmartMoneyPnlReportCollector.Build(SmartMoneyTradeHistoryStore.ReadAll(), openDeal);
+            IReadOnlyList<SmartMoneyPnlOpenDealSnapshot> openDeals = BuildOpenDealSnapshots();
+            return SmartMoneyPnlReportCollector.Build(SmartMoneyTradeHistoryStore.ReadAll(), openDeals);
         }
 
         internal SmartMoneyExecutorStatusSnapshot GetStatusSnapshot()
         {
             DateTime now = DateTime.UtcNow;
             var records = SmartMoneySignalCsvParser.ParseFile(_signalsPath.ValueString);
-            string exchange = _exchangeId.ValueString.Trim();
+            HashSet<string> configuredExchanges = GetConfiguredExchangeSet();
             int filtered = records.Count(r =>
-                string.Equals(r.ExchangeId, exchange, StringComparison.OrdinalIgnoreCase));
+                configuredExchanges.Contains(NormalizeExchangeId(r.ExchangeId)));
 
             lock (_sync)
             {
+                RuntimeOpenSlot firstOpen = _openSlots.FirstOrDefault();
+                SmartMoneyPaperPosition firstPaper = firstOpen?.Slot?.Paper;
+                SmartMoneySignalRecord firstSignal = firstOpen?.Slot?.Signal;
+                int maxConfirm = _confirmStates.Values.Count > 0
+                    ? _confirmStates.Values.Max(s => s.CycleCount)
+                    : 0;
+                string topConfirmKey = _confirmStates
+                    .OrderByDescending(kv => kv.Value.CycleCount)
+                    .Select(kv => kv.Key)
+                    .FirstOrDefault() ?? string.Empty;
+
                 return new SmartMoneyExecutorStatusSnapshot
                 {
                     Regime = _regime.ValueString,
                     IsPaper = _usePaperTrading.ValueBool,
-                    HasOpenPosition = _paperPosition != null || _activePosition != null,
-                    OpenSymbol = _paperPosition?.Symbol ?? _activeSignal?.Symbol ?? string.Empty,
-                    OpenDirection = _paperPosition != null
-                        ? (_paperPosition.Direction == SmartMoneyDirection.Short ? "Short" : "Long")
-                        : _activeSignal?.Direction ?? string.Empty,
-                    ConfirmCycles = _confirmState.CycleCount,
+                    HasOpenPosition = _openSlots.Count > 0 || _pendingRestoreComments.Count > 0,
+                    OpenSymbol = firstPaper?.Symbol ?? firstSignal?.Symbol ?? string.Empty,
+                    OpenDirection = firstPaper != null
+                        ? (firstPaper.Direction == SmartMoneyDirection.Short ? "Short" : "Long")
+                        : firstSignal?.Direction ?? string.Empty,
+                    ConfirmCycles = maxConfirm,
                     ConfirmRequired = Math.Max(_confirmCycles.ValueInt, 1),
-                    ConfirmKey = _confirmState.SignalKey ?? string.Empty,
+                    ConfirmKey = topConfirmKey,
                     SignalCount = records.Count,
                     FilteredSignalCount = filtered,
                     LastFingerprint = SmartMoneySignalCsvParser.BuildFingerprint(records),
                     ReentryBlockedCount = _reentryBlockedUntilByCoin.Count,
-                    EntryInProgress = _entryInProgress,
-                    ExchangeFilter = exchange
+                    EntryInProgress = _refetchInProgress,
+                    OpenPositionCount = _openSlots.Count,
+                    ExchangeFilter = BuildExchangeFilterLabel()
                 };
             }
         }
@@ -208,75 +309,148 @@ namespace OsEngine.Robots.Arbitrage
         {
             DateTime now = DateTime.UtcNow;
             var records = SmartMoneySignalCsvParser.ParseFile(_signalsPath.ValueString);
-            SmartMoneyConfirmState confirm;
-            string openSymbol;
+            HashSet<string> configuredExchanges = GetConfiguredExchangeSet();
+            records = records
+                .Where(r => configuredExchanges.Contains(NormalizeExchangeId(r.ExchangeId)))
+                .ToList();
+
+            HashSet<string> openPositionKeys;
+            Dictionary<string, SmartMoneyConfirmState> confirmCopy;
             lock (_sync)
             {
-                confirm = new SmartMoneyConfirmState
-                {
-                    SignalKey = _confirmState.SignalKey,
-                    CycleCount = _confirmState.CycleCount,
-                    LastSeenUtc = _confirmState.LastSeenUtc
-                };
-                openSymbol = _paperPosition?.Symbol ?? _activeSignal?.Symbol ?? string.Empty;
+                openPositionKeys = _openSlots
+                    .Select(s => s.Slot?.PositionKey)
+                    .Where(k => !string.IsNullOrEmpty(k))
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                confirmCopy = _confirmStates.ToDictionary(
+                    kv => kv.Key,
+                    kv => new SmartMoneyConfirmState
+                    {
+                        SignalKey = kv.Value.SignalKey,
+                        CycleCount = kv.Value.CycleCount,
+                        LastSeenUtc = kv.Value.LastSeenUtc
+                    },
+                    StringComparer.Ordinal);
             }
 
-            return SmartMoneySignalsUiLogic.BuildRows(
+            int confirmRequired = Math.Max(_confirmCycles.ValueInt, 1);
+            SmartMoneyConfirmState aggregateConfirm = confirmCopy.Values
+                .OrderByDescending(s => s.CycleCount)
+                .FirstOrDefault() ?? new SmartMoneyConfirmState();
+            string openSymbol = _openSlots.FirstOrDefault()?.Slot?.Signal?.Symbol ?? string.Empty;
+
+            List<SmartMoneySignalUiRow> rows = SmartMoneySignalsUiLogic.BuildRows(
                 records,
-                _exchangeId.ValueString,
+                string.Empty,
                 _minCompositeScore.ValueDecimal,
                 now,
-                confirm,
-                Math.Max(_confirmCycles.ValueInt, 1),
+                aggregateConfirm,
+                confirmRequired,
                 openSymbol);
+
+            foreach (SmartMoneySignalUiRow row in rows)
+            {
+                SmartMoneySignalRecord record = records.FirstOrDefault(r =>
+                    string.Equals(r.Symbol, row.Symbol, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(r.ExchangeId, row.Exchange, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(r.Direction, row.Direction, StringComparison.OrdinalIgnoreCase));
+                if (record == null)
+                {
+                    continue;
+                }
+
+                string positionKey = SmartMoneyOpenSlot.BuildPositionKey(record.Symbol, record.ExchangeId);
+                if (openPositionKeys.Contains(positionKey))
+                {
+                    row.Status = "OPEN";
+                    continue;
+                }
+
+                string signalKey = SmartMoneyConfirmLogic.BuildSignalKey(record);
+                if (confirmCopy.TryGetValue(signalKey, out SmartMoneyConfirmState state) &&
+                    state.CycleCount > 0 &&
+                    state.CycleCount < confirmRequired)
+                {
+                    row.Status = $"CONFIRM {state.CycleCount}/{confirmRequired}";
+                }
+                else if (SmartMoneyConfirmLogic.IsReady(state, confirmRequired) &&
+                         record.CompositeScore >= _minCompositeScore.ValueDecimal &&
+                         SmartMoneyEntryValidationLogic.IsSignalFresh(record, now, _maxSignalAgeMin.ValueInt))
+                {
+                    row.Status = "READY";
+                }
+            }
+
+            return rows;
         }
 
-        private SmartMoneyPnlOpenDealSnapshot BuildOpenDealSnapshot()
+        private List<SmartMoneyPnlOpenDealSnapshot> BuildOpenDealSnapshots()
         {
+            var snapshots = new List<SmartMoneyPnlOpenDealSnapshot>();
             lock (_sync)
             {
-                if (_paperPosition != null)
+                foreach (RuntimeOpenSlot slot in _openSlots)
                 {
-                    decimal mark = _activeTab != null
-                        ? GetMarkPrice(_activeTab, _paperPosition.Direction)
-                        : _paperPosition.EntryPrice;
-                    return new SmartMoneyPnlOpenDealSnapshot
+                    SmartMoneyPnlOpenDealSnapshot snapshot = BuildOpenDealSnapshot(slot);
+                    if (snapshot != null)
                     {
-                        UniqueComment = _paperPosition.UniqueComment,
-                        Symbol = _paperPosition.Symbol,
-                        ExchangeId = _paperPosition.ExchangeId,
-                        Direction = _paperPosition.Direction == SmartMoneyDirection.Short ? "Short" : "Long",
-                        OpenTimeUtc = _paperPosition.EntryUtc,
-                        Volume = _paperPosition.Volume,
-                        EntryPrice = _paperPosition.EntryPrice,
-                        MarkPrice = mark,
-                        CompositeAtEntry = _paperPosition.CompositeScoreAtEntry,
-                        IsPaper = true
-                    };
+                        snapshots.Add(snapshot);
+                    }
                 }
+            }
 
-                if (_activePosition != null &&
-                    _activePosition.State == PositionStateType.Open &&
-                    _activeSignal != null)
+            return snapshots;
+        }
+
+        private SmartMoneyPnlOpenDealSnapshot BuildOpenDealSnapshot(RuntimeOpenSlot slot)
+        {
+            if (slot?.Slot == null)
+            {
+                return null;
+            }
+
+            SmartMoneyPaperPosition paper = slot.Slot.Paper;
+            if (paper != null)
+            {
+                decimal mark = slot.Tab != null
+                    ? GetMarkPrice(slot.Tab, paper.Direction)
+                    : paper.EntryPrice;
+                return new SmartMoneyPnlOpenDealSnapshot
                 {
-                    SmartMoneyDirection dir = ParseDirection(_activeSignal.Direction);
-                    decimal mark = _activeTab != null
-                        ? GetMarkPrice(_activeTab, dir)
-                        : _activePosition.EntryPrice;
-                    return new SmartMoneyPnlOpenDealSnapshot
-                    {
-                        UniqueComment = _activeUniqueComment,
-                        Symbol = _activeSignal.Symbol,
-                        ExchangeId = _activeSignal.ExchangeId,
-                        Direction = _activeSignal.Direction,
-                        OpenTimeUtc = _entryUtc,
-                        Volume = _activePosition.OpenVolume,
-                        EntryPrice = _activePosition.EntryPrice,
-                        MarkPrice = mark,
-                        CompositeAtEntry = _activeSignal.CompositeScore,
-                        IsPaper = false
-                    };
-                }
+                    UniqueComment = paper.UniqueComment,
+                    Symbol = paper.Symbol,
+                    ExchangeId = paper.ExchangeId,
+                    Direction = paper.Direction == SmartMoneyDirection.Short ? "Short" : "Long",
+                    OpenTimeUtc = paper.EntryUtc,
+                    Volume = paper.Volume,
+                    EntryPrice = paper.EntryPrice,
+                    MarkPrice = mark,
+                    CompositeAtEntry = paper.CompositeScoreAtEntry,
+                    IsPaper = true
+                };
+            }
+
+            if (slot.LivePosition != null &&
+                slot.LivePosition.State == PositionStateType.Open &&
+                slot.Slot.Signal != null)
+            {
+                SmartMoneyDirection dir = ParseDirection(slot.Slot.Signal.Direction);
+                decimal mark = slot.Tab != null
+                    ? GetMarkPrice(slot.Tab, dir)
+                    : slot.LivePosition.EntryPrice;
+                return new SmartMoneyPnlOpenDealSnapshot
+                {
+                    UniqueComment = slot.Slot.UniqueComment,
+                    Symbol = slot.Slot.Signal.Symbol,
+                    ExchangeId = slot.Slot.Signal.ExchangeId,
+                    Direction = slot.Slot.Signal.Direction,
+                    OpenTimeUtc = slot.Slot.EntryUtc,
+                    Volume = slot.LivePosition.OpenVolume,
+                    EntryPrice = slot.LivePosition.EntryPrice,
+                    MarkPrice = mark,
+                    CompositeAtEntry = slot.Slot.Signal.CompositeScore,
+                    IsPaper = false
+                };
             }
 
             return null;
@@ -294,11 +468,20 @@ namespace OsEngine.Robots.Arbitrage
                 DateTime now = DateTime.UtcNow;
                 SmartMoneyReentryGuard.Prune(_reentryBlockedUntilByCoin, now);
 
-                if (HasOpenPosition())
+                TryRestorePendingOpenPositions();
+
+                List<RuntimeOpenSlot> slotsSnapshot;
+                lock (_sync)
                 {
-                    TryManageExit();
+                    slotsSnapshot = _openSlots.ToList();
                 }
-                else if (_regime.ValueString == "On")
+
+                foreach (RuntimeOpenSlot slot in slotsSnapshot)
+                {
+                    TryManageExitForSlot(slot);
+                }
+
+                if (_regime.ValueString == "On" && !IsAtMaxOpenPositions())
                 {
                     TryEvaluateEntry(now);
                 }
@@ -311,17 +494,44 @@ namespace OsEngine.Robots.Arbitrage
             }
         }
 
-        private bool HasOpenPosition()
+        private bool IsAtMaxOpenPositions()
         {
+            int maxOpen = _maxOpenPositions.ValueInt;
+            if (maxOpen <= 0)
+            {
+                return false;
+            }
+
             lock (_sync)
             {
-                return _paperPosition != null || _activePosition != null || _hasPendingOpenRestore;
+                return _openSlots.Count + _pendingRestoreComments.Count >= maxOpen;
+            }
+        }
+
+        private int GetRemainingOpenSlots()
+        {
+            int maxOpen = _maxOpenPositions.ValueInt;
+            if (maxOpen <= 0)
+            {
+                return int.MaxValue;
+            }
+
+            lock (_sync)
+            {
+                int occupied = _openSlots.Count + _pendingRestoreComments.Count;
+                return Math.Max(0, maxOpen - occupied);
             }
         }
 
         private void TryEvaluateEntry(DateTime now)
         {
-            if (_entryInProgress)
+            if (_refetchInProgress)
+            {
+                return;
+            }
+
+            int remainingSlots = GetRemainingOpenSlots();
+            if (remainingSlots <= 0)
             {
                 return;
             }
@@ -334,61 +544,330 @@ namespace OsEngine.Robots.Arbitrage
                 SendNewLogMessage($"📥 SmartMoney CSV: {records.Count} сигналов", LogMessageType.System);
             }
 
-            SmartMoneySignalRecord best = records
+            HashSet<string> configuredExchanges = GetConfiguredExchangeSet();
+            var eligible = records
                 .Where(r =>
                     r.ValidUntilUtc.ToUniversalTime() > now &&
-                    string.Equals(r.ExchangeId, _exchangeId.ValueString.Trim(), StringComparison.OrdinalIgnoreCase) &&
+                    configuredExchanges.Contains(NormalizeExchangeId(r.ExchangeId)) &&
                     r.CompositeScore >= _minCompositeScore.ValueDecimal)
-                .OrderByDescending(r => r.CompositeScore)
-                .FirstOrDefault();
+                .ToList();
 
-            if (best == null)
+            UpdateConfirmStates(eligible, now);
+
+            int confirmRequired = Math.Max(_confirmCycles.ValueInt, 1);
+            HashSet<string> openPositionKeys = GetOpenPositionKeys();
+            var candidates = new List<SmartMoneyOpenCandidate>();
+
+            foreach (SmartMoneySignalRecord signal in eligible)
             {
-                SmartMoneyConfirmLogic.Reset(_confirmState);
+                if (!SmartMoneyEntryValidationLogic.IsSignalFresh(signal, now, _maxSignalAgeMin.ValueInt))
+                {
+                    continue;
+                }
+
+                if (SmartMoneyReentryGuard.IsBlocked(
+                        _reentryBlockedUntilByCoin,
+                        signal.Symbol,
+                        signal.ExchangeId,
+                        now,
+                        out string reentryReason))
+                {
+                    continue;
+                }
+
+                if (SmartMoneyOpenEntryGuard.CoinAlreadyHasOpenPosition(
+                        signal.Symbol,
+                        GetOpenBaseCoins(),
+                        _suffixesToStrip.ValueString))
+                {
+                    continue;
+                }
+
+                string signalKey = SmartMoneyConfirmLogic.BuildSignalKey(signal);
+                SmartMoneyConfirmState confirmState;
+                lock (_sync)
+                {
+                    _confirmStates.TryGetValue(signalKey, out confirmState);
+                }
+
+                if (!SmartMoneyConfirmLogic.IsReady(confirmState, confirmRequired))
+                {
+                    if (confirmState != null && confirmState.CycleCount > 0)
+                    {
+                        LogConfirmProgress(signalKey, confirmState.CycleCount, confirmRequired);
+                    }
+
+                    continue;
+                }
+
+                LogConfirmReady(signalKey, confirmState.CycleCount, confirmRequired);
+
+                string positionKey = SmartMoneyOpenSlot.BuildPositionKey(signal.Symbol, signal.ExchangeId);
+                if (openPositionKeys.Contains(positionKey))
+                {
+                    continue;
+                }
+
+                int exchangeIndex = ResolveExchangeIndex(signal.ExchangeId);
+                if (exchangeIndex < 0)
+                {
+                    continue;
+                }
+
+                BotTabSimple tab = ResolveTab(signal.Symbol, signal.ExchangeId);
+                if (tab == null)
+                {
+                    TryLogMissingTab(signal.Symbol, signal.ExchangeId);
+                    continue;
+                }
+
+                if (!IsTabReadyForEntry(tab))
+                {
+                    continue;
+                }
+
+                decimal volume = ResolveVolume(tab);
+                if (volume <= 0m)
+                {
+                    continue;
+                }
+
+                SmartMoneyDirection direction = ParseDirection(signal.Direction);
+                SmartMoneyOpenCandidate candidate = BuildOpenCandidate(signal, exchangeIndex, tab, direction, volume);
+                if (candidate != null)
+                {
+                    candidates.Add(candidate);
+                }
+            }
+
+            if (candidates.Count == 0)
+            {
                 return;
             }
 
-            if (!SmartMoneyEntryValidationLogic.IsSignalFresh(best, now, _maxSignalAgeMin.ValueInt))
+            string priorityMode = _priorityMode.ValueString;
+            int maxScore = CarryTradeOpenPriorityEvaluator.ParseMaxScoreThreshold(_maxOpenPriorityScore.ValueString);
+            bool oneCoinPerExchange = string.Equals(
+                _perExchangeCoinMode.ValueString,
+                CarryTradeCoinLimitModes.OneCoinOnly,
+                StringComparison.Ordinal);
+            bool oneCoinGlobal = string.Equals(
+                _globalCoinMode.ValueString,
+                CarryTradeCoinLimitModes.OneCoinOnly,
+                StringComparison.Ordinal);
+
+            List<SmartMoneyOpenCandidate> selected = SmartMoneyOpenSelection.SelectToOpen(
+                candidates,
+                priorityMode,
+                maxScore,
+                oneCoinPerExchange,
+                oneCoinGlobal,
+                remainingSlots,
+                openPositionKeys);
+
+            if (selected.Count == 0)
             {
-                SmartMoneyConfirmLogic.Reset(_confirmState);
                 return;
             }
-
-            if (SmartMoneyReentryGuard.IsBlocked(_reentryBlockedUntilByCoin, best.Symbol, now, out _))
-            {
-                return;
-            }
-
-            string signalKey = SmartMoneyConfirmLogic.BuildSignalKey(best);
-            int cycles = SmartMoneyConfirmLogic.RegisterCycle(_confirmState, signalKey, now);
-            int required = Math.Max(_confirmCycles.ValueInt, 1);
-            if (cycles < required)
-            {
-                LogConfirmProgress(signalKey, cycles, required);
-                return;
-            }
-
-            LogConfirmReady(signalKey, cycles, required);
 
             if (_refetchLsBeforeEntry.ValueBool)
             {
-                _entryInProgress = true;
-                _ = RunRefetchAndOpenAsync(best);
+                EnqueueRefetchBatch(selected);
                 return;
             }
 
-            TryOpenWithSignal(best, now);
+            OpenCandidateBatch(selected, now);
+        }
+
+        private SmartMoneyOpenCandidate BuildOpenCandidate(
+            SmartMoneySignalRecord signal,
+            int exchangeIndex,
+            BotTabSimple tab,
+            SmartMoneyDirection direction,
+            decimal volume)
+        {
+            bool hasLiquidity = SmartMoneyOpenPriorityEvaluator.HasSingleLegLiquidity(
+                direction,
+                tab.PriceBestAsk,
+                tab.PriceBestBid,
+                _slippagePct.ValueDecimal,
+                volume,
+                ToAskLevels(tab.MarketDepth),
+                ToBidLevels(tab.MarketDepth));
+
+            if (!hasLiquidity)
+            {
+                return null;
+            }
+
+            CarryTradeOpenPriorityResult priority = SmartMoneyOpenPriorityEvaluator.Evaluate(
+                _priorityMode.ValueString,
+                signal,
+                _minCompositeScore.ValueDecimal,
+                direction,
+                tab.PriceBestAsk,
+                tab.PriceBestBid,
+                hasLiquidity);
+
+            return new SmartMoneyOpenCandidate
+            {
+                Signal = signal,
+                ExchangeIndex = exchangeIndex,
+                CompositeScore = signal.CompositeScore,
+                BaseCoin = CoinNameNormalizer.GetBaseCoinFromSignalSymbol(
+                    signal.Symbol,
+                    _suffixesToStrip.ValueString),
+                Priority = priority
+            };
+        }
+
+        private void UpdateConfirmStates(IReadOnlyList<SmartMoneySignalRecord> eligible, DateTime now)
+        {
+            var seenKeys = new HashSet<string>(StringComparer.Ordinal);
+            foreach (SmartMoneySignalRecord signal in eligible)
+            {
+                if (!SmartMoneyEntryValidationLogic.IsSignalFresh(signal, now, _maxSignalAgeMin.ValueInt))
+                {
+                    continue;
+                }
+
+                string signalKey = SmartMoneyConfirmLogic.BuildSignalKey(signal);
+                seenKeys.Add(signalKey);
+
+                lock (_sync)
+                {
+                    if (!_confirmStates.TryGetValue(signalKey, out SmartMoneyConfirmState state))
+                    {
+                        state = new SmartMoneyConfirmState();
+                        _confirmStates[signalKey] = state;
+                    }
+
+                    SmartMoneyConfirmLogic.RegisterCycle(state, signalKey, now);
+                }
+            }
+
+            lock (_sync)
+            {
+                foreach (string key in _confirmStates.Keys.ToList())
+                {
+                    if (!seenKeys.Contains(key))
+                    {
+                        _confirmStates.Remove(key);
+                        _lastConfirmLogKeys.Remove(key);
+                        _lastConfirmReadyLogKeys.Remove(key);
+                    }
+                }
+            }
+        }
+
+        private HashSet<string> GetOpenPositionKeys()
+        {
+            lock (_sync)
+            {
+                return _openSlots
+                    .Select(s => s.Slot?.PositionKey)
+                    .Where(k => !string.IsNullOrEmpty(k))
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            }
+        }
+
+        private void EnqueueRefetchBatch(IReadOnlyList<SmartMoneyOpenCandidate> batch)
+        {
+            lock (_sync)
+            {
+                foreach (SmartMoneyOpenCandidate candidate in batch)
+                {
+                    _refetchQueue.Enqueue(candidate);
+                }
+            }
+
+            if (!_refetchInProgress)
+            {
+                _ = ProcessRefetchQueueAsync();
+            }
+        }
+
+        private async Task ProcessRefetchQueueAsync()
+        {
+            if (_refetchInProgress)
+            {
+                return;
+            }
+
+            _refetchInProgress = true;
+            try
+            {
+                while (!_isDisposed)
+                {
+                    if (IsAtMaxOpenPositions())
+                    {
+                        return;
+                    }
+
+                    SmartMoneyOpenCandidate candidate;
+                    lock (_sync)
+                    {
+                        if (_refetchQueue.Count == 0)
+                        {
+                            return;
+                        }
+
+                        candidate = _refetchQueue.Dequeue();
+                    }
+
+                    await RunRefetchAndOpenAsync(candidate).ConfigureAwait(false);
+                }
+            }
+            catch (Exception ex)
+            {
+                if (!_isDisposed)
+                {
+                    SendNewLogMessage($"⚠️ SmartMoney refetch queue: {ex.Message}", LogMessageType.Error);
+                }
+            }
+            finally
+            {
+                _refetchInProgress = false;
+                bool hasMore;
+                lock (_sync)
+                {
+                    hasMore = _refetchQueue.Count > 0;
+                }
+
+                if (hasMore && !_isDisposed)
+                {
+                    _ = ProcessRefetchQueueAsync();
+                }
+            }
+        }
+
+        private void OpenCandidateBatch(IReadOnlyList<SmartMoneyOpenCandidate> batch, DateTime now)
+        {
+            foreach (SmartMoneyOpenCandidate candidate in batch)
+            {
+                if (IsAtMaxOpenPositions())
+                {
+                    break;
+                }
+
+                TryOpenWithSignal(candidate.Signal, now);
+            }
         }
 
         private void LogConfirmProgress(string signalKey, int cycles, int required)
         {
             string logKey = $"{signalKey}:{cycles}";
-            if (string.Equals(_lastConfirmLogKey, logKey, StringComparison.Ordinal))
+            lock (_sync)
             {
-                return;
+                if (_lastConfirmLogKeys.TryGetValue(signalKey, out string prev) &&
+                    string.Equals(prev, logKey, StringComparison.Ordinal))
+                {
+                    return;
+                }
+
+                _lastConfirmLogKeys[signalKey] = logKey;
             }
 
-            _lastConfirmLogKey = logKey;
             SendNewLogMessage($"⏳ SmartMoney confirm {cycles}/{required}", LogMessageType.System);
             NotifySmartMoneyTelegram(
                 SmartMoneyTelegramEventKind.ConfirmProgress,
@@ -398,23 +877,34 @@ namespace OsEngine.Robots.Arbitrage
         private void LogConfirmReady(string signalKey, int cycles, int required)
         {
             string logKey = $"{signalKey}:ready:{cycles}/{required}";
-            if (string.Equals(_lastConfirmReadyLogKey, logKey, StringComparison.Ordinal))
+            lock (_sync)
             {
-                return;
+                if (_lastConfirmReadyLogKeys.TryGetValue(signalKey, out string prev) &&
+                    string.Equals(prev, logKey, StringComparison.Ordinal))
+                {
+                    return;
+                }
+
+                _lastConfirmReadyLogKeys[signalKey] = logKey;
             }
 
-            _lastConfirmReadyLogKey = logKey;
             SendNewLogMessage($"⏳ SmartMoney confirm {cycles}/{required}", LogMessageType.System);
             NotifySmartMoneyTelegram(
                 SmartMoneyTelegramEventKind.ConfirmProgress,
                 SmartMoneyTelegramMessages.FormatConfirmProgress(cycles, required));
         }
 
-        private async Task RunRefetchAndOpenAsync(SmartMoneySignalRecord csvSignal)
+        private async Task RunRefetchAndOpenAsync(SmartMoneyOpenCandidate candidate)
         {
+            SmartMoneySignalRecord csvSignal = candidate?.Signal;
             try
             {
                 if (_isDisposed || csvSignal == null)
+                {
+                    return;
+                }
+
+                if (IsAtMaxOpenPositions())
                 {
                     return;
                 }
@@ -423,7 +913,7 @@ namespace OsEngine.Robots.Arbitrage
                 var options = new FundingRestFetchOptions
                 {
                     FetchMarketMetrics = true,
-                    ValidateTradableInstruments = false,
+                    ValidateTradableInstruments = true,
                     RequestDelayMs = _apiRequestDelayMs.ValueInt
                 };
 
@@ -459,7 +949,7 @@ namespace OsEngine.Robots.Arbitrage
                     NotifySmartMoneyTelegram(
                         SmartMoneyTelegramEventKind.EntryBlocked,
                         SmartMoneyTelegramMessages.FormatEntryBlocked(csvSignal.Symbol, validation.BlockReason));
-                    SmartMoneyConfirmLogic.Reset(_confirmState);
+                    ResetConfirmForSignal(csvSignal);
                     return;
                 }
 
@@ -472,33 +962,45 @@ namespace OsEngine.Robots.Arbitrage
                     SendNewLogMessage($"⚠️ SmartMoney L/S re-fetch: {ex.Message}", LogMessageType.Error);
                 }
             }
-            finally
-            {
-                _entryInProgress = false;
-            }
         }
 
-        private void TryOpenWithSignal(SmartMoneySignalRecord signal, DateTime now)
+        private void ResetConfirmForSignal(SmartMoneySignalRecord signal)
         {
             if (signal == null)
             {
                 return;
             }
 
-            if (TryRestorePendingOpenPosition())
+            string signalKey = SmartMoneyConfirmLogic.BuildSignalKey(signal);
+            lock (_sync)
+            {
+                if (_confirmStates.TryGetValue(signalKey, out SmartMoneyConfirmState state))
+                {
+                    SmartMoneyConfirmLogic.Reset(state);
+                }
+
+                _lastConfirmLogKeys.Remove(signalKey);
+                _lastConfirmReadyLogKeys.Remove(signalKey);
+            }
+        }
+
+        private void TryOpenWithSignal(SmartMoneySignalRecord signal, DateTime now)
+        {
+            if (signal == null || IsAtMaxOpenPositions())
             {
                 return;
             }
 
-            if (HasOpenPosition())
+            string positionKey = SmartMoneyOpenSlot.BuildPositionKey(signal.Symbol, signal.ExchangeId);
+            if (GetOpenPositionKeys().Contains(positionKey))
             {
                 return;
             }
 
-            BotTabSimple tab = ResolveTab(signal.Symbol);
+            BotTabSimple tab = ResolveTab(signal.Symbol, signal.ExchangeId);
             if (tab == null)
             {
-                TryLogMissingTab(signal.Symbol);
+                TryLogMissingTab(signal.Symbol, signal.ExchangeId);
                 return;
             }
 
@@ -514,6 +1016,33 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             SmartMoneyDirection direction = ParseDirection(signal.Direction);
+            if (!HasRequiredLiquidity(tab, direction, volume))
+            {
+                SendNewLogMessage(
+                    $"⛔ SmartMoney entry blocked: {signal.Symbol} @ {signal.ExchangeId} — insufficient order book depth",
+                    LogMessageType.System);
+                return;
+            }
+
+            if (SmartMoneyOpenEntryGuard.CoinAlreadyHasOpenPosition(
+                    signal.Symbol,
+                    GetOpenBaseCoins(),
+                    _suffixesToStrip.ValueString))
+            {
+                SendNewLogMessage(
+                    $"⛔ SmartMoney entry blocked: {signal.Symbol} — coin already has open leg",
+                    LogMessageType.System);
+                return;
+            }
+
+            if (TryCheckLiveExposureBlocked(tab, out string exposureReason))
+            {
+                SendNewLogMessage(
+                    $"⛔ SmartMoney entry blocked: {signal.Symbol} — {exposureReason}",
+                    LogMessageType.System);
+                return;
+            }
+
             decimal entryPrice = GetEntryPrice(tab, direction, _slippagePct.ValueDecimal);
             if (entryPrice <= 0m)
             {
@@ -536,20 +1065,27 @@ namespace OsEngine.Robots.Arbitrage
                 return;
             }
 
+            int exchangeIndex = ResolveExchangeIndex(signal.ExchangeId);
+            var runtimeSlot = new RuntimeOpenSlot
+            {
+                Tab = tab,
+                LivePosition = pos,
+                Slot = new SmartMoneyOpenSlot
+                {
+                    UniqueComment = comment,
+                    Signal = signal,
+                    ExchangeIndex = exchangeIndex,
+                    EntryUtc = now,
+                    PeakPnlPct = 0m
+                }
+            };
+
             lock (_sync)
             {
-                _activeSignal = signal;
-                _entryUtc = now;
-                _activePosition = pos;
-                _activeTab = tab;
-                _paperPosition = null;
-                _activeUniqueComment = comment;
-                _peakPnlPct = 0m;
+                _openSlots.Add(runtimeSlot);
             }
 
-            SmartMoneyConfirmLogic.Reset(_confirmState);
-            _lastConfirmLogKey = string.Empty;
-            _lastConfirmReadyLogKey = string.Empty;
+            ResetConfirmForSignal(signal);
 
             SendNewLogMessage(
                 $"⚡ SmartMoney EXECUTE {signal.Symbol} {signal.Direction} score={signal.CompositeScore:F2} div={signal.DivScore:F2}",
@@ -587,22 +1123,29 @@ namespace OsEngine.Robots.Arbitrage
                 DivScoreAtEntry = signal.DivScore
             };
 
+            int exchangeIndex = ResolveExchangeIndex(signal.ExchangeId);
+            var runtimeSlot = new RuntimeOpenSlot
+            {
+                Tab = tab,
+                Slot = new SmartMoneyOpenSlot
+                {
+                    UniqueComment = comment,
+                    Signal = signal,
+                    Paper = paper,
+                    ExchangeIndex = exchangeIndex,
+                    EntryUtc = now,
+                    PeakPnlPct = 0m
+                }
+            };
+
             lock (_sync)
             {
-                _paperPosition = paper;
-                _activeSignal = signal;
-                _entryUtc = now;
-                _activeTab = tab;
-                _activePosition = null;
-                _activeUniqueComment = comment;
-                _peakPnlPct = 0m;
+                _openSlots.Add(runtimeSlot);
+                _pendingRestoreComments.Remove(comment);
             }
 
-            SmartMoneyConfirmLogic.Reset(_confirmState);
-            _lastConfirmLogKey = string.Empty;
-            _lastConfirmReadyLogKey = string.Empty;
-
-            SmartMoneyOpenPositionStore.TrySave(paper, _peakPnlPct, _botInstanceName);
+            ResetConfirmForSignal(signal);
+            PersistPaperPositions();
 
             string sideLabel = direction == SmartMoneyDirection.Short ? "SHORT" : "LONG";
             SendNewLogMessage(
@@ -618,58 +1161,36 @@ namespace OsEngine.Robots.Arbitrage
                     signal.DivScore));
         }
 
-        private void TryManageExit()
+        private void TryManageExitForSlot(RuntimeOpenSlot runtimeSlot)
         {
-            SmartMoneyPaperPosition paper;
-            Position livePosition;
-            SmartMoneySignalRecord signal;
-            BotTabSimple tab;
-            SmartMoneyDirection direction;
-            decimal entryPrice;
-            decimal volume;
-            DateTime entryUtc;
-            string uniqueComment;
-
-            lock (_sync)
+            if (runtimeSlot?.Slot == null)
             {
-                paper = _paperPosition;
-                livePosition = _activePosition;
-                signal = _activeSignal;
-                tab = _activeTab;
-                direction = paper?.Direction ?? ParseDirection(signal?.Direction);
-                entryPrice = paper?.EntryPrice ?? livePosition?.EntryPrice ?? 0m;
-                volume = paper?.Volume ?? livePosition?.OpenVolume ?? 0m;
-                entryUtc = paper?.EntryUtc ?? _entryUtc;
-                uniqueComment = paper?.UniqueComment ?? _activeUniqueComment;
-            }
-
-            if (paper == null && (livePosition == null || livePosition.State != PositionStateType.Open))
-            {
-                if (paper == null && livePosition == null && TryRestorePendingOpenPosition())
-                {
-                    return;
-                }
-
-                bool pendingRestore;
-                lock (_sync)
-                {
-                    pendingRestore = _hasPendingOpenRestore;
-                }
-
-                if (pendingRestore)
-                {
-                    return;
-                }
-
-                ClearOpenState(null);
                 return;
             }
 
-            tab ??= ResolveTab(signal?.Symbol);
+            SmartMoneyPaperPosition paper = runtimeSlot.Slot.Paper;
+            Position livePosition = runtimeSlot.LivePosition;
+            SmartMoneySignalRecord signal = runtimeSlot.Slot.Signal;
+            BotTabSimple tab = runtimeSlot.Tab;
+            SmartMoneyDirection direction = paper?.Direction ?? ParseDirection(signal?.Direction);
+            decimal entryPrice = paper?.EntryPrice ?? livePosition?.EntryPrice ?? 0m;
+            decimal volume = paper?.Volume ?? livePosition?.OpenVolume ?? 0m;
+            DateTime entryUtc = paper?.EntryUtc ?? runtimeSlot.Slot.EntryUtc;
+            string uniqueComment = runtimeSlot.Slot.UniqueComment;
+
+            if (paper == null && (livePosition == null || livePosition.State != PositionStateType.Open))
+            {
+                ClearOpenState(uniqueComment, signal?.Symbol, signal?.ExchangeId);
+                return;
+            }
+
+            tab ??= ResolveTab(signal?.Symbol, signal?.ExchangeId);
             if (tab == null)
             {
                 return;
             }
+
+            runtimeSlot.Tab = tab;
 
             decimal mark = GetMarkPrice(tab, direction);
             if (entryPrice <= 0m || mark <= 0m)
@@ -678,16 +1199,14 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             decimal pnlPct = SmartMoneyPnlLogic.CalculatePnlPct(direction, entryPrice, mark);
-            decimal peakPnlPct;
             lock (_sync)
             {
-                _peakPnlPct = SmartMoneyTrailingStopLogic.UpdatePeakPnl(_peakPnlPct, pnlPct);
-                peakPnlPct = _peakPnlPct;
+                runtimeSlot.Slot.PeakPnlPct = SmartMoneyTrailingStopLogic.UpdatePeakPnl(runtimeSlot.Slot.PeakPnlPct, pnlPct);
             }
 
             if (paper != null && _usePaperTrading.ValueBool)
             {
-                SmartMoneyOpenPositionStore.TrySave(paper, peakPnlPct, _botInstanceName);
+                PersistPaperPositions();
             }
 
             bool onlyClose = _regime.ValueString == "OnlyClose";
@@ -705,7 +1224,7 @@ namespace OsEngine.Robots.Arbitrage
                 OnlyClose = onlyClose,
                 TrailingStopPct = _trailingStopPct.ValueDecimal,
                 FundingFlipExitEnabled = _fundingFlipExit.ValueBool,
-                PeakPnlPct = peakPnlPct,
+                PeakPnlPct = runtimeSlot.Slot.PeakPnlPct,
                 LiveFundingRate = liveFunding
             };
 
@@ -734,7 +1253,7 @@ namespace OsEngine.Robots.Arbitrage
             NotifySmartMoneyTelegram(
                 SmartMoneyTelegramEventKind.LiveClose,
                 SmartMoneyTelegramMessages.FormatLiveClosed(signal?.Symbol ?? string.Empty, exitReason));
-            ClearOpenState(signal?.Symbol);
+            ClearOpenState(uniqueComment, signal?.Symbol, signal?.ExchangeId);
         }
 
         private void ClosePaperPosition(BotTabSimple tab, SmartMoneyPaperPosition paper, decimal exitPrice, string exitReason)
@@ -763,7 +1282,7 @@ namespace OsEngine.Robots.Arbitrage
             string closeLog = $"[PAPER] CLOSED {paper.Symbol} — {exitReason}";
             SendNewLogMessage(closeLog, LogMessageType.Trade);
             NotifyPaperClosedTelegram(closeRow);
-            ClearOpenState(paper.Symbol);
+            ClearOpenState(paper.UniqueComment, paper.Symbol, paper.ExchangeId);
         }
 
         private void OnParametersChangedByUser()
@@ -896,30 +1415,125 @@ namespace OsEngine.Robots.Arbitrage
             return result;
         }
 
-        private void ClearOpenState(string symbolForCooldown)
+        private void ClearOpenState(string uniqueComment, string symbolForCooldown, string exchangeIdForCooldown)
         {
             lock (_sync)
             {
-                _activePosition = null;
-                _paperPosition = null;
-                _activeSignal = null;
-                _activeTab = null;
-                _activeUniqueComment = string.Empty;
-                _entryUtc = DateTime.MinValue;
-                _peakPnlPct = 0m;
-                _hasPendingOpenRestore = false;
+                if (!string.IsNullOrWhiteSpace(uniqueComment))
+                {
+                    _openSlots.RemoveAll(s =>
+                        string.Equals(s.Slot?.UniqueComment, uniqueComment, StringComparison.OrdinalIgnoreCase));
+                    _pendingRestoreComments.Remove(uniqueComment);
+                }
             }
 
-            SmartMoneyOpenPositionStore.TryClear(_botInstanceName);
+            if (!string.IsNullOrWhiteSpace(uniqueComment))
+            {
+                SmartMoneyOpenPositionStore.TryRemove(_botInstanceName, uniqueComment);
+            }
 
             if (!string.IsNullOrEmpty(symbolForCooldown))
             {
                 SmartMoneyReentryGuard.RegisterClose(
                     _reentryBlockedUntilByCoin,
                     symbolForCooldown,
+                    exchangeIdForCooldown,
                     DateTime.UtcNow,
                     _reentryCooldownMin.ValueInt);
             }
+        }
+
+        private HashSet<string> GetOpenBaseCoins()
+        {
+            lock (_sync)
+            {
+                return SmartMoneyOpenEntryGuard.CollectOpenBaseCoins(
+                    _openSlots
+                        .Select(s => s.Slot?.Signal?.Symbol ?? s.Slot?.Paper?.Symbol)
+                        .Where(s => !string.IsNullOrEmpty(s)),
+                    _suffixesToStrip.ValueString);
+            }
+        }
+
+        private bool HasRequiredLiquidity(BotTabSimple tab, SmartMoneyDirection direction, decimal volume)
+        {
+            return SmartMoneyOpenPriorityEvaluator.HasSingleLegLiquidity(
+                direction,
+                tab.PriceBestAsk,
+                tab.PriceBestBid,
+                _slippagePct.ValueDecimal,
+                volume,
+                ToAskLevels(tab.MarketDepth),
+                ToBidLevels(tab.MarketDepth));
+        }
+
+        private bool TryCheckLiveExposureBlocked(BotTabSimple tab, out string reason)
+        {
+            reason = string.Empty;
+            if (_usePaperTrading.ValueBool || tab?.EmulatorIsOn == true)
+            {
+                return false;
+            }
+
+            if (tab == null || !tab.IsReadyToTrade)
+            {
+                reason = "не ready to trade";
+                return true;
+            }
+
+            try
+            {
+                List<PositionOnBoard> poses = tab.Portfolio?.GetPositionOnBoard();
+                PositionOnBoard usdt = poses?.FirstOrDefault(p => p.SecurityNameCode == "USDT");
+                if (usdt == null || usdt.ValueCurrent == 0m)
+                {
+                    reason = "нет USDT на счёте";
+                    return true;
+                }
+
+                decimal exposure = 100m * usdt.ValueBlocked / usdt.ValueCurrent;
+                if (exposure >= _maxPoses.ValueDecimal)
+                {
+                    reason = $"exposure {exposure:F1}% ≥ max {_maxPoses.ValueDecimal}%";
+                    return true;
+                }
+
+                return false;
+            }
+            catch (Exception ex)
+            {
+                reason = $"ошибка портфеля: {ex.Message}";
+                return true;
+            }
+        }
+
+        private void PersistPaperPositions()
+        {
+            List<SmartMoneyPaperPosition> papers;
+            List<decimal> peaks;
+            lock (_sync)
+            {
+                papers = _openSlots
+                    .Where(s => s.Slot?.Paper != null)
+                    .Select(s => s.Slot.Paper)
+                    .ToList();
+                peaks = _openSlots
+                    .Where(s => s.Slot?.Paper != null)
+                    .Select(s => s.Slot.PeakPnlPct)
+                    .ToList();
+            }
+
+            if (papers.Count == 0)
+            {
+                if (SmartMoneyOpenPositionStore.Exists(_botInstanceName))
+                {
+                    SmartMoneyOpenPositionStore.TryClear(_botInstanceName);
+                }
+
+                return;
+            }
+
+            SmartMoneyOpenPositionStore.TrySaveAll(papers, peaks, _botInstanceName);
         }
 
         private bool IsTabReadyForEntry(BotTabSimple tab)
@@ -937,18 +1551,38 @@ namespace OsEngine.Robots.Arbitrage
             return tab.IsReadyToTrade;
         }
 
-        private BotTabSimple ResolveTab(string symbol)
+        private BotTabSimple ResolveTab(string symbol, string exchangeId)
         {
-            string coin = CoinNameNormalizer.GetBaseCoinFromSignalSymbol(symbol, "/USDT,USDT");
+            if (string.IsNullOrWhiteSpace(symbol))
+            {
+                return null;
+            }
+
+            string coin = CoinNameNormalizer.GetBaseCoinFromSignalSymbol(symbol, _suffixesToStrip.ValueString);
+            int exchangeIndex = ResolveExchangeIndex(exchangeId);
+            string symbolExample = exchangeIndex >= 0 && exchangeIndex < _symbolExamples.Count
+                ? _symbolExamples[exchangeIndex].ValueString
+                : string.Empty;
+            string normalizedExchangeId = NormalizeExchangeId(exchangeId);
+
             foreach (BotTabSimple tab in _screener.Tabs)
             {
-                if (tab.Security == null)
+                if (tab?.Security == null)
                 {
                     continue;
                 }
 
-                string tabCoin = CoinNameNormalizer.GetBaseCoinName(tab.Security.Name, "/USDT,USDT");
-                if (string.Equals(tabCoin, coin, StringComparison.OrdinalIgnoreCase))
+                if (!TabMatchesExchange(tab, normalizedExchangeId))
+                {
+                    continue;
+                }
+
+                if (ExchangeSymbolTemplate.SecurityMatchesCoin(
+                        tab.Security.Name,
+                        coin,
+                        normalizedExchangeId,
+                        symbolExample,
+                        _suffixesToStrip.ValueString))
                 {
                     return tab;
                 }
@@ -957,6 +1591,48 @@ namespace OsEngine.Robots.Arbitrage
             return null;
         }
 
+        private bool TabMatchesExchange(BotTabSimple tab, string exchangeId)
+        {
+            if (tab?.Connector == null || string.IsNullOrWhiteSpace(exchangeId))
+            {
+                return true;
+            }
+
+            string serverFullName = tab.Connector.ServerFullName?.ToLowerInvariant() ?? string.Empty;
+            string serverType = tab.Connector.ServerType.ToString().ToLowerInvariant();
+            return serverFullName.Contains(exchangeId) || serverType.Contains(exchangeId);
+        }
+
+        private int ResolveExchangeIndex(string exchangeId)
+        {
+            string normalized = NormalizeExchangeId(exchangeId);
+            for (int i = 0; i < _exchangeIds.Count; i++)
+            {
+                if (string.Equals(NormalizeExchangeId(_exchangeIds[i].ValueString), normalized, StringComparison.OrdinalIgnoreCase))
+                {
+                    return i;
+                }
+            }
+
+            return -1;
+        }
+
+        private HashSet<string> GetConfiguredExchangeSet()
+        {
+            return _exchangeIds
+                .Select(p => NormalizeExchangeId(p.ValueString))
+                .Where(id => !string.IsNullOrEmpty(id))
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        }
+
+        private string BuildExchangeFilterLabel()
+        {
+            return string.Join(", ", _exchangeIds.Select(p => p.ValueString.Trim()).Where(v => !string.IsNullOrEmpty(v)));
+        }
+
+        private static string NormalizeExchangeId(string exchangeId) =>
+            exchangeId?.Trim().ToLowerInvariant() ?? string.Empty;
+
         private decimal ResolveVolume(BotTabSimple tab)
         {
             if (tab?.Security == null)
@@ -964,35 +1640,72 @@ namespace OsEngine.Robots.Arbitrage
                 return 0m;
             }
 
-            string type = _volumeType.ValueString;
-            if (type == "Contracts")
+            bool useLotForContractCurrency = false;
+            if (StartProgram == StartProgram.IsOsTrader)
             {
-                return _volumeValue.ValueDecimal;
+                IServerPermission serverPermission = ServerMaster.GetServerPermission(tab.Connector.ServerType);
+                useLotForContractCurrency = serverPermission != null &&
+                                            serverPermission.IsUseLotToCalculateProfit &&
+                                            tab.Security.Lot > 1m;
             }
 
-            if (type == "Contract currency")
+            decimal portfolioValue = 0m;
+            if (_volumeType.ValueString == "Deposit percent")
             {
-                decimal price = tab.PriceBestAsk > 0 ? tab.PriceBestAsk : tab.PriceBestBid;
-                return price > 0 ? _volumeValue.ValueDecimal / price : 0m;
-            }
-
-            if (_usePaperTrading.ValueBool || tab.EmulatorIsOn)
-            {
-                decimal paperPrice = tab.PriceBestAsk > 0 ? tab.PriceBestAsk : tab.PriceBestBid;
-                if (paperPrice > 0m)
+                Portfolio portfolio = tab.Portfolio;
+                if (portfolio == null)
                 {
-                    return _volumeValue.ValueDecimal / paperPrice;
+                    return 0m;
+                }
+
+                if (string.Equals(_tradeAssetInPortfolio.ValueString, "Prime", StringComparison.OrdinalIgnoreCase))
+                {
+                    portfolioValue = portfolio.ValueCurrent;
+                }
+                else
+                {
+                    List<PositionOnBoard> positionOnBoard = portfolio.GetPositionOnBoard();
+                    if (positionOnBoard != null)
+                    {
+                        for (int i = 0; i < positionOnBoard.Count; i++)
+                        {
+                            if (positionOnBoard[i].SecurityNameCode == _tradeAssetInPortfolio.ValueString)
+                            {
+                                portfolioValue = positionOnBoard[i].ValueCurrent;
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                if (portfolioValue <= 0m &&
+                    !(_usePaperTrading.ValueBool || tab.EmulatorIsOn))
+                {
+                    SendNewLogMessage(
+                        "Can't found portfolio " + _tradeAssetInPortfolio.ValueString,
+                        LogMessageType.Error);
+                    return 0m;
                 }
             }
 
-            decimal portfolio = tab.Portfolio?.ValueCurrent ?? 0m;
-            decimal priceDp = tab.PriceBestAsk > 0 ? tab.PriceBestAsk : tab.PriceBestBid;
-            if (portfolio <= 0m || priceDp <= 0m)
+            var request = new SmartMoneyVolumeRequest
             {
-                return 0m;
-            }
+                VolumeType = _volumeType.ValueString,
+                VolumeValue = _volumeValue.ValueDecimal,
+                PriceBestAsk = tab.PriceBestAsk,
+                PriceBestBid = tab.PriceBestBid,
+                VolumeStep = tab.Security.VolumeStep,
+                DecimalsVolume = tab.Security.DecimalsVolume,
+                Lot = tab.Security.Lot,
+                PortfolioValue = portfolioValue,
+                UseLotForContractCurrency = useLotForContractCurrency,
+                UsePriceStepCost = tab.Security.UsePriceStepCostToCalculateVolume == true,
+                PriceStep = tab.Security.PriceStep,
+                PriceStepCost = tab.Security.PriceStepCost,
+                PaperFallback = _usePaperTrading.ValueBool || tab.EmulatorIsOn
+            };
 
-            return portfolio * (_volumeValue.ValueDecimal / 100m) / priceDp;
+            return SmartMoneyVolumeLogic.ResolveVolume(request);
         }
 
         private static decimal GetEntryPrice(BotTabSimple tab, SmartMoneyDirection direction, decimal slippagePct)
@@ -1015,85 +1728,122 @@ namespace OsEngine.Robots.Arbitrage
                 : SmartMoneyDirection.Long;
         }
 
-        private void TryRestoreOpenPaperPosition()
+        private void TryRestoreAllOpenPaperPositions()
         {
-            if (!_usePaperTrading.ValueBool ||
-                string.IsNullOrWhiteSpace(_botInstanceName) ||
-                !SmartMoneyOpenPositionStore.TryLoad(_botInstanceName, out SmartMoneyPaperPosition paper, out decimal peakPnl))
+            if (!_usePaperTrading.ValueBool || string.IsNullOrWhiteSpace(_botInstanceName))
             {
                 return;
             }
 
-            if (SmartMoneyTradeHistoryStore.IsUniqueCommentArchived(paper.UniqueComment))
+            if (!SmartMoneyOpenPositionStore.TryLoadAll(
+                    _botInstanceName,
+                    out List<SmartMoneyPaperPosition> papers,
+                    out List<decimal> peakPnlValues))
             {
-                SmartMoneyOpenPositionStore.TryClear(_botInstanceName);
                 return;
             }
 
-            if (ApplyRestoredPaperPosition(paper, peakPnl))
+            int restored = 0;
+            for (int i = 0; i < papers.Count; i++)
             {
+                SmartMoneyPaperPosition paper = papers[i];
+                decimal peakPnl = i < peakPnlValues.Count ? peakPnlValues[i] : 0m;
+                if (paper == null || string.IsNullOrWhiteSpace(paper.UniqueComment))
+                {
+                    continue;
+                }
+
+                if (SmartMoneyTradeHistoryStore.IsUniqueCommentArchived(paper.UniqueComment))
+                {
+                    SmartMoneyOpenPositionStore.TryRemove(_botInstanceName, paper.UniqueComment);
+                    continue;
+                }
+
+                if (ApplyRestoredPaperPosition(paper, peakPnl))
+                {
+                    restored++;
+                    continue;
+                }
+
+                lock (_sync)
+                {
+                    _pendingRestoreComments.Add(paper.UniqueComment);
+                }
+
                 SendNewLogMessage(
-                    $"♻️ SmartMoney paper restored: {paper.Symbol} {(paper.Direction == SmartMoneyDirection.Short ? "Short" : "Long")}",
+                    $"♻️ SmartMoney open pending restore: {paper.Symbol} @ {paper.ExchangeId} (ожидание screener tab)",
                     LogMessageType.System);
-                return;
             }
 
-            lock (_sync)
+            if (restored > 0)
             {
-                _hasPendingOpenRestore = true;
+                SendNewLogMessage($"♻️ SmartMoney paper restored: {restored} position(s)", LogMessageType.System);
             }
-
-            SendNewLogMessage(
-                $"♻️ SmartMoney open pending restore: {paper.Symbol} (ожидание screener tab)",
-                LogMessageType.System);
         }
 
-        private bool TryRestorePendingOpenPosition()
+        private void TryRestorePendingOpenPositions()
         {
-            if (!_hasPendingOpenRestore && !SmartMoneyOpenPositionStore.Exists(_botInstanceName))
+            if (!_usePaperTrading.ValueBool || string.IsNullOrWhiteSpace(_botInstanceName))
             {
-                return false;
+                return;
             }
 
-            if (!SmartMoneyOpenPositionStore.TryLoad(_botInstanceName, out SmartMoneyPaperPosition paper, out decimal peakPnl))
-            {
-                lock (_sync)
-                {
-                    _hasPendingOpenRestore = false;
-                }
-
-                return false;
-            }
-
-            if (SmartMoneyTradeHistoryStore.IsUniqueCommentArchived(paper.UniqueComment))
-            {
-                SmartMoneyOpenPositionStore.TryClear(_botInstanceName);
-                lock (_sync)
-                {
-                    _hasPendingOpenRestore = false;
-                }
-
-                return false;
-            }
-
+            List<string> pendingComments;
             lock (_sync)
             {
-                if (_paperPosition != null)
+                pendingComments = _pendingRestoreComments.ToList();
+            }
+
+            if (pendingComments.Count == 0)
+            {
+                return;
+            }
+
+            if (!SmartMoneyOpenPositionStore.TryLoadAll(
+                    _botInstanceName,
+                    out List<SmartMoneyPaperPosition> papers,
+                    out List<decimal> peakPnlValues))
+            {
+                lock (_sync)
                 {
-                    _hasPendingOpenRestore = false;
-                    return true;
+                    _pendingRestoreComments.Clear();
+                }
+
+                return;
+            }
+
+            for (int i = 0; i < papers.Count; i++)
+            {
+                SmartMoneyPaperPosition paper = papers[i];
+                if (paper == null || string.IsNullOrWhiteSpace(paper.UniqueComment))
+                {
+                    continue;
+                }
+
+                if (!pendingComments.Contains(paper.UniqueComment, StringComparer.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (SmartMoneyTradeHistoryStore.IsUniqueCommentArchived(paper.UniqueComment))
+                {
+                    SmartMoneyOpenPositionStore.TryRemove(_botInstanceName, paper.UniqueComment);
+                    lock (_sync)
+                    {
+                        _pendingRestoreComments.Remove(paper.UniqueComment);
+                    }
+
+                    continue;
+                }
+
+                decimal peakPnl = i < peakPnlValues.Count ? peakPnlValues[i] : 0m;
+                if (ApplyRestoredPaperPosition(paper, peakPnl))
+                {
+                    SendNewLogMessage(
+                        $"♻️ SmartMoney paper restored: {paper.Symbol} {(paper.Direction == SmartMoneyDirection.Short ? "Short" : "Long")}",
+                        LogMessageType.System);
                 }
             }
-
-            if (!ApplyRestoredPaperPosition(paper, peakPnl))
-            {
-                return false;
-            }
-
-            SendNewLogMessage(
-                $"♻️ SmartMoney paper restored: {paper.Symbol} {(paper.Direction == SmartMoneyDirection.Short ? "Short" : "Long")}",
-                LogMessageType.System);
-            return true;
         }
 
         private bool ApplyRestoredPaperPosition(SmartMoneyPaperPosition paper, decimal peakPnlPct)
@@ -1103,35 +1853,120 @@ namespace OsEngine.Robots.Arbitrage
                 return false;
             }
 
-            BotTabSimple tab = ResolveTab(paper.Symbol);
+            BotTabSimple tab = ResolveTab(paper.Symbol, paper.ExchangeId);
             if (tab == null)
             {
                 return false;
             }
 
+            SmartMoneySignalRecord signal = paper.EntrySignal ?? new SmartMoneySignalRecord
+            {
+                Symbol = paper.Symbol,
+                ExchangeId = paper.ExchangeId,
+                Direction = paper.Direction == SmartMoneyDirection.Short ? "Short" : "Long",
+                CompositeScore = paper.CompositeScoreAtEntry,
+                DivScore = paper.DivScoreAtEntry
+            };
+
+            int exchangeIndex = ResolveExchangeIndex(paper.ExchangeId);
+            var runtimeSlot = new RuntimeOpenSlot
+            {
+                Tab = tab,
+                Slot = new SmartMoneyOpenSlot
+                {
+                    UniqueComment = paper.UniqueComment,
+                    Signal = signal,
+                    Paper = paper,
+                    ExchangeIndex = exchangeIndex,
+                    EntryUtc = paper.EntryUtc,
+                    PeakPnlPct = peakPnlPct
+                }
+            };
+
             lock (_sync)
             {
-                _paperPosition = paper;
-                _activeSignal = paper.EntrySignal;
-                _activeTab = tab;
-                _activePosition = null;
-                _activeUniqueComment = paper.UniqueComment;
-                _entryUtc = paper.EntryUtc;
-                _peakPnlPct = peakPnlPct;
-                _hasPendingOpenRestore = false;
+                if (_openSlots.Any(s =>
+                        string.Equals(s.Slot?.UniqueComment, paper.UniqueComment, StringComparison.OrdinalIgnoreCase)))
+                {
+                    _pendingRestoreComments.Remove(paper.UniqueComment);
+                    return true;
+                }
+
+                _openSlots.Add(runtimeSlot);
+                _pendingRestoreComments.Remove(paper.UniqueComment);
             }
 
             return true;
         }
 
-        private void TryLogMissingTab(string symbol)
+        private void TryLogMissingTab(string symbol, string exchangeId)
         {
-            if (string.IsNullOrWhiteSpace(symbol) || !_loggedMissingTabSymbols.Add(symbol))
+            string key = $"{symbol}@{NormalizeExchangeId(exchangeId)}";
+            if (string.IsNullOrWhiteSpace(symbol) || !_loggedMissingTabSymbols.Add(key))
             {
                 return;
             }
 
-            SendNewLogMessage($"⚠️ SmartMoney: вкладка не найдена для {symbol}", LogMessageType.System);
+            SendNewLogMessage($"⚠️ SmartMoney: вкладка не найдена для {symbol} @ {exchangeId}", LogMessageType.System);
+        }
+
+        private static List<(decimal Price, decimal Volume)> ToAskLevels(MarketDepth depth)
+        {
+            if (depth?.Asks == null)
+            {
+                return null;
+            }
+
+            var levels = new List<(decimal Price, decimal Volume)>(depth.Asks.Count);
+            foreach (var level in depth.Asks)
+            {
+                levels.Add(((decimal)level.Price, (decimal)level.Ask));
+            }
+
+            return levels;
+        }
+
+        private static List<(decimal Price, decimal Volume)> ToBidLevels(MarketDepth depth)
+        {
+            if (depth?.Bids == null)
+            {
+                return null;
+            }
+
+            var levels = new List<(decimal Price, decimal Volume)>(depth.Bids.Count);
+            foreach (var level in depth.Bids)
+            {
+                levels.Add(((decimal)level.Price, (decimal)level.Bid));
+            }
+
+            return levels;
+        }
+
+        private static string DefaultExchangeId(int index)
+        {
+            return index switch
+            {
+                0 => "binance",
+                1 => "bybit",
+                2 => "okx",
+                3 => "bitget",
+                4 => "binance",
+                5 => "bybit",
+                6 => "okx",
+                _ => "bitget"
+            };
+        }
+
+        private static string DefaultSymbolExample(int index)
+        {
+            return index switch
+            {
+                0 => "BTCUSDT",
+                1 => "BTCUSDT",
+                2 => "BTC-USDT-SWAP",
+                3 => "BTCUSDT",
+                _ => "BTCUSDT"
+            };
         }
 
         private void DeleteBot()
@@ -1143,7 +1978,14 @@ namespace OsEngine.Robots.Arbitrage
             _pollTimer = null;
             _loggedMissingTabSymbols.Clear();
             _reentryBlockedUntilByCoin.Clear();
-            SmartMoneyConfirmLogic.Reset(_confirmState);
+            lock (_sync)
+            {
+                _confirmStates.Clear();
+                _openSlots.Clear();
+                _refetchQueue.Clear();
+                _pendingRestoreComments.Clear();
+            }
+
             _ui.DisposeUi();
             _smartMoneyTelegram.Dispose();
         }
