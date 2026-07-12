@@ -1,8 +1,9 @@
 FundingSignalCarryTradeBot (CarryTradeCore)
-Version: 1.6.83
+Version: 1.6.84
 Platform: OsEngine 2.0.1.8
-Date: 2026-07-11
+Date: 2026-07-12
 
 Base bot: FundingSignalCarryTradeBot
+Changes: v1.6.84 — Best PNL with open: блок повторного входа на монету с open legs (CoinAlreadyHasOpenLegs); BlocksNewEntry через PairHasOpenLegs (PosLong/PosShort). Память: stateless guards; без static-коллекций/таймеров/event-подписок.
 Changes: v1.6.83 — post-fill exposure confirm: contract count + notional USDT (2%/min $0.50) + journal vs portfolio board; grace 15s при любом long≠short; confirm только через poll (без sync сразу после ордеров). Память: stateless validators; portfolio read эфемерный на confirm-tick; без static-коллекций/таймеров/event-подписок.
 Changes: v1.6.82 — CSV liquidity_score на CarryTradePair; tie-breaker в SortByPnl/SortByPriority и dedup по монете; debug-лог очереди с liq=. Память: decimal на pair, без static-коллекций/таймеров/event-подписок.

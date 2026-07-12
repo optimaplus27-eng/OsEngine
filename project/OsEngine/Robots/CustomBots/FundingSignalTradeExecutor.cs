@@ -115,6 +115,14 @@ namespace OsEngine.Robots.Arbitrage
                 }
 
                 if (relaxAgainstOpen &&
+                    CarryTradeOpenSelection.CoinAlreadyHasOpenLegs(targetPair, openPairs))
+                {
+                    skipReason = "best-pnl-with-open: монета уже с открытыми ногами";
+                    LogDebug($"🔍 {targetPair.SecurityName}: {skipReason}");
+                    return false;
+                }
+
+                if (relaxAgainstOpen &&
                     TryResolveSettlementUtcForOpenGuard(targetPair, now, out DateTime settlementUtc) &&
                     _shared.LastBestPnlBatchOpenSettlementUtc.ToUniversalTime() == settlementUtc)
                 {
@@ -245,6 +253,13 @@ namespace OsEngine.Robots.Arbitrage
                         continue;
                     }
 
+                    if (relaxAgainstOpen &&
+                        CarryTradeOpenSelection.CoinAlreadyHasOpenLegs(pair, openPairs))
+                    {
+                        skippedReasons[coin] = "best-pnl-with-open: монета уже с открытыми ногами";
+                        continue;
+                    }
+
                     if (!relaxAgainstOpen &&
                         !CarryTradeOpenSelection.CanOpenPairWithCoinLimits(
                             pair,
@@ -285,6 +300,7 @@ namespace OsEngine.Robots.Arbitrage
                         pairsInSettlement.Count,
                         targetFundingUtc,
                         now,
+                        openPairs,
                         openedCoins,
                         skippedReasons);
                     return;
@@ -402,6 +418,7 @@ namespace OsEngine.Robots.Arbitrage
             int pairsInSettlementCount,
             DateTime targetFundingUtc,
             DateTime now,
+            IReadOnlyList<CarryTradePair> openPairs,
             HashSet<string> openedCoins,
             Dictionary<string, string> skippedReasons)
         {
@@ -428,6 +445,15 @@ namespace OsEngine.Robots.Arbitrage
             CarryTradePair winner = ranked[0];
             if (!CarryTradePairCoinGuard.TryGetCoin(winner, out string winnerCoin))
             {
+                return;
+            }
+
+            if (CarryTradeOpenSelection.CoinAlreadyHasOpenLegs(winner, openPairs))
+            {
+                skippedReasons[winnerCoin] = "best-pnl-with-open: монета уже с открытыми ногами";
+                _bot.SendBotLog(
+                    $"⛔ Best PNL with open: {winner.SecurityName} — повторный вход заблокирован (уже есть open legs)",
+                    LogMessageType.System);
                 return;
             }
 

@@ -1,9 +1,10 @@
-FundingSignalCarryTradePNLBot (production executor)
-Version: 1.3.69
-Platform: OsEngine 2.0.1.8
-Date: 2026-07-11
-
-Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.83
-
-Changes: v1.3.69 — наследует core v1.6.83 (post-fill exposure confirm: notional + journal≠portfolio; ANKR-like mismatch → rollback). Память: без новых полей класса/static-коллекций/таймеров.
-Changes: v1.3.68 — наследует core v1.6.82 (liquidity_score tie-breaker очереди открытия). Память: decimal LiquidityScore на pair; без новых static-коллекций/таймеров.
+FundingSignalCarryTradePNLBot (production executor)
+Version: 1.3.70
+Platform: OsEngine 2.0.1.8
+Date: 2026-07-12
+
+Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.84
+
+Changes: v1.3.70 — наследует core v1.6.84 (блок re-entry на coin с open legs в Best PNL with open; BlocksNewEntry по PosLong/PosShort). Память: без новых полей/static-коллекций/таймеров.
+Changes: v1.3.69 — наследует core v1.6.83 (post-fill exposure confirm: notional + journal≠portfolio; ANKR-like mismatch → rollback). Память: без новых полей класса/static-коллекций/таймеров.
+Changes: v1.3.68 — наследует core v1.6.82 (liquidity_score tie-breaker очереди открытия). Память: decimal LiquidityScore на pair; без новых static-коллекций/таймеров.

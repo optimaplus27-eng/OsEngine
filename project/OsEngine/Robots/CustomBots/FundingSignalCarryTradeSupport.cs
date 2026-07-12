@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.83";
+        public const string Version = "1.6.84";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -34,7 +34,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.69";
+        public const string Version = "1.3.70";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -5548,7 +5548,7 @@ namespace OsEngine.Robots.Arbitrage
                 return false;
             }
 
-            return pair.HasOpenPosition || IsOpeningInProgress(pair);
+            return OpenPositionConnectionPolicy.PairHasOpenLegs(pair) || IsOpeningInProgress(pair);
         }
 
         public static bool IsTimedOut(CarryTradePair pair, DateTime nowUtc)

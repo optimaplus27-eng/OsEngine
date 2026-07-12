@@ -391,6 +391,34 @@ namespace OsEngine.Robots.Arbitrage
         }
 
         /// <summary>
+        /// Монета уже имеет owned open legs (другой settlement / повторный вход запрещён).
+        /// </summary>
+        public static bool CoinAlreadyHasOpenLegs(
+            CarryTradePair candidate,
+            IReadOnlyList<CarryTradePair> alreadyOpenPairs)
+        {
+            if (candidate == null || alreadyOpenPairs == null || alreadyOpenPairs.Count == 0)
+            {
+                return false;
+            }
+
+            foreach (CarryTradePair open in alreadyOpenPairs)
+            {
+                if (open == null || !OpenPositionConnectionPolicy.PairHasOpenLegs(open))
+                {
+                    continue;
+                }
+
+                if (string.Equals(open.SecurityName, candidate.SecurityName, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>
         /// Проверка coin-limit при поочерёдном открытии пар с разным funding.
         /// </summary>
         public static bool CanOpenPairWithCoinLimits(
@@ -412,7 +440,7 @@ namespace OsEngine.Robots.Arbitrage
 
             if (relaxAgainstOpenPositions)
             {
-                return true;
+                return !CoinAlreadyHasOpenLegs(candidate, alreadyOpenPairs);
             }
 
             if (oneCoinGlobal)

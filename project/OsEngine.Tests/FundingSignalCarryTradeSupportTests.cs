@@ -18,14 +18,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.82", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.84", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.68", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.70", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -3124,6 +3124,20 @@ public class FundingSignalCarryTradeSupportTests
         Assert.False(CarryTradeOpeningInProgressLogic.IsOpeningInProgress(pair));
         Assert.True(pair.HasOpenPosition);
         Assert.Equal(DateTime.MinValue, pair.OpenInProgressUtc);
+    }
+
+    [Fact]
+    public void BlocksNewEntry_WhenPosNumbersSetWithoutHasOpenPositionFlag()
+    {
+        var pair = new CarryTradePair
+        {
+            SecurityName = "VANRY",
+            PosLong = 529,
+            PosShort = 530,
+            HasOpenPosition = false
+        };
+
+        Assert.True(CarryTradeOpeningInProgressLogic.BlocksNewEntry(pair));
     }
 
     [Fact]

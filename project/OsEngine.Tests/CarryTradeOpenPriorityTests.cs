@@ -225,7 +225,30 @@ public class CarryTradeOpenPriorityTests
     }
 
     [Fact]
-    public void CanOpenPairWithCoinLimits_Relaxed_AllowsSameCoinSecondPair()
+    public void CanOpenPairWithCoinLimits_Relaxed_BlocksSameCoinWithOpenLegs()
+    {
+        var open = new CarryTradePair
+        {
+            SecurityName = "VANRY",
+            LongExIdx = 0,
+            ShortExIdx = 1,
+            PosLong = 529,
+            PosShort = 530,
+            HasOpenPosition = true
+        };
+        var candidate = new CarryTradePair { SecurityName = "VANRY", LongExIdx = 0, ShortExIdx = 2 };
+
+        Assert.False(CarryTradeOpenSelection.CanOpenPairWithCoinLimits(
+            candidate,
+            new[] { open },
+            oneCoinPerExchange: true,
+            oneCoinGlobal: true,
+            relaxAgainstOpenPositions: true));
+        Assert.True(CarryTradeOpenSelection.CoinAlreadyHasOpenLegs(candidate, new[] { open }));
+    }
+
+    [Fact]
+    public void CanOpenPairWithCoinLimits_Relaxed_AllowsSameCoinSecondPair_WhenNoOpenLegs()
     {
         var open = new CarryTradePair { SecurityName = "GWEI", LongExIdx = 0, ShortExIdx = 1 };
         var candidate = new CarryTradePair { SecurityName = "GWEI", LongExIdx = 0, ShortExIdx = 2 };
