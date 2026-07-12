@@ -55,8 +55,12 @@ namespace OsEngine.Robots.Arbitrage
         private readonly Dictionary<string, DateTime> _reentryBlockedUntilByCoin = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         private readonly SmartMoneyConfirmState _confirmState = new SmartMoneyConfirmState();
         private readonly SmartMoneyDivergenceExecutorUi _ui;
+        private readonly string _botInstanceName;
+        private readonly HashSet<string> _loggedMissingTabSymbols = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private string _lastLoggedFingerprint = string.Empty;
         private string _lastConfirmLogKey = string.Empty;
+        private string _lastConfirmReadyLogKey = string.Empty;
+        private bool _hasPendingOpenRestore;
         private SmartMoneySignalRecord _activeSignal;
         private Position _activePosition;
         private SmartMoneyPaperPosition _paperPosition;
@@ -78,6 +82,7 @@ namespace OsEngine.Robots.Arbitrage
 
             TabCreate(BotTabType.Screener);
             _screener = TabsScreener[0];
+            _botInstanceName = name ?? string.Empty;
             _ui = new SmartMoneyDivergenceExecutorUi(this);
 
             _regime = CreateParameter("Regime", "Off", new[] { "Off", "On", "OnlyClose" }, "Settings");
@@ -134,6 +139,7 @@ namespace OsEngine.Robots.Arbitrage
                 LogMessageType.System);
             ParametrsChangeByUser += OnParametersChangedByUser;
             ConfigureSmartMoneyTelegram();
+            TryRestoreOpenPaperPosition();
             DeleteEvent += DeleteBot;
             _pollTimer = new System.Threading.Timer(_ => PollTick(), null, PollInterval, PollInterval);
         }
@@ -309,7 +315,7 @@ namespace OsEngine.Robots.Arbitrage
         {
             lock (_sync)
             {
-                return _paperPosition != null || _activePosition != null;
+                return _paperPosition != null || _activePosition != null || _hasPendingOpenRestore;
             }
         }
 
@@ -362,6 +368,8 @@ namespace OsEngine.Robots.Arbitrage
                 return;
             }
 
+            LogConfirmReady(signalKey, cycles, required);
+
             if (_refetchLsBeforeEntry.ValueBool)
             {
                 _entryInProgress = true;
@@ -381,6 +389,21 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             _lastConfirmLogKey = logKey;
+            SendNewLogMessage($"⏳ SmartMoney confirm {cycles}/{required}", LogMessageType.System);
+            NotifySmartMoneyTelegram(
+                SmartMoneyTelegramEventKind.ConfirmProgress,
+                SmartMoneyTelegramMessages.FormatConfirmProgress(cycles, required));
+        }
+
+        private void LogConfirmReady(string signalKey, int cycles, int required)
+        {
+            string logKey = $"{signalKey}:ready:{cycles}/{required}";
+            if (string.Equals(_lastConfirmReadyLogKey, logKey, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            _lastConfirmReadyLogKey = logKey;
             SendNewLogMessage($"⏳ SmartMoney confirm {cycles}/{required}", LogMessageType.System);
             NotifySmartMoneyTelegram(
                 SmartMoneyTelegramEventKind.ConfirmProgress,
@@ -457,7 +480,17 @@ namespace OsEngine.Robots.Arbitrage
 
         private void TryOpenWithSignal(SmartMoneySignalRecord signal, DateTime now)
         {
-            if (signal == null || HasOpenPosition())
+            if (signal == null)
+            {
+                return;
+            }
+
+            if (TryRestorePendingOpenPosition())
+            {
+                return;
+            }
+
+            if (HasOpenPosition())
             {
                 return;
             }
@@ -465,7 +498,7 @@ namespace OsEngine.Robots.Arbitrage
             BotTabSimple tab = ResolveTab(signal.Symbol);
             if (tab == null)
             {
-                SendNewLogMessage($"⚠️ SmartMoney: вкладка не найдена для {signal.Symbol}", LogMessageType.System);
+                TryLogMissingTab(signal.Symbol);
                 return;
             }
 
@@ -516,6 +549,7 @@ namespace OsEngine.Robots.Arbitrage
 
             SmartMoneyConfirmLogic.Reset(_confirmState);
             _lastConfirmLogKey = string.Empty;
+            _lastConfirmReadyLogKey = string.Empty;
 
             SendNewLogMessage(
                 $"⚡ SmartMoney EXECUTE {signal.Symbol} {signal.Direction} score={signal.CompositeScore:F2} div={signal.DivScore:F2}",
@@ -566,6 +600,9 @@ namespace OsEngine.Robots.Arbitrage
 
             SmartMoneyConfirmLogic.Reset(_confirmState);
             _lastConfirmLogKey = string.Empty;
+            _lastConfirmReadyLogKey = string.Empty;
+
+            SmartMoneyOpenPositionStore.TrySave(paper, _peakPnlPct, _botInstanceName);
 
             string sideLabel = direction == SmartMoneyDirection.Short ? "SHORT" : "LONG";
             SendNewLogMessage(
@@ -608,6 +645,22 @@ namespace OsEngine.Robots.Arbitrage
 
             if (paper == null && (livePosition == null || livePosition.State != PositionStateType.Open))
             {
+                if (paper == null && livePosition == null && TryRestorePendingOpenPosition())
+                {
+                    return;
+                }
+
+                bool pendingRestore;
+                lock (_sync)
+                {
+                    pendingRestore = _hasPendingOpenRestore;
+                }
+
+                if (pendingRestore)
+                {
+                    return;
+                }
+
                 ClearOpenState(null);
                 return;
             }
@@ -630,6 +683,11 @@ namespace OsEngine.Robots.Arbitrage
             {
                 _peakPnlPct = SmartMoneyTrailingStopLogic.UpdatePeakPnl(_peakPnlPct, pnlPct);
                 peakPnlPct = _peakPnlPct;
+            }
+
+            if (paper != null && _usePaperTrading.ValueBool)
+            {
+                SmartMoneyOpenPositionStore.TrySave(paper, peakPnlPct, _botInstanceName);
             }
 
             bool onlyClose = _regime.ValueString == "OnlyClose";
@@ -849,7 +907,10 @@ namespace OsEngine.Robots.Arbitrage
                 _activeUniqueComment = string.Empty;
                 _entryUtc = DateTime.MinValue;
                 _peakPnlPct = 0m;
+                _hasPendingOpenRestore = false;
             }
+
+            SmartMoneyOpenPositionStore.TryClear(_botInstanceName);
 
             if (!string.IsNullOrEmpty(symbolForCooldown))
             {
@@ -954,6 +1015,125 @@ namespace OsEngine.Robots.Arbitrage
                 : SmartMoneyDirection.Long;
         }
 
+        private void TryRestoreOpenPaperPosition()
+        {
+            if (!_usePaperTrading.ValueBool ||
+                string.IsNullOrWhiteSpace(_botInstanceName) ||
+                !SmartMoneyOpenPositionStore.TryLoad(_botInstanceName, out SmartMoneyPaperPosition paper, out decimal peakPnl))
+            {
+                return;
+            }
+
+            if (SmartMoneyTradeHistoryStore.IsUniqueCommentArchived(paper.UniqueComment))
+            {
+                SmartMoneyOpenPositionStore.TryClear(_botInstanceName);
+                return;
+            }
+
+            if (ApplyRestoredPaperPosition(paper, peakPnl))
+            {
+                SendNewLogMessage(
+                    $"♻️ SmartMoney paper restored: {paper.Symbol} {(paper.Direction == SmartMoneyDirection.Short ? "Short" : "Long")}",
+                    LogMessageType.System);
+                return;
+            }
+
+            lock (_sync)
+            {
+                _hasPendingOpenRestore = true;
+            }
+
+            SendNewLogMessage(
+                $"♻️ SmartMoney open pending restore: {paper.Symbol} (ожидание screener tab)",
+                LogMessageType.System);
+        }
+
+        private bool TryRestorePendingOpenPosition()
+        {
+            if (!_hasPendingOpenRestore && !SmartMoneyOpenPositionStore.Exists(_botInstanceName))
+            {
+                return false;
+            }
+
+            if (!SmartMoneyOpenPositionStore.TryLoad(_botInstanceName, out SmartMoneyPaperPosition paper, out decimal peakPnl))
+            {
+                lock (_sync)
+                {
+                    _hasPendingOpenRestore = false;
+                }
+
+                return false;
+            }
+
+            if (SmartMoneyTradeHistoryStore.IsUniqueCommentArchived(paper.UniqueComment))
+            {
+                SmartMoneyOpenPositionStore.TryClear(_botInstanceName);
+                lock (_sync)
+                {
+                    _hasPendingOpenRestore = false;
+                }
+
+                return false;
+            }
+
+            lock (_sync)
+            {
+                if (_paperPosition != null)
+                {
+                    _hasPendingOpenRestore = false;
+                    return true;
+                }
+            }
+
+            if (!ApplyRestoredPaperPosition(paper, peakPnl))
+            {
+                return false;
+            }
+
+            SendNewLogMessage(
+                $"♻️ SmartMoney paper restored: {paper.Symbol} {(paper.Direction == SmartMoneyDirection.Short ? "Short" : "Long")}",
+                LogMessageType.System);
+            return true;
+        }
+
+        private bool ApplyRestoredPaperPosition(SmartMoneyPaperPosition paper, decimal peakPnlPct)
+        {
+            if (paper == null)
+            {
+                return false;
+            }
+
+            BotTabSimple tab = ResolveTab(paper.Symbol);
+            if (tab == null)
+            {
+                return false;
+            }
+
+            lock (_sync)
+            {
+                _paperPosition = paper;
+                _activeSignal = paper.EntrySignal;
+                _activeTab = tab;
+                _activePosition = null;
+                _activeUniqueComment = paper.UniqueComment;
+                _entryUtc = paper.EntryUtc;
+                _peakPnlPct = peakPnlPct;
+                _hasPendingOpenRestore = false;
+            }
+
+            return true;
+        }
+
+        private void TryLogMissingTab(string symbol)
+        {
+            if (string.IsNullOrWhiteSpace(symbol) || !_loggedMissingTabSymbols.Add(symbol))
+            {
+                return;
+            }
+
+            SendNewLogMessage($"⚠️ SmartMoney: вкладка не найдена для {symbol}", LogMessageType.System);
+        }
+
         private void DeleteBot()
         {
             _isDisposed = true;
@@ -961,6 +1141,7 @@ namespace OsEngine.Robots.Arbitrage
             ParametrsChangeByUser -= OnParametersChangedByUser;
             _pollTimer?.Dispose();
             _pollTimer = null;
+            _loggedMissingTabSymbols.Clear();
             _reentryBlockedUntilByCoin.Clear();
             SmartMoneyConfirmLogic.Reset(_confirmState);
             _ui.DisposeUi();

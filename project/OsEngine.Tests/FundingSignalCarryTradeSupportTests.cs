@@ -3769,6 +3769,56 @@ public class FundingSignalCarryTradeSupportTests
     }
 
     [Fact]
+    public void SmartMoneyOpenPositionStore_Roundtrip_PreservesPaperFields()
+    {
+        string botName = "UnitTest_" + Guid.NewGuid().ToString("N");
+        try
+        {
+            DateTime entryUtc = new DateTime(2026, 7, 12, 10, 0, 0, DateTimeKind.Utc);
+            var signal = new SmartMoneySignalRecord
+            {
+                Symbol = "GPS/USDT",
+                ExchangeId = "binance",
+                Direction = "Long",
+                DivScore = 1.28m,
+                LsRatioAccounts = 0.9m,
+                LsRatioTop = 1.3m,
+                FundingRate = 0.00005m,
+                OiChange24hPct = 2.5m,
+                CompositeScore = 0.58m,
+                MarkPrice = 0.01m,
+                CreatedAt = entryUtc,
+                ValidUntilUtc = entryUtc.AddHours(1)
+            };
+
+            var paper = new SmartMoneyPaperPosition
+            {
+                UniqueComment = "SM_GPS_test",
+                Symbol = signal.Symbol,
+                ExchangeId = signal.ExchangeId,
+                Direction = SmartMoneyDirection.Long,
+                EntryPrice = 0.01041m,
+                Volume = 1m,
+                EntryUtc = entryUtc,
+                EntrySignal = signal,
+                CompositeScoreAtEntry = 0.58m,
+                DivScoreAtEntry = 1.28m
+            };
+
+            Assert.True(SmartMoneyOpenPositionStore.TrySave(paper, 1.5m, botName));
+            Assert.True(SmartMoneyOpenPositionStore.TryLoad(botName, out SmartMoneyPaperPosition loaded, out decimal peakPnl));
+            Assert.Equal(paper.UniqueComment, loaded.UniqueComment);
+            Assert.Equal(paper.EntryPrice, loaded.EntryPrice);
+            Assert.Equal(1.5m, peakPnl);
+            Assert.Equal(signal.LsRatioTop, loaded.EntrySignal.LsRatioTop);
+        }
+        finally
+        {
+            SmartMoneyOpenPositionStore.TryClear(botName);
+        }
+    }
+
+    [Fact]
     public void SmartMoneyReentryGuard_BlocksUntilCooldownExpires()
     {
         var map = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);

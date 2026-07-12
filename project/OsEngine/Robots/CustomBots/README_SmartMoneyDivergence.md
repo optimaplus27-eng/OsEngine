@@ -5,7 +5,7 @@
 | Роль | Бот | CSV |
 |------|-----|-----|
 | **Scanner (writer)** | `SmartMoneyDivergenceScannerBot` v1.2.0 | `smart_money_signals.csv` |
-| **Executor (reader)** | `SmartMoneyDivergenceExecutorBot` v1.4.3 | читает тот же файл |
+| **Executor (reader)** | `SmartMoneyDivergenceExecutorBot` v1.4.4 | читает тот же файл |
 
 Связь — только через CSV. Не смешивать с `FundingSignalCarryTradeBot` / `current.csv`.
 
@@ -124,7 +124,7 @@ flowchart LR
 1. Читает CSV → лучший сигнал для `Exchange Id` + `Min Composite Score` + TTL
 2. **Max Signal Age** — отклоняет сигнал старше N минут (по `created_at`)
 3. **Reentry Cooldown** — блокирует монету после close на N минут
-4. **Confirm Cycles** — счётчик совпадений подряд (`symbol:exchange:direction:created_at`); лог `⏳ confirm 1/2`
+4. **Confirm Cycles** — счётчик совпадений подряд (`symbol:exchange:direction:created_at`); лог `⏳ confirm 1/2` → `⏳ confirm 2/2` перед open (v1.4.4)
 5. **Re-fetch L/S** (если on) — REST `FundingRestFetcher` + `ExchangeMarketMetricsFetcher`; пересчёт direction/composite по live L/S
 6. Open paper или live
 
@@ -249,22 +249,30 @@ flowchart LR
 - Phase 4 runbook: [`RUNBOOK_SmartMoneyDivergence_Phase4.md`](RUNBOOK_SmartMoneyDivergence_Phase4.md)
 - Сборка: `dotnet build OsEngine.sln`
 
-### Память (аудит v1.2.0 scanner / v1.4.3 executor)
+### Память (аудит v1.2.0 scanner / v1.4.4 executor)
 
 | Компонент | Политика |
 |-----------|----------|
-| Scanner | один `_pollTimer`; `_scanCts` cancel+Dispose; **`DeleteEvent` unsubscribe**; **без screener** — нет `BotTabScreener`, коннекторов, tab events |
+| Scanner | один `_pollTimer`; `_scanCts` cancel+Dispose; **`DeleteEvent` unsubscribe**; **без screener** |
 | Executor | один `_pollTimer`; **`DeleteEvent` + `ParametrsChangeByUser` unsubscribe**; `_reentryBlockedUntilByCoin` + `Prune` |
-| Telegram (Smart Money) | `SmartMoneyTelegramNotifier` — один background worker + `ConcurrentQueue`; rate-limit/retry; `Dispose` (join worker 2s + `HttpClient`); без command poll/fanout static |
+| `_loggedMissingTabSymbols` | instance `HashSet`, **Clear** в `DeleteBot`; throttle 1× на symbol/session |
+| `SmartMoneyOpenPositionStore` | один файл на экземпляр бота; **TryClear** на close; без static-коллекций |
+| Telegram | `SmartMoneyTelegramNotifier` Dispose (worker + HttpClient) |
 | UI | `DisposeUi` закрывает PNL form |
-| Support | stateless logic; без static `Dictionary` |
-| OsEngine core | `CandleFactory` / `TimeFrameBuilder` — fallback `"Simple"` при пустом типе свечей (битые orphan `ScreenerSet.txt`) |
+| Support | stateless logic; `SmartMoneyOpenPositionStore.FileSync` только на I/O |
 
-Аудит v1.4.3: исправлена утечка — executor не снимал `DeleteEvent` в `DeleteBot`. Остальное без замечаний.
+Аудит v1.4.4: `_loggedMissingTabSymbols` bounded (символы screener); open-position file — один на бот, delete on close; без новых таймеров/event-подписок.
 
 ---
 
 ## Changelog
+
+### Executor v1.4.4 (2026-07-12)
+
+- **Confirm log:** `⏳ SmartMoney confirm 2/2` перед open (после достижения `Confirm Cycles`)
+- **Paper restore:** `SmartMoneyOpenPositionStore` — persist open paper в `Engine/Log/TradeHistory/smart_money_open_{bot}.txt`; restore на старте (`♻️ paper restored`); блок повторного open после restart
+- **Throttle:** `вкладка не найдена` — 1 раз на symbol за сессию (`_loggedMissingTabSymbols`)
+- Unit-тест: `SmartMoneyOpenPositionStore_Roundtrip_PreservesPaperFields`
 
 ### Executor v1.4.3 (2026-07-11)
 

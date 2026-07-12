@@ -111,24 +111,31 @@ alwaysApply: false
 - `Configure` на старте и при `ParametrsChangeByUser`; `Dispose` в `DeleteBot` (worker join + `HttpClient`).
 - Outbound only — без command poll; не использовать тот же token, что carry «Telegram (доп.)».
 
-## 12. Память (аудит v1.4.3)
+## 12. Память (аудит v1.4.4)
 
 | Компонент | OK |
 |-----------|-----|
 | Scanner `_pollTimer` | Dispose в DeleteBot |
 | Scanner screener | **нет** (v1.2.0+) — REST only |
 | Scanner `_scanCts` | Cancel + Dispose |
-| `DeleteEvent` | unsubscribe в DeleteBot (**scanner + executor v1.4.3**) |
+| `DeleteEvent` | unsubscribe в DeleteBot (scanner + executor) |
 | Executor `_pollTimer` | Dispose в DeleteBot |
 | `_reentryBlockedUntilByCoin` | Prune каждый poll + Clear на DeleteBot |
-| `_smartMoneyTelegram` | `SmartMoneyTelegramNotifier`: один worker + queue; Dispose (join + HttpClient); без command poll |
+| `_loggedMissingTabSymbols` | instance HashSet; **Clear** в DeleteBot; bounded по числу символов |
+| `SmartMoneyOpenPositionStore` | 1 файл на экземпляр бота; TryClear на close; FileSync только I/O |
+| `_smartMoneyTelegram` | Dispose (join + HttpClient) |
 | `_ui` | DisposeUi |
 | `ParametrsChangeByUser` | unsubscribe в DeleteBot |
-| OsEngine core | `CandleFactory`/`TimeFrameBuilder` — `"Simple"` при пустом series name |
 
-Без static Dictionary; без второго poll timer. v1.4.3: исправлен пропуск `DeleteEvent -= DeleteBot` в executor.
+Без static Dictionary; без второго poll timer.
 
-## 13. Roadmap (не ломать границы)
+## 13. Phase 4 ops (v1.4.4)
+
+- Confirm: лог `⏳ SmartMoney confirm 2/2` перед open (после `Confirm Cycles`).
+- Paper restart: `SmartMoneyOpenPositionStore` → `♻️ SmartMoney paper restored`; не открывать дубль при restart.
+- Throttle: `вкладка не найдена` — 1 раз на symbol за сессию.
+
+## 14. Roadmap (не ломать границы)
 
 - ~~Live re-fetch L/S, signal confirmation cycles~~ ✅ v1.2.0
 - ~~TradeHistory/PNL Report~~ ✅ v1.3.0
@@ -147,7 +154,7 @@ alwaysApply: false
 - Второй poll timer или забытый `Dispose` таймера.
 - Использовать carry Telegram token для Smart Money TG.
 
-## 14. Фаза 4 paper (24 ч)
+## 15. Фаза 4 paper (24 ч)
 
 Чеклист: `README_SmartMoneyDivergence.md` → «Фаза 4».
 

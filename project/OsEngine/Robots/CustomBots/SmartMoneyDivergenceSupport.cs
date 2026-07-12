@@ -17,7 +17,7 @@ namespace OsEngine.Robots.Arbitrage
     public static class SmartMoneyDivergenceVersion
     {
         public const string ScannerVersion = "1.2.0";
-        public const string ExecutorVersion = "1.4.3";
+        public const string ExecutorVersion = "1.4.4";
         public const string ScannerBotName = "SmartMoneyDivergenceScannerBot";
         public const string ExecutorBotName = "SmartMoneyDivergenceExecutorBot";
     }
@@ -1210,6 +1210,25 @@ namespace OsEngine.Robots.Arbitrage
             return result;
         }
 
+        public static bool IsUniqueCommentArchived(string uniqueComment, string directory = null)
+        {
+            if (string.IsNullOrWhiteSpace(uniqueComment))
+            {
+                return false;
+            }
+
+            string path = BuildCsvPath(directory);
+            if (!File.Exists(path))
+            {
+                return false;
+            }
+
+            lock (FileSync)
+            {
+                return ContainsComment(path, uniqueComment);
+            }
+        }
+
         public static string FormatRow(SmartMoneyTradeHistoryRow row)
         {
             return string.Join(",",
@@ -1302,6 +1321,192 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return false;
+        }
+
+        private static decimal ParseDecimal(string value) =>
+            decimal.TryParse(value, NumberStyles.Any, CultureInfo.InvariantCulture, out decimal result)
+                ? result
+                : 0m;
+
+        private static DateTime? ParseDateTime(string value)
+        {
+            if (DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out DateTimeOffset dto))
+            {
+                return dto.UtcDateTime;
+            }
+
+            return null;
+        }
+
+        private static string FormatIso(DateTime dt) =>
+            dt.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>
+    /// Persist open paper position across executor restarts (cleared on close).
+    /// </summary>
+    public static class SmartMoneyOpenPositionStore
+    {
+        private static readonly object FileSync = new object();
+
+        public static string BuildPath(string botInstanceName)
+        {
+            string safe = SanitizeBotName(botInstanceName);
+            return Path.Combine(SmartMoneyTradeHistoryStore.DefaultDirectory, $"smart_money_open_{safe}.txt");
+        }
+
+        public static bool TrySave(SmartMoneyPaperPosition paper, decimal peakPnlPct, string botInstanceName)
+        {
+            if (paper == null || string.IsNullOrWhiteSpace(paper.UniqueComment) || string.IsNullOrWhiteSpace(botInstanceName))
+            {
+                return false;
+            }
+
+            SmartMoneySignalRecord signal = paper.EntrySignal ?? new SmartMoneySignalRecord();
+            string line = string.Join("|", new[]
+            {
+                paper.UniqueComment,
+                paper.Symbol,
+                paper.ExchangeId,
+                paper.Direction == SmartMoneyDirection.Short ? "Short" : "Long",
+                paper.EntryPrice.ToString(CultureInfo.InvariantCulture),
+                paper.Volume.ToString(CultureInfo.InvariantCulture),
+                FormatIso(paper.EntryUtc),
+                paper.CompositeScoreAtEntry.ToString(CultureInfo.InvariantCulture),
+                paper.DivScoreAtEntry.ToString(CultureInfo.InvariantCulture),
+                signal.DivScore.ToString(CultureInfo.InvariantCulture),
+                signal.LsRatioAccounts.ToString(CultureInfo.InvariantCulture),
+                signal.LsRatioTop.ToString(CultureInfo.InvariantCulture),
+                signal.FundingRate.ToString(CultureInfo.InvariantCulture),
+                signal.OiChange24hPct.ToString(CultureInfo.InvariantCulture),
+                signal.CompositeScore.ToString(CultureInfo.InvariantCulture),
+                signal.MarkPrice.ToString(CultureInfo.InvariantCulture),
+                FormatIso(signal.CreatedAt),
+                FormatIso(signal.ValidUntilUtc),
+                peakPnlPct.ToString(CultureInfo.InvariantCulture)
+            });
+
+            string path = BuildPath(botInstanceName);
+            string dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+
+            lock (FileSync)
+            {
+                File.WriteAllText(path, line + Environment.NewLine, Encoding.UTF8);
+            }
+
+            return true;
+        }
+
+        public static bool TryLoad(
+            string botInstanceName,
+            out SmartMoneyPaperPosition paper,
+            out decimal peakPnlPct)
+        {
+            paper = null;
+            peakPnlPct = 0m;
+            if (string.IsNullOrWhiteSpace(botInstanceName))
+            {
+                return false;
+            }
+
+            string path = BuildPath(botInstanceName);
+            if (!File.Exists(path))
+            {
+                return false;
+            }
+
+            string line;
+            lock (FileSync)
+            {
+                line = File.ReadAllLines(path, Encoding.UTF8).FirstOrDefault(x => !string.IsNullOrWhiteSpace(x));
+            }
+
+            if (string.IsNullOrWhiteSpace(line))
+            {
+                return false;
+            }
+
+            string[] parts = line.Split('|');
+            if (parts.Length < 19)
+            {
+                return false;
+            }
+
+            DateTime? entryUtc = ParseDateTime(parts[6]);
+            DateTime? createdAt = ParseDateTime(parts[16]);
+            DateTime? validUntil = ParseDateTime(parts[17]);
+            if (!entryUtc.HasValue)
+            {
+                return false;
+            }
+
+            var signal = new SmartMoneySignalRecord
+            {
+                Symbol = parts[1],
+                ExchangeId = parts[2],
+                Direction = parts[3],
+                DivScore = ParseDecimal(parts[9]),
+                LsRatioAccounts = ParseDecimal(parts[10]),
+                LsRatioTop = ParseDecimal(parts[11]),
+                FundingRate = ParseDecimal(parts[12]),
+                OiChange24hPct = ParseDecimal(parts[13]),
+                CompositeScore = ParseDecimal(parts[14]),
+                MarkPrice = ParseDecimal(parts[15]),
+                CreatedAt = createdAt ?? entryUtc.Value,
+                ValidUntilUtc = validUntil ?? entryUtc.Value.AddHours(1)
+            };
+
+            paper = new SmartMoneyPaperPosition
+            {
+                UniqueComment = parts[0],
+                Symbol = parts[1],
+                ExchangeId = parts[2],
+                Direction = string.Equals(parts[3], "Short", StringComparison.OrdinalIgnoreCase)
+                    ? SmartMoneyDirection.Short
+                    : SmartMoneyDirection.Long,
+                EntryPrice = ParseDecimal(parts[4]),
+                Volume = ParseDecimal(parts[5]),
+                EntryUtc = entryUtc.Value,
+                EntrySignal = signal,
+                CompositeScoreAtEntry = ParseDecimal(parts[7]),
+                DivScoreAtEntry = ParseDecimal(parts[8])
+            };
+            peakPnlPct = ParseDecimal(parts[18]);
+            return paper.EntryPrice > 0m && !string.IsNullOrWhiteSpace(paper.Symbol);
+        }
+
+        public static void TryClear(string botInstanceName)
+        {
+            if (string.IsNullOrWhiteSpace(botInstanceName))
+            {
+                return;
+            }
+
+            string path = BuildPath(botInstanceName);
+            lock (FileSync)
+            {
+                if (File.Exists(path))
+                {
+                    File.Delete(path);
+                }
+            }
+        }
+
+        public static bool Exists(string botInstanceName) =>
+            !string.IsNullOrWhiteSpace(botInstanceName) && File.Exists(BuildPath(botInstanceName));
+
+        private static string SanitizeBotName(string botInstanceName)
+        {
+            foreach (char c in Path.GetInvalidFileNameChars())
+            {
+                botInstanceName = botInstanceName.Replace(c, '_');
+            }
+
+            return botInstanceName.Trim();
         }
 
         private static decimal ParseDecimal(string value) =>
