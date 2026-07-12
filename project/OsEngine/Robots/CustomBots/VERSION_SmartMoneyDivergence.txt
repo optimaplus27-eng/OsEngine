@@ -1,8 +1,9 @@
 SmartMoneyDivergenceScannerBot / SmartMoneyDivergenceExecutorBot
-Version: Scanner 1.3.0 / Executor 1.5.1
+Version: Scanner 1.3.0 / Executor 1.5.2
 Platform: OsEngine 2.0.1.8
 Date: 2026-07-12
 
+v1.5.2 Executor memory audit: Clear _lastConfirmLogKeys/_lastConfirmReadyLogKeys в DeleteBot; refetch queue останавливается по _isDisposed (без CTS).
 v1.5.1 Executor fix-pack: MaxPoses exposure guard (live); hard-block order book depth; ValidateTradableInstruments on L/S refetch; reentry key symbol@exchange; block duplicate base coin across exchanges.
 v1.5.0 Executor: multi-exchange (Exchange Mapping binance/bybit/okx/bitget); Max Open Positions; SmartMoneyVolumeLogic (carry-style sizing); Open Filters (Priority Mode, Global/Per-Exchange Coin Mode); multi paper persist (TrySaveAll).
 v1.3.0 Scanner: Exchange Catalog universe (TradableInstrumentsCache + min exchanges); CoinGlass → legacy; light pass bulk OI/volume; parallel deep fetch (FetchAllExchangesParallelAsync); SmartMoneyScanPipeline.
@@ -15,4 +16,4 @@ v1.4.1: отдельный Telegram (Smart Money) — [PAPER] CLOSED.
 v1.4.0: CoinGlass universe, trailing stop, funding flip exit, Bybit/OKX/Bitget L/S normalization.
 v1.3.0: Signals UI + TradeHistory + PNL Report.
 v1.2.0: Re-fetch L/S + confirm cycles + reentry cooldown + max signal age.
-Память: scanner — `_pollTimer`, `_scanCts`, `_catalogRefreshCts` (cancel+Dispose), `TradableInstrumentsCache.Clear`, `_dynamicTradFiBaseCoins=null`, `_isDisposed` guard в async, `DeleteEvent` unsubscribe; executor — `_pollTimer`, event unsubscribe (v1.4.3), `_loggedMissingTabSymbols` Clear (v1.4.4), `SmartMoneyOpenPositionStore` 1 файл/бот, `SmartMoneyTelegramNotifier` Dispose; pipeline/light fetch — stateless, эфемерные коллекции на цикл скана; без static-коллекций.
+Память: scanner — `_pollTimer`, `_scanCts`, `_catalogRefreshCts` (cancel+Dispose), `TradableInstrumentsCache.Clear`, `_dynamicTradFiBaseCoins=null`, `_isDisposed` guard в async, `DeleteEvent` unsubscribe; executor — `_pollTimer`, `DeleteEvent`+`ParametrsChangeByUser` unsubscribe, все instance Dictionary/Queue Clear в DeleteBot (v1.5.2: confirm-log maps), `_loggedMissingTabSymbols` Clear, `SmartMoneyOpenPositionStore` 1 файл/бот, `SmartMoneyTelegramNotifier` Dispose; pipeline/light fetch — stateless, эфемерные коллекции на цикл скана; без static-коллекций.

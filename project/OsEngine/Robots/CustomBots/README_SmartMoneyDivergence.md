@@ -5,7 +5,7 @@
 | Роль | Бот | CSV |
 |------|-----|-----|
 | **Scanner (writer)** | `SmartMoneyDivergenceScannerBot` v1.3.0 | `smart_money_signals.csv` |
-| **Executor (reader)** | `SmartMoneyDivergenceExecutorBot` v1.5.1 | читает тот же файл |
+| **Executor (reader)** | `SmartMoneyDivergenceExecutorBot` v1.5.2 | читает тот же файл |
 
 Связь — только через CSV. Не смешивать с `FundingSignalCarryTradeBot` / `current.csv`.
 
@@ -27,15 +27,16 @@ flowchart LR
 
     CSV[(smart_money_signals.csv)]
 
-    subgraph Executor["SmartMoneyDivergenceExecutorBot v1.2.0"]
+    subgraph Executor["SmartMoneyDivergenceExecutorBot v1.5.2"]
         CSVR[SmartMoneySignalCsvParser]
         CONF[Confirm cycles]
+        FILT[Open Filters\nPriority / coin limits]
         REF[Live L/S re-fetch]
-        OPEN[Open single-leg\npaper or live]
+        OPEN[Multi-position open\npaper or live]
         EXIT[SL / TP / max hold\n+ divergence collapse]
         COOL[Reentry cooldown]
         UI[Paper Positions tab]
-        CSVR --> CONF --> REF --> OPEN --> EXIT
+        CSVR --> CONF --> FILT --> REF --> OPEN --> EXIT
         EXIT --> COOL
         OPEN --> UI
     end
@@ -51,7 +52,7 @@ flowchart LR
 |------|------------|
 | `SmartMoneyDivergenceSupport.cs` | Логика, скоринг, CSV writer/parser, paper PNL/exit |
 | `SmartMoneyDivergenceScannerBot.cs` | REST → сигналы |
-| `SmartMoneyDivergenceExecutorBot.cs` | Single-leg long/short, paper mode |
+| `SmartMoneyDivergenceExecutorBot.cs` | Multi-exchange single-leg long/short, multi-position, paper mode |
 | `SmartMoneyDivergenceExecutorUi.cs` | Signals, Paper Positions |
 | `SmartMoneyPnlReportUi.cs` | PNL Report |
 | `VERSION_SmartMoneyDivergence.txt` | Версии |
@@ -271,7 +272,7 @@ flowchart LR
 - Phase 4 runbook: [`RUNBOOK_SmartMoneyDivergence_Phase4.md`](RUNBOOK_SmartMoneyDivergence_Phase4.md)
 - Сборка: `dotnet build OsEngine.sln`
 
-### Память (аудит v1.3.0 scanner / v1.4.4 executor)
+### Память (аудит v1.3.0 scanner / v1.5.2 executor)
 
 | Компонент | Политика |
 |-----------|----------|
@@ -280,14 +281,17 @@ flowchart LR
 | `_dynamicTradFiBaseCoins` | instance `HashSet`; **null** в `DeleteBot` |
 | Light / pipeline | `SmartMoneyLightMetricsFetcher`, `SmartMoneyScanPipeline` — stateless; эфемерные `Dictionary`/`Task` на цикл скана |
 | Parallel deep fetch | `FetchAllExchangesParallelAsync` — `SemaphoreSlim` + `ParallelSync` на цикл; без static-коллекций |
-| Executor | один `_pollTimer`; **`DeleteEvent` + `ParametrsChangeByUser` unsubscribe**; `_reentryBlockedUntilByCoin` + `Prune` |
+| Executor | один `_pollTimer`; **`DeleteEvent` + `ParametrsChangeByUser` unsubscribe**; все instance Dictionary/Queue **Clear** в `DeleteBot` |
+| Confirm-log maps | `_lastConfirmLogKeys`, `_lastConfirmReadyLogKeys` — **Clear** в `DeleteBot` (v1.5.2) |
+| Refetch queue | async loop с `_isDisposed` guard; очередь **Clear** в `DeleteBot`; без static/CTS |
+| `_reentryBlockedUntilByCoin` | instance Dictionary + `Prune` каждый poll |
 | `_loggedMissingTabSymbols` | instance `HashSet`, **Clear** в `DeleteBot`; throttle 1× на symbol/session |
 | `SmartMoneyOpenPositionStore` | один файл на экземпляр бота; **TryClear** на close; без static-коллекций |
 | Telegram | `SmartMoneyTelegramNotifier` Dispose (worker + HttpClient) |
 | UI | `DisposeUi` закрывает PNL form |
 | Support | stateless logic; `SmartMoneyOpenPositionStore.FileSync` только на I/O |
 
-Аудит v1.3.0 scanner: `_isDisposed` guard в async refresh/scan; fire-and-forget из poll — только при `Regime=On` и живом таймере; без static Dictionary.
+Аудит v1.5.2: утечек не найдено; scanner — `_isDisposed` guard в async refresh/scan; executor — полная очистка instance-коллекций при `DeleteBot`; без static Dictionary.
 
 ---
 
@@ -301,6 +305,12 @@ flowchart LR
 - CoinGlass → **legacy** (`CoinGlass (legacy)`)
 - **Memory audit:** `_catalogRefreshCts` Dispose; `TradableInstrumentsCache.Clear`; `_dynamicTradFiBaseCoins = null`; `_isDisposed` guard в async
 - Unit-тесты: `SmartMoneyUniverseResolver_*`, `SmartMoneyLightMetricsFetcher_FilterUniverse_*`
+
+### Executor v1.5.2 (2026-07-12) — memory audit
+
+- **Memory audit pass:** утечек не найдено; scanner cleanup полный (`CTS` + cache + timer)
+- **DeleteBot:** Clear `_lastConfirmLogKeys` / `_lastConfirmReadyLogKeys` (confirm throttle maps)
+- Refetch async: stop по `_isDisposed`; очередь Clear в `DeleteBot` — без static-коллекций
 
 ### Executor v1.5.1 (2026-07-12) — fix-pack E1–E5
 

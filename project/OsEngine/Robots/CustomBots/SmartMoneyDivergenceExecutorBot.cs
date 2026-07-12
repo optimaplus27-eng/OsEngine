@@ -1978,6 +1978,8 @@ namespace OsEngine.Robots.Arbitrage
             _pollTimer = null;
             _loggedMissingTabSymbols.Clear();
             _reentryBlockedUntilByCoin.Clear();
+            _lastConfirmLogKeys.Clear();
+            _lastConfirmReadyLogKeys.Clear();
             lock (_sync)
             {
                 _confirmStates.Clear();
