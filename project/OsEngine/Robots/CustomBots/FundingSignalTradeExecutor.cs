@@ -191,7 +191,8 @@ namespace OsEngine.Robots.Arbitrage
             DateTime targetFundingUtc,
             DateTime now,
             HashSet<string> openedCoins,
-            Dictionary<string, string> skippedReasons)
+            Dictionary<string, string> skippedReasons,
+            HashSet<string> bookRejectedCoins)
         {
             if (pairsInSettlement == null || pairsInSettlement.Count == 0 || _shared.IsDisposed)
             {
@@ -232,6 +233,11 @@ namespace OsEngine.Robots.Arbitrage
                 foreach (CarryTradePair pair in pairsInSettlement)
                 {
                     if (!CarryTradePairCoinGuard.TryGetCoin(pair, out string coin))
+                    {
+                        continue;
+                    }
+
+                    if (bookRejectedCoins != null && bookRejectedCoins.Contains(coin))
                     {
                         continue;
                     }
@@ -290,7 +296,16 @@ namespace OsEngine.Robots.Arbitrage
                     return;
                 }
 
-                List<CarryTradePair> ranked = SelectPairsToOpen(passed);
+                string priorityMode = _bot.PriorityMode.ValueString;
+                bool isBestPnlMode = priorityMode == CarryTradeOpenPriorityModes.Pnl;
+                List<CarryTradePair> ranked = isBestPnlMode
+                    ? CarryTradeOpenSelection.SelectBestPnlWithBookLiquidityWalk(
+                        passed,
+                        bookRejectedCoins,
+                        skippedReasons,
+                        onePerExchange,
+                        relaxAgainstOpen || oneGlobal)
+                    : SelectPairsToOpen(passed);
 
                 if (relaxAgainstOpen)
                 {
@@ -334,7 +349,6 @@ namespace OsEngine.Robots.Arbitrage
                     return;
                 }
 
-                string priorityMode = _bot.PriorityMode.ValueString;
                 string queue = priorityMode == CarryTradeOpenPriorityModes.Pnl
                     ? string.Join(
                         " | ",

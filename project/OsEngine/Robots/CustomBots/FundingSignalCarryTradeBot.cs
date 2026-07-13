@@ -131,6 +131,8 @@ namespace OsEngine.Robots.Arbitrage
         private readonly Dictionary<string, DateTime> _lastEntryWaitLog = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, DateTime> _lastCloseIncompleteLog = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, DateTime> _lastFundingWindowAttemptLog = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<DateTime, HashSet<string>> _bookRejectedBySettlementUtc =
+            new Dictionary<DateTime, HashSet<string>>();
 
         private System.Threading.Timer _pollTimer;
         private System.Threading.Timer _heartbeatTimer;
@@ -1663,6 +1665,8 @@ namespace OsEngine.Robots.Arbitrage
                 return;
             }
 
+            PruneExpiredBookRejectedSets(now);
+
             var inWindowCoins = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var openedCoins = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var skippedReasons = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -1721,10 +1725,41 @@ namespace OsEngine.Robots.Arbitrage
                     targetFunding,
                     now,
                     openedCoins,
-                    skippedReasons);
+                    skippedReasons,
+                    GetBookRejectedCoinsForSettlement(targetFunding));
             }
 
             LogFundingWindowDiagnostics(now, inWindowCoins, openedCoins, skippedReasons);
+        }
+
+        private HashSet<string> GetBookRejectedCoinsForSettlement(DateTime settlementUtc)
+        {
+            DateTime key = settlementUtc.ToUniversalTime();
+            if (!_bookRejectedBySettlementUtc.TryGetValue(key, out HashSet<string> rejected))
+            {
+                rejected = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                _bookRejectedBySettlementUtc[key] = rejected;
+            }
+
+            return rejected;
+        }
+
+        private void PruneExpiredBookRejectedSets(DateTime nowUtc)
+        {
+            if (_bookRejectedBySettlementUtc.Count == 0)
+            {
+                return;
+            }
+
+            DateTime cutoff = nowUtc.ToUniversalTime().AddHours(-6);
+            List<DateTime> expired = _bookRejectedBySettlementUtc.Keys
+                .Where(settlementUtc => settlementUtc < cutoff)
+                .ToList();
+
+            foreach (DateTime settlementUtc in expired)
+            {
+                _bookRejectedBySettlementUtc.Remove(settlementUtc);
+            }
         }
 
         /// <summary>

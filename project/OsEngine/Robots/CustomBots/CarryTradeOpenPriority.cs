@@ -536,6 +536,132 @@ namespace OsEngine.Robots.Arbitrage
 
             return selected;
         }
+
+        public const string BestPnlBookLiquiditySkipReason =
+            "стакан: недостаточная ликвидность (Best PNL fallback)";
+
+        /// <summary>
+        /// Best PNL: идём по очереди сверху вниз; liq=bad → в bookRejectedCoins до конца funding-окна
+        /// (settlement), следующая монета по PNL.
+        /// </summary>
+        public static List<CarryTradePair> SelectBestPnlWithBookLiquidityWalk(
+            IReadOnlyList<CarryTradeOpenCandidate> candidates,
+            HashSet<string> bookRejectedCoins,
+            IDictionary<string, string> skippedReasons,
+            bool onePerExchange,
+            bool oneGlobal)
+        {
+            if (candidates == null || candidates.Count == 0)
+            {
+                return new List<CarryTradePair>();
+            }
+
+            List<CarryTradeOpenCandidate> sorted = ApplyOnePairPerSymbol(SortByPnl(candidates));
+            var selected = new List<CarryTradePair>();
+
+            if (oneGlobal)
+            {
+                foreach (CarryTradeOpenCandidate candidate in sorted)
+                {
+                    if (!TryAcceptBestPnlBookCandidate(
+                            candidate,
+                            bookRejectedCoins,
+                            skippedReasons,
+                            out _))
+                    {
+                        continue;
+                    }
+
+                    selected.Add(candidate.Pair);
+                    break;
+                }
+
+                return selected;
+            }
+
+            if (!onePerExchange)
+            {
+                foreach (CarryTradeOpenCandidate candidate in sorted)
+                {
+                    if (!TryAcceptBestPnlBookCandidate(
+                            candidate,
+                            bookRejectedCoins,
+                            skippedReasons,
+                            out _))
+                    {
+                        continue;
+                    }
+
+                    selected.Add(candidate.Pair);
+                }
+
+                return selected;
+            }
+
+            var exchangeCoins = new Dictionary<int, string>();
+            foreach (CarryTradeOpenCandidate candidate in sorted)
+            {
+                if (!TryAcceptBestPnlBookCandidate(
+                        candidate,
+                        bookRejectedCoins,
+                        skippedReasons,
+                        out _))
+                {
+                    continue;
+                }
+
+                CarryTradePair pair = candidate.Pair;
+                if (exchangeCoins.TryGetValue(pair.LongExIdx, out string longCoin) &&
+                    !string.Equals(longCoin, pair.SecurityName, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (exchangeCoins.TryGetValue(pair.ShortExIdx, out string shortCoin) &&
+                    !string.Equals(shortCoin, pair.SecurityName, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                selected.Add(pair);
+                exchangeCoins[pair.LongExIdx] = pair.SecurityName;
+                exchangeCoins[pair.ShortExIdx] = pair.SecurityName;
+            }
+
+            return selected;
+        }
+
+        private static bool TryAcceptBestPnlBookCandidate(
+            CarryTradeOpenCandidate candidate,
+            HashSet<string> bookRejectedCoins,
+            IDictionary<string, string> skippedReasons,
+            out string coin)
+        {
+            coin = string.Empty;
+            if (candidate?.Pair == null || !CarryTradePairCoinGuard.TryGetCoin(candidate.Pair, out coin))
+            {
+                return false;
+            }
+
+            if (bookRejectedCoins != null && bookRejectedCoins.Contains(coin))
+            {
+                return false;
+            }
+
+            bool hasBookLiquidity = candidate.Priority?.HasBookLiquidity ?? candidate.Pair.HasBookLiquidity;
+            if (hasBookLiquidity)
+            {
+                return true;
+            }
+
+            bookRejectedCoins?.Add(coin);
+            if (skippedReasons != null)
+            {
+                skippedReasons[coin] = BestPnlBookLiquiditySkipReason;
+            }
+
+            return false;
+        }
     }
 
     /// <summary>

@@ -521,4 +521,73 @@ public class CarryTradeOpenPriorityTests
             out _,
             out _));
     }
+
+    [Fact]
+    public void SelectBestPnlWithBookLiquidityWalk_SkipsBadBook_PicksNextByPnl()
+    {
+        var candidates = new List<CarryTradeOpenCandidate>
+        {
+            MakeOpenCandidate("ACT", 0.12m, hasBookLiquidity: false),
+            MakeOpenCandidate("SLX", 0.08m, hasBookLiquidity: true),
+        };
+        var bookRejected = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var skipped = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        List<CarryTradePair> selected = CarryTradeOpenSelection.SelectBestPnlWithBookLiquidityWalk(
+            candidates,
+            bookRejected,
+            skipped,
+            onePerExchange: false,
+            oneGlobal: true);
+
+        Assert.Single(selected);
+        Assert.Equal("SLX", selected[0].SecurityName);
+        Assert.Contains("ACT", bookRejected);
+        Assert.Equal(CarryTradeOpenSelection.BestPnlBookLiquiditySkipReason, skipped["ACT"]);
+    }
+
+    [Fact]
+    public void SelectBestPnlWithBookLiquidityWalk_SkipsCoinAlreadyRejectedThisWindow()
+    {
+        var candidates = new List<CarryTradeOpenCandidate>
+        {
+            MakeOpenCandidate("ACT", 0.12m, hasBookLiquidity: true),
+            MakeOpenCandidate("SLX", 0.08m, hasBookLiquidity: true),
+        };
+        var bookRejected = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "ACT" };
+        var skipped = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        List<CarryTradePair> selected = CarryTradeOpenSelection.SelectBestPnlWithBookLiquidityWalk(
+            candidates,
+            bookRejected,
+            skipped,
+            onePerExchange: false,
+            oneGlobal: true);
+
+        Assert.Single(selected);
+        Assert.Equal("SLX", selected[0].SecurityName);
+    }
+
+    private static CarryTradeOpenCandidate MakeOpenCandidate(
+        string coin,
+        decimal pnl,
+        bool hasBookLiquidity)
+    {
+        return new CarryTradeOpenCandidate
+        {
+            Pair = new CarryTradePair
+            {
+                SecurityName = coin,
+                LongExIdx = 0,
+                ShortExIdx = 1
+            },
+            Pnl = pnl,
+            Priority = new CarryTradeOpenPriorityResult
+            {
+                Mode = CarryTradeOpenPriorityModes.Pnl,
+                PnlPct = pnl,
+                HasBookLiquidity = hasBookLiquidity
+            }
+        };
+    }
 }

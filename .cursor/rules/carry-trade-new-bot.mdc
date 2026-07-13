@@ -179,6 +179,7 @@ alwaysApply: false
 - **Partial-fill rollback (v1.6.77):** `OpenRollbackAttemptedUtc` — runtime `DateTime` на `CarryTradePair` (не в `SaveStr`); `CarryTradeOpeningRollbackLogic` / `PortfolioLegBoardRow` — stateless; эфемерные `List` на probe/rollback tick; без static-коллекций, таймеров, event-подписок.
 - **TabEventThrottle (v1.6.78):** `ShouldProcess` / `PruneInactiveKeys` — lock на `_sync` / `_bot.Sync`; null-safe prune; без новых static-коллекций, таймеров, event-подписок.
 - **StringLogThrottle (v1.6.85):** funding-pin/connect-log throttle + prune под `lock(_bot.Sync)`; null/пустые ключи отбрасываются; `FundingCaches` trim через тот же helper; pin keys `TryGetTabCacheKey`; эфемерный `HashSet` activeKeys; без static-коллекций/таймеров/event-подписок.
+- **Best PNL book-walk (v1.6.86):** `SelectBestPnlWithBookLiquidityWalk` — только Best PNL; liq=bad → `_bookRejectedBySettlementUtc` до конца funding-окна; runner-up по PNL; relaxed Best PNL with open — тот же walk. Память: bounded dict по settlement, prune 6h; эфемерные списки; без static/event-подписок.
 - **Market metrics + squeeze (v1.6.80):** `CarryTradeShortLegSqueezeFilterLogic`, `CarryTradeLegMetricsLogic`; `ExchangeMarketMetricsFetcher` stateless; `OiSnapshotBatchSession` — один List на REST-цикл, commit в Dispose; dedup snapshot 10m; prune 2d; без static-коллекций кроме `FileSync`.
 - **Live L/S squeeze (v1.6.81):** `TryFetchLsRatioAccounts` — stateless REST на кандидата входа; `ResolveShortLegLsAccountsForEntry` обновляет runtime `pair.LsRatioAccountsShort`; `using JsonDocument`; REST fail → CSV; без static-коллекций/таймеров/event-подписок.
 - **liquidity_score tie-breaker (v1.6.82):** `CarryTradePair.LiquidityScore` из CSV; `SortByPnl`/`SortByPriority`/`IsBetterPairForCoin`; debug `liq=` в очереди; вход по стакану не заменяет. Память: один `decimal` на pair; сортировка — эфемерные `List` кандидатов; без static-коллекций/таймеров/event-подписок.
@@ -212,7 +213,7 @@ alwaysApply: false
 
 ## 19. Фаза 4 — paper-валидация (24 ч)
 
-Целевые версии: Scanner **v1.8.7**, PNL **v1.3.71**, Core **v1.6.85**, FundingSignals **v1.3.1**. Полный чеклист: `README_FundingCarryTradeBots.md` → «Фаза 4».
+Целевые версии: Scanner **v1.8.7**, PNL **v1.3.72**, Core **v1.6.86**, FundingSignals **v1.3.1**. Полный чеклист: `README_FundingCarryTradeBots.md` → «Фаза 4».
 
 Скрипты: `Start-Phase4Validation.ps1` → `Run-Phase4HourlyMonitor.ps1` → `Invoke-Phase4FinalSummary.ps1`; чек: `Invoke-Phase4Check.ps1 -WriteReport` (tail **3000**, CSV **1 h**, `Find-LogMatch` init/settlement, heartbeat **<5 m**).
 
