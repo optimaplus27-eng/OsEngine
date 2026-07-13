@@ -1,8 +1,9 @@
 SmartMoneyDivergenceScannerBot / SmartMoneyDivergenceExecutorBot
-Version: Scanner 1.3.0 / Executor 1.5.3
+Version: Scanner 1.3.0 / Executor 1.5.4
 Platform: OsEngine 2.0.1.8
 Date: 2026-07-13
 
+v1.5.4 Executor: on-demand coin provision из CSV (как PricePNL EnsureCoinProvisioned) — ReloadSecurities throttle 5 мин → merge в SecuritiesNames → TryReLoadTabs add-only. Select All на screener не нужен. Memory audit: _sessionExcludedCoinKeys Clear в DeleteBot.
 v1.5.3 Executor fix-pack E6–E8/E10: poll overlap guard (Monitor.TryEnter); live position restore после restart; opening timeout/rollback 120s; refetch queue CTS cancel в DeleteBot. Scanner: poll overlap guard.
 v1.5.2 Executor memory audit: Clear _lastConfirmLogKeys/_lastConfirmReadyLogKeys в DeleteBot; refetch queue останавливается по _isDisposed (без CTS).
 v1.5.1 Executor fix-pack: MaxPoses exposure guard (live); hard-block order book depth; ValidateTradableInstruments on L/S refetch; reentry key symbol@exchange; block duplicate base coin across exchanges.

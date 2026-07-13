@@ -4162,6 +4162,51 @@ public class FundingSignalCarryTradeSupportTests
     }
 
     [Fact]
+    public void SmartMoneyScreenerProvisionLogic_ScreenerAlreadyHasCoin_MatchesBinanceSymbol()
+    {
+        var names = new[] { "BTCUSDT", "ETHUSDT" };
+        Assert.True(SmartMoneyScreenerProvisionLogic.ScreenerAlreadyHasCoin(
+            names, "BTC", "binance", "BTCUSDT", ".P, USDT"));
+        Assert.False(SmartMoneyScreenerProvisionLogic.ScreenerAlreadyHasCoin(
+            names, "SOL", "binance", "BTCUSDT", ".P, USDT"));
+    }
+
+    [Fact]
+    public void SmartMoneyScreenerProvisionLogic_TryFindSecurityForCoin_RespectsClassFilter()
+    {
+        var catalog = new[]
+        {
+            ("BTCUSDT", "FUT"),
+            ("BTCUSDT", "SPOT")
+        };
+
+        var match = SmartMoneyScreenerProvisionLogic.TryFindSecurityForCoin(
+            catalog,
+            "BTC",
+            "binance",
+            "BTCUSDT",
+            ".P, USDT",
+            "FUT");
+
+        Assert.NotNull(match);
+        Assert.Equal("FUT", match.Value.NameClass);
+    }
+
+    [Fact]
+    public void SmartMoneyScreenerProvisionLogic_ScreenerSupportsExchange_MatchesServerAndTabs()
+    {
+        Assert.True(SmartMoneyScreenerProvisionLogic.ScreenerSupportsExchange(
+            "Binance Futures", "Binance", Array.Empty<string>(), "binance"));
+        Assert.True(SmartMoneyScreenerProvisionLogic.ScreenerSupportsExchange(
+            string.Empty,
+            string.Empty,
+            new[] { "Bybit Futures" },
+            "bybit"));
+        Assert.False(SmartMoneyScreenerProvisionLogic.ScreenerSupportsExchange(
+            "Binance Futures", "Binance", Array.Empty<string>(), "bybit"));
+    }
+
+    [Fact]
     public void CarryTradeOiCascadeExitLogic_ShouldForceExit_LongLeg()
     {
         bool exit = CarryTradeOiCascadeExitLogic.ShouldForceExit(

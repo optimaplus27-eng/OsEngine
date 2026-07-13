@@ -5,7 +5,7 @@
 | Роль | Бот | CSV |
 |------|-----|-----|
 | **Scanner (writer)** | `SmartMoneyDivergenceScannerBot` v1.3.0 | `smart_money_signals.csv` |
-| **Executor (reader)** | `SmartMoneyDivergenceExecutorBot` v1.5.3 | читает тот же файл |
+| **Executor (reader)** | `SmartMoneyDivergenceExecutorBot` v1.5.4 | читает тот же файл |
 
 Связь — только через CSV. Не смешивать с `FundingSignalCarryTradeBot` / `current.csv`.
 
@@ -27,7 +27,7 @@ flowchart LR
 
     CSV[(smart_money_signals.csv)]
 
-    subgraph Executor["SmartMoneyDivergenceExecutorBot v1.5.3"]
+    subgraph Executor["SmartMoneyDivergenceExecutorBot v1.5.4"]
         CSVR[SmartMoneySignalCsvParser]
         CONF[Confirm cycles]
         FILT[Open Filters\nPriority / coin limits]
@@ -272,7 +272,7 @@ flowchart LR
 - Phase 4 runbook: [`RUNBOOK_SmartMoneyDivergence_Phase4.md`](RUNBOOK_SmartMoneyDivergence_Phase4.md)
 - Сборка: `dotnet build OsEngine.sln`
 
-### Память (аудит v1.3.0 scanner / v1.5.2 executor)
+### Память (аудит v1.3.0 scanner / v1.5.4 executor)
 
 | Компонент | Политика |
 |-----------|----------|
@@ -286,12 +286,14 @@ flowchart LR
 | Refetch queue | async loop с `_isDisposed` guard; очередь **Clear** в `DeleteBot`; без static/CTS |
 | `_reentryBlockedUntilByCoin` | instance Dictionary + `Prune` каждый poll |
 | `_loggedMissingTabSymbols` | instance `HashSet`, **Clear** в `DeleteBot`; throttle 1× на symbol/session |
+| `_sessionExcludedCoinKeys` | instance `HashSet` (delist/not-listed); **Clear** в `DeleteBot` (v1.5.4) |
+| `_lastReloadSecuritiesUtc` | scalar `DateTime`; без коллекции |
 | `SmartMoneyOpenPositionStore` | один файл на экземпляр бота; **TryClear** на close; без static-коллекций |
 | Telegram | `SmartMoneyTelegramNotifier` Dispose (worker + HttpClient) |
 | UI | `DisposeUi` закрывает PNL form |
 | Support | stateless logic; `SmartMoneyOpenPositionStore.FileSync` только на I/O |
 
-Аудит v1.5.2: утечек не найдено; scanner — `_isDisposed` guard в async refresh/scan; executor — полная очистка instance-коллекций при `DeleteBot`; без static Dictionary.
+Аудит v1.5.4: утечек не найдено; provision добавляет bounded session exclusion (`_sessionExcludedCoinKeys` Clear в `DeleteBot`); без static Dictionary; `_refetchCts` cancel+Dispose (v1.5.3).
 
 ---
 
@@ -305,6 +307,13 @@ flowchart LR
 - CoinGlass → **legacy** (`CoinGlass (legacy)`)
 - **Memory audit:** `_catalogRefreshCts` Dispose; `TradableInstrumentsCache.Clear`; `_dynamicTradFiBaseCoins = null`; `_isDisposed` guard в async
 - Unit-тесты: `SmartMoneyUniverseResolver_*`, `SmartMoneyLightMetricsFetcher_FilterUniverse_*`
+
+### Executor v1.5.4 (2026-07-13) — on-demand coin provision
+
+- **`EnsureCoinProvisioned`** (как PricePNL): при сигнале из CSV без вкладки — `ReloadSecurities` (throttle 5 мин) → merge монеты в `SecuritiesNames` из `server.Securities` → `TryReLoadTabs` add-only
+- Select All на screener **не нужен** — достаточно подключённого коннектора биржи
+- **Memory audit:** `_sessionExcludedCoinKeys` Clear в `DeleteBot`
+- `SmartMoneyScreenerProvisionLogic` — unit-тесты match/class filter/exchange support
 
 ### Executor v1.5.3 (2026-07-13) — fix-pack E6–E8/E10
 

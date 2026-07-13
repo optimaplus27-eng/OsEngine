@@ -10,6 +10,7 @@ using OsEngine;
 using OsEngine.Entity;
 using OsEngine.Logging;
 using OsEngine.Market;
+using OsEngine.Market.Connectors;
 using OsEngine.Market.Servers;
 using OsEngine.OsTrader.Panels;
 using OsEngine.OsTrader.Panels.Attributes;
@@ -77,6 +78,10 @@ namespace OsEngine.Robots.Arbitrage
         private readonly SmartMoneyDivergenceExecutorUi _ui;
         private readonly string _botInstanceName;
         private readonly HashSet<string> _loggedMissingTabSymbols = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> _sessionExcludedCoinKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private DateTime _lastReloadSecuritiesUtc = DateTime.MinValue;
+        private static readonly TimeSpan ReloadSecuritiesThrottle =
+            CarryTradeCoinProvisionLogic.DefaultReloadSecuritiesThrottle;
         private string _lastLoggedFingerprint = string.Empty;
         private readonly Dictionary<string, string> _lastConfirmLogKeys = new Dictionary<string, string>(StringComparer.Ordinal);
         private readonly Dictionary<string, string> _lastConfirmReadyLogKeys = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -1809,6 +1814,22 @@ namespace OsEngine.Robots.Arbitrage
 
         private BotTabSimple ResolveTab(string symbol, string exchangeId)
         {
+            BotTabSimple tab = FindTabForSymbol(symbol, exchangeId);
+            if (tab != null)
+            {
+                return tab;
+            }
+
+            if (EnsureCoinProvisioned(symbol, exchangeId))
+            {
+                return FindTabForSymbol(symbol, exchangeId);
+            }
+
+            return null;
+        }
+
+        private BotTabSimple FindTabForSymbol(string symbol, string exchangeId)
+        {
             if (string.IsNullOrWhiteSpace(symbol))
             {
                 return null;
@@ -1845,6 +1866,280 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return null;
+        }
+
+        private bool EnsureCoinProvisioned(string symbol, string exchangeId)
+        {
+            if (_screener == null || string.IsNullOrWhiteSpace(symbol))
+            {
+                return false;
+            }
+
+            string coin = CoinNameNormalizer.GetBaseCoinFromSignalSymbol(symbol, _suffixesToStrip.ValueString);
+            if (string.IsNullOrWhiteSpace(coin))
+            {
+                return false;
+            }
+
+            string normalizedExchangeId = NormalizeExchangeId(exchangeId);
+            string exclusionKey = $"{coin}@{normalizedExchangeId}";
+            if (_sessionExcludedCoinKeys.Contains(exclusionKey))
+            {
+                return false;
+            }
+
+            if (FindTabForSymbol(symbol, exchangeId) != null)
+            {
+                return true;
+            }
+
+            int exchangeIndex = ResolveExchangeIndex(exchangeId);
+            if (exchangeIndex < 0 || !ScreenerSupportsConfiguredExchange(normalizedExchangeId))
+            {
+                return false;
+            }
+
+            string symbolExample = _symbolExamples[exchangeIndex].ValueString;
+            string suffixes = _suffixesToStrip.ValueString;
+            IServer server = ResolveScreenerServer(_screener);
+            if (server == null)
+            {
+                return false;
+            }
+
+            MaybeReloadSecuritiesForProvision(server);
+
+            bool alreadyListed = SmartMoneyScreenerProvisionLogic.ScreenerAlreadyHasCoin(
+                _screener.SecuritiesNames.Select(s => s.SecurityName),
+                coin,
+                normalizedExchangeId,
+                symbolExample,
+                suffixes);
+            int added = MergeCoinIntoScreenerSecurities(coin, server, normalizedExchangeId, symbolExample);
+
+            if (added == 0 && !alreadyListed)
+            {
+                if (IsExchangeSecuritiesCatalogReady(server, normalizedExchangeId, symbolExample) &&
+                    !IsCoinListedOnExchange(server, coin, normalizedExchangeId, symbolExample))
+                {
+                    AddSessionCoinExclusion(exclusionKey, coin, normalizedExchangeId, symbolExample);
+                }
+
+                return false;
+            }
+
+            if (!CarryTradeCoinProvisionLogic.NeedsTabReloadAfterMerge(
+                    added,
+                    alreadyListed,
+                    tabExists: false))
+            {
+                return FindTabForSymbol(symbol, exchangeId) != null;
+            }
+
+            _screener.TryLoadTabs();
+            if (FindTabForSymbol(symbol, exchangeId) != null)
+            {
+                return true;
+            }
+
+            try
+            {
+                _screener.NeedToReloadTabs = true;
+                _screener.TryReLoadTabs(allowDeleteOrphanTabs: false);
+            }
+            catch (Exception ex) when (ex is InvalidOperationException || ex is IndexOutOfRangeException)
+            {
+                SendNewLogMessage(
+                    $"⚠️ SmartMoney provision TryReLoadTabs {coin}@{normalizedExchangeId}: {ex.Message}",
+                    LogMessageType.System);
+            }
+
+            if (added > 0)
+            {
+                SendNewLogMessage(
+                    $"📎 SmartMoney provision: {coin} → {normalizedExchangeId} (SecuritiesNames +{added})",
+                    LogMessageType.System);
+            }
+
+            return FindTabForSymbol(symbol, exchangeId) != null;
+        }
+
+        private static IServer ResolveScreenerServer(BotTabScreener screener)
+        {
+            List<IServer> servers = ServerMaster.GetServers();
+            if (servers == null || screener == null)
+            {
+                return null;
+            }
+
+            for (int i = 0; i < servers.Count; i++)
+            {
+                IServer server = servers[i];
+                if (server.ServerType == screener.ServerType &&
+                    string.Equals(server.ServerNameAndPrefix, screener.ServerName, StringComparison.Ordinal))
+                {
+                    return server;
+                }
+            }
+
+            return null;
+        }
+
+        private void MaybeReloadSecuritiesForProvision(IServer server)
+        {
+            DateTime now = DateTime.UtcNow;
+            if (CarryTradeCoinProvisionLogic.ShouldThrottleReloadSecurities(
+                    _lastReloadSecuritiesUtc,
+                    now,
+                    ReloadSecuritiesThrottle))
+            {
+                return;
+            }
+
+            if (server is AServer aServer)
+            {
+                try
+                {
+                    aServer.ReloadSecurities();
+                }
+                catch
+                {
+                }
+            }
+
+            _lastReloadSecuritiesUtc = now;
+        }
+
+        private int MergeCoinIntoScreenerSecurities(
+            string coin,
+            IServer server,
+            string exchangeId,
+            string symbolExample)
+        {
+            if (_screener == null || server?.Securities == null || string.IsNullOrWhiteSpace(coin))
+            {
+                return 0;
+            }
+
+            string suffixes = _suffixesToStrip.ValueString;
+            if (SmartMoneyScreenerProvisionLogic.ScreenerAlreadyHasCoin(
+                    _screener.SecuritiesNames.Select(s => s.SecurityName),
+                    coin,
+                    exchangeId,
+                    symbolExample,
+                    suffixes))
+            {
+                return 0;
+            }
+
+            string secClassFilter = _screener.SecuritiesClass;
+            var catalog = server.Securities.Select(s => (s.Name, s.NameClass));
+            (string Name, string NameClass)? match = SmartMoneyScreenerProvisionLogic.TryFindSecurityForCoin(
+                catalog,
+                coin,
+                exchangeId,
+                symbolExample,
+                suffixes,
+                secClassFilter);
+            if (!match.HasValue)
+            {
+                return 0;
+            }
+
+            _screener.SecuritiesNames.Add(new ActivatedSecurity
+            {
+                SecurityName = match.Value.Name,
+                SecurityClass = match.Value.NameClass,
+                IsOn = true
+            });
+            return 1;
+        }
+
+        private bool ScreenerSupportsConfiguredExchange(string normalizedExchangeId)
+        {
+            var tabHints = new List<string>();
+            if (_screener?.Tabs != null)
+            {
+                foreach (BotTabSimple tab in _screener.Tabs)
+                {
+                    if (!string.IsNullOrWhiteSpace(tab?.Connector?.ServerFullName))
+                    {
+                        tabHints.Add(tab.Connector.ServerFullName);
+                    }
+                }
+            }
+
+            return SmartMoneyScreenerProvisionLogic.ScreenerSupportsExchange(
+                _screener?.ServerName ?? string.Empty,
+                _screener?.ServerType.ToString() ?? string.Empty,
+                tabHints,
+                normalizedExchangeId);
+        }
+
+        private bool IsExchangeSecuritiesCatalogReady(IServer server, string exchangeId, string symbolExample)
+        {
+            if (server?.Securities == null)
+            {
+                return false;
+            }
+
+            string suffixes = _suffixesToStrip.ValueString;
+            string secClassFilter = _screener?.SecuritiesClass;
+            var catalog = server.Securities.Select(s => (s.Name, s.NameClass));
+            bool baselineListed = SmartMoneyScreenerProvisionLogic.IsCoinListedInCatalog(
+                catalog,
+                "BTC",
+                exchangeId,
+                symbolExample,
+                suffixes,
+                secClassFilter);
+
+            return CarryTradeCoinProvisionLogic.IsExchangeSecuritiesCatalogReady(
+                server.Securities.Count,
+                baselineListed,
+                exchangeId);
+        }
+
+        private bool IsCoinListedOnExchange(
+            IServer server,
+            string coin,
+            string exchangeId,
+            string symbolExample)
+        {
+            if (server?.Securities == null)
+            {
+                return false;
+            }
+
+            var catalog = server.Securities.Select(s => (s.Name, s.NameClass));
+            return SmartMoneyScreenerProvisionLogic.IsCoinListedInCatalog(
+                catalog,
+                coin,
+                exchangeId,
+                symbolExample,
+                _suffixesToStrip.ValueString,
+                _screener?.SecuritiesClass);
+        }
+
+        private void AddSessionCoinExclusion(
+            string exclusionKey,
+            string coin,
+            string exchangeId,
+            string symbolExample)
+        {
+            if (!_sessionExcludedCoinKeys.Add(exclusionKey))
+            {
+                return;
+            }
+
+            var expectedSymbols = ExchangeSymbolTemplate.BuildSymbolCandidates(coin, exchangeId, symbolExample);
+            string expectedList = expectedSymbols.Count > 0
+                ? string.Join(" | ", expectedSymbols.Take(4))
+                : ExchangeSymbolTemplate.BuildPrimarySymbol(coin, exchangeId, symbolExample);
+            SendNewLogMessage(
+                $"❌ SmartMoney: монета {coin} не найдена на screener ({exchangeId}). " +
+                $"Ожидалось: {expectedList}. Инструмент отсутствует в server.Securities.",
+                LogMessageType.Error);
         }
 
         private bool TabMatchesExchange(BotTabSimple tab, string exchangeId)
@@ -2236,6 +2531,7 @@ namespace OsEngine.Robots.Arbitrage
             _pollTimer?.Dispose();
             _pollTimer = null;
             _loggedMissingTabSymbols.Clear();
+            _sessionExcludedCoinKeys.Clear();
             _reentryBlockedUntilByCoin.Clear();
             _lastConfirmLogKeys.Clear();
             _lastConfirmReadyLogKeys.Clear();

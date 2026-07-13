@@ -49,6 +49,7 @@ alwaysApply: false
 - Объём: `SmartMoneyVolumeLogic` — Contracts / Contract currency / Deposit percent + VolumeStep/Lot.
 - **Live guard (v1.5.1):** `Max Portfolio Exposure %`; hard-block order book depth; `ValidateTradableInstruments` на refetch; reentry `symbol@exchange`; one base coin open (`SmartMoneyOpenEntryGuard`).
 - **Live ops (v1.5.3):** poll overlap `Monitor.TryEnter`; live restore `SM_*`/`SmartMoneyDiv`; opening timeout 120s rollback; refetch `_refetchCts` cancel в `DeleteBot`.
+- **On-demand provision (v1.5.4):** как PricePNL `EnsureCoinProvisioned` — `ReloadSecurities` (throttle 5 мин) → merge в `SecuritiesNames` → `TryReLoadTabs(allowDeleteOrphanTabs: false)`. Select All на screener не нужен; достаточно подключённого коннектора биржи.
 - Slippage default 0.05%: long `ask×(1+slip)`, short `bid×(1−slip)`.
 - `Regime`: Off / On / OnlyClose.
 - Max 1 позиция (текущая реализация) — не открывать при активной paper/live позиции.
@@ -126,7 +127,7 @@ alwaysApply: false
 - `Configure` на старте и при `ParametrsChangeByUser`; `Dispose` в `DeleteBot` (worker join + `HttpClient`).
 - Outbound only — без command poll; не использовать тот же token, что carry «Telegram (доп.)».
 
-## 12. Память (аудит v1.4.4)
+## 12. Память (аудит v1.5.4)
 
 | Компонент | OK |
 |-----------|-----|
@@ -138,12 +139,16 @@ alwaysApply: false
 | Scanner `_scanCts` | Cancel + Dispose |
 | `DeleteEvent` | unsubscribe в DeleteBot (scanner + executor) |
 | Executor `_pollTimer` | Dispose в DeleteBot |
+| `_refetchCts` | Cancel + Dispose в DeleteBot (v1.5.3) |
 | `_reentryBlockedUntilByCoin` | Prune каждый poll + Clear на DeleteBot |
 | `_loggedMissingTabSymbols` | instance HashSet; **Clear** в DeleteBot; bounded по числу символов |
+| `_sessionExcludedCoinKeys` | instance HashSet (provision delist); **Clear** в DeleteBot (v1.5.4) |
+| `_lastReloadSecuritiesUtc` | scalar DateTime; без коллекции |
 | `SmartMoneyOpenPositionStore` | 1 файл на экземпляр бота; TryClear на close; FileSync только I/O |
 | `_smartMoneyTelegram` | Dispose (join + HttpClient) |
 | `_ui` | DisposeUi |
 | `ParametrsChangeByUser` | unsubscribe в DeleteBot |
+| `_lastConfirmLogKeys` / `_lastConfirmReadyLogKeys` | Clear в DeleteBot (v1.5.2) |
 
 Без static Dictionary; без второго poll timer.
 

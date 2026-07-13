@@ -18,7 +18,7 @@ namespace OsEngine.Robots.Arbitrage
     public static class SmartMoneyDivergenceVersion
     {
         public const string ScannerVersion = "1.3.0";
-        public const string ExecutorVersion = "1.5.3";
+        public const string ExecutorVersion = "1.5.4";
         public const string ScannerBotName = "SmartMoneyDivergenceScannerBot";
         public const string ExecutorBotName = "SmartMoneyDivergenceExecutorBot";
     }
@@ -433,6 +433,136 @@ namespace OsEngine.Robots.Arbitrage
 
         public static string FormatDirectionLabel(SmartMoneyDirection direction) =>
             direction == SmartMoneyDirection.Short ? "Short" : "Long";
+    }
+
+    /// <summary>
+    /// On-demand добавление монеты из CSV в SecuritiesNames screener (как PricePNL EnsureCoinProvisioned).
+    /// </summary>
+    public static class SmartMoneyScreenerProvisionLogic
+    {
+        public static bool ScreenerAlreadyHasCoin(
+            IEnumerable<string> securitiesNames,
+            string coin,
+            string exchangeId,
+            string symbolExample,
+            string suffixes)
+        {
+            if (securitiesNames == null || string.IsNullOrWhiteSpace(coin))
+            {
+                return false;
+            }
+
+            foreach (string name in securitiesNames)
+            {
+                if (string.IsNullOrWhiteSpace(name))
+                {
+                    continue;
+                }
+
+                if (ExchangeSymbolTemplate.SecurityMatchesCoin(
+                        name,
+                        coin,
+                        exchangeId,
+                        symbolExample,
+                        suffixes))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        public static (string Name, string NameClass)? TryFindSecurityForCoin(
+            IEnumerable<(string Name, string NameClass)> securities,
+            string coin,
+            string exchangeId,
+            string symbolExample,
+            string suffixes,
+            string secClassFilter)
+        {
+            if (securities == null || string.IsNullOrWhiteSpace(coin))
+            {
+                return null;
+            }
+
+            foreach ((string name, string nameClass) in securities)
+            {
+                if (string.IsNullOrWhiteSpace(name))
+                {
+                    continue;
+                }
+
+                if (!string.IsNullOrEmpty(secClassFilter) &&
+                    !string.Equals(nameClass, secClassFilter, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                if (ExchangeSymbolTemplate.SecurityMatchesCoin(
+                        name,
+                        coin,
+                        exchangeId,
+                        symbolExample,
+                        suffixes))
+                {
+                    return (name, nameClass);
+                }
+            }
+
+            return null;
+        }
+
+        public static bool IsCoinListedInCatalog(
+            IEnumerable<(string Name, string NameClass)> securities,
+            string coin,
+            string exchangeId,
+            string symbolExample,
+            string suffixes,
+            string secClassFilter) =>
+            TryFindSecurityForCoin(
+                securities,
+                coin,
+                exchangeId,
+                symbolExample,
+                suffixes,
+                secClassFilter).HasValue;
+
+        public static bool ScreenerSupportsExchange(
+            string screenerServerName,
+            string screenerServerType,
+            IEnumerable<string> tabConnectorServerHints,
+            string exchangeId)
+        {
+            string normalized = exchangeId?.Trim().ToLowerInvariant() ?? string.Empty;
+            if (string.IsNullOrEmpty(normalized))
+            {
+                return false;
+            }
+
+            string serverName = screenerServerName?.ToLowerInvariant() ?? string.Empty;
+            string serverType = screenerServerType?.ToLowerInvariant() ?? string.Empty;
+            if (serverName.Contains(normalized) || serverType.Contains(normalized))
+            {
+                return true;
+            }
+
+            if (tabConnectorServerHints == null)
+            {
+                return false;
+            }
+
+            foreach (string hint in tabConnectorServerHints)
+            {
+                string normalizedHint = hint?.ToLowerInvariant() ?? string.Empty;
+                if (normalizedHint.Contains(normalized))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
     }
 
     public static class SmartMoneyReentryGuard

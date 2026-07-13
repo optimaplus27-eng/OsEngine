@@ -311,7 +311,7 @@ PASS / FAIL: ___
 | `вкладка не найдена для SYMBOL` | Нет вкладки на screener executor | Добавить монету |
 | `entry blocked: stale` | Сигнал старше 10 мин | Уменьшить Scan Interval или поднять Max Signal Age до 15 (только для теста) |
 | `entry blocked: live direction mismatch` | L/S изменился после CSV | Ожидаемо — анти-шум работает |
-| CSV пустой / 0 сигналов | Нет дивергенции на монетах | Расширить Coin List или подождать следующий scan |
+| CSV пустой / 0 сигналов | Нет дивергенции на монетах | Расширить Coin List (Phase4: 8 монет; расширенный smoke: +ADA,LTC,UNI,AAVE,APT,ARB,OP,SUI,NEAR) или подождать следующий scan |
 | CoinGlass пуст | Playwright / сеть | Fallback на Manual list |
 | `scan watchdog: abort` | Долгий REST | Увеличить Scan Hang Timeout до 30 |
 | Нет `[PAPER]` за 24h | Строгие фильтры | Проверить CSV: есть ли `exchange=binance` + composite ≥ 0.45 |
