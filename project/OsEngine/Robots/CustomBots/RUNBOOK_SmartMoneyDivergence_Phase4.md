@@ -25,9 +25,15 @@ Scanner (REST) → smart_money_signals.csv → Executor (paper) → UI + TradeHi
 ### 1.1 Сборка и каталоги
 
 ```powershell
-taskkill /F /IM OsEngine.exe 2>$null
-dotnet build C:\OsEngine-master\project\OsEngine.sln
+# Только TEST-инстанс (live C:\OsEngine-master не трогать):
+cd C:\OsEngine-master` — TEST
+.\scripts\Stop-TestOsEngine.ps1
+dotnet build project\OsEngine\OsEngine.csproj -c Debug
 ```
+
+Или: `.\scripts\Start-SmartMoneyPhase4.ps1` (build + launch TEST exe).
+
+**Не использовать** `taskkill /F /IM OsEngine.exe` — убьёт и live pricePNL.
 
 Создать каталоги (если нет):
 

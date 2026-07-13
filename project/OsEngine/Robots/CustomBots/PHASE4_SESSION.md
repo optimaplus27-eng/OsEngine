@@ -4,8 +4,20 @@
 **Runbook:** [RUNBOOK_SmartMoneyDivergence_Phase4.md](RUNBOOK_SmartMoneyDivergence_Phase4.md)  
 **Вариант:** A (scanner 4 биржи REST + executor binance)  
 **Версии:** Scanner **1.3.0** / Executor **1.5.3**  
-**Репо:** `OsEngine-master — TEST` (ветка `feat/smart-money-executor-v1.5.1`)  
+**Репо:** `C:\OsEngine-master — TEST` (ветка `feat/smart-money-executor-v1.5.1`)  
+**Live-репо (не трогать):** `C:\OsEngine-master` — отдельный `OsEngine.exe` для pricePNL  
 **Статус:** IN PROGRESS
+
+---
+
+## Два OsEngine.exe (обязательно)
+
+| Репо | Exe | При отладке / Phase 4 |
+|------|-----|------------------------|
+| **TEST** | `C:\OsEngine-master — TEST\project\OsEngine\bin\Debug\OsEngine.exe` | **останавливать** перед rebuild |
+| **Live** | `C:\OsEngine-master\project\OsEngine\bin\Debug\OsEngine.exe` | **не останавливать** |
+
+Скрипт: `.\scripts\Stop-TestOsEngine.ps1` — kill только TEST-инстанса по пути exe.
 
 ---
 

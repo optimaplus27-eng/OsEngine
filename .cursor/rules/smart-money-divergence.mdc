@@ -153,6 +153,16 @@ alwaysApply: false
 - Paper restart: `SmartMoneyOpenPositionStore` → `♻️ SmartMoney paper restored`; не открывать дубль при restart.
 - Throttle: `вкладка не найдена` — 1 раз на symbol за сессию.
 
+### Два репозитория / два OsEngine.exe
+
+| Репо | Назначение | Exe |
+|------|------------|-----|
+| `C:\OsEngine-master — TEST` | Smart Money, Phase 4 | `...\TEST\project\OsEngine\bin\Debug\OsEngine.exe` |
+| `C:\OsEngine-master` | Live pricePNL | `...\OsEngine-master\project\OsEngine\bin\Debug\OsEngine.exe` |
+
+Перед rebuild в TEST: `.\scripts\Stop-TestOsEngine.ps1` (только TEST по пути).  
+**Не использовать** `taskkill /F /IM OsEngine.exe` — убьёт live-инстанс.
+
 ## 14. Roadmap (не ломать границы)
 
 - ~~Live re-fetch L/S, signal confirmation cycles~~ ✅ v1.2.0
@@ -171,6 +181,7 @@ alwaysApply: false
 - Static-коллекции позиций без prune.
 - Второй poll timer или забытый `Dispose` таймера.
 - Использовать carry Telegram token для Smart Money TG.
+- `taskkill /F /IM OsEngine.exe` при отладке Smart Money — убьёт live `C:\OsEngine-master`; только `Stop-TestOsEngine.ps1`.
 
 ## 15. Фаза 4 paper (24 ч)
 

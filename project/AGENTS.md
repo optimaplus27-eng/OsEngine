@@ -18,13 +18,19 @@
 
 ## Сборка и тесты
 
-```bash
-# Завершить процесс, если запущен
-taskkill /F /IM OsEngine.exe
+Репозиторий: **`C:\OsEngine-master — TEST`**. Live pricePNL — отдельно в `C:\OsEngine-master` (его `OsEngine.exe` **не останавливать**).
+
+```powershell
+# Перед rebuild — только TEST-инстанс:
+.\scripts\Stop-TestOsEngine.ps1
 
 # Сборка
 dotnet build OsEngine.sln
+```
 
+Exe: `project\OsEngine\bin\Debug\OsEngine.exe` (TEST). Не использовать `taskkill /F /IM OsEngine.exe`.
+
+```bash
 # Тестовый стенд MCP
 cd Tests/McpTestStand/OsEngine.McpApi.TestStand/bin/Debug/net10.0
 ./OsEngine.McpApi.TestStand.exe

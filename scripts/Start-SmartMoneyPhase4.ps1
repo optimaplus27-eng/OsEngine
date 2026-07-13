@@ -1,5 +1,4 @@
-# Smart Money Divergence — Phase 4 paper preflight (24h)
-# Repo: OsEngine-master — TEST
+# Repo: OsEngine-master — TEST only. Do not kill OsEngine.exe from C:\OsEngine-master (live pricePNL).
 param(
     [switch]$SkipBuild,
     [switch]$SkipLaunch,
@@ -20,15 +19,8 @@ $endUtc = $startUtc.AddHours(24)
 $manifest = Join-Path $ReportDir "smart_money_phase4_manifest.txt"
 
 if (-not $SkipBuild) {
-    Write-Host "Stopping OsEngine (if running)..."
-    $deadline = [DateTime]::UtcNow.AddSeconds(15)
-    while ((Get-Process OsEngine -ErrorAction SilentlyContinue) -and ([DateTime]::UtcNow -lt $deadline)) {
-        cmd /c "taskkill /F /IM OsEngine.exe >nul 2>&1"
-        Start-Sleep -Seconds 2
-    }
-    if (Get-Process OsEngine -ErrorAction SilentlyContinue) {
-        throw "OsEngine still running - close it manually before rebuild"
-    }
+    Write-Host "Stopping TEST OsEngine only (C:\OsEngine-master — TEST)..."
+    & (Join-Path $PSScriptRoot "Stop-TestOsEngine.ps1") -WaitSeconds 15
     Start-Sleep -Seconds 1
     Write-Host "Building OsEngine (Debug)..."
     Push-Location (Join-Path $Root "project")
@@ -55,14 +47,14 @@ Session log: project\OsEngine\Robots\CustomBots\PHASE4_SESSION.md
 
 if (-not $SkipLaunch) {
     if (-not (Test-Path $Exe)) { throw "Missing $Exe - build first" }
-    $p = Get-Process OsEngine -ErrorAction SilentlyContinue
+    $p = & (Join-Path $PSScriptRoot "Get-TestOsEngineProcess.ps1")
     if (-not $p) {
         Write-Host "Starting OsEngine from TEST build..."
         Start-Process -FilePath $Exe -WorkingDirectory (Split-Path $Exe -Parent)
         Start-Sleep -Seconds 12
     }
     else {
-        Write-Host "OsEngine already running PID=$($p.Id)"
+        Write-Host "TEST OsEngine already running PID=$($p.Id) ($Exe)"
     }
 }
 

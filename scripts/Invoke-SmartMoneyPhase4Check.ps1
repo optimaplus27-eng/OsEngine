@@ -20,8 +20,10 @@ function Test-Check([bool]$ok, [string]$name) {
 
 Write-Host "Smart Money Phase 4 check @ $($now.ToString('yyyy-MM-dd HH:mm:ss')) UTC" -ForegroundColor Cyan
 
-$p = Get-Process OsEngine -ErrorAction SilentlyContinue
-Test-Check ($null -ne $p) "OsEngine running$(if ($p) { " PID=$($p.Id)" })"
+$TestExe = Join-Path (Split-Path $PSScriptRoot -Parent) "project\OsEngine\bin\Debug\OsEngine.exe"
+
+$p = & (Join-Path $PSScriptRoot "Get-TestOsEngineProcess.ps1")
+Test-Check ($null -ne $p) "TEST OsEngine running$(if ($p) { " PID=$($p.Id)" }) ($TestExe)"
 
 Test-Check (Test-Path $CsvPath) "CSV exists: $CsvPath"
 if (Test-Path $CsvPath) {
