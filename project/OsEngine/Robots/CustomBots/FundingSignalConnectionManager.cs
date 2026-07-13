@@ -3082,23 +3082,31 @@ namespace OsEngine.Robots.Arbitrage
                 {
                     cache.TimeUpdate = DateTime.UtcNow;
 
-                    if (_bot.EnableDebugLogs.ValueBool && timePinned)
+                    if (_bot.EnableDebugLogs.ValueBool && timePinned &&
+                        CoinNameNormalizer.TryGetTabCacheKey(
+                            securityName,
+                            _bot.SuffixesToStrip.ValueString,
+                            out string pinCoin))
                     {
-                        string pinKey = $"{securityName}@{screenerIdx}";
+                        string pinKey = $"{pinCoin}@{screenerIdx}";
                         string line =
-                            $"💰 {securityName}@{screenerIdx}: rate={funding.CurrentValue:F4}, " +
+                            $"💰 {pinCoin}@{screenerIdx}: rate={funding.CurrentValue:F4}, " +
                             $"next={cache.NextFundingTime:yyyy-MM-dd HH:mm:ss} UTC (pinned)";
                         QueueFundingPinLog(pinKey, line, nowUtc);
                     }
                 }
                 else if (_bot.EnableDebugLogs.ValueBool &&
-                         CarryTradeFundingTimeLogic.IsKnownFundingTime(funding.NextFundingTime))
+                         CarryTradeFundingTimeLogic.IsKnownFundingTime(funding.NextFundingTime) &&
+                         CoinNameNormalizer.TryGetTabCacheKey(
+                             securityName,
+                             _bot.SuffixesToStrip.ValueString,
+                             out string debugCoin))
                 {
-                    string pinKey = $"{securityName}@{screenerIdx}";
+                    string pinKey = $"{debugCoin}@{screenerIdx}";
                     if (ShouldLogFundingPin(pinKey, nowUtc))
                     {
                         _bot.SendBotLog(
-                            $"🔍 {securityName}@{screenerIdx}: funding time unchanged (pin) next={cache.NextFundingTime:HH:mm} UTC",
+                            $"🔍 {debugCoin}@{screenerIdx}: funding time unchanged (pin) next={cache.NextFundingTime:HH:mm} UTC",
                             LogMessageType.System);
                     }
                 }
@@ -3139,13 +3147,11 @@ namespace OsEngine.Robots.Arbitrage
 
             for (int i = 0; i < _shared.FundingCaches.Count; i++)
             {
-                foreach (string key in _shared.FundingCaches[i].Keys.ToList())
-                {
-                    if (!activeCoins.Contains(key))
-                    {
-                        _shared.FundingCaches[i].Remove(key);
-                    }
-                }
+                StringLogThrottle.PruneInactiveKeys(
+                    _bot.Sync,
+                    _shared.FundingCaches[i],
+                    activeCoins,
+                    static _ => true);
             }
 
             TrimTabCaches();
@@ -3163,18 +3169,12 @@ namespace OsEngine.Robots.Arbitrage
 
         private bool ShouldLogFundingPin(string key, DateTime nowUtc)
         {
-            if (string.IsNullOrEmpty(key))
-            {
-                return false;
-            }
-
-            if (_lastFundingPinLog.TryGetValue(key, out DateTime last) && (nowUtc - last) < FundingPinLogThrottle)
-            {
-                return false;
-            }
-
-            _lastFundingPinLog[key] = nowUtc;
-            return true;
+            return StringLogThrottle.ShouldProcess(
+                _bot.Sync,
+                _lastFundingPinLog,
+                key,
+                FundingPinLogThrottle,
+                nowUtc);
         }
 
         private void BeginFundingPinBatch()
@@ -3255,19 +3255,12 @@ namespace OsEngine.Robots.Arbitrage
 
         private bool ShouldLogConnect(string key, DateTime nowUtc)
         {
-            if (string.IsNullOrEmpty(key))
-            {
-                return false;
-            }
-
-            if (_lastConnectLog.TryGetValue(key, out DateTime last) &&
-                (nowUtc - last) < CarryTradeExchangeWarmPriority.ConnectLogThrottle)
-            {
-                return false;
-            }
-
-            _lastConnectLog[key] = nowUtc;
-            return true;
+            return StringLogThrottle.ShouldProcess(
+                _bot.Sync,
+                _lastConnectLog,
+                key,
+                CarryTradeExchangeWarmPriority.ConnectLogThrottle,
+                nowUtc);
         }
 
         private void QueueConnectLog(string key, string line, DateTime nowUtc)
@@ -3314,47 +3307,22 @@ namespace OsEngine.Robots.Arbitrage
 
         private void PruneFundingPinLogKeys(HashSet<BotTabSimple> retainTabs)
         {
-            if (_lastFundingPinLog.Count == 0)
-            {
-                return;
-            }
-
-            var activeKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            for (int i = 0; i < _screeners.Count; i++)
-            {
-                foreach (var tab in SnapshotScreenerTabs(i))
-                {
-                    if (tab?.Connector == null || (retainTabs != null && !retainTabs.Contains(tab)))
-                    {
-                        continue;
-                    }
-
-                    string coin = CoinNameNormalizer.GetBaseCoinName(
-                        tab.Connector.SecurityName,
-                        _bot.SuffixesToStrip.ValueString);
-                    if (!string.IsNullOrEmpty(coin))
-                    {
-                        activeKeys.Add($"{coin}@{i}");
-                    }
-                }
-            }
-
-            foreach (string key in _lastFundingPinLog.Keys.ToList())
-            {
-                if (!activeKeys.Contains(key))
-                {
-                    _lastFundingPinLog.Remove(key);
-                }
-            }
+            StringLogThrottle.PruneInactiveKeys(
+                _bot.Sync,
+                _lastFundingPinLog,
+                BuildFundingPinLogActiveKeys(retainTabs));
         }
 
         private void PruneConnectLogKeys(HashSet<BotTabSimple> retainTabs)
         {
-            if (_lastConnectLog.Count == 0)
-            {
-                return;
-            }
+            StringLogThrottle.PruneInactiveKeys(
+                _bot.Sync,
+                _lastConnectLog,
+                BuildFundingPinLogActiveKeys(retainTabs));
+        }
 
+        private HashSet<string> BuildFundingPinLogActiveKeys(HashSet<BotTabSimple> retainTabs)
+        {
             var activeKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             for (int i = 0; i < _screeners.Count; i++)
             {
@@ -3365,23 +3333,19 @@ namespace OsEngine.Robots.Arbitrage
                         continue;
                     }
 
-                    string coin = CoinNameNormalizer.GetBaseCoinName(
-                        tab.Connector.SecurityName,
-                        _bot.SuffixesToStrip.ValueString);
-                    if (!string.IsNullOrEmpty(coin))
+                    if (!CoinNameNormalizer.TryGetTabCacheKey(
+                            tab.Connector.SecurityName,
+                            _bot.SuffixesToStrip.ValueString,
+                            out string coin))
                     {
-                        activeKeys.Add($"{coin}@{i}");
+                        continue;
                     }
+
+                    activeKeys.Add($"{coin}@{i}");
                 }
             }
 
-            foreach (string key in _lastConnectLog.Keys.ToList())
-            {
-                if (!activeKeys.Contains(key))
-                {
-                    _lastConnectLog.Remove(key);
-                }
-            }
+            return activeKeys;
         }
 
         private bool IsCoinListedOnExchange(int screenerIdx, string baseCoin)

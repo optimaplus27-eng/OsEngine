@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.84";
+        public const string Version = "1.6.85";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -34,7 +34,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.70";
+        public const string Version = "1.3.71";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -4681,6 +4681,107 @@ namespace OsEngine.Robots.Arbitrage
                     if (!retain.Contains(key))
                     {
                         lastCallByKey.Remove(key);
+                    }
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Throttle/prune для string-key словарей (funding-pin log, connect log).
+    /// Потокобезопасно; null/пустые ключи отбрасываются (Dictionary.Remove(null) бросает).
+    /// </summary>
+    public static class StringLogThrottle
+    {
+        public static bool ShouldProcess(
+            object syncRoot,
+            Dictionary<string, DateTime> lastCallByKey,
+            string key,
+            TimeSpan interval,
+            DateTime nowUtc)
+        {
+            if (syncRoot == null)
+            {
+                throw new ArgumentNullException(nameof(syncRoot));
+            }
+
+            if (lastCallByKey == null || string.IsNullOrEmpty(key))
+            {
+                return false;
+            }
+
+            lock (syncRoot)
+            {
+                if (lastCallByKey.TryGetValue(key, out DateTime last) && (nowUtc - last) < interval)
+                {
+                    return false;
+                }
+
+                lastCallByKey[key] = nowUtc;
+                return true;
+            }
+        }
+
+        public static void PruneInactiveKeys(
+            object syncRoot,
+            Dictionary<string, DateTime> lastCallByKey,
+            IReadOnlyCollection<string> retainKeys)
+        {
+            PruneInactiveKeys(syncRoot, lastCallByKey, retainKeys, static _ => true);
+        }
+
+        public static void PruneInactiveKeys<TValue>(
+            object syncRoot,
+            Dictionary<string, TValue> dictionary,
+            IReadOnlyCollection<string> retainKeys,
+            Func<TValue, bool> shouldRetainValue)
+        {
+            if (syncRoot == null)
+            {
+                throw new ArgumentNullException(nameof(syncRoot));
+            }
+
+            if (dictionary == null || dictionary.Count == 0)
+            {
+                return;
+            }
+
+            shouldRetainValue ??= static _ => true;
+
+            var retain = retainKeys == null
+                ? new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                : new HashSet<string>(
+                    retainKeys.Where(key => !string.IsNullOrEmpty(key)),
+                    StringComparer.OrdinalIgnoreCase);
+
+            lock (syncRoot)
+            {
+                if (dictionary.Count == 0)
+                {
+                    return;
+                }
+
+                if (dictionary.Keys.Any(key => string.IsNullOrEmpty(key)))
+                {
+                    var retained = dictionary
+                        .Where(kv => !string.IsNullOrEmpty(kv.Key) &&
+                                     retain.Contains(kv.Key) &&
+                                     shouldRetainValue(kv.Value))
+                        .ToList();
+                    dictionary.Clear();
+                    foreach (var kv in retained)
+                    {
+                        dictionary[kv.Key] = kv.Value;
+                    }
+
+                    return;
+                }
+
+                foreach (string key in dictionary.Keys.ToList())
+                {
+                    if (!retain.Contains(key))
+                    {
+                        dictionary.Remove(key);
                     }
                 }
             }

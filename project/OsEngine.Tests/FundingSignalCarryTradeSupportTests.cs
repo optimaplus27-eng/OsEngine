@@ -18,14 +18,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.84", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.85", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.70", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.71", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -1581,6 +1581,38 @@ public class FundingSignalCarryTradeSupportTests
 
         Assert.Single(lastByKey);
         Assert.True(lastByKey.ContainsKey("tab-a"));
+    }
+
+    [Fact]
+    public void StringLogThrottle_PruneInactiveKeys_RemovesEmptyKeyWithoutThrow()
+    {
+        var sync = new object();
+        var dict = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["ANKR@1"] = DateTime.UtcNow,
+            [string.Empty] = DateTime.UtcNow
+        };
+
+        StringLogThrottle.PruneInactiveKeys(sync, dict, new[] { "ANKR@1" });
+
+        Assert.Single(dict);
+        Assert.True(dict.ContainsKey("ANKR@1"));
+    }
+
+    [Fact]
+    public void StringLogThrottle_PruneInactiveKeys_RemovesStaleKeys()
+    {
+        var sync = new object();
+        var dict = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["ANKR@1"] = DateTime.UtcNow,
+            ["HOT@0"] = DateTime.UtcNow
+        };
+
+        StringLogThrottle.PruneInactiveKeys(sync, dict, new[] { "ANKR@1" });
+
+        Assert.Single(dict);
+        Assert.True(dict.ContainsKey("ANKR@1"));
     }
 
     [Fact]
