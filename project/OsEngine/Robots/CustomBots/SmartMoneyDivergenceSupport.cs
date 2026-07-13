@@ -18,7 +18,7 @@ namespace OsEngine.Robots.Arbitrage
     public static class SmartMoneyDivergenceVersion
     {
         public const string ScannerVersion = "1.3.0";
-        public const string ExecutorVersion = "1.5.2";
+        public const string ExecutorVersion = "1.5.3";
         public const string ScannerBotName = "SmartMoneyDivergenceScannerBot";
         public const string ExecutorBotName = "SmartMoneyDivergenceExecutorBot";
     }
@@ -380,6 +380,59 @@ namespace OsEngine.Robots.Arbitrage
             int need = Math.Max(requiredCycles, 1);
             return state != null && state.CycleCount >= need;
         }
+    }
+
+    public static class SmartMoneyPositionCommentLogic
+    {
+        public const string LegacyPrefix = "SmartMoneyDiv";
+        public const string OpeningTimeoutCloseSignal = "SmartMoneyOpeningTimeout";
+
+        public static bool IsOwned(string comment)
+        {
+            if (string.IsNullOrWhiteSpace(comment))
+            {
+                return false;
+            }
+
+            return comment.StartsWith("SM_", StringComparison.OrdinalIgnoreCase)
+                || comment.StartsWith(LegacyPrefix, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    public static class SmartMoneyOpeningInProgressLogic
+    {
+        public static readonly TimeSpan OpeningTimeout = TimeSpan.FromSeconds(120);
+
+        public static bool IsInProgress(DateTime openInProgressUtc) =>
+            openInProgressUtc != DateTime.MinValue;
+
+        public static bool IsTimedOut(DateTime openInProgressUtc, DateTime nowUtc) =>
+            IsInProgress(openInProgressUtc)
+            && nowUtc != DateTime.MinValue
+            && (nowUtc - openInProgressUtc) >= OpeningTimeout;
+
+        public static DateTime MarkStarted(DateTime nowUtc) => nowUtc;
+
+        public static DateTime Confirm() => DateTime.MinValue;
+
+        public static bool ShouldMonitorOpeningState(string positionStateName) =>
+            string.Equals(positionStateName, "Opening", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(positionStateName, "OpeningFail", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static class SmartMoneyLiveRestoreLogic
+    {
+        public static string BuildSignalSymbol(string securityName, string suffixesToStrip)
+        {
+            string coin = CoinNameNormalizer.GetBaseCoinName(securityName, suffixesToStrip);
+            return string.IsNullOrWhiteSpace(coin) ? string.Empty : $"{coin}/USDT";
+        }
+
+        public static SmartMoneyDirection DirectionFromPositionSide(bool isSell) =>
+            isSell ? SmartMoneyDirection.Short : SmartMoneyDirection.Long;
+
+        public static string FormatDirectionLabel(SmartMoneyDirection direction) =>
+            direction == SmartMoneyDirection.Short ? "Short" : "Long";
     }
 
     public static class SmartMoneyReentryGuard
@@ -1260,6 +1313,7 @@ namespace OsEngine.Robots.Arbitrage
         public int ExchangeIndex { get; set; }
         public decimal PeakPnlPct { get; set; }
         public DateTime EntryUtc { get; set; }
+        public DateTime OpenInProgressUtc { get; set; }
 
         public static string BuildPositionKey(string symbol, string exchangeId) =>
             $"{symbol?.Trim()}@{exchangeId?.Trim().ToLowerInvariant()}";

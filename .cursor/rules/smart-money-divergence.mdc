@@ -48,6 +48,7 @@ alwaysApply: false
 - **Open Filters:** Priority Mode / Global Coin Mode / Per Exchange Coin Mode (как PricePNL).
 - Объём: `SmartMoneyVolumeLogic` — Contracts / Contract currency / Deposit percent + VolumeStep/Lot.
 - **Live guard (v1.5.1):** `Max Portfolio Exposure %`; hard-block order book depth; `ValidateTradableInstruments` на refetch; reentry `symbol@exchange`; one base coin open (`SmartMoneyOpenEntryGuard`).
+- **Live ops (v1.5.3):** poll overlap `Monitor.TryEnter`; live restore `SM_*`/`SmartMoneyDiv`; opening timeout 120s rollback; refetch `_refetchCts` cancel в `DeleteBot`.
 - Slippage default 0.05%: long `ask×(1+slip)`, short `bid×(1−slip)`.
 - `Regime`: Off / On / OnlyClose.
 - Max 1 позиция (текущая реализация) — не открывать при активной paper/live позиции.

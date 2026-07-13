@@ -4128,6 +4128,39 @@ public class FundingSignalCarryTradeSupportTests
         Assert.Equal("BTC/USDT", filtered[0]);
     }
 
+    [Theory]
+    [InlineData("SM_BTC_20260712_120000000_001", true)]
+    [InlineData("SmartMoneyDiv", true)]
+    [InlineData("carry_long", false)]
+    [InlineData("", false)]
+    public void SmartMoneyPositionCommentLogic_IsOwned_DetectsPrefixes(string comment, bool expected)
+    {
+        Assert.Equal(expected, SmartMoneyPositionCommentLogic.IsOwned(comment));
+    }
+
+    [Fact]
+    public void SmartMoneyOpeningInProgressLogic_TimesOutAfter120Seconds()
+    {
+        DateTime started = new DateTime(2026, 7, 13, 10, 0, 0, DateTimeKind.Utc);
+        Assert.False(SmartMoneyOpeningInProgressLogic.IsTimedOut(started, started.AddSeconds(119)));
+        Assert.True(SmartMoneyOpeningInProgressLogic.IsTimedOut(started, started.AddSeconds(120)));
+    }
+
+    [Fact]
+    public void SmartMoneyOpeningInProgressLogic_ShouldMonitorOpeningState()
+    {
+        Assert.True(SmartMoneyOpeningInProgressLogic.ShouldMonitorOpeningState("Opening"));
+        Assert.True(SmartMoneyOpeningInProgressLogic.ShouldMonitorOpeningState("OpeningFail"));
+        Assert.False(SmartMoneyOpeningInProgressLogic.ShouldMonitorOpeningState("Open"));
+    }
+
+    [Fact]
+    public void SmartMoneyLiveRestoreLogic_BuildSignalSymbol_FromSecurityName()
+    {
+        Assert.Equal("BTC/USDT", SmartMoneyLiveRestoreLogic.BuildSignalSymbol("BTCUSDT", ".P, USDT"));
+        Assert.Equal("ETH/USDT", SmartMoneyLiveRestoreLogic.BuildSignalSymbol("ETH-USDT-SWAP", ".P, -USDT-SWAP, USDT"));
+    }
+
     [Fact]
     public void CarryTradeOiCascadeExitLogic_ShouldForceExit_LongLeg()
     {

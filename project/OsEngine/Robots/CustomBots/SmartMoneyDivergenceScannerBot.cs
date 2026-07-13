@@ -52,6 +52,8 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterInt _signalTtlMin;
 
         private System.Threading.Timer _pollTimer;
+        private readonly object _pollSync = new object();
+        private DateTime _lastPollOverlapLogUtc = DateTime.MinValue;
         private CancellationTokenSource _scanCts;
         private CancellationTokenSource _catalogRefreshCts;
         private DateTime _lastScanUtc = DateTime.MinValue;
@@ -150,21 +152,47 @@ namespace OsEngine.Robots.Arbitrage
                 return;
             }
 
-            _ = EnsureTradableCatalogAsync();
-
-            if (_scanInProgress)
+            if (!Monitor.TryEnter(_pollSync))
             {
-                TryAbortHungScan();
+                MaybeLogPollOverlapSkip();
                 return;
             }
 
+            try
+            {
+                _ = EnsureTradableCatalogAsync();
+
+                if (_scanInProgress)
+                {
+                    TryAbortHungScan();
+                    return;
+                }
+
+                DateTime now = DateTime.UtcNow;
+                if ((now - _lastScanUtc).TotalMinutes < _scanIntervalMin.ValueInt)
+                {
+                    return;
+                }
+
+                _ = RunScanAsync();
+            }
+            finally
+            {
+                Monitor.Exit(_pollSync);
+            }
+        }
+
+        private void MaybeLogPollOverlapSkip()
+        {
             DateTime now = DateTime.UtcNow;
-            if ((now - _lastScanUtc).TotalMinutes < _scanIntervalMin.ValueInt)
+            if (_lastPollOverlapLogUtc != DateTime.MinValue &&
+                (now - _lastPollOverlapLogUtc).TotalMinutes < 1)
             {
                 return;
             }
 
-            _ = RunScanAsync();
+            _lastPollOverlapLogUtc = now;
+            SendLog("⏭️ SmartMoney scanner: poll tick пропущен (overlap)", LogMessageType.System);
         }
 
         private void TryAbortHungScan()

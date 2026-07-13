@@ -5,7 +5,7 @@
 | Роль | Бот | CSV |
 |------|-----|-----|
 | **Scanner (writer)** | `SmartMoneyDivergenceScannerBot` v1.3.0 | `smart_money_signals.csv` |
-| **Executor (reader)** | `SmartMoneyDivergenceExecutorBot` v1.5.2 | читает тот же файл |
+| **Executor (reader)** | `SmartMoneyDivergenceExecutorBot` v1.5.3 | читает тот же файл |
 
 Связь — только через CSV. Не смешивать с `FundingSignalCarryTradeBot` / `current.csv`.
 
@@ -27,7 +27,7 @@ flowchart LR
 
     CSV[(smart_money_signals.csv)]
 
-    subgraph Executor["SmartMoneyDivergenceExecutorBot v1.5.2"]
+    subgraph Executor["SmartMoneyDivergenceExecutorBot v1.5.3"]
         CSVR[SmartMoneySignalCsvParser]
         CONF[Confirm cycles]
         FILT[Open Filters\nPriority / coin limits]
@@ -305,6 +305,15 @@ flowchart LR
 - CoinGlass → **legacy** (`CoinGlass (legacy)`)
 - **Memory audit:** `_catalogRefreshCts` Dispose; `TradableInstrumentsCache.Clear`; `_dynamicTradFiBaseCoins = null`; `_isDisposed` guard в async
 - Unit-тесты: `SmartMoneyUniverseResolver_*`, `SmartMoneyLightMetricsFetcher_FilterUniverse_*`
+
+### Executor v1.5.3 (2026-07-13) — fix-pack E6–E8/E10
+
+- **E6 Poll overlap** — `Monitor.TryEnter(_pollSync)` на scanner + executor; лог `⏭️ poll tick пропущен`
+- **E7 Live restore** — после restart: scan screener tabs на `SM_*` / `SmartMoneyDiv` open legs → `♻️ live restored`
+- **E8 Opening timeout** — live limit open: `OpenInProgressUtc` + rollback 120s (`↩️ opening timeout`); не сбрасывать slot при `State=Opening`
+- **E10 Refetch CTS** — `_refetchCts` cancel+Dispose в `DeleteBot`; token в L/S re-fetch
+- Scanner: poll overlap guard (E6)
+- Unit-тесты: `SmartMoneyPositionCommentLogic_*`, `SmartMoneyOpeningInProgressLogic_*`, `SmartMoneyLiveRestoreLogic_*`
 
 ### Executor v1.5.2 (2026-07-12) — memory audit
 
