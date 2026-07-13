@@ -26,9 +26,14 @@
 
 # Сборка
 dotnet build OsEngine.sln
+
+# Старт TEST OsEngine (-robotslight); live из другого каталога не блокирует:
+.\scripts\Start-TestOsEngine.ps1
+# или: project\OsEngine\bin\Debug\start_test_osengine_robots_light.bat
 ```
 
-Exe: `project\OsEngine\bin\Debug\OsEngine.exe` (TEST). Не использовать `taskkill /F /IM OsEngine.exe`.
+Exe: `project\OsEngine\bin\Debug\OsEngine.exe` (TEST).  
+**Не** штатный `start_osengine_robots_light.bat` (глобальный tasklist). **Не** `taskkill /F /IM OsEngine.exe`.
 
 ```bash
 # Тестовый стенд MCP

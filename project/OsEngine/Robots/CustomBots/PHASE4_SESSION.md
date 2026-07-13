@@ -14,10 +14,20 @@
 
 | Репо | Exe | При отладке / Phase 4 |
 |------|-----|------------------------|
-| **TEST** | `C:\OsEngine-master — TEST\project\OsEngine\bin\Debug\OsEngine.exe` | **останавливать** перед rebuild |
+| **TEST** | `C:\OsEngine-master — TEST\project\OsEngine\bin\Debug\OsEngine.exe` | **останавливать** перед rebuild (`Stop-TestOsEngine.ps1`) |
 | **Live** | `C:\OsEngine-master\project\OsEngine\bin\Debug\OsEngine.exe` | **не останавливать** |
 
-Скрипт: `.\scripts\Stop-TestOsEngine.ps1` — kill только TEST-инстанса по пути exe.
+**Старт TEST** (live из `C:\OsEngine-master` может работать параллельно):
+
+```powershell
+.\scripts\Start-TestOsEngine.ps1
+```
+
+```bat
+project\OsEngine\bin\Debug\start_test_osengine_robots_light.bat
+```
+
+Остановка TEST: `.\scripts\Stop-TestOsEngine.ps1`
 
 ---
 
@@ -116,7 +126,12 @@ PASS / FAIL: ___
 ## Заметки
 
 ```
-(блокировки entry, символы, аномалии)
+2026-07-13 ~15:16 UTC — SMOKE (временно, вернуть после pass):
+  Scanner: Regime=On, Coin Source=Manual, Coin List BTC,ETH, Min Composite 0.40
+  Executor: Min Composite Score 0.40
+  Confirm Cycles = 2 (не трогали)
+  Вернуть: composite 0.45, Coin Source=Exchange Catalog или Manual 8 монет
+  Подхват: Regime Off → On на SmScanner и SmExecutor
 ```
 
 ---

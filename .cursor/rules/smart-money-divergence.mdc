@@ -155,12 +155,31 @@ alwaysApply: false
 
 ### Два репозитория / два OsEngine.exe
 
-| Репо | Назначение | Exe |
-|------|------------|-----|
+| Репо | Назначение | Exe / старт |
+|------|------------|-------------|
 | `C:\OsEngine-master — TEST` | Smart Money, Phase 4 | `...\TEST\project\OsEngine\bin\Debug\OsEngine.exe` |
 | `C:\OsEngine-master` | Live pricePNL | `...\OsEngine-master\project\OsEngine\bin\Debug\OsEngine.exe` |
 
-Перед rebuild в TEST: `.\scripts\Stop-TestOsEngine.ps1` (только TEST по пути).  
+**Старт TEST (правильно):** второй экземпляр разрешён, если каталог другой (live не трогаем).
+
+```powershell
+.\scripts\Start-TestOsEngine.ps1
+```
+
+или из `bin\Debug`:
+
+```bat
+start_test_osengine_robots_light.bat
+```
+
+Полный путь: `C:\OsEngine-master — TEST\project\OsEngine\bin\Debug\start_test_osengine_robots_light.bat`
+
+Скрипт проверяет **только** `OsEngine.exe` из TEST `bin\Debug` (`Get-TestOsEngineProcess`).  
+Стартует с cwd=`bin\Debug` и `-robotslight`.  
+**Не** использовать штатный `start_osengine_robots_light.bat` (глобальный `tasklist` блокирует при live).  
+**Не** `Start-Process` exe из другого cwd.
+
+Перед rebuild: `.\scripts\Stop-TestOsEngine.ps1` (только TEST по пути).  
 **Не использовать** `taskkill /F /IM OsEngine.exe` — убьёт live-инстанс.
 
 ## 14. Roadmap (не ломать границы)
@@ -182,6 +201,7 @@ alwaysApply: false
 - Второй poll timer или забытый `Dispose` таймера.
 - Использовать carry Telegram token для Smart Money TG.
 - `taskkill /F /IM OsEngine.exe` при отладке Smart Money — убьёт live `C:\OsEngine-master`; только `Stop-TestOsEngine.ps1`.
+- Штатный `start_osengine_robots_light.bat` для TEST — глобальный tasklist; использовать `Start-TestOsEngine.ps1` / `start_test_osengine_robots_light.bat`.
 
 ## 15. Фаза 4 paper (24 ч)
 

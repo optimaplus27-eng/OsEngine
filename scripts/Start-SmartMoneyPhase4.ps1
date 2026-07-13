@@ -19,7 +19,7 @@ $endUtc = $startUtc.AddHours(24)
 $manifest = Join-Path $ReportDir "smart_money_phase4_manifest.txt"
 
 if (-not $SkipBuild) {
-    Write-Host "Stopping TEST OsEngine only (C:\OsEngine-master — TEST)..."
+    Write-Host "Stopping TEST OsEngine only (TEST repo)..."
     & (Join-Path $PSScriptRoot "Stop-TestOsEngine.ps1") -WaitSeconds 15
     Start-Sleep -Seconds 1
     Write-Host "Building OsEngine (Debug)..."
@@ -47,15 +47,7 @@ Session log: project\OsEngine\Robots\CustomBots\PHASE4_SESSION.md
 
 if (-not $SkipLaunch) {
     if (-not (Test-Path $Exe)) { throw "Missing $Exe - build first" }
-    $p = & (Join-Path $PSScriptRoot "Get-TestOsEngineProcess.ps1")
-    if (-not $p) {
-        Write-Host "Starting OsEngine from TEST build..."
-        Start-Process -FilePath $Exe -WorkingDirectory (Split-Path $Exe -Parent)
-        Start-Sleep -Seconds 12
-    }
-    else {
-        Write-Host "TEST OsEngine already running PID=$($p.Id) ($Exe)"
-    }
+    & (Join-Path $PSScriptRoot "Start-TestOsEngine.ps1")
 }
 
 Write-Host ""

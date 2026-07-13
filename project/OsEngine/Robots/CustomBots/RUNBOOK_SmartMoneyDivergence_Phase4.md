@@ -29,9 +29,11 @@ Scanner (REST) → smart_money_signals.csv → Executor (paper) → UI + TradeHi
 cd C:\OsEngine-master` — TEST
 .\scripts\Stop-TestOsEngine.ps1
 dotnet build project\OsEngine\OsEngine.csproj -c Debug
+.\scripts\Start-TestOsEngine.ps1
 ```
 
-Или: `.\scripts\Start-SmartMoneyPhase4.ps1` (build + launch TEST exe).
+Или bat: `project\OsEngine\bin\Debug\start_test_osengine_robots_light.bat`  
+Или: `.\scripts\Start-SmartMoneyPhase4.ps1` (build + Start-TestOsEngine).
 
 **Не использовать** `taskkill /F /IM OsEngine.exe` — убьёт и live pricePNL.
 
