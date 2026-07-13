@@ -1195,7 +1195,10 @@ namespace OsEngine.Robots.Arbitrage
             HashSet<BotTabSimple> journalTabs)
         {
             var allowed = new HashSet<BotTabSimple>();
-            _tabWarmReasons.Clear();
+            lock (_bot.Sync)
+            {
+                _tabWarmReasons.Clear();
+            }
 
             if (CarryTradeRegimeLogic.IsOnlyClose(_bot.Regime.ValueString))
             {
@@ -4045,9 +4048,12 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             allowed.Add(tab);
-            if (!_tabWarmReasons.ContainsKey(tab))
+            lock (_bot.Sync)
             {
-                _tabWarmReasons[tab] = reason;
+                if (!_tabWarmReasons.ContainsKey(tab))
+                {
+                    _tabWarmReasons[tab] = reason;
+                }
             }
         }
 
@@ -4064,38 +4070,44 @@ namespace OsEngine.Robots.Arbitrage
                 ? CarryTradeSnapshotFormatting.FormatExchangeId(_bot.ExchangeIds[screenerIdx].ValueString, _screeners[screenerIdx].TabName)
                 : tab.TabName;
             string legKey = BuildLegDiagnosticKey(screenerIdx, coin);
+            string warmLogReason = null;
 
-            if (connected && !wasConnected)
+            lock (_bot.Sync)
             {
-                _tabWarmReasons.TryGetValue(tab, out string reason);
-                reason = string.IsNullOrWhiteSpace(reason) ? "selective" : reason;
-                if (!_warmLegDiagnostics.TryGetValue(legKey, out WarmLegDiagnosticState state))
+                if (connected && !wasConnected)
                 {
-                    state = new WarmLegDiagnosticState();
-                    _warmLegDiagnostics[legKey] = state;
+                    _tabWarmReasons.TryGetValue(tab, out string reason);
+                    reason = string.IsNullOrWhiteSpace(reason) ? "selective" : reason;
+                    if (!_warmLegDiagnostics.TryGetValue(legKey, out WarmLegDiagnosticState state))
+                    {
+                        state = new WarmLegDiagnosticState();
+                        _warmLegDiagnostics[legKey] = state;
+                    }
+
+                    state.Connected = true;
+                    state.Ready = false;
+                    state.ConnectedSinceUtc = DateTime.UtcNow;
+                    _coinTradeReadyLogged.Remove(coin);
+                    warmLogReason = reason;
                 }
+                else if (!connected && wasConnected)
+                {
+                    if (_warmLegDiagnostics.TryGetValue(legKey, out WarmLegDiagnosticState state))
+                    {
+                        state.Connected = false;
+                        state.Ready = false;
+                        state.ConnectedSinceUtc = DateTime.MinValue;
+                    }
 
-                state.Connected = true;
-                state.Ready = false;
-                state.ConnectedSinceUtc = DateTime.UtcNow;
-                _coinTradeReadyLogged.Remove(coin);
-
-                _bot.SendBotLog(
-                    $"🔥 WARM START {coin} {exchange} reason={reason}",
-                    LogMessageType.System);
-                return;
+                    _coinTradeReadyLogged.Remove(coin);
+                }
             }
 
-            if (!connected && wasConnected)
+            if (connected && !wasConnected && warmLogReason != null)
             {
-                if (_warmLegDiagnostics.TryGetValue(legKey, out WarmLegDiagnosticState state))
-                {
-                    state.Connected = false;
-                    state.Ready = false;
-                    state.ConnectedSinceUtc = DateTime.MinValue;
-                }
-
-                _coinTradeReadyLogged.Remove(coin);
+                _bot.SendBotLog(
+                    $"🔥 WARM START {coin} {exchange} reason={warmLogReason}",
+                    LogMessageType.System);
             }
         }
 
@@ -4111,22 +4123,31 @@ namespace OsEngine.Robots.Arbitrage
 
                 bool longReady = IsLegReady(pair.LongExIdx, coin);
                 bool shortReady = IsLegReady(pair.ShortExIdx, coin);
-                UpdateLegReadyState(pair.LongExIdx, coin, longReady);
-                UpdateLegReadyState(pair.ShortExIdx, coin, shortReady);
+                string warmReadyLog = null;
 
-                if (longReady && shortReady)
+                lock (_bot.Sync)
                 {
-                    if (_coinTradeReadyLogged.Add(coin))
+                    UpdateLegReadyState(pair.LongExIdx, coin, longReady);
+                    UpdateLegReadyState(pair.ShortExIdx, coin, shortReady);
+
+                    if (longReady && shortReady)
                     {
-                        double warmSeconds = GetCoinWarmSeconds(pair);
-                        _bot.SendBotLog(
-                            $"✅ WARM READY {coin} long={pair.LongExName} short={pair.ShortExName} after={warmSeconds:F0}s",
-                            LogMessageType.System);
+                        if (_coinTradeReadyLogged.Add(coin))
+                        {
+                            double warmSeconds = GetCoinWarmSeconds(pair);
+                            warmReadyLog =
+                                $"✅ WARM READY {coin} long={pair.LongExName} short={pair.ShortExName} after={warmSeconds:F0}s";
+                        }
+                    }
+                    else
+                    {
+                        _coinTradeReadyLogged.Remove(coin);
                     }
                 }
-                else
+
+                if (!string.IsNullOrEmpty(warmReadyLog))
                 {
-                    _coinTradeReadyLogged.Remove(coin);
+                    _bot.SendBotLog(warmReadyLog, LogMessageType.System);
                 }
             }
 
@@ -4134,6 +4155,14 @@ namespace OsEngine.Robots.Arbitrage
         }
 
         private void PruneWarmDiagnostics()
+        {
+            lock (_bot.Sync)
+            {
+                PruneWarmDiagnosticsCore();
+            }
+        }
+
+        private void PruneWarmDiagnosticsCore()
         {
             if (!_bot.EnableDebugLogs.ValueBool)
             {

@@ -1,10 +1,10 @@
 FundingSignalCarryTradePNLBot (production executor)
-Version: 1.3.72
+Version: 1.3.73
 Platform: OsEngine 2.0.1.8
 Date: 2026-07-13
 
-Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.86
+Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.87
 
+Changes: v1.3.73 — наследует core v1.6.87 (warm-state lock: fix poll tick concurrent dictionary). Память: без новых полей/static-коллекций/таймеров.
 Changes: v1.3.72 — наследует core v1.6.86 (Best PNL book-walk: liq=bad → runner-up в funding-окне). Память: без новых полей/static-коллекций/таймеров.
 Changes: v1.3.71 — наследует core v1.6.85 (StringLogThrottle: fix poll tick Remove(null)). Память: без новых полей/static-коллекций/таймеров.
-Changes: v1.3.70 — наследует core v1.6.84 (блок re-entry на coin с open legs в Best PNL with open).
