@@ -3105,6 +3105,83 @@ public class FundingSignalCarryTradeSupportTests
     }
 
     [Fact]
+    public void OpeningRollback_ResolveRollbackCloseVolume_ProtectsForeignComment_UsesJournalOnly()
+    {
+        decimal volume = CarryTradeOpeningRollbackLogic.ResolveRollbackCloseVolume(
+            3832m,
+            7287m,
+            protectForeignPortfolioResidual: true);
+        Assert.Equal(3832m, volume);
+    }
+
+    [Fact]
+    public void OpeningRollback_ShouldSkipPortfolioResidualSweep_WhenForeignComment()
+    {
+        Assert.True(CarryTradeOpeningRollbackLogic.ShouldSkipPortfolioResidualSweep(true));
+        Assert.False(CarryTradeOpeningRollbackLogic.ShouldSkipPortfolioResidualSweep(false));
+    }
+
+    [Fact]
+    public void OpeningRollback_TryGetOtherOpenCommentOnCoin_FindsForeignPair()
+    {
+        var candidates = new List<(string UniqueComment, string Coin, bool HasOpenLegs)>
+        {
+            ("SKL_20260711_075812452_149", "SKL", true),
+            ("SKL_20260710_115704792_394", "SKL", true),
+        };
+
+        Assert.True(CarryTradeOpeningRollbackLogic.TryGetOtherOpenCommentOnCoin(
+            "SKL_20260711_075812452_149",
+            "SKL",
+            candidates,
+            out string foreign));
+        Assert.Equal("SKL_20260710_115704792_394", foreign);
+    }
+
+    [Fact]
+    public void OpeningRollback_TryGetOtherOpenCommentFromLegs_FindsForeignJournalLeg()
+    {
+        var legs = new List<(string SignalTypeOpen, bool IsLive)>
+        {
+            ("SKL_20260711_075812452_149", true),
+            ("SKL_20260710_115704792_394", true),
+            ("CarryTradeOpeningResidualSweep", true),
+        };
+
+        Assert.True(CarryTradeOpeningRollbackLogic.TryGetOtherOpenCommentFromLegs(
+            "SKL_20260711_075812452_149",
+            "SKL",
+            legs,
+            out string foreign));
+        Assert.Equal("SKL_20260710_115704792_394", foreign);
+    }
+
+    [Fact]
+    public void OpeningRollback_IsPortfolioJournalMismatch_DetectsStackedVolume()
+    {
+        Assert.True(CarryTradeOpeningRollbackLogic.IsPortfolioJournalMismatch(
+            longJournal: 3832m,
+            shortJournal: 3832m,
+            longPortfolio: 7287m,
+            shortPortfolio: 7287m));
+        Assert.False(CarryTradeOpeningRollbackLogic.IsPortfolioJournalMismatch(
+            3832m, 3832m, 3832m, 3832m));
+    }
+
+    [Fact]
+    public void OpeningRollback_FormatAlerts_ContainMismatchMarker()
+    {
+        string sweep = CarryTradeOpeningRollbackLogic.FormatResidualSweepBlockedAlert(
+            "SKL", "SKL_old", isLong: true, portfolioResidual: 7287m);
+        Assert.Contains("portfolio≠journal", sweep);
+        Assert.Contains("residual sweep пропущен", sweep);
+
+        string alert = CarryTradeOpeningRollbackLogic.FormatPortfolioJournalMismatchAlert(
+            "SKL", "SKL_new", 3832m, 3832m, 7287m, 7287m);
+        Assert.Contains("portfolio≠journal", alert);
+    }
+
+    [Fact]
     public void OpeningRollback_CanClearOpeningStateAfterRollback_RequiresZeroResidual()
     {
         Assert.True(CarryTradeOpeningRollbackLogic.CanClearOpeningStateAfterRollback(

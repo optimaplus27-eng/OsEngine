@@ -15,12 +15,16 @@ namespace OsEngine.Robots.Arbitrage
     {
         private const int MinConnections = 2;
         private static readonly TimeSpan LegNotReadyLogThrottle = TimeSpan.FromMinutes(1);
+        private static readonly TimeSpan PortfolioJournalMismatchLogThrottle = TimeSpan.FromMinutes(5);
+        private static readonly TimeSpan ThrottleMapRetention = TimeSpan.FromHours(6);
 
         private readonly FundingSignalCarryTradeBot _bot;
         private readonly FundingSignalBotSharedState _shared;
         private readonly FundingSignalConnectionManager _connections;
         private readonly FundingSignalPositionLifecycle _lifecycle;
         private readonly Dictionary<string, DateTime> _lastLegNotReadyLog =
+            new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, DateTime> _lastPortfolioJournalMismatchLog =
             new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
 
         public FundingSignalTradeExecutor(
@@ -666,6 +670,119 @@ namespace OsEngine.Robots.Arbitrage
                     _bot.SavePairsTable();
                 }
             }
+
+            AuditOpenPairsPortfolioJournalMatch(now);
+            PruneThrottleMaps(now);
+        }
+
+        private void PruneThrottleMaps(DateTime nowUtc)
+        {
+            PruneOlderThan(_lastLegNotReadyLog, nowUtc, ThrottleMapRetention);
+            PruneOlderThan(_lastPortfolioJournalMismatchLog, nowUtc, ThrottleMapRetention);
+        }
+
+        private static void PruneOlderThan(Dictionary<string, DateTime> map, DateTime nowUtc, TimeSpan retention)
+        {
+            if (map == null || map.Count == 0)
+            {
+                return;
+            }
+
+            List<string> stale = null;
+            foreach (KeyValuePair<string, DateTime> kv in map)
+            {
+                if ((nowUtc - kv.Value) > retention)
+                {
+                    stale ??= new List<string>();
+                    stale.Add(kv.Key);
+                }
+            }
+
+            if (stale == null)
+            {
+                return;
+            }
+
+            for (int i = 0; i < stale.Count; i++)
+            {
+                map.Remove(stale[i]);
+            }
+        }
+
+        /// <summary>
+        /// Poll: алерт portfolio≠journal для открытых пар (throttled).
+        /// </summary>
+        public void AuditOpenPairsPortfolioJournalMatch(DateTime nowUtc)
+        {
+            if (_shared.IsDisposed || _bot.UsePaperTrading.ValueBool)
+            {
+                return;
+            }
+
+            List<CarryTradePair> openPairs;
+            lock (_bot.Sync)
+            {
+                openPairs = _shared.TradePairs
+                    .Where(OpenPositionConnectionPolicy.PairHasOpenLegs)
+                    .ToList();
+            }
+
+            foreach (CarryTradePair pair in openPairs)
+            {
+                if (!CarryTradePairCoinGuard.TryGetCoin(pair, out string coin))
+                {
+                    continue;
+                }
+
+                Position longPos = pair.PosLong > 0
+                    ? ResolvePositionByNumber(pair.LongExIdx, pair.SecurityName, pair.PosLong)
+                    : null;
+                Position shortPos = pair.PosShort > 0
+                    ? ResolvePositionByNumber(pair.ShortExIdx, pair.SecurityName, pair.PosShort)
+                    : null;
+
+                _connections.ResolvePairTabs(pair, out BotTabSimple tLong, out BotTabSimple tShort);
+                decimal longJournal = longPos != null
+                    && !CarryTradeOpeningRollbackLogic.IsJournalLegFullyClosed((int)longPos.State)
+                    ? Math.Abs(longPos.OpenVolume)
+                    : 0m;
+                decimal shortJournal = shortPos != null
+                    && !CarryTradeOpeningRollbackLogic.IsJournalLegFullyClosed((int)shortPos.State)
+                    ? Math.Abs(shortPos.OpenVolume)
+                    : 0m;
+                decimal longPortfolio = tLong != null ? ReadPortfolioLegResidual(tLong, isLong: true) : 0m;
+                decimal shortPortfolio = tShort != null ? ReadPortfolioLegResidual(tShort, isLong: false) : 0m;
+
+                if (!CarryTradeOpeningRollbackLogic.IsPortfolioJournalMismatch(
+                        longJournal,
+                        shortJournal,
+                        longPortfolio,
+                        shortPortfolio))
+                {
+                    continue;
+                }
+
+                string throttleKey = coin + "|portfolio≠journal|" + (pair.UniqueComment ?? string.Empty);
+                if (!StringLogThrottle.ShouldProcess(
+                        _bot.Sync,
+                        _lastPortfolioJournalMismatchLog,
+                        throttleKey,
+                        PortfolioJournalMismatchLogThrottle,
+                        nowUtc))
+                {
+                    continue;
+                }
+
+                _bot.SendBotLog(
+                    CarryTradeOpeningRollbackLogic.FormatPortfolioJournalMismatchAlert(
+                        coin,
+                        pair.UniqueComment,
+                        longJournal,
+                        shortJournal,
+                        longPortfolio,
+                        shortPortfolio),
+                    LogMessageType.Error);
+            }
         }
 
         public bool TryConfirmRegisteredOpen(CarryTradePair pair, out string reason)
@@ -861,6 +978,8 @@ namespace OsEngine.Robots.Arbitrage
                 ? ResolvePositionByNumber(isLong ? pair.LongExIdx : pair.ShortExIdx, pair.SecurityName, posNumber)
                 : null;
 
+            bool protectForeign = TryResolveForeignOpenComment(pair, out string foreignComment);
+
             if (pos != null && !CarryTradeOpeningRollbackLogic.IsJournalLegFullyClosed((int)pos.State))
             {
                 TryRollbackRegisteredLeg(
@@ -868,7 +987,21 @@ namespace OsEngine.Robots.Arbitrage
                     isLong,
                     CarryTradeOpeningRollbackLogic.ResidualSweepCloseSignal,
                     pos,
-                    portfolioResidual);
+                    portfolioResidual,
+                    protectForeign,
+                    foreignComment);
+                return;
+            }
+
+            if (CarryTradeOpeningRollbackLogic.ShouldSkipPortfolioResidualSweep(protectForeign))
+            {
+                _bot.SendBotLog(
+                    CarryTradeOpeningRollbackLogic.FormatResidualSweepBlockedAlert(
+                        pair.SecurityName,
+                        foreignComment,
+                        isLong,
+                        portfolioResidual),
+                    LogMessageType.Error);
                 return;
             }
 
@@ -881,6 +1014,70 @@ namespace OsEngine.Robots.Arbitrage
                 $"🧹 {pair.SecurityName}: post-rollback sweep {(isLong ? "long" : "short")} " +
                 $"residual={portfolioResidual:F4} ({closeSignal})",
                 LogMessageType.System);
+        }
+
+        private bool TryResolveForeignOpenComment(CarryTradePair pair, out string foreignComment)
+        {
+            foreignComment = null;
+            if (pair == null || !CarryTradePairCoinGuard.TryGetCoin(pair, out string coin))
+            {
+                return false;
+            }
+
+            List<(string UniqueComment, string Coin, bool HasOpenLegs)> pairCandidates;
+            lock (_bot.Sync)
+            {
+                pairCandidates = new List<(string, string, bool)>(_shared.TradePairs.Count);
+                foreach (CarryTradePair other in _shared.TradePairs)
+                {
+                    if (other == null || !CarryTradePairCoinGuard.TryGetCoin(other, out string otherCoin))
+                    {
+                        continue;
+                    }
+
+                    bool hasOpen =
+                        OpenPositionConnectionPolicy.PairHasOpenLegs(other)
+                        || CarryTradeOpeningInProgressLogic.IsOpeningInProgress(other);
+                    pairCandidates.Add((other.UniqueComment ?? string.Empty, otherCoin, hasOpen));
+                }
+            }
+
+            if (CarryTradeOpeningRollbackLogic.TryGetOtherOpenCommentOnCoin(
+                    pair.UniqueComment,
+                    coin,
+                    pairCandidates,
+                    out foreignComment))
+            {
+                return true;
+            }
+
+            var legs = new List<(string SignalTypeOpen, bool IsLive)>();
+            foreach (BotTabSimple candidateTab in _connections.EnumerateAllScreenerTabs())
+            {
+                if (candidateTab?.PositionsAll == null)
+                {
+                    continue;
+                }
+
+                foreach (Position live in CarryTradeJournalSnapshot.SnapshotPositions(candidateTab.PositionsAll))
+                {
+                    if (live == null)
+                    {
+                        continue;
+                    }
+
+                    bool isLive = live.State == PositionStateType.Open
+                        || live.State == PositionStateType.Opening
+                        || live.State == PositionStateType.Closing;
+                    legs.Add((live.SignalTypeOpen ?? string.Empty, isLive));
+                }
+            }
+
+            return CarryTradeOpeningRollbackLogic.TryGetOtherOpenCommentFromLegs(
+                pair.UniqueComment,
+                coin,
+                legs,
+                out foreignComment);
         }
 
         private static void FlattenMarketExposure(
@@ -1058,6 +1255,26 @@ namespace OsEngine.Robots.Arbitrage
             Position pos,
             decimal portfolioResidual)
         {
+            bool protectForeign = TryResolveForeignOpenComment(pair, out string foreignComment);
+            TryRollbackRegisteredLeg(
+                pair,
+                isLong,
+                closeSignal,
+                pos,
+                portfolioResidual,
+                protectForeign,
+                foreignComment);
+        }
+
+        private void TryRollbackRegisteredLeg(
+            CarryTradePair pair,
+            bool isLong,
+            string closeSignal,
+            Position pos,
+            decimal portfolioResidual,
+            bool protectForeignPortfolioResidual,
+            string foreignComment)
+        {
             if (pair == null || pos == null)
             {
                 return;
@@ -1078,10 +1295,24 @@ namespace OsEngine.Robots.Arbitrage
 
             decimal closeVolume = CarryTradeOpeningRollbackLogic.ResolveRollbackCloseVolume(
                 pos.OpenVolume,
-                portfolioResidual);
+                portfolioResidual,
+                protectForeignPortfolioResidual);
             if (closeVolume <= 0m)
             {
                 return;
+            }
+
+            if (protectForeignPortfolioResidual
+                && Math.Abs(portfolioResidual) > Math.Abs(pos.OpenVolume))
+            {
+                _bot.SendBotLog(
+                    CarryTradeOpeningRollbackLogic.FormatResidualSweepBlockedAlert(
+                        pair.SecurityName,
+                        foreignComment,
+                        isLong,
+                        portfolioResidual)
+                    + $"; откат journal-ноги #{posNumber} vol={closeVolume:F4} (без portfolio sweep)",
+                    LogMessageType.Error);
             }
 
             try

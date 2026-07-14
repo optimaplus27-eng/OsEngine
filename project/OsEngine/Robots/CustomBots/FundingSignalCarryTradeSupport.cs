@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.89";
+        public const string Version = "1.6.90";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -46,7 +46,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.75";
+        public const string Version = "1.3.76";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -5927,11 +5927,151 @@ namespace OsEngine.Robots.Arbitrage
             return false;
         }
 
-        public static decimal ResolveRollbackCloseVolume(decimal journalOpenVolume, decimal portfolioResidualVolume)
+        /// <param name="protectForeignPortfolioResidual">
+        /// true — на монете есть другой open comment: закрываем только journal-ногу,
+        /// не max(journal, portfolio) (иначе можно срезать чужой stacked объём и перевернуть сторону).
+        /// </param>
+        public static decimal ResolveRollbackCloseVolume(
+            decimal journalOpenVolume,
+            decimal portfolioResidualVolume,
+            bool protectForeignPortfolioResidual = false)
         {
             decimal journal = Math.Abs(journalOpenVolume);
+            if (protectForeignPortfolioResidual)
+            {
+                return journal;
+            }
+
             decimal portfolio = Math.Abs(portfolioResidualVolume);
             return Math.Max(journal, portfolio);
+        }
+
+        /// <summary>
+        /// Residual FlattenMarketExposure запрещён, если на монете жив другой UniqueComment.
+        /// </summary>
+        public static bool ShouldSkipPortfolioResidualSweep(bool hasOtherOpenCommentOnCoin) =>
+            hasOtherOpenCommentOnCoin;
+
+        /// <summary>
+        /// Другой open carry-comment на той же монете (TradePairs или journal legs).
+        /// </summary>
+        public static bool TryGetOtherOpenCommentOnCoin(
+            string ownUniqueComment,
+            string pairCoin,
+            IEnumerable<(string UniqueComment, string Coin, bool HasOpenLegs)> pairCandidates,
+            out string foreignComment)
+        {
+            foreignComment = null;
+            if (string.IsNullOrWhiteSpace(pairCoin) || pairCandidates == null)
+            {
+                return false;
+            }
+
+            foreach ((string UniqueComment, string Coin, bool HasOpenLegs) candidate in pairCandidates)
+            {
+                if (!candidate.HasOpenLegs
+                    || string.IsNullOrWhiteSpace(candidate.UniqueComment)
+                    || string.IsNullOrWhiteSpace(candidate.Coin))
+                {
+                    continue;
+                }
+
+                if (string.Equals(candidate.UniqueComment, ownUniqueComment, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                if (!string.Equals(candidate.Coin, pairCoin, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                foreignComment = candidate.UniqueComment;
+                return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Журнальные ноги на табах: carry SignalTypeOpen той же монеты, но не own UniqueComment.
+        /// </summary>
+        public static bool TryGetOtherOpenCommentFromLegs(
+            string ownUniqueComment,
+            string pairCoin,
+            IEnumerable<(string SignalTypeOpen, bool IsLive)> legs,
+            out string foreignComment)
+        {
+            foreignComment = null;
+            if (string.IsNullOrWhiteSpace(pairCoin) || legs == null)
+            {
+                return false;
+            }
+
+            foreach ((string SignalTypeOpen, bool IsLive) leg in legs)
+            {
+                if (!leg.IsLive || string.IsNullOrWhiteSpace(leg.SignalTypeOpen))
+                {
+                    continue;
+                }
+
+                if (!CarryTradeSignalComment.IsCarryTradeOpenSignal(leg.SignalTypeOpen))
+                {
+                    continue;
+                }
+
+                if (CarryTradeJournalLegTabPolicy.MatchesUniqueComment(leg.SignalTypeOpen, ownUniqueComment))
+                {
+                    continue;
+                }
+
+                if (!CarryTradeJournalLegTabPolicy.TryParsePairCoin(leg.SignalTypeOpen, out string commentCoin)
+                    || !string.Equals(commentCoin, pairCoin, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                foreignComment = leg.SignalTypeOpen;
+                return true;
+            }
+
+            return false;
+        }
+
+        public static string FormatResidualSweepBlockedAlert(
+            string coin,
+            string foreignComment,
+            bool isLong,
+            decimal portfolioResidual)
+        {
+            string side = isLong ? "long" : "short";
+            return
+                $"⛔ {coin ?? "?"}: residual sweep пропущен — на монете другой open comment=" +
+                $"{foreignComment ?? "?"}; portfolio≠journal ({side} port={portfolioResidual:F4})";
+        }
+
+        public static string FormatPortfolioJournalMismatchAlert(
+            string coin,
+            string uniqueComment,
+            decimal longJournal,
+            decimal shortJournal,
+            decimal longPortfolio,
+            decimal shortPortfolio)
+        {
+            return
+                $"⛔ {coin ?? "?"}: portfolio≠journal comment={uniqueComment ?? "?"} " +
+                $"(long j={longJournal:F4}/p={longPortfolio:F4}, short j={shortJournal:F4}/p={shortPortfolio:F4})";
+        }
+
+        public static bool IsPortfolioJournalMismatch(
+            decimal longJournal,
+            decimal shortJournal,
+            decimal longPortfolio,
+            decimal shortPortfolio,
+            decimal residualTolerance = 0m)
+        {
+            return Math.Abs(longJournal - longPortfolio) > residualTolerance
+                || Math.Abs(shortJournal - shortPortfolio) > residualTolerance;
         }
 
         public static bool IsJournalLegFullyClosed(int? positionStateCode)
