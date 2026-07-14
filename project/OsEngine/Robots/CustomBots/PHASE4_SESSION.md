@@ -3,7 +3,7 @@
 **Старт:** 2026-07-13 10:30 UTC  
 **Runbook:** [RUNBOOK_SmartMoneyDivergence_Phase4.md](RUNBOOK_SmartMoneyDivergence_Phase4.md)  
 **Вариант:** A (scanner 4 биржи REST + executor binance)  
-**Версии:** Scanner **1.3.0** / Executor **1.5.4**  
+**Версии:** Scanner **1.3.0** / Executor **1.5.5**  
 **Репо:** `C:\OsEngine-master — TEST` (ветка `feat/smart-money-executor-v1.5.1`)  
 **Live-репо (не трогать):** `C:\OsEngine-master` — отдельный `OsEngine.exe` для pricePNL  
 **Статус:** IN PROGRESS
@@ -35,7 +35,7 @@ project\OsEngine\bin\Debug\start_test_osengine_robots_light.bat
 
 - [x] Каталоги `C:\FundingArbitrageSignalsBot\data\signals` и `snapshots`
 - [ ] `.\scripts\Start-SmartMoneyPhase4.ps1` (build + launch OsEngine из TEST)
-- [ ] Init-лог: `SmartMoneyDivergenceScannerBot v1.3.0` + `SmartMoneyDivergenceExecutorBot v1.5.4`
+- [ ] Init-лог: `SmartMoneyDivergenceScannerBot v1.3.0` + `SmartMoneyDivergenceExecutorBot v1.5.5`
 - [ ] Smart Money unit-тесты green (43 passed)
 
 ---
@@ -77,7 +77,7 @@ project\OsEngine\bin\Debug\start_test_osengine_robots_light.bat
 
 ---
 
-## Чеклист Phase 4 (v1.5.4)
+## Чеклист Phase 4 (v1.5.5)
 
 ```
 Дата начала: 2026-07-13   Оператор: ___________
@@ -96,6 +96,7 @@ project\OsEngine\bin\Debug\start_test_osengine_robots_light.bat
 [ ] PNL Report: сделка в таблице
 [ ] OnlyClose: закрыл без re-entry
 [ ] Restart executor: ♻️ paper restored (multi-position)
+[ ] v1.5.5: provision IsOn=true для выключенных в SecuritiesNames (📎 … IsOn=true)
 [ ] v1.5.4: provision из CSV без Select All (📎 SmartMoney provision в логе)
 [ ] v1.5.3: нет poll overlap storm (⏭️ редко OK)
 [ ] 24h без crash / hang scan
@@ -114,7 +115,8 @@ PASS / FAIL: ___
 | 2026-07-11 09:52 | Первый `📤 SmartMoney CSV` (2 сигнала, CoinGlass) — prev session | [x] |
 | 2026-07-11 09:49 | `📥 SmartMoney CSV` в executor — prev session | [x] |
 | 2026-07-11 09:54 | `[PAPER] LONG GPS/USDT` — prev session | [x] |
-| 2026-07-13 | v1.5.4 provision + memory audit + build | [ ] |
+| 2026-07-14 | v1.5.5 IsOn provision fix + memory audit + build | [ ] |
+| 2026-07-13 | v1.5.4 provision + memory audit + build | [x] |
 | 2026-07-13 | v1.5.3 build + commit | [x] |
 | | `⏳ confirm 2/2` | [ ] |
 | | `[PAPER] CLOSED` | [ ] |

@@ -5,7 +5,7 @@
 | Роль | Бот | CSV |
 |------|-----|-----|
 | **Scanner (writer)** | `SmartMoneyDivergenceScannerBot` v1.3.0 | `smart_money_signals.csv` |
-| **Executor (reader)** | `SmartMoneyDivergenceExecutorBot` v1.5.4 | читает тот же файл |
+| **Executor (reader)** | `SmartMoneyDivergenceExecutorBot` v1.5.5 | читает тот же файл |
 
 Связь — только через CSV. Не смешивать с `FundingSignalCarryTradeBot` / `current.csv`.
 
@@ -27,7 +27,7 @@ flowchart LR
 
     CSV[(smart_money_signals.csv)]
 
-    subgraph Executor["SmartMoneyDivergenceExecutorBot v1.5.4"]
+    subgraph Executor["SmartMoneyDivergenceExecutorBot v1.5.5"]
         CSVR[SmartMoneySignalCsvParser]
         CONF[Confirm cycles]
         FILT[Open Filters\nPriority / coin limits]
@@ -272,7 +272,7 @@ flowchart LR
 - Phase 4 runbook: [`RUNBOOK_SmartMoneyDivergence_Phase4.md`](RUNBOOK_SmartMoneyDivergence_Phase4.md)
 - Сборка: `dotnet build OsEngine.sln`
 
-### Память (аудит v1.3.0 scanner / v1.5.4 executor)
+### Память (аудит v1.3.0 scanner / v1.5.5 executor)
 
 | Компонент | Политика |
 |-----------|----------|
@@ -293,7 +293,7 @@ flowchart LR
 | UI | `DisposeUi` закрывает PNL form |
 | Support | stateless logic; `SmartMoneyOpenPositionStore.FileSync` только на I/O |
 
-Аудит v1.5.4: утечек не найдено; provision добавляет bounded session exclusion (`_sessionExcludedCoinKeys` Clear в `DeleteBot`); без static Dictionary; `_refetchCts` cancel+Dispose (v1.5.3).
+Аудит v1.5.5: утечек не найдено; IsOn-activate только мутирует существующий `ActivatedSecurity` (без новых коллекций); `_sessionExcludedCoinKeys` Clear в `DeleteBot`; без static Dictionary.
 
 ---
 
@@ -307,6 +307,13 @@ flowchart LR
 - CoinGlass → **legacy** (`CoinGlass (legacy)`)
 - **Memory audit:** `_catalogRefreshCts` Dispose; `TradableInstrumentsCache.Clear`; `_dynamicTradFiBaseCoins = null`; `_isDisposed` guard в async
 - Unit-тесты: `SmartMoneyUniverseResolver_*`, `SmartMoneyLightMetricsFetcher_FilterUniverse_*`
+
+### Executor v1.5.5 (2026-07-14) — provision IsOn=true
+
+- Монеты уже в `SecuritiesNames` с **`IsOn=false`** (Select All / выключенные) не создавали вкладку; provision думал «уже есть» и молчал (без `📎`)
+- Fix: `MergeCoinIntoScreenerSecurities` включает `IsOn=true` → `TryReLoadTabs` → лог `📎 … (IsOn=true)`
+- **Memory audit:** без новых instance-коллекций; мутация существующего `ActivatedSecurity`
+- Unit-тесты: `GetListedSecurityState` / `NeedsTabReloadAfterListChange`
 
 ### Executor v1.5.4 (2026-07-13) — on-demand coin provision
 

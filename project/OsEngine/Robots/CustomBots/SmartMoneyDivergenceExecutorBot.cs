@@ -1909,15 +1909,17 @@ namespace OsEngine.Robots.Arbitrage
 
             MaybeReloadSecuritiesForProvision(server);
 
-            bool alreadyListed = SmartMoneyScreenerProvisionLogic.ScreenerAlreadyHasCoin(
-                _screener.SecuritiesNames.Select(s => s.SecurityName),
-                coin,
-                normalizedExchangeId,
-                symbolExample,
-                suffixes);
-            int added = MergeCoinIntoScreenerSecurities(coin, server, normalizedExchangeId, symbolExample);
+            SmartMoneyScreenerProvisionLogic.ListedSecurityState listStateBefore =
+                SmartMoneyScreenerProvisionLogic.GetListedSecurityState(
+                    _screener.SecuritiesNames.Select(s => (s.SecurityName, s.IsOn)),
+                    coin,
+                    normalizedExchangeId,
+                    symbolExample,
+                    suffixes);
 
-            if (added == 0 && !alreadyListed)
+            int changed = MergeCoinIntoScreenerSecurities(coin, server, normalizedExchangeId, symbolExample);
+
+            if (changed == 0 && listStateBefore == SmartMoneyScreenerProvisionLogic.ListedSecurityState.Missing)
             {
                 if (IsExchangeSecuritiesCatalogReady(server, normalizedExchangeId, symbolExample) &&
                     !IsCoinListedOnExchange(server, coin, normalizedExchangeId, symbolExample))
@@ -1928,9 +1930,9 @@ namespace OsEngine.Robots.Arbitrage
                 return false;
             }
 
-            if (!CarryTradeCoinProvisionLogic.NeedsTabReloadAfterMerge(
-                    added,
-                    alreadyListed,
+            if (!SmartMoneyScreenerProvisionLogic.NeedsTabReloadAfterListChange(
+                    changed,
+                    listStateBefore,
                     tabExists: false))
             {
                 return FindTabForSymbol(symbol, exchangeId) != null;
@@ -1954,10 +1956,13 @@ namespace OsEngine.Robots.Arbitrage
                     LogMessageType.System);
             }
 
-            if (added > 0)
+            if (changed > 0)
             {
+                string action = listStateBefore == SmartMoneyScreenerProvisionLogic.ListedSecurityState.Inactive
+                    ? "IsOn=true"
+                    : $"SecuritiesNames +{changed}";
                 SendNewLogMessage(
-                    $"📎 SmartMoney provision: {coin} → {normalizedExchangeId} (SecuritiesNames +{added})",
+                    $"📎 SmartMoney provision: {coin} → {normalizedExchangeId} ({action})",
                     LogMessageType.System);
             }
 
@@ -2022,14 +2027,28 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             string suffixes = _suffixesToStrip.ValueString;
-            if (SmartMoneyScreenerProvisionLogic.ScreenerAlreadyHasCoin(
-                    _screener.SecuritiesNames.Select(s => s.SecurityName),
-                    coin,
-                    exchangeId,
-                    symbolExample,
-                    suffixes))
+            for (int i = 0; i < _screener.SecuritiesNames.Count; i++)
             {
-                return 0;
+                ActivatedSecurity entry = _screener.SecuritiesNames[i];
+                if (entry == null ||
+                    !ExchangeSymbolTemplate.SecurityMatchesCoin(
+                        entry.SecurityName,
+                        coin,
+                        exchangeId,
+                        symbolExample,
+                        suffixes))
+                {
+                    continue;
+                }
+
+                // Screener уже знает монету, но IsOn=false → TryCreateTab пропускает вкладку.
+                if (entry.IsOn)
+                {
+                    return 0;
+                }
+
+                entry.IsOn = true;
+                return 1;
             }
 
             string secClassFilter = _screener.SecuritiesClass;

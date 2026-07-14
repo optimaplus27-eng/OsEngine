@@ -4193,6 +4193,46 @@ public class FundingSignalCarryTradeSupportTests
     }
 
     [Fact]
+    public void SmartMoneyScreenerProvisionLogic_GetListedSecurityState_DetectsInactive()
+    {
+        var entries = new[]
+        {
+            ("BTCUSDT", true),
+            ("ZROUSDT", false)
+        };
+
+        Assert.Equal(
+            SmartMoneyScreenerProvisionLogic.ListedSecurityState.Inactive,
+            SmartMoneyScreenerProvisionLogic.GetListedSecurityState(
+                entries, "ZRO", "binance", "BTCUSDT", ".P, USDT"));
+        Assert.Equal(
+            SmartMoneyScreenerProvisionLogic.ListedSecurityState.Active,
+            SmartMoneyScreenerProvisionLogic.GetListedSecurityState(
+                entries, "BTC", "binance", "BTCUSDT", ".P, USDT"));
+        Assert.Equal(
+            SmartMoneyScreenerProvisionLogic.ListedSecurityState.Missing,
+            SmartMoneyScreenerProvisionLogic.GetListedSecurityState(
+                entries, "SOL", "binance", "BTCUSDT", ".P, USDT"));
+    }
+
+    [Fact]
+    public void SmartMoneyScreenerProvisionLogic_NeedsTabReload_AfterInactiveActivate()
+    {
+        Assert.True(SmartMoneyScreenerProvisionLogic.NeedsTabReloadAfterListChange(
+            securitiesChanged: 1,
+            SmartMoneyScreenerProvisionLogic.ListedSecurityState.Inactive,
+            tabExists: false));
+        Assert.True(SmartMoneyScreenerProvisionLogic.NeedsTabReloadAfterListChange(
+            securitiesChanged: 0,
+            SmartMoneyScreenerProvisionLogic.ListedSecurityState.Active,
+            tabExists: false));
+        Assert.False(SmartMoneyScreenerProvisionLogic.NeedsTabReloadAfterListChange(
+            securitiesChanged: 0,
+            SmartMoneyScreenerProvisionLogic.ListedSecurityState.Missing,
+            tabExists: false));
+    }
+
+    [Fact]
     public void SmartMoneyScreenerProvisionLogic_ScreenerSupportsExchange_MatchesServerAndTabs()
     {
         Assert.True(SmartMoneyScreenerProvisionLogic.ScreenerSupportsExchange(

@@ -18,7 +18,7 @@ namespace OsEngine.Robots.Arbitrage
     public static class SmartMoneyDivergenceVersion
     {
         public const string ScannerVersion = "1.3.0";
-        public const string ExecutorVersion = "1.5.4";
+        public const string ExecutorVersion = "1.5.5";
         public const string ScannerBotName = "SmartMoneyDivergenceScannerBot";
         public const string ExecutorBotName = "SmartMoneyDivergenceExecutorBot";
     }
@@ -440,6 +440,16 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class SmartMoneyScreenerProvisionLogic
     {
+        /// <summary>
+        /// Запись в SecuritiesNames: Inactive→нужно IsOn=true; Active→уже включена; Missing→добавить из catalog.
+        /// </summary>
+        public enum ListedSecurityState
+        {
+            Missing = 0,
+            Active = 1,
+            Inactive = 2
+        }
+
         public static bool ScreenerAlreadyHasCoin(
             IEnumerable<string> securitiesNames,
             string coin,
@@ -471,6 +481,57 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return false;
+        }
+
+        public static ListedSecurityState GetListedSecurityState(
+            IEnumerable<(string Name, bool IsOn)> securitiesNames,
+            string coin,
+            string exchangeId,
+            string symbolExample,
+            string suffixes)
+        {
+            if (securitiesNames == null || string.IsNullOrWhiteSpace(coin))
+            {
+                return ListedSecurityState.Missing;
+            }
+
+            foreach ((string name, bool isOn) in securitiesNames)
+            {
+                if (string.IsNullOrWhiteSpace(name))
+                {
+                    continue;
+                }
+
+                if (!ExchangeSymbolTemplate.SecurityMatchesCoin(
+                        name,
+                        coin,
+                        exchangeId,
+                        symbolExample,
+                        suffixes))
+                {
+                    continue;
+                }
+
+                return isOn ? ListedSecurityState.Active : ListedSecurityState.Inactive;
+            }
+
+            return ListedSecurityState.Missing;
+        }
+
+        /// <summary>
+        /// После merge/activate нужен TryReLoadTabs, если вкладки ещё нет.
+        /// </summary>
+        public static bool NeedsTabReloadAfterListChange(
+            int securitiesChanged,
+            ListedSecurityState listStateBeforeChange,
+            bool tabExists)
+        {
+            if (tabExists)
+            {
+                return false;
+            }
+
+            return securitiesChanged > 0 || listStateBeforeChange == ListedSecurityState.Active;
         }
 
         public static (string Name, string NameClass)? TryFindSecurityForCoin(
