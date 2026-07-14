@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.87";
+        public const string Version = "1.6.88";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -34,7 +34,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.73";
+        public const string Version = "1.3.74";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -7031,6 +7031,12 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class CarryTradeOiCascadeExitLogic
     {
+        /// <summary>
+        /// Не закрывать по OI cascade сразу после входа — нога может ещё Opening;
+        /// иначе CloseAtMarket бьёт только готовую ногу → сирота (1000XEC 14.07).
+        /// </summary>
+        public static readonly TimeSpan PostOpenGrace = TimeSpan.FromSeconds(120);
+
         public static bool ShouldSample(DateTime lastSampleUtc, DateTime nowUtc, int minIntervalMinutes)
         {
             if (minIntervalMinutes <= 0)
@@ -7044,6 +7050,29 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return (nowUtc.ToUniversalTime() - lastSampleUtc.ToUniversalTime()).TotalMinutes >= minIntervalMinutes;
+        }
+
+        /// <summary>
+        /// Блок cascade: opening-in-progress или возраст позиции &lt; <see cref="PostOpenGrace"/>.
+        /// </summary>
+        public static bool IsWithinPostOpenGrace(
+            bool openingInProgress,
+            DateTime entryTimeUtc,
+            DateTime nowUtc,
+            TimeSpan? grace = null)
+        {
+            if (openingInProgress)
+            {
+                return true;
+            }
+
+            if (entryTimeUtc.Year <= 1970)
+            {
+                return false;
+            }
+
+            TimeSpan window = grace ?? PostOpenGrace;
+            return (nowUtc.ToUniversalTime() - entryTimeUtc.ToUniversalTime()) < window;
         }
 
         public static bool ShouldForceExit(
@@ -7080,6 +7109,64 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return false;
+        }
+    }
+
+    /// <summary>
+    /// Recovery-пара с одной ногой — это сирота; штатный hedge не закрывает
+    /// (IntegrityAction.None при expectLong-only). Форс-close на poll.
+    /// </summary>
+    public static class CarryTradeRecoveryCloseLogic
+    {
+        public static bool ShouldForceCloseSingleLeg(
+            bool isRecoveryOnly,
+            int posLong,
+            int posShort)
+        {
+            if (!isRecoveryOnly)
+            {
+                return false;
+            }
+
+            bool hasLong = posLong > 0;
+            bool hasShort = posShort > 0;
+            return hasLong != hasShort;
+        }
+
+        /// <summary>
+        /// После CloseAtMarket не сбрасывать ownership, пока journal ещё имеет
+        /// Open/Opening/Closing по паре или обе ноги ожидались и close ещё «молодой».
+        /// </summary>
+        public static bool ShouldKeepPairOwnershipAfterCloseAttempt(
+            bool closeOrdersSentOk,
+            bool residualLiveLegsFound,
+            bool expectBothLegs,
+            DateTime closingSinceUtc,
+            DateTime nowUtc,
+            TimeSpan? settleGrace = null)
+        {
+            if (!closeOrdersSentOk)
+            {
+                return true;
+            }
+
+            if (residualLiveLegsFound)
+            {
+                return true;
+            }
+
+            if (!expectBothLegs)
+            {
+                return false;
+            }
+
+            if (closingSinceUtc.Year <= 1970)
+            {
+                return true;
+            }
+
+            TimeSpan grace = settleGrace ?? TimeSpan.FromSeconds(15);
+            return (nowUtc.ToUniversalTime() - closingSinceUtc.ToUniversalTime()) < grace;
         }
     }
 

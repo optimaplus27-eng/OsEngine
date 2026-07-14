@@ -4258,6 +4258,63 @@ public class FundingSignalCarryTradeSupportTests
     }
 
     [Fact]
+    public void CarryTradeOiCascadeExitLogic_IsWithinPostOpenGrace_OpeningOrFreshEntry()
+    {
+        DateTime now = new DateTime(2026, 7, 14, 3, 55, 11, DateTimeKind.Utc);
+        Assert.True(CarryTradeOiCascadeExitLogic.IsWithinPostOpenGrace(
+            openingInProgress: true,
+            entryTimeUtc: DateTime.MinValue,
+            nowUtc: now));
+        Assert.True(CarryTradeOiCascadeExitLogic.IsWithinPostOpenGrace(
+            openingInProgress: false,
+            entryTimeUtc: now.AddSeconds(-30),
+            nowUtc: now));
+        Assert.False(CarryTradeOiCascadeExitLogic.IsWithinPostOpenGrace(
+            openingInProgress: false,
+            entryTimeUtc: now.AddMinutes(-5),
+            nowUtc: now));
+    }
+
+    [Fact]
+    public void CarryTradeRecoveryCloseLogic_ShouldForceCloseSingleLeg()
+    {
+        Assert.True(CarryTradeRecoveryCloseLogic.ShouldForceCloseSingleLeg(true, posLong: 551, posShort: 0));
+        Assert.True(CarryTradeRecoveryCloseLogic.ShouldForceCloseSingleLeg(true, posLong: 0, posShort: 552));
+        Assert.False(CarryTradeRecoveryCloseLogic.ShouldForceCloseSingleLeg(true, posLong: 551, posShort: 552));
+        Assert.False(CarryTradeRecoveryCloseLogic.ShouldForceCloseSingleLeg(false, posLong: 551, posShort: 0));
+    }
+
+    [Fact]
+    public void CarryTradeRecoveryCloseLogic_KeepOwnership_ResidualOrFreshBothLegs()
+    {
+        DateTime now = new DateTime(2026, 7, 14, 3, 55, 11, DateTimeKind.Utc);
+        Assert.True(CarryTradeRecoveryCloseLogic.ShouldKeepPairOwnershipAfterCloseAttempt(
+            closeOrdersSentOk: true,
+            residualLiveLegsFound: true,
+            expectBothLegs: true,
+            closingSinceUtc: now,
+            nowUtc: now));
+        Assert.True(CarryTradeRecoveryCloseLogic.ShouldKeepPairOwnershipAfterCloseAttempt(
+            closeOrdersSentOk: true,
+            residualLiveLegsFound: false,
+            expectBothLegs: true,
+            closingSinceUtc: now,
+            nowUtc: now.AddSeconds(5)));
+        Assert.False(CarryTradeRecoveryCloseLogic.ShouldKeepPairOwnershipAfterCloseAttempt(
+            closeOrdersSentOk: true,
+            residualLiveLegsFound: false,
+            expectBothLegs: true,
+            closingSinceUtc: now,
+            nowUtc: now.AddSeconds(20)));
+        Assert.False(CarryTradeRecoveryCloseLogic.ShouldKeepPairOwnershipAfterCloseAttempt(
+            closeOrdersSentOk: true,
+            residualLiveLegsFound: false,
+            expectBothLegs: false,
+            closingSinceUtc: now,
+            nowUtc: now));
+    }
+
+    [Fact]
     public void OiSnapshotStore_TryRecordAndGetChangePct_1h()
     {
         string tmp = Path.Combine(Path.GetTempPath(), "oi_test_" + Guid.NewGuid().ToString("N") + ".csv");

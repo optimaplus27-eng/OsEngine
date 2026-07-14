@@ -1024,8 +1024,29 @@ namespace OsEngine.Robots.Arbitrage
             // ноги могли быть переставлены при funding-ориентации, либо индекс указывает на дубликат-вкладку.
             var tabsWithPositions = CollectPairPositionTabs(pair);
 
+            // Fix A: засекаем момент начала закрытия для дедлайна форс-закрытия.
+            if (pair.ClosingSinceUtc == DateTime.MinValue)
+            {
+                pair.ClosingSinceUtc = DateTime.UtcNow;
+            }
+
+            DateTime nowUtc = DateTime.UtcNow;
+            bool expectBothLegs = pair.PosLong > 0 && pair.PosShort > 0;
+
             if (tabsWithPositions.Count == 0)
             {
+                // Late-opening race: CloseAtMarket ушёл по одной ноге, вторая ещё не в PositionsAll.
+                // Не снимаем ownership сразу — иначе recovery поднимет сироту.
+                if (CarryTradeRecoveryCloseLogic.ShouldKeepPairOwnershipAfterCloseAttempt(
+                        closeOrdersSentOk: true,
+                        residualLiveLegsFound: PairHasRecoverableJournalLegs(pair),
+                        expectBothLegs: expectBothLegs,
+                        closingSinceUtc: pair.ClosingSinceUtc,
+                        nowUtc: nowUtc))
+                {
+                    return false;
+                }
+
                 // Fix E: paper-режим закрывает «в уме» ТОЛЬКО когда реальных позиций на вкладках нет.
                 // Если позиции есть (эмулятор/боевой коннектор) — закрываем их по-настоящему ниже.
                 // Ни на одной вкладке нет живых carry-позиций пары — считаем закрытой и чистим «зомби»-состояние,
@@ -1038,13 +1059,7 @@ namespace OsEngine.Robots.Arbitrage
                 return true;
             }
 
-            // Fix A: засекаем момент начала закрытия для дедлайна форс-закрытия.
-            if (pair.ClosingSinceUtc == DateTime.MinValue)
-            {
-                pair.ClosingSinceUtc = DateTime.UtcNow;
-            }
-
-            bool forceClose = (DateTime.UtcNow - pair.ClosingSinceUtc) >= ForceCloseAfter;
+            bool forceClose = (nowUtc - pair.ClosingSinceUtc) >= ForceCloseAfter;
 
             bool allOk = true;
             foreach (var kvp in tabsWithPositions)
@@ -1055,17 +1070,24 @@ namespace OsEngine.Robots.Arbitrage
                 }
             }
 
-            if (allOk)
+            var residualTabs = CollectPairPositionTabs(pair);
+            bool residualLive = residualTabs.Count > 0 || PairHasRecoverableJournalLegs(pair);
+            if (CarryTradeRecoveryCloseLogic.ShouldKeepPairOwnershipAfterCloseAttempt(
+                    closeOrdersSentOk: allOk,
+                    residualLiveLegsFound: residualLive,
+                    expectBothLegs: expectBothLegs,
+                    closingSinceUtc: pair.ClosingSinceUtc,
+                    nowUtc: nowUtc))
             {
-                _bot.OnPairPositionFullyClosed(pair);
-                ClearPairOpenState(pair);
-                ClearCloseWarn(pair);
-                pair.ClosingSinceUtc = DateTime.MinValue;
-                pair.OrphanAlerted = false;
-                return true;
+                return false;
             }
 
-            return false;
+            _bot.OnPairPositionFullyClosed(pair);
+            ClearPairOpenState(pair);
+            ClearCloseWarn(pair);
+            pair.ClosingSinceUtc = DateTime.MinValue;
+            pair.OrphanAlerted = false;
+            return true;
         }
 
         private Dictionary<BotTabSimple, List<Position>> CollectPairPositionTabs(CarryTradePair pair)

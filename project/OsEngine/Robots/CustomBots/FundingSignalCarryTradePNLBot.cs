@@ -159,7 +159,27 @@ namespace OsEngine.Robots.Arbitrage
         {
             reason = string.Empty;
 
-            if (CarryTradeOiCascadeExitLogic.ShouldForceExit(
+            if (CarryTradeRecoveryCloseLogic.ShouldForceCloseSingleLeg(
+                    pair.IsRecoveryOnly,
+                    pair.PosLong,
+                    pair.PosShort))
+            {
+                reason = "recovery single-leg orphan";
+                SendBotLog(
+                    $"🛑 {pair.SecurityName}: форс-закрытие сироты recovery " +
+                    $"(long#{pair.PosLong} short#{pair.PosShort})",
+                    LogMessageType.System);
+                pair.FundingOpenWindowMissed = true;
+                return true;
+            }
+
+            bool oiGrace = CarryTradeOiCascadeExitLogic.IsWithinPostOpenGrace(
+                CarryTradeOpeningInProgressLogic.IsOpeningInProgress(pair),
+                pair.EntryTime,
+                now);
+
+            if (!oiGrace &&
+                CarryTradeOiCascadeExitLogic.ShouldForceExit(
                     _enableOiCascadeExit.ValueBool,
                     _oiCascadeDropPct.ValueDecimal,
                     pair.OiChangeLookbackLongKnown,
