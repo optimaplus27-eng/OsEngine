@@ -908,7 +908,7 @@ namespace OsEngine.Robots.Arbitrage
                 }
                 catch (Exception ex) when (ex is InvalidOperationException || ex is IndexOutOfRangeException)
                 {
-                    if (_bot.EnableDebugLogs.ValueBool)
+                    if (_bot.ShouldLogLegacyDebug)
                     {
                         _bot.SendBotLog($"⚠️ Journal grid refresh: {ex.Message}", LogMessageType.System);
                     }
@@ -1017,7 +1017,7 @@ namespace OsEngine.Robots.Arbitrage
                         _enforceEventsOnTabs.Remove(tab);
                     }
 
-                    if (_bot.EnableDebugLogs.ValueBool)
+                    if (_bot.ShouldLogLegacyDebug)
                     {
                         OnWarmTabConnectionChanged(tab, shouldConnect, wasOn);
                     }
@@ -1047,7 +1047,7 @@ namespace OsEngine.Robots.Arbitrage
 
             SyncFundingEventSubscriptions();
 
-            if (_bot.EnableDebugLogs.ValueBool)
+            if (_bot.ShouldLogLegacyDebug)
             {
                 TrackWarmReadyTransitions();
             }
@@ -1793,7 +1793,7 @@ namespace OsEngine.Robots.Arbitrage
                 _shared.ConnectedTabs.Remove(tab);
             }
 
-            if (_bot.EnableDebugLogs.ValueBool)
+            if (_bot.ShouldLogLegacyDebug)
             {
                 _bot.SendBotLog(
                     $"❄️ CSV diff: отключена нога {coin} на {_screeners[screenerIdx].TabName} (нет в новом списке)",
@@ -3085,7 +3085,7 @@ namespace OsEngine.Robots.Arbitrage
                 {
                     cache.TimeUpdate = DateTime.UtcNow;
 
-                    if (_bot.EnableDebugLogs.ValueBool && timePinned &&
+                    if (_bot.ShouldLogLegacyDebug && timePinned &&
                         CoinNameNormalizer.TryGetTabCacheKey(
                             securityName,
                             _bot.SuffixesToStrip.ValueString,
@@ -3098,7 +3098,7 @@ namespace OsEngine.Robots.Arbitrage
                         QueueFundingPinLog(pinKey, line, nowUtc);
                     }
                 }
-                else if (_bot.EnableDebugLogs.ValueBool &&
+                else if (_bot.ShouldLogLegacyDebug &&
                          CarryTradeFundingTimeLogic.IsKnownFundingTime(funding.NextFundingTime) &&
                          CoinNameNormalizer.TryGetTabCacheKey(
                              securityName,
@@ -3113,7 +3113,7 @@ namespace OsEngine.Robots.Arbitrage
                             LogMessageType.System);
                     }
                 }
-                else if (_bot.EnableDebugLogs.ValueBool && funding.CurrentValue != 0)
+                else if (_bot.ShouldLogDebug && funding.CurrentValue != 0)
                 {
                     _bot.SendBotLog(
                         $"⚠️ {securityName}@{screenerIdx}: rate={funding.CurrentValue:F4}, NextFundingTime не готов (interval={funding.FundingIntervalHours})",
@@ -3199,7 +3199,7 @@ namespace OsEngine.Robots.Arbitrage
 
         private void QueueFundingPinLog(string pinKey, string line, DateTime nowUtc)
         {
-            if (!_bot.EnableDebugLogs.ValueBool || string.IsNullOrEmpty(line))
+            if (!_bot.ShouldLogLegacyDebug || string.IsNullOrEmpty(line))
             {
                 return;
             }
@@ -3220,7 +3220,7 @@ namespace OsEngine.Robots.Arbitrage
 
         private void FlushFundingPinBatch()
         {
-            if (!_bot.EnableDebugLogs.ValueBool || _fundingPinBatchLines.Count == 0)
+            if (!_bot.ShouldLogLegacyDebug || _fundingPinBatchLines.Count == 0)
             {
                 return;
             }
@@ -3744,7 +3744,7 @@ namespace OsEngine.Robots.Arbitrage
             }
             catch (Exception ex) when (ex is InvalidOperationException || ex is IndexOutOfRangeException)
             {
-                if (_bot.EnableDebugLogs.ValueBool)
+                if (_bot.ShouldLogLegacyDebug)
                 {
                     _bot.SendBotLog(
                         $"⚠️ Provision TryReLoadTabs {coin}@{exchangeId}: {ex.Message}",
@@ -4164,7 +4164,7 @@ namespace OsEngine.Robots.Arbitrage
 
         private void PruneWarmDiagnosticsCore()
         {
-            if (!_bot.EnableDebugLogs.ValueBool)
+            if (!_bot.ShouldLogLegacyDebug)
             {
                 if (_warmLegDiagnostics.Count > 0 || _coinTradeReadyLogged.Count > 0)
                 {

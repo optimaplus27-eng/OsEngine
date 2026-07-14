@@ -1410,7 +1410,7 @@ namespace OsEngine.Robots.Arbitrage
             var pnl = CalculatePairPnlWithFees(pair, volume, tLong, tShort);
             pair.EstimatedPnl = pnl;
 
-            if (_bot.EnableDebugLogs.ValueBool)
+            if (_bot.ShouldLogLegacyDebug)
             {
                 LogPnlCheck(pair, volume, tLong, tShort, fundingLong, fundingShort, pnl);
             }
@@ -1967,7 +1967,7 @@ namespace OsEngine.Robots.Arbitrage
 
             decimal resolved = CarryTradeLegMetricsLogic.ResolveShortLegLsAccountsForEntry(pair, liveLs);
 
-            if (_bot.EnableDebugLogs.ValueBool && liveLs > 0m && Math.Abs(liveLs - csvLs) >= 0.05m)
+            if (_bot.ShouldLogDebug && liveLs > 0m && Math.Abs(liveLs - csvLs) >= 0.05m)
             {
                 _bot.SendBotLog(
                     $"📊 {pair.SecurityName}: L/S short live={liveLs:F2} (CSV={csvLs:F2}) @ {exchangeId}",
@@ -2046,7 +2046,7 @@ namespace OsEngine.Robots.Arbitrage
                 includeShortLegFunding);
 
             decimal csvSpread = pair.FundingShort - pair.FundingLong;
-            LogDebug(breakdown.FormatCheckLog(pair.SecurityName, csvSpread));
+            _bot.SendBotLog(breakdown.FormatCheckLog(pair.SecurityName, csvSpread), LogMessageType.System);
         }
 
         private bool ShouldLogLegNotReady(string coin)
@@ -2087,7 +2087,7 @@ namespace OsEngine.Robots.Arbitrage
 
         private void LogDebug(string message)
         {
-            if (_bot.EnableDebugLogs.ValueBool)
+            if (_bot.ShouldLogDebug)
             {
                 _bot.SendBotLog(message, LogMessageType.System);
             }

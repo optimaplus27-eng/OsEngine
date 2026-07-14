@@ -75,6 +75,7 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterString _screenerRefreshTimes;
         private StrategyParameterString _suffixesToStrip;
         private StrategyParameterBool _enableDebugLogs;
+        private StrategyParameterBool _enableLegacyDebugLogs;
         private StrategyParameterString _priorityMode;
         private StrategyParameterString _perExchangeCoinMode;
         private StrategyParameterString _globalCoinMode;
@@ -173,6 +174,11 @@ namespace OsEngine.Robots.Arbitrage
         internal StrategyParameterInt OpenAtMinutesBeforeFunding => _openAtMinutesBeforeFunding;
         internal StrategyParameterInt FundingLegToleranceMinutes => _fundingLegToleranceMinutes;
         internal StrategyParameterBool EnableDebugLogs => _enableDebugLogs;
+        internal StrategyParameterBool EnableLegacyDebugLogs => _enableLegacyDebugLogs;
+        internal bool ShouldLogDebug =>
+            CarryTradeDebugLogGate.ShouldLogDebug(_enableDebugLogs.ValueBool);
+        internal bool ShouldLogLegacyDebug =>
+            CarryTradeDebugLogGate.ShouldLogLegacyDebug(_enableLegacyDebugLogs.ValueBool);
         internal StrategyParameterString PriorityMode => _priorityMode;
         internal StrategyParameterString PerExchangeCoinMode => _perExchangeCoinMode;
         internal StrategyParameterString GlobalCoinMode => _globalCoinMode;
@@ -421,6 +427,7 @@ namespace OsEngine.Robots.Arbitrage
                 "Advanced");
             _suffixesToStrip = CreateParameter("Suffixes to Strip", ".P, -USDT-SWAP, USDT, /USDT", tab);
             _enableDebugLogs = CreateParameter("Enable Debug Logs", false, tab);
+            _enableLegacyDebugLogs = CreateParameter("Enable Legacy Debug Logs", false, tab);
             const string openFilters = "Open Filters";
             _priorityMode = CreateParameter(
                 "Priority Mode",
@@ -1796,7 +1803,7 @@ namespace OsEngine.Robots.Arbitrage
 
             if (!Connections.TryGetFundingDiagnostics(pair, out string fundingReason))
             {
-                if (EnableDebugLogs.ValueBool &&
+                if (ShouldLogDebug &&
                     !string.IsNullOrEmpty(fundingReason) &&
                     !fundingReason.StartsWith("settlement не в ближайший час", StringComparison.Ordinal) &&
                     LogThrottlePassed(_lastEntryWaitLog, coin))
@@ -1846,7 +1853,7 @@ namespace OsEngine.Robots.Arbitrage
             if (CarryTradeReentryGuard.IsReentryBlocked(pair, now, out string reentryReason))
             {
                 skippedReasons[coin] = reentryReason;
-                if (EnableDebugLogs.ValueBool && LogThrottlePassed(_lastEntryWaitLog, coin))
+                if (ShouldLogDebug && LogThrottlePassed(_lastEntryWaitLog, coin))
                 {
                     SendBotLog($"⛔ {coin}: вход заблокирован — {reentryReason}", LogMessageType.System);
                 }

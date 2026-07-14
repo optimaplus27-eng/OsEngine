@@ -19,12 +19,24 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.88";
+        public const string Version = "1.6.89";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
         public const string LogName = "CarryTradeCore";
     }
+
+    /// <summary>
+    /// Гейты диагностических логов. Legacy независим от Debug (вариант A).
+    /// Legacy — уже закрытые инциденты / антипаттерны (WARM, pin, PNL CHECK, OI Δ).
+    /// </summary>
+    public static class CarryTradeDebugLogGate
+    {
+        public static bool ShouldLogDebug(bool enableDebugLogs) => enableDebugLogs;
+
+        public static bool ShouldLogLegacyDebug(bool enableLegacyDebugLogs) => enableLegacyDebugLogs;
+    }
+
 
     /// <summary>
     /// Версия production-executor FundingSignalCarryTradePNLBot.
@@ -34,7 +46,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.74";
+        public const string Version = "1.3.75";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 

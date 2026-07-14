@@ -130,7 +130,7 @@ namespace OsEngine.Robots.Arbitrage
                 }
 
                 if (CarryTradeFundingLedgerStore.TryRestorePair(pair, CarryTradeFundingLedgerStore.DefaultDirectory) &&
-                    EnableDebugLogs.ValueBool)
+                    ShouldLogDebug)
                 {
                     SendBotLog(
                         $"♻️ Funding ledger: {pair.SecurityName} restored net={pair.AccumulatedFundingNetUsdt:F4} " +
@@ -231,7 +231,7 @@ namespace OsEngine.Robots.Arbitrage
                     return true;
                 }
 
-                if (EnableDebugLogs.ValueBool)
+                if (ShouldLogDebug)
                 {
                     SendBotLog(
                         $"🔍 {pair.SecurityName}: PNL_trading не рассчитан (armed) — {tradingReason}",
@@ -279,7 +279,7 @@ namespace OsEngine.Robots.Arbitrage
 
             if (!TryResolveSettlementRates(pair, settledUtc, out decimal rateLong, out decimal rateShort, out string rateReason))
             {
-                if (EnableDebugLogs.ValueBool)
+                if (ShouldLogDebug)
                 {
                     SendBotLog(
                         $"🔍 {pair.SecurityName}: settled rate не получен после settlement " +
@@ -292,7 +292,7 @@ namespace OsEngine.Robots.Arbitrage
 
             if (!TryCalculateFundingPnl(pair, rateLong, rateShort, out decimal fundingPnl, out string calcReason))
             {
-                if (EnableDebugLogs.ValueBool)
+                if (ShouldLogDebug)
                 {
                     SendBotLog(
                         $"🔍 {pair.SecurityName}: PNL_funding не рассчитан после settlement " +
@@ -305,7 +305,7 @@ namespace OsEngine.Robots.Arbitrage
 
             if (!TryRecordFundingSettlement(pair, settledUtc, rateLong, rateShort))
             {
-                if (EnableDebugLogs.ValueBool)
+                if (ShouldLogDebug)
                 {
                     SendBotLog(
                         $"🔍 {pair.SecurityName}: funding settlement не записан {settledUtc:HH:mm} UTC",
@@ -382,7 +382,7 @@ namespace OsEngine.Robots.Arbitrage
 
             pair.TargetFundingUtc = resynced;
 
-            if (EnableDebugLogs.ValueBool)
+            if (ShouldLogDebug)
             {
                 SendBotLog(
                     $"♻️ {pair.SecurityName}: resync TargetFunding {stuckTarget:HH:mm} → {resynced:HH:mm} UTC " +
@@ -404,7 +404,7 @@ namespace OsEngine.Robots.Arbitrage
 
             if (!TryBuildSettlementSnapshot(pair, settledUtc, rateLong, rateShort, out CarryTradeOpenSnapshot snapshot, out string reason))
             {
-                if (EnableDebugLogs.ValueBool)
+                if (ShouldLogDebug)
                 {
                     SendBotLog(
                         $"🔍 {pair.SecurityName}: settlement-отчёт не собран — {reason}",
@@ -718,7 +718,7 @@ namespace OsEngine.Robots.Arbitrage
                 return false;
             }
 
-            if (usedShortAskFallback && EnableDebugLogs.ValueBool)
+            if (usedShortAskFallback && ShouldLogDebug)
             {
                 SendBotLog(
                     $"ℹ️ {pair.SecurityName}: armed exit — askShort=0, оценка PNL_trading по bidShort={exitShortBid}",
@@ -909,7 +909,7 @@ namespace OsEngine.Robots.Arbitrage
 
                     pair.LastOiCascadeSampleUtc = nowUtc;
 
-                    if (EnableDebugLogs.ValueBool &&
+                    if (ShouldLogLegacyDebug &&
                         (pair.OiChangeLookbackLongKnown || pair.OiChangeLookbackShortKnown))
                     {
                         SendBotLog(

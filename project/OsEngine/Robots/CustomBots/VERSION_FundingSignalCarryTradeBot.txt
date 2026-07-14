@@ -1,9 +1,9 @@
 FundingSignalCarryTradeBot (CarryTradeCore)
-Version: 1.6.88
+Version: 1.6.89
 Platform: OsEngine 2.0.1.8
 Date: 2026-07-14
 
 Base bot: FundingSignalCarryTradeBot
-Changes: v1.6.88 — OI cascade post-open grace 120s + opening-in-progress block; TryClosePair не снимает ownership пока residual Open/Opening/Closing или expect-both <15s (анти-сирота); форс-close IsRecoveryOnly single-leg. Память: без новых полей/static-коллекций/таймеров; stateless helpers.
-Changes: v1.6.87 — warm-state thread safety: lock(_bot.Sync) на _tabWarmReasons / _warmLegDiagnostics / _coinTradeReadyLogged. Фикс poll tick «concurrent update». Память: без новых полей/static; Clear/Prune как раньше.
-Changes: v1.6.86 — Best PNL book-walk: liq=bad → exclude до конца funding-окна, runner-up. Память: _bookRejectedBySettlementUtc prune 6h.
+Changes: v1.6.89 — Enable Legacy Debug Logs (независимо от Debug): WARM START/READY, Funding pinned, PNL CHECK, OI Δ, CSV-diff → Legacy; при Legacy off не TrackWarmReadyTransitions / pin-batch. Активные 🔍 funding/PNL exit остаются на Debug. Память: один bool-параметр; CarryTradeDebugLogGate stateless; без static/таймеров.
+Changes: v1.6.88 — OI cascade post-open grace 120s + TryClosePair residual ownership + recovery single-leg force close. Память: без новых полей/static.
+Changes: v1.6.87 — warm-state thread safety lock(_bot.Sync).

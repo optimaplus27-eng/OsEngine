@@ -4298,6 +4298,18 @@ public class FundingSignalCarryTradeSupportTests
     }
 
     [Fact]
+    public void CarryTradeDebugLogGate_LegacyIndependentOfDebug()
+    {
+        Assert.True(CarryTradeDebugLogGate.ShouldLogDebug(true));
+        Assert.False(CarryTradeDebugLogGate.ShouldLogDebug(false));
+        Assert.True(CarryTradeDebugLogGate.ShouldLogLegacyDebug(true));
+        Assert.False(CarryTradeDebugLogGate.ShouldLogLegacyDebug(false));
+        // Variant A: legacy does not require debug
+        Assert.True(CarryTradeDebugLogGate.ShouldLogLegacyDebug(true));
+        Assert.False(CarryTradeDebugLogGate.ShouldLogDebug(false));
+    }
+
+    [Fact]
     public void CarryTradeOiCascadeExitLogic_IsWithinPostOpenGrace_OpeningOrFreshEntry()
     {
         DateTime now = new DateTime(2026, 7, 14, 3, 55, 11, DateTimeKind.Utc);
