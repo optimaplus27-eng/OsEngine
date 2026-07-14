@@ -1,0 +1,157 @@
+# Pump/Dump Leading Signals — OsEngine CustomBots
+
+Опережающие сигналы **pump/dump** на crypto perp (OI + funding + L/S + volume). Отдельная схема от carry-trade и Smart Money.
+
+| Роль | Бот | Версия | Данные |
+|------|-----|--------|--------|
+| **Scanner (writer)** | `PumpDumpLeadingScannerBot` | **0.3.0** | `pump_dump_signals.csv` |
+| **Executor (reader)** | `PumpDumpLeadingExecutorBot` | **0.3.0** | читает тот же CSV |
+| **Snapshot collector** | `PumpDumpSnapshotCollectorBot` | **0.1.1** | `snapshots_yyyyMMdd.csv` |
+
+Связь scanner↔executor — только через CSV. Не смешивать с `current.csv` / `smart_money_signals.csv`.
+
+---
+
+## Архитектура
+
+```mermaid
+flowchart LR
+  subgraph Scanner["PumpDumpLeadingScannerBot 0.3.0"]
+    CAT[TradableInstrumentsCache]
+    LIGHT[Light OI/volume]
+    REST[FundingRestFetcher + metrics]
+    LOGIC[PumpDumpLeadingSignalLogic]
+    CSVW[PumpDumpSignalCsvWriter]
+    CAT --> LIGHT --> REST --> LOGIC --> CSVW
+  end
+
+  CSV[(pump_dump_signals.csv)]
+
+  subgraph Executor["PumpDumpLeadingExecutorBot 0.3.0"]
+    CSVR[CsvParser]
+    CONF[Confirm]
+    OPEN[Paper / live single-leg]
+    EXIT[SL TP hold collapse]
+    CSVR --> CONF --> OPEN --> EXIT
+  end
+
+  subgraph Calib["Collector 0.1.1"]
+    SNAP[Snapshot archive]
+    CAL[CalibrationLogic hit-rate]
+    SNAP --> CAL
+  end
+
+  CSVW --> CSV --> CSVR
+```
+
+---
+
+## Файлы
+
+| Файл | Назначение |
+|------|------------|
+| `PumpDumpLeadingSignalSupport.cs` | Паттерны, score, CSV writer/parser, scan pipeline |
+| `PumpDumpExecutorSupport.cs` | Paper, exit, confirm, reentry, volume, open store |
+| `PumpDumpLeadingScannerBot.cs` | REST → signals CSV |
+| `PumpDumpLeadingExecutorBot.cs` | Single-leg Long/Short, paper-first |
+| `PumpDumpSnapshotArchive.cs` | Append-only daily snapshots |
+| `PumpDumpCalibrationLogic.cs` | Forward return, hit-rate, threshold sweep |
+| `PumpDumpSnapshotCollectorBot.cs` | REST → snapshot archive |
+| `VERSION_PumpDumpLeading.txt` / `VERSION_PumpDumpSnapshot.txt` / `VERSION_PumpDumpExecutor.txt` | Версии |
+| Переиспользуется | `FundingRestFetcher`, `ExchangeMarketMetricsFetcher`, `OiSnapshotStore`, `SmartMoneyLightMetricsFetcher`, `TradableInstrumentsCache` |
+
+Правила агентов: [`.cursor/rules/pump-dump-leading.mdc`](../../../.cursor/rules/pump-dump-leading.mdc)
+
+---
+
+## CSV сигналов
+
+**Путь:** `C:\FundingArbitrageSignalsBot\data\signals\pump_dump_signals.csv`
+
+**Колонки:** `symbol,exchange,bias,direction,pattern,composite_score,div_score,funding_rate,oi_24h_change,ls_ratio_accounts,ls_ratio_top,mark_price,volume_spike_ratio,price_change_pct,created_at,valid_until_utc`
+
+- `bias`: `PumpLeading` / `DumpLeading`
+- `direction`: `Long` / `Short`
+- Atomic write: `File.Replace`
+
+---
+
+## Логика (`PumpDumpLeadingSignalLogic`)
+
+| Паттерн | Условия (defaults) | Bias |
+|---------|-------------------|------|
+| ShortSqueezeSetup | OI↑ ≥5%, funding ≤ −0.05%, L/S accounts ≤ 0.7 | PumpLeading |
+| LongCrowdingSetup | OI↑, funding ≥ +0.05%, L/S accounts ≥ 1.8 | DumpLeading |
+| DistributionSetup | OI↑, funding+, цена flat/↑, volume spike ≥1.5 | DumpLeading |
+| WeakPumpTrap / WeakDumpCover | цена↔OI дивергенция вниз по OI | WeakMove (не торгуем) |
+| SmartMoneyConfirm | \|ln(top)−ln(accounts)\| ≥ 0.18 | усилитель score |
+
+`FundingRate` — raw (REST). Composite ≥ `MinCompositeScore` (default 0.45), OI×mark ≥ 5M USDT.
+
+---
+
+## Snapshot / калибровка
+
+**Dir:** `C:\FundingArbitrageSignalsBot\data\snapshots\pump_dump\`  
+**Files:** `snapshots_yyyyMMdd.csv`
+
+На collect: `price_change_pct=0`, `volume_spike_ratio=1.0`. Forward return — join по `mark_price` в `PumpDumpCalibrationLogic` (горизонты 60/240 мин), `HitRate`, `SweepThresholds`.
+
+Рекомендуемый сбор: Regime On на collector **7–14 дней**, затем offline calibrate.
+
+---
+
+## Executor (paper)
+
+| Параметр | Default |
+|----------|---------|
+| Paper Trading | true |
+| Regime | Off / On / OnlyClose |
+| Confirm Cycles | 2 |
+| Max Signal Age (min) | 10 |
+| SL / TP / Max Hold | 2% / 4% / 48h |
+| Reentry cooldown | 60 min |
+
+Логи: `[PAPER] LONG/SHORT`, `[PAPER] CLOSED`. Persist: `Engine/Log/TradeHistory/pump_dump_open_{bot}.txt`.
+
+---
+
+## Paper runbook (TEST)
+
+1. `.\scripts\Stop-TestOsEngine.ps1` → `dotnet build` → `.\scripts\Start-TestOsEngine.ps1`
+2. Добавить **PumpDumpLeadingScannerBot** — биржи, Regime On, путь CSV.
+3. Добавить **PumpDumpLeadingExecutorBot** — тот же CSV, Paper=true, screener + Exchange Mapping, Regime On.
+4. Опционально **PumpDumpSnapshotCollectorBot** — Snapshot Output Dir, Regime On.
+5. Проверить логи init / `📥 PumpDump CSV` / `[PAPER]`.
+
+---
+
+## Тесты
+
+```powershell
+dotnet test project/OsEngine.Tests/OsEngine.Tests.csproj --filter "FullyQualifiedName~PumpDump"
+```
+
+---
+
+## Память (v0.3.0)
+
+- Scanner/Collector/Executor: один poll timer; CTS cancel+Dispose; maps Clear в `DeleteBot`.
+- Executor: `PumpDumpReentryGuard.Prune`, prune `_confirmStates` по актуальным ключам.
+- Нет static Dictionary метрик; `FileSync` только I/O.
+- Scanner v0.3.0: убрано двойное разбиение строк файла (корректный исходник).
+
+---
+
+## Changelog
+
+### 0.3.0 (2026-07-14)
+- Интеграция parallel deliverables: scanner + executor + snapshot/calibration.
+- Memory audit; compact ScannerBot source; versions/README/rules.
+- Unit tests: pattern logic, CSV, executor support, calibration.
+
+### 0.2.0
+- Scanner REST → CSV; Executor paper; Support Evaluate/CSV.
+
+### 0.1.0
+- Pure `PumpDumpLeadingSignalLogic` + event-study helpers.

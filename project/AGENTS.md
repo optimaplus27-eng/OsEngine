@@ -8,6 +8,8 @@
 2. [`CONTEXT_CODING_GUIDELINES.md`](CONTEXT_CODING_GUIDELINES.md) — стиль кода.
 3. Доменный `CONTEXT_*.md` по задаче.
 4. Новые funding/carry-trade боты — [`.cursor/rules/carry-trade-new-bot.mdc`](../.cursor/rules/carry-trade-new-bot.mdc) + [`README_FundingCarryTradeBots.md`](OsEngine/Robots/CustomBots/README_FundingCarryTradeBots.md).
+5. Smart Money Divergence — [`.cursor/rules/smart-money-divergence.mdc`](../.cursor/rules/smart-money-divergence.mdc) + [`README_SmartMoneyDivergence.md`](OsEngine/Robots/CustomBots/README_SmartMoneyDivergence.md).
+6. Pump/Dump Leading — [`.cursor/rules/pump-dump-leading.mdc`](../.cursor/rules/pump-dump-leading.mdc) + [`README_PumpDumpLeading.md`](OsEngine/Robots/CustomBots/README_PumpDumpLeading.md).
 
 ## Принципы
 

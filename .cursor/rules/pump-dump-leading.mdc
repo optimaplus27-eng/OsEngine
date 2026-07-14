@@ -1,0 +1,108 @@
+---
+description: Правила разработки Pump/Dump Leading Signals (опережающие pump/dump на perp)
+globs: project/OsEngine/Robots/CustomBots/PumpDump*.cs
+alwaysApply: false
+---
+
+# Pump/Dump Leading Signals — правила разработки
+
+Эталон: `PumpDumpLeadingScannerBot` → `pump_dump_signals.csv` → `PumpDumpLeadingExecutorBot`.
+Сбор калибровки: `PumpDumpSnapshotCollectorBot` → `snapshots_yyyyMMdd.csv` (отдельный путь).
+Читай `README_PumpDumpLeading.md` перед правками.
+
+**Не смешивать** с carry-trade (`current.csv`) и Smart Money (`smart_money_signals.csv`).
+
+| Слой | Файлы |
+|------|-------|
+| Support (паттерны + CSV) | `PumpDumpLeadingSignalSupport.cs` |
+| Executor support | `PumpDumpExecutorSupport.cs` |
+| Scanner | `PumpDumpLeadingScannerBot.cs` |
+| Executor | `PumpDumpLeadingExecutorBot.cs` |
+| Snapshot archive | `PumpDumpSnapshotArchive.cs`, `PumpDumpCalibrationLogic.cs` |
+| Snapshot collector | `PumpDumpSnapshotCollectorBot.cs` |
+| Market metrics (reuse) | `FundingSignals/FundingRestFetcher.cs`, `ExchangeMarketMetricsFetcher.cs`, `OiSnapshotStore.cs`, `SmartMoneyLightMetricsFetcher.cs`, `TradableInstrumentsCache` |
+
+---
+
+## 1. Архитектура
+
+- Один scanner (writer) → один CSV → один executor (reader).
+- Atomic write: `PumpDumpSignalCsvWriter` (`File.Replace`).
+- Reload executor по fingerprint (`PumpDumpSignalCsvParser.BuildFingerprint`).
+- Один `_pollTimer` на бот; `Dispose` + CTS `Cancel`/`Dispose` в `DeleteBot`.
+- Scanner / Collector — REST-only (без screener). Executor — screener для котировок/ордеров.
+- Без static `Dictionary` без prune; `FileSync` только для I/O store.
+
+## 2. Паттерны и скоринг
+
+Логика только в `PumpDumpLeadingSignalLogic` (+ unit-тесты).
+
+| Паттерн | Bias |
+|---------|------|
+| ShortSqueezeSetup (OI↑ + funding≪0 + L/S accounts низкий) | PumpLeading → Long |
+| LongCrowdingSetup / DistributionSetup | DumpLeading → Short |
+| WeakPumpTrap / WeakDumpCover | WeakMove — не торговать |
+
+- `FundingRate` — raw доля (как REST), не OsEngine ×100.
+- Filters: min OI USDT, `MinCompositeScore`.
+- Event-study: `LabelEvent` / `HitRate` / `PumpDumpCalibrationLogic`.
+
+## 3. CSV сигналов
+
+Default: `C:\FundingArbitrageSignalsBot\data\signals\pump_dump_signals.csv`
+
+Колонки (fixed order):
+`symbol,exchange,bias,direction,pattern,composite_score,div_score,funding_rate,oi_24h_change,ls_ratio_accounts,ls_ratio_top,mark_price,volume_spike_ratio,price_change_pct,created_at,valid_until_utc`
+
+- `PumpLeading` → `Long`; `DumpLeading` → `Short`.
+- Писать только `IsTradeable`.
+
+## 4. Snapshot archive (калибровка)
+
+Default dir: `C:\FundingArbitrageSignalsBot\data\snapshots\pump_dump\`
+Файлы: `snapshots_yyyyMMdd.csv` — append-only, **не** signals CSV.
+Collect: `PriceChangePct=0`, `VolumeSpikeRatio=1.0` (нет short-window volume в REST); forward return — по `mark_price` offline.
+Калибровка: `PumpDumpCalibrationLogic.Calibrate` / `SweepThresholds` / `WriteAnalysisFile`.
+
+## 5. Executor
+
+- Regime: Off / On / OnlyClose.
+- Paper Trading default **true**; логи `[PAPER] LONG/SHORT`, `[PAPER] CLOSED`.
+- Confirm cycles, max signal age, reentry cooldown + `Prune` каждый poll.
+- Exit: SL / TP / max hold / bias collapse (`PumpDumpExitLogic`).
+- Persist paper: `PumpDumpOpenPositionStore` (файл на экземпляр бота).
+- Volume: `PumpDumpVolumeLogic` (Contracts / Contract currency / Deposit percent).
+
+## 6. Память (аудит)
+
+| Компонент | OK |
+|-----------|-----|
+| Scanner `_pollTimer` | Dispose в DeleteBot |
+| Scanner `_scanCts` / `_catalogRefreshCts` | Cancel + Dispose |
+| `TradableInstrumentsCache` | Clear в DeleteBot |
+| `_dynamicTradFiBaseCoins` | null в DeleteBot |
+| Collector `_pollTimer` / `_scanCts` | Dispose в DeleteBot |
+| Executor `_pollTimer` | Dispose в DeleteBot |
+| `_reentryBlockedUntilByCoin` | Prune каждый poll + Clear DeleteBot |
+| `_confirmStates` | prune stale keys + Clear DeleteBot |
+| `_loggedMissingTabSymbols` / `_lastConfirmLogKeys` | Clear DeleteBot |
+| `_openSlots` | bounded Max Open Positions; Clear DeleteBot |
+| Static `FileSync` | только archive/store I/O |
+| `PumpDumpUniqueComment._sequence` | int counter OK |
+
+Без второго poll timer; без screener на scanner/collector.
+
+## 7. Версии и тесты
+
+- `PumpDumpLeadingSignalVersion` + `VERSION_PumpDumpLeading.txt`
+- Snapshot: `PumpDumpSnapshotArchiveVersion` + `VERSION_PumpDumpSnapshot.txt`
+- Тесты: `OsEngine.Tests` — `PumpDumpLeadingSignalTests`, `PumpDumpExecutorSupportTests`, `PumpDumpCalibrationTests`
+- После правок: `dotnet test ... --filter FullyQualifiedName~PumpDump` и rebuild TEST OsEngine (`Stop-TestOsEngine.ps1` перед copy exe).
+
+## 8. Антипаттерны
+
+- Писать в `current.csv` / `smart_money_signals.csv`.
+- Два executor на один `pump_dump_signals.csv`.
+- Путать snapshot archive и signals CSV.
+- Static Dictionary метрик/позиций без prune.
+- `taskkill /F /IM OsEngine.exe` — убьёт live; только `Stop-TestOsEngine.ps1`.

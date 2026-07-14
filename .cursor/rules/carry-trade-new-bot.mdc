@@ -22,6 +22,7 @@ alwaysApply: false
 | TradeHistory archive | `FundingSignalCarryTradeTradeHistoryArchiver.cs` |
 | Market metrics (OI/L/S) | `FundingSignals/ExchangeMarketMetricsFetcher.cs`, `OiSnapshotStore.cs` |
 | Smart Money (отдельно) | `SmartMoneyDivergenceSupport.cs`, `SmartMoneyDivergenceScannerBot.cs`, `SmartMoneyDivergenceExecutorBot.cs`, `FundingSignals/SmartMoneyLightMetricsFetcher.cs` |
+| Pump/Dump Leading (отдельно) | `PumpDumpLeadingSignalSupport.cs`, `PumpDumpExecutorSupport.cs`, `PumpDumpLeadingScannerBot.cs`, `PumpDumpLeadingExecutorBot.cs`, `PumpDumpSnapshot*` — см. `README_PumpDumpLeading.md` / `.cursor/rules/pump-dump-leading.mdc` |
 | Manager (platform) | `ManagerBot.cs`, `ManagerBotSupportCore.cs` (+ `ManagerBotSupport.cs` OsTrader adapter) — OsEngine/сервер, **не торгует**; Telegram СТОП/РЕ-СТАРТ/СЕРВЕР/СТАТУС/**БОТЫ** |
 
 ---
