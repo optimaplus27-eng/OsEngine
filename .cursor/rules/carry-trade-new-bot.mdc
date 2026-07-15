@@ -61,6 +61,7 @@ alwaysApply: false
 - **Best PNL with open re-entry guard (v1.6.84 / v1.6.91):** `CoinAlreadyHasOpenLegs` — relaxed mode: другая монета OK, та же — блок. **v1.6.91:** `LastBestPnlBatchOpenSettlementUtc` ставится **сразу при submit** ордеров (не после fill); `openPairs` включает `OpeningInProgress`.
 - **Post-fill exposure confirm (v1.6.83):** `OpenedLegExposureMatch` — contract count + notional USDT (2%/min $0.50) + journal vs portfolio board; confirm **только poll** (`MonitorOpeningInProgress`), не sync сразу после `ExecuteOpenPositions`.
 - Poll (v1.6.92): Interlocked `_pollRunning` + `_pollGeneration` (не `Monitor` — hung `ReloadSecurities` иначе держит lock вечно). Stuck ≥3 мин → abandon gen + сброс слота + restart timer; hard-timeout work ~2 мин между checkpoint; stale worker не трогает новый слот.
+- **Close limit+chase (v1.6.93 / A1):** штатные/rollback/hedge/orphan → `CloseAtLimit` + reprice за bid/ask (`Close Slippage %`, interval, chase timeout→market). Flatten без journal и force offline ≥3 мин — market.
 - Journal-heavy шаги откладывать при screener refresh.
 
 ## 4. Спред / базис

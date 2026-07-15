@@ -2877,6 +2877,55 @@ public class FundingSignalCarryTradeSupportTests
     }
 
     [Fact]
+    public void LimitCloseLogic_CalculatesSellBelowBid_AndBuyAboveAsk()
+    {
+        Assert.True(CarryTradeLimitCloseLogic.TryCalculateCloseLimitPrice(
+            isLongPosition: true, bestBid: 100m, bestAsk: 101m, closeSlippagePercent: 0.05m,
+            priceStep: 0.01m, priceDecimals: 2, out decimal sellPx));
+        Assert.Equal(99.95m, sellPx);
+
+        Assert.True(CarryTradeLimitCloseLogic.TryCalculateCloseLimitPrice(
+            isLongPosition: false, bestBid: 100m, bestAsk: 101m, closeSlippagePercent: 0.05m,
+            priceStep: 0.01m, priceDecimals: 2, out decimal buyPx));
+        Assert.Equal(101.05m, buyPx);
+
+        Assert.False(CarryTradeLimitCloseLogic.TryCalculateCloseLimitPrice(
+            isLongPosition: true, bestBid: 0m, bestAsk: 101m, closeSlippagePercent: 0.05m,
+            priceStep: 0.01m, priceDecimals: 2, out _));
+    }
+
+    [Fact]
+    public void LimitCloseLogic_ShouldReprice_RespectsIntervalAndPriceMove()
+    {
+        var last = new DateTime(2026, 7, 15, 11, 0, 0, DateTimeKind.Utc);
+        Assert.True(CarryTradeLimitCloseLogic.ShouldRepriceClose(
+            hasActiveCloseOrder: false, activeOrderPrice: 0m, newLimitPrice: 100m, priceStep: 0.01m,
+            lastRepriceUtc: last, nowUtc: last.AddSeconds(1), repriceInterval: TimeSpan.FromSeconds(3)));
+        Assert.False(CarryTradeLimitCloseLogic.ShouldRepriceClose(
+            hasActiveCloseOrder: true, activeOrderPrice: 100m, newLimitPrice: 100.01m, priceStep: 0.01m,
+            lastRepriceUtc: last, nowUtc: last.AddSeconds(1), repriceInterval: TimeSpan.FromSeconds(3)));
+        Assert.True(CarryTradeLimitCloseLogic.ShouldRepriceClose(
+            hasActiveCloseOrder: true, activeOrderPrice: 100m, newLimitPrice: 100.02m, priceStep: 0.01m,
+            lastRepriceUtc: last, nowUtc: last.AddSeconds(3), repriceInterval: TimeSpan.FromSeconds(3)));
+        Assert.False(CarryTradeLimitCloseLogic.ShouldRepriceClose(
+            hasActiveCloseOrder: true, activeOrderPrice: 100m, newLimitPrice: 100m, priceStep: 0.01m,
+            lastRepriceUtc: last, nowUtc: last.AddSeconds(10), repriceInterval: TimeSpan.FromSeconds(3)));
+    }
+
+    [Fact]
+    public void LimitCloseLogic_MarketFallback_OnlyForceOrChaseTimeout()
+    {
+        Assert.False(CarryTradeLimitCloseLogic.ShouldUseMarketClose(forceClose: false, chaseTimedOut: false, allowMarketFallback: true));
+        Assert.True(CarryTradeLimitCloseLogic.ShouldUseMarketClose(forceClose: true, chaseTimedOut: false, allowMarketFallback: true));
+        Assert.True(CarryTradeLimitCloseLogic.ShouldUseMarketClose(forceClose: false, chaseTimedOut: true, allowMarketFallback: true));
+        Assert.False(CarryTradeLimitCloseLogic.ShouldUseMarketClose(forceClose: false, chaseTimedOut: true, allowMarketFallback: false));
+        Assert.True(CarryTradeLimitCloseLogic.IsChaseTimedOut(
+            new DateTime(2026, 7, 15, 11, 0, 0, DateTimeKind.Utc),
+            new DateTime(2026, 7, 15, 11, 1, 30, DateTimeKind.Utc),
+            TimeSpan.FromSeconds(90)));
+    }
+
+    [Fact]
     public void TabCacheKey_SkipsNullOrEmptySecurityName()
     {
         Assert.False(CoinNameNormalizer.TryGetTabCacheKey(null, "USDT", out string nullKey));

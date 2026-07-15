@@ -1,10 +1,11 @@
 FundingSignalCarryTradeBot (CarryTradeCore)
-Version: 1.6.92
+Version: 1.6.93
 Platform: OsEngine 2.0.1.8
 Date: 2026-07-15
 
 Base bot: FundingSignalCarryTradeBot
-Changes: v1.6.92 — poll abandon self-heal: Interlocked `_pollRunning`+`_pollGeneration` вместо Monitor; stuck ≥3 мин → abandon gen + сброс слота + restart timer; hard-timeout ~2 мин между checkpoint; stale worker не трогает новый слот. Память: два int вместо object _pollSync.
+Changes: v1.6.93 — limit close + chase (A1): Close Slippage %, reprice interval, chase timeout→market; SubmitCloseOrder for carry/rollback/hedge/orphan; flatten без journal и force offline — market. Память: 2 pruneable dicts.
+Changes: v1.6.92 — poll abandon self-heal: Interlocked `_pollRunning`+`_pollGeneration` вместо Monitor.
 Changes: v1.6.91 — Best PNL LastBestPnlBatchOpenSettlementUtc on submit; OpeningInProgress in openPairs; extreme ≥2× volume mismatch → rollback без grace.
 Changes: v1.6.90 — residual sweep foreign-comment guard (journal-only close); portfolio≠journal poll alert.
 Changes: v1.6.89 — Enable Legacy Debug Logs (независимо от Debug).

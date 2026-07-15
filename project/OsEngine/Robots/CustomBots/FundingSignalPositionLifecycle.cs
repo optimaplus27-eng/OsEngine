@@ -39,6 +39,8 @@ namespace OsEngine.Robots.Arbitrage
         private readonly Dictionary<string, DateTime> _lastCloseWarn = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, DateTime> _lastForceCloseAttempt = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, DateTime> _lastOrphanSweepClose = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, DateTime> _lastCloseRepriceUtc = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, DateTime> _limitCloseSinceUtc = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         private DateTime _lastOrphanSweepUtc = DateTime.MinValue;
         private DateTime _lastLegIntegrityUtc = DateTime.MinValue;
         private readonly Dictionary<string, DateTime> _lastLegHedgeAttempt = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
@@ -290,7 +292,13 @@ namespace OsEngine.Robots.Arbitrage
 
                     try
                     {
-                        tab.CloseAtMarket(pos, pos.OpenVolume, CarryTradeLegIntegrityLogic.HedgeCloseSignal);
+                        SubmitCloseOrder(
+                            tab,
+                            pos,
+                            CarryTradeLegIntegrityLogic.HedgeCloseSignal,
+                            pos.OpenVolume,
+                            forceMarket: false,
+                            closingSinceUtc: DateTime.MinValue);
                         anySent = true;
                     }
                     catch (Exception ex)
@@ -1152,7 +1160,16 @@ namespace OsEngine.Robots.Arbitrage
             {
                 try
                 {
-                    tab.CloseAtMarket(pos, pos.OpenVolume, "CarryTradeClose");
+                    if (!SubmitCloseOrder(
+                            tab,
+                            pos,
+                            "CarryTradeClose",
+                            pos.OpenVolume,
+                            forceMarket: forceClose,
+                            closingSinceUtc: pair.ClosingSinceUtc))
+                    {
+                        allOk = false;
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -1164,6 +1181,139 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return allOk;
+        }
+
+        /// <summary>
+        /// A1: limit+chase по best bid/ask; market — force (offline ≥3м) или chase-timeout.
+        /// Flatten без journal остаётся отдельным market-путём в Executor.
+        /// </summary>
+        internal bool SubmitCloseOrder(
+            BotTabSimple tab,
+            Position pos,
+            string signalType,
+            decimal volume,
+            bool forceMarket,
+            DateTime closingSinceUtc)
+        {
+            if (tab == null || pos == null || volume <= 0m || pos.OpenVolume <= 0m)
+            {
+                return true;
+            }
+
+            if (volume > pos.OpenVolume)
+            {
+                volume = pos.OpenVolume;
+            }
+
+            string key = BuildCloseOrderKey(tab, pos);
+            DateTime now = DateTime.UtcNow;
+            if (!_limitCloseSinceUtc.ContainsKey(key))
+            {
+                _limitCloseSinceUtc[key] = closingSinceUtc != DateTime.MinValue
+                    ? closingSinceUtc
+                    : now;
+            }
+
+            DateTime since = closingSinceUtc != DateTime.MinValue
+                ? closingSinceUtc
+                : _limitCloseSinceUtc[key];
+
+            TimeSpan chaseTimeout = TimeSpan.FromSeconds(
+                Math.Max(1, _bot.CloseChaseTimeoutSec.ValueInt));
+            bool chaseTimedOut = CarryTradeLimitCloseLogic.IsChaseTimedOut(since, now, chaseTimeout);
+            bool useMarket = CarryTradeLimitCloseLogic.ShouldUseMarketClose(
+                forceClose: forceMarket,
+                chaseTimedOut: chaseTimedOut,
+                allowMarketFallback: true);
+
+            if (useMarket)
+            {
+                string reason = forceMarket
+                    ? "force/offline deadline"
+                    : $"chase timeout {chaseTimeout.TotalSeconds:F0}s";
+                _bot.SendBotLog(
+                    CarryTradeLimitCloseLogic.FormatMarketFallbackLog(
+                        tab.Connector?.SecurityName ?? pos.SecurityName ?? "?",
+                        signalType,
+                        reason),
+                    LogMessageType.System);
+                tab.CloseAtMarket(pos, volume, signalType);
+                _lastCloseRepriceUtc[key] = now;
+                return true;
+            }
+
+            bool isLong = pos.Direction == Side.Buy;
+            decimal priceStep = tab.Security?.PriceStep ?? 0m;
+            int decimals = tab.Security?.Decimals ?? 0;
+            if (!CarryTradeLimitCloseLogic.TryCalculateCloseLimitPrice(
+                    isLong,
+                    tab.PriceBestBid,
+                    tab.PriceBestAsk,
+                    _bot.CloseSlippagePct.ValueDecimal,
+                    priceStep,
+                    decimals,
+                    out decimal limitPrice))
+            {
+                // Нет стакана — ждём следующий poll (не эскалируем в market до chase-timeout).
+                return false;
+            }
+
+            Order activeClose = FindActiveCloseOrder(pos);
+            bool hasActive = activeClose != null;
+            decimal activePrice = activeClose?.Price ?? 0m;
+            _lastCloseRepriceUtc.TryGetValue(key, out DateTime lastReprice);
+            TimeSpan repriceInterval = TimeSpan.FromSeconds(
+                Math.Max(1, _bot.CloseRepriceIntervalSec.ValueInt));
+
+            if (!CarryTradeLimitCloseLogic.ShouldRepriceClose(
+                    hasActive,
+                    activePrice,
+                    limitPrice,
+                    priceStep,
+                    lastReprice,
+                    now,
+                    repriceInterval))
+            {
+                // Активный лимит ждёт fill — это не ошибка закрытия.
+                return hasActive;
+            }
+
+            tab.CloseAtLimit(pos, limitPrice, volume, signalType);
+            _lastCloseRepriceUtc[key] = now;
+            _bot.SendBotLog(
+                CarryTradeLimitCloseLogic.FormatLimitCloseLog(
+                    tab.Connector?.SecurityName ?? pos.SecurityName ?? "?",
+                    signalType,
+                    volume,
+                    limitPrice,
+                    isReprice: hasActive),
+                LogMessageType.Trade);
+            return true;
+        }
+
+        private static string BuildCloseOrderKey(BotTabSimple tab, Position pos)
+        {
+            string tabName = tab?.TabName ?? "?";
+            return $"{tabName}|{pos.Number}";
+        }
+
+        private static Order FindActiveCloseOrder(Position pos)
+        {
+            if (pos?.CloseOrders == null || pos.CloseOrders.Count == 0)
+            {
+                return null;
+            }
+
+            for (int i = pos.CloseOrders.Count - 1; i >= 0; i--)
+            {
+                Order order = pos.CloseOrders[i];
+                if (order != null && CarryTradeLimitCloseLogic.IsActiveCloseOrderState((int)order.State))
+                {
+                    return order;
+                }
+            }
+
+            return null;
         }
 
         private bool ShouldAttemptForceClose(CarryTradePair pair, BotTabSimple tab)
@@ -1313,7 +1463,13 @@ namespace OsEngine.Robots.Arbitrage
 
             try
             {
-                tab.CloseAtMarket(pos, pos.OpenVolume, "CarryTradeOrphanSweep");
+                SubmitCloseOrder(
+                    tab,
+                    pos,
+                    "CarryTradeOrphanSweep",
+                    pos.OpenVolume,
+                    forceMarket: !tab.IsConnected,
+                    closingSinceUtc: DateTime.MinValue);
                 _bot.SendUserLog(
                     $"🧹 Сирота закрыта: {security} #{pos.Number} ({pos.Direction}) — нет активной пары.");
                 _bot.SendBotLog(
@@ -1338,6 +1494,8 @@ namespace OsEngine.Robots.Arbitrage
             PruneOlderThan(_lastOrphanSweepClose, now, ThrottleMapRetention);
             PruneOlderThan(_lastCloseWarn, now, ThrottleMapRetention);
             PruneOlderThan(_lastLegHedgeAttempt, now, ThrottleMapRetention);
+            PruneOlderThan(_lastCloseRepriceUtc, now, ThrottleMapRetention);
+            PruneOlderThan(_limitCloseSinceUtc, now, ThrottleMapRetention);
         }
 
         private static void PruneOlderThan(Dictionary<string, DateTime> map, DateTime now, TimeSpan retention)
@@ -1530,7 +1688,15 @@ namespace OsEngine.Robots.Arbitrage
             {
                 try
                 {
-                    tab.CloseAtMarket(pos, pos.OpenVolume, "CarryTradeRollback");
+                    SubmitCloseOrder(
+                        tab,
+                        pos,
+                        "CarryTradeRollback",
+                        pos.OpenVolume,
+                        forceMarket: false,
+                        closingSinceUtc: pair.OpenRollbackAttemptedUtc != DateTime.MinValue
+                            ? pair.OpenRollbackAttemptedUtc
+                            : DateTime.UtcNow);
                 }
                 catch (Exception ex)
                 {

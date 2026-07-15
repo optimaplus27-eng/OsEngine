@@ -1328,7 +1328,15 @@ namespace OsEngine.Robots.Arbitrage
 
             try
             {
-                tab.CloseAtMarket(pos, closeVolume, closeSignal);
+                _lifecycle.SubmitCloseOrder(
+                    tab,
+                    pos,
+                    closeSignal,
+                    closeVolume,
+                    forceMarket: false,
+                    closingSinceUtc: pair.OpenRollbackAttemptedUtc != DateTime.MinValue
+                        ? pair.OpenRollbackAttemptedUtc
+                        : DateTime.UtcNow);
             }
             catch (Exception ex)
             {
@@ -1900,7 +1908,13 @@ namespace OsEngine.Robots.Arbitrage
         {
             try
             {
-                tLong.CloseAtMarket(posLong, posLong.OpenVolume, "CarryTradeRollback");
+                _lifecycle.SubmitCloseOrder(
+                    tLong,
+                    posLong,
+                    "CarryTradeRollback",
+                    posLong.OpenVolume,
+                    forceMarket: false,
+                    closingSinceUtc: DateTime.UtcNow);
                 _bot.SendBotLog(
                     $"↩️ {pair.SecurityName}: откат long на {pair.LongExName} (short не открыт)",
                     LogMessageType.System);

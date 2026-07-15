@@ -73,6 +73,9 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterDecimal _volume;
         private StrategyParameterString _tradeAssetInPortfolio;
         private StrategyParameterDecimal _slippagePct;
+        private StrategyParameterDecimal _closeSlippagePct;
+        private StrategyParameterInt _closeRepriceIntervalSec;
+        private StrategyParameterInt _closeChaseTimeoutSec;
         private StrategyParameterBool _usePaperTrading;
         private StrategyParameterDecimal _maxPoses;
         private StrategyParameterInt _apiRequestDelayMs;
@@ -169,6 +172,9 @@ namespace OsEngine.Robots.Arbitrage
         internal StrategyParameterString VolumeType => _volumeType;
         internal StrategyParameterDecimal Volume => _volume;
         internal StrategyParameterDecimal SlippagePct => _slippagePct;
+        internal StrategyParameterDecimal CloseSlippagePct => _closeSlippagePct;
+        internal StrategyParameterInt CloseRepriceIntervalSec => _closeRepriceIntervalSec;
+        internal StrategyParameterInt CloseChaseTimeoutSec => _closeChaseTimeoutSec;
         internal StrategyParameterBool UsePaperTrading => _usePaperTrading;
         internal StrategyParameterDecimal MaxPoses => _maxPoses;
         internal StrategyParameterInt ApiRequestDelayMs => _apiRequestDelayMs;
@@ -422,6 +428,9 @@ namespace OsEngine.Robots.Arbitrage
             _volume = CreateParameter("Volume", 100m, 0.0001m, 1000000m, 0.0001m, tab);
             _tradeAssetInPortfolio = CreateParameter("Asset in portfolio", "Prime", tab);
             _slippagePct = CreateParameter("Slippage %", 0.05m, 0.01m, 1m, 0.01m, tab);
+            _closeSlippagePct = CreateParameter("Close Slippage %", 0.05m, 0.01m, 1m, 0.01m, tab);
+            _closeRepriceIntervalSec = CreateParameter("Close Reprice Interval (sec)", 3, 1, 60, 1, tab);
+            _closeChaseTimeoutSec = CreateParameter("Close Chase Timeout (sec)", 90, 10, 600, 5, tab);
             _usePaperTrading = CreateParameter("Paper Trading", true, tab);
             _maxPoses = CreateParameter("Max Portfolio Exposure %", 70m, 1m, 100m, 0.1m, tab);
             _apiRequestDelayMs = CreateParameter("API Request Delay (ms)", 500, 100, 5000, 100, "Advanced");

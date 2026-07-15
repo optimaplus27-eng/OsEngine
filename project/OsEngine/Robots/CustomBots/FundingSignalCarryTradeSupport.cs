@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.92";
+        public const string Version = "1.6.93";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -46,7 +46,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.78";
+        public const string Version = "1.3.79";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -5739,6 +5739,152 @@ namespace OsEngine.Robots.Arbitrage
                 $"♻️ poll-цикл не отрабатывал {stuckMinutes:F1} мин при Regime=On " +
                 $"(источник: {source}) — abandon gen={newGeneration}, сброс poll-слота + пересоздание таймера";
         }
+    }
+
+    /// <summary>
+    /// A1: штатные/rollback/hedge/orphan закрытия — limit + chase за лучшей ценой;
+    /// market — только force/offline или после chase-timeout / flatten без journal.
+    /// </summary>
+    public static class CarryTradeLimitCloseLogic
+    {
+        public static readonly TimeSpan DefaultRepriceInterval = TimeSpan.FromSeconds(3);
+        public static readonly TimeSpan DefaultChaseTimeout = TimeSpan.FromSeconds(90);
+
+        public static bool ShouldUseMarketClose(
+            bool forceClose,
+            bool chaseTimedOut,
+            bool allowMarketFallback) =>
+            forceClose || (allowMarketFallback && chaseTimedOut);
+
+        public static bool IsChaseTimedOut(
+            DateTime closingSinceUtc,
+            DateTime nowUtc,
+            TimeSpan chaseTimeout)
+        {
+            if (closingSinceUtc == DateTime.MinValue || chaseTimeout <= TimeSpan.Zero)
+            {
+                return false;
+            }
+
+            return (nowUtc - closingSinceUtc) >= chaseTimeout;
+        }
+
+        /// <summary>
+        /// Long (Buy) закрываем sell у bid×(1−slip); short (Sell) — buy у ask×(1+slip).
+        /// </summary>
+        public static bool TryCalculateCloseLimitPrice(
+            bool isLongPosition,
+            decimal bestBid,
+            decimal bestAsk,
+            decimal closeSlippagePercent,
+            decimal priceStep,
+            int priceDecimals,
+            out decimal limitPrice)
+        {
+            limitPrice = 0m;
+            decimal slip = closeSlippagePercent / 100m;
+            if (slip < 0m)
+            {
+                slip = 0m;
+            }
+
+            decimal raw;
+            if (isLongPosition)
+            {
+                if (bestBid <= 0m)
+                {
+                    return false;
+                }
+
+                raw = bestBid * (1m - slip);
+            }
+            else
+            {
+                if (bestAsk <= 0m)
+                {
+                    return false;
+                }
+
+                raw = bestAsk * (1m + slip);
+            }
+
+            if (raw <= 0m)
+            {
+                return false;
+            }
+
+            limitPrice = RoundClosePrice(raw, priceStep, priceDecimals);
+            return limitPrice > 0m;
+        }
+
+        public static decimal RoundClosePrice(decimal price, decimal priceStep, int priceDecimals)
+        {
+            if (priceStep > 0m)
+            {
+                decimal steps = Math.Floor(price / priceStep);
+                price = steps * priceStep;
+            }
+
+            if (priceDecimals >= 0)
+            {
+                price = Math.Round(price, priceDecimals, MidpointRounding.AwayFromZero);
+            }
+
+            return price;
+        }
+
+        public static bool ShouldRepriceClose(
+            bool hasActiveCloseOrder,
+            decimal activeOrderPrice,
+            decimal newLimitPrice,
+            decimal priceStep,
+            DateTime lastRepriceUtc,
+            DateTime nowUtc,
+            TimeSpan repriceInterval)
+        {
+            if (newLimitPrice <= 0m)
+            {
+                return false;
+            }
+
+            if (!hasActiveCloseOrder)
+            {
+                return true;
+            }
+
+            if (repriceInterval > TimeSpan.Zero
+                && lastRepriceUtc != DateTime.MinValue
+                && (nowUtc - lastRepriceUtc) < repriceInterval)
+            {
+                return false;
+            }
+
+            decimal minMove = priceStep > 0m ? priceStep : 0m;
+            decimal diff = Math.Abs(newLimitPrice - activeOrderPrice);
+            return diff >= minMove && diff > 0m;
+        }
+
+        public static bool IsActiveCloseOrderState(int orderStateCode) =>
+            orderStateCode == 1 // None
+            || orderStateCode == 2 // Active
+            || orderStateCode == 3 // Pending
+            || orderStateCode == 5; // Partial
+
+        public static string FormatLimitCloseLog(
+            string securityName,
+            string signalType,
+            decimal volume,
+            decimal limitPrice,
+            bool isReprice) =>
+            isReprice
+                ? $"♻️ close reprice {securityName}: {signalType} vol={volume:F4} @ {limitPrice}"
+                : $"📤 close limit {securityName}: {signalType} vol={volume:F4} @ {limitPrice}";
+
+        public static string FormatMarketFallbackLog(
+            string securityName,
+            string signalType,
+            string reason) =>
+            $"⚡ close market fallback {securityName}: {signalType} ({reason})";
     }
 
     /// <summary>
