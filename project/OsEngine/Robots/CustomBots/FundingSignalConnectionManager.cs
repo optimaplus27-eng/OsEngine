@@ -66,6 +66,10 @@ namespace OsEngine.Robots.Arbitrage
         private DateTime _lastFullEnforceScanUtc = DateTime.MinValue;
         private DateTime _lastEnforceStatsLogUtc = DateTime.MinValue;
         private bool _largeScreenerTrimWarningSent;
+        private bool _autoTrimPending;
+        private string _autoTrimReason = string.Empty;
+        private DateTime _lastAutoTrimUtc = DateTime.MinValue;
+        private static readonly TimeSpan AutoTrimThrottle = CarryTradeScreenerTrimLogic.DefaultAutoTrimThrottle;
         private readonly Dictionary<BotTabSimple, string> _tabWarmReasons = new Dictionary<BotTabSimple, string>();
         private DateTime _lastJournalPinAuditUtc = DateTime.MinValue;
         private DateTime _lastJournalMapLogUtc = DateTime.MinValue;
@@ -2106,6 +2110,7 @@ namespace OsEngine.Robots.Arbitrage
                         return;
                     }
 
+                    _lastAutoTrimUtc = DateTime.UtcNow;
                     _bot.SendUserLog(
                         $"🧹 Trim screener: SecuritiesNames −{summary.SecuritiesRemoved}" +
                         (summary.SecuritiesDeduped > 0 ? $", dedup −{summary.SecuritiesDeduped}" : string.Empty) +
@@ -2123,6 +2128,55 @@ namespace OsEngine.Robots.Arbitrage
                     _bot.SendBotLog($"⚠️ Trim screener: {ex.Message}", LogMessageType.Error);
                 }
             });
+        }
+
+        /// <summary>
+        /// Запрос авто-trim после закрытия ног (выполняется, когда journal пуст — в т.ч. после Closing→Done).
+        /// </summary>
+        public void RequestAutoTrimScreener(string reason)
+        {
+            if (_shared.IsDisposed)
+            {
+                return;
+            }
+
+            _autoTrimPending = true;
+            if (!string.IsNullOrWhiteSpace(reason))
+            {
+                _autoTrimReason = reason.Trim();
+            }
+
+            TryRunPendingAutoTrim();
+        }
+
+        public void TryRunPendingAutoTrim()
+        {
+            if (_shared.IsDisposed)
+            {
+                return;
+            }
+
+            bool hasOpen = _bot.PositionLifecycle?.HasOpenCarryLegs() ?? false;
+            bool hasUnowned = _bot.PositionLifecycle?.HasUnownedCarryLegs() ?? false;
+            DateTime now = DateTime.UtcNow;
+            if (!CarryTradeScreenerTrimLogic.ShouldRunPendingAutoTrim(
+                    _autoTrimPending,
+                    hasOpen,
+                    hasUnowned,
+                    _lastAutoTrimUtc,
+                    now,
+                    AutoTrimThrottle))
+            {
+                return;
+            }
+
+            _autoTrimPending = false;
+            string reason = string.IsNullOrWhiteSpace(_autoTrimReason)
+                ? "all open legs closed"
+                : _autoTrimReason;
+            _autoTrimReason = string.Empty;
+            _bot.SendBotLog($"🧹 Auto-trim queued ({reason})", LogMessageType.System);
+            TrimScreenerToActiveCoins();
         }
 
         public void MaybeWarnLargeScreener()

@@ -110,6 +110,7 @@ namespace OsEngine.Robots.Arbitrage
         {
             CarryTradeTradeHistoryArchiver.TryArchiveOnClose(this, pair);
             DeleteFundingLedgerForPair(pair);
+            base.OnPairPositionFullyClosed(pair);
         }
 
         private void EnsureFundingLedgersRestoredForOpenPairs()

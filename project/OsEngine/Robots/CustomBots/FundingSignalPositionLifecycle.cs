@@ -252,6 +252,7 @@ namespace OsEngine.Robots.Arbitrage
                     _bot.SendBotLog(
                         $"♻️ {pair.SecurityName}: обе ноги отсутствуют ({trigger}) — состояние сброшено",
                         LogMessageType.System);
+                    _connections.RequestAutoTrimScreener($"integrity both gone ({pair.SecurityName})");
                     _bot.Ui.UpdatePairsTable();
                     _bot.SavePairsTable();
                     break;
@@ -324,6 +325,7 @@ namespace OsEngine.Robots.Arbitrage
                 if (!PairHasRecoverableJournalLegs(pair))
                 {
                     ClearPairOpenState(pair);
+                    _connections.RequestAutoTrimScreener($"hedge cleared ({pair.SecurityName})");
                 }
             }
             else
@@ -1612,6 +1614,7 @@ namespace OsEngine.Robots.Arbitrage
                 }
 
                 ClearPairOpenState(pair);
+                _connections.RequestAutoTrimScreener($"opening fail cleared ({pair.SecurityName})");
 
                 // Блокируем повторный вход по этой монете: cooldown + при превышении лимита фейлов —
                 // пропуск окна. Иначе пара «без ног» снова открывается на следующем poll (шторм сирот).

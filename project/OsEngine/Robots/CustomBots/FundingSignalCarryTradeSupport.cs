@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.95";
+        public const string Version = "1.6.96";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -46,7 +46,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.81";
+        public const string Version = "1.3.82";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -361,6 +361,44 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return result;
+        }
+
+        /// <summary>
+        /// Авто-trim после закрытия последней ноги: нет owned/recoverable и нет unowned.
+        /// </summary>
+        public static bool ShouldAutoTrimWhenNoOpenLegs(
+            bool hasOpenCarryLegs,
+            bool hasUnownedCarryLegs) =>
+            !hasOpenCarryLegs && !hasUnownedCarryLegs;
+
+        public static readonly TimeSpan DefaultAutoTrimThrottle = TimeSpan.FromMinutes(2);
+
+        public static bool ShouldRunPendingAutoTrim(
+            bool pending,
+            bool hasOpenCarryLegs,
+            bool hasUnownedCarryLegs,
+            DateTime lastAutoTrimUtc,
+            DateTime nowUtc,
+            TimeSpan throttle)
+        {
+            if (!pending)
+            {
+                return false;
+            }
+
+            if (!ShouldAutoTrimWhenNoOpenLegs(hasOpenCarryLegs, hasUnownedCarryLegs))
+            {
+                return false;
+            }
+
+            if (throttle > TimeSpan.Zero
+                && lastAutoTrimUtc.Year > 1970
+                && (nowUtc - lastAutoTrimUtc) < throttle)
+            {
+                return false;
+            }
+
+            return true;
         }
     }
 

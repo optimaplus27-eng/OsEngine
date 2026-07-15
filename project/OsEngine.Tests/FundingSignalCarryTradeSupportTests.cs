@@ -878,6 +878,58 @@ public class FundingSignalCarryTradeSupportTests
     }
 
     [Fact]
+    public void ScreenerTrim_AutoTrim_OnlyWhenNoOpenOrUnownedLegs()
+    {
+        Assert.True(CarryTradeScreenerTrimLogic.ShouldAutoTrimWhenNoOpenLegs(
+            hasOpenCarryLegs: false, hasUnownedCarryLegs: false));
+        Assert.False(CarryTradeScreenerTrimLogic.ShouldAutoTrimWhenNoOpenLegs(
+            hasOpenCarryLegs: true, hasUnownedCarryLegs: false));
+        Assert.False(CarryTradeScreenerTrimLogic.ShouldAutoTrimWhenNoOpenLegs(
+            hasOpenCarryLegs: false, hasUnownedCarryLegs: true));
+    }
+
+    [Fact]
+    public void ScreenerTrim_PendingAutoTrim_WaitsForEmptyInventoryAndThrottle()
+    {
+        DateTime now = new DateTime(2026, 7, 15, 12, 0, 0, DateTimeKind.Utc);
+        Assert.False(CarryTradeScreenerTrimLogic.ShouldRunPendingAutoTrim(
+            pending: false,
+            hasOpenCarryLegs: false,
+            hasUnownedCarryLegs: false,
+            lastAutoTrimUtc: DateTime.MinValue,
+            nowUtc: now,
+            throttle: TimeSpan.FromMinutes(2)));
+        Assert.False(CarryTradeScreenerTrimLogic.ShouldRunPendingAutoTrim(
+            pending: true,
+            hasOpenCarryLegs: true,
+            hasUnownedCarryLegs: false,
+            lastAutoTrimUtc: DateTime.MinValue,
+            nowUtc: now,
+            throttle: TimeSpan.FromMinutes(2)));
+        Assert.True(CarryTradeScreenerTrimLogic.ShouldRunPendingAutoTrim(
+            pending: true,
+            hasOpenCarryLegs: false,
+            hasUnownedCarryLegs: false,
+            lastAutoTrimUtc: DateTime.MinValue,
+            nowUtc: now,
+            throttle: TimeSpan.FromMinutes(2)));
+        Assert.False(CarryTradeScreenerTrimLogic.ShouldRunPendingAutoTrim(
+            pending: true,
+            hasOpenCarryLegs: false,
+            hasUnownedCarryLegs: false,
+            lastAutoTrimUtc: now.AddMinutes(-1),
+            nowUtc: now,
+            throttle: TimeSpan.FromMinutes(2)));
+        Assert.True(CarryTradeScreenerTrimLogic.ShouldRunPendingAutoTrim(
+            pending: true,
+            hasOpenCarryLegs: false,
+            hasUnownedCarryLegs: false,
+            lastAutoTrimUtc: now.AddMinutes(-3),
+            nowUtc: now,
+            throttle: TimeSpan.FromMinutes(2)));
+    }
+
+    [Fact]
     public void BaselineCoins_MergeIntoScreenerRefreshSet()
     {
         var coins = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "LAB" };

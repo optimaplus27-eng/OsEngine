@@ -1189,6 +1189,7 @@ namespace OsEngine.Robots.Arbitrage
                 return;
             }
 
+            Connections.TryRunPendingAutoTrim();
             Connections.TrimFundingCaches();
             LogWatchdogHeartbeat();
         }
@@ -2072,9 +2073,12 @@ namespace OsEngine.Robots.Arbitrage
 
         /// <summary>
         /// Хук после полного закрытия carry-пары (journal пуст по паре). PNL-бот удаляет funding ledger.
+        /// Авто-trim screener ставится в очередь (выполнится, когда open/unowned ног не останется).
         /// </summary>
         internal virtual void OnPairPositionFullyClosed(CarryTradePair pair)
         {
+            Connections?.RequestAutoTrimScreener(
+                pair == null ? "pair fully closed" : $"pair fully closed ({pair.SecurityName})");
         }
 
         /// <summary>
