@@ -178,7 +178,8 @@ namespace OsEngine.Robots.Arbitrage
                 pair.EntryTime,
                 now);
 
-            if (!oiGrace &&
+            string oiReason = string.Empty;
+            bool oiTriggered = !oiGrace &&
                 CarryTradeOiCascadeExitLogic.ShouldForceExit(
                     _enableOiCascadeExit.ValueBool,
                     _oiCascadeDropPct.ValueDecimal,
@@ -187,7 +188,22 @@ namespace OsEngine.Robots.Arbitrage
                     pair.OiChangeLookbackShortKnown,
                     pair.OiChangeLookbackPctShort,
                     _oiCascadeLookbackHours.ValueInt,
-                    out string oiReason))
+                    out oiReason);
+
+            if (CarryTradeOiCascadeExitLogic.ShouldDeferOiExitUntilFirstSettlement(
+                    oiTriggered,
+                    pair.FundingSettlementCount))
+            {
+                if (ShouldLogDebug)
+                {
+                    SendBotLog(
+                        $"⏳ {pair.SecurityName}: OI cascade отложен до 1-го settlement — {oiReason}",
+                        LogMessageType.System);
+                }
+            }
+            else if (CarryTradeOiCascadeExitLogic.ShouldApplyOiCascadeExit(
+                         oiTriggered,
+                         pair.FundingSettlementCount))
             {
                 reason = oiReason;
                 SendBotLog($"🌊 {pair.SecurityName}: OI cascade exit — {oiReason}", LogMessageType.System);

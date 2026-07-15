@@ -1,13 +1,14 @@
 FundingSignalCarryTradeBot (CarryTradeCore)
-Version: 1.6.93
+Version: 1.6.94
 Platform: OsEngine 2.0.1.8
 Date: 2026-07-15
 
 Base bot: FundingSignalCarryTradeBot
-Changes: v1.6.93 — limit close + chase (A1): Close Slippage %, reprice interval, chase timeout→market; SubmitCloseOrder for carry/rollback/hedge/orphan; flatten без journal и force offline — market. Память: 2 pruneable dicts.
-Changes: v1.6.92 — poll abandon self-heal: Interlocked `_pollRunning`+`_pollGeneration` вместо Monitor.
-Changes: v1.6.91 — Best PNL LastBestPnlBatchOpenSettlementUtc on submit; OpeningInProgress in openPairs; extreme ≥2× volume mismatch → rollback без grace.
-Changes: v1.6.90 — residual sweep foreign-comment guard (journal-only close); portfolio≠journal poll alert.
-Changes: v1.6.89 — Enable Legacy Debug Logs (независимо от Debug).
-Changes: v1.6.88 — OI cascade post-open grace 120s + TryClosePair residual ownership + recovery single-leg force close.
+Changes: v1.6.94 — OI cascade не до 1-го settlement; TradeHistory exit_kind=OiCascade; ResolveCloseTimeUtc чинит hold_minutes=0. Память: pure helpers.
+Changes: v1.6.93 — limit close + chase (A1): Close Slippage %, reprice, chase timeout→market.
+Changes: v1.6.92 — poll abandon self-heal: Interlocked `_pollRunning`+`_pollGeneration`.
+Changes: v1.6.91 — Best PNL settlement slot on submit; extreme ≥2× volume mismatch.
+Changes: v1.6.90 — residual sweep foreign-comment guard.
+Changes: v1.6.89 — Enable Legacy Debug Logs.
+Changes: v1.6.88 — OI cascade post-open grace 120s.
 Changes: v1.6.87 — warm-state thread safety lock(_bot.Sync).

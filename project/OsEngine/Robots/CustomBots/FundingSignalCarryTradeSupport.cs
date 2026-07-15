@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.93";
+        public const string Version = "1.6.94";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -46,7 +46,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.79";
+        public const string Version = "1.3.80";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -7557,6 +7557,182 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return false;
+        }
+
+        /// <summary>
+        /// Не форсить OI-exit до первого funding settlement — иначе режем carry без оплаты.
+        /// </summary>
+        public static bool ShouldDeferOiExitUntilFirstSettlement(
+            bool oiExitTriggered,
+            int fundingSettlementCount) =>
+            oiExitTriggered && fundingSettlementCount <= 0;
+
+        public static bool ShouldApplyOiCascadeExit(
+            bool oiExitTriggered,
+            int fundingSettlementCount) =>
+            oiExitTriggered
+            && !ShouldDeferOiExitUntilFirstSettlement(oiExitTriggered, fundingSettlementCount);
+    }
+
+    /// <summary>
+    /// Классификация exit_kind для TradeHistory + корректный close_time/hold.
+    /// </summary>
+    public static class CarryTradeTradeHistoryArchiveLogic
+    {
+        public const string ExitKindOiCascade = "OiCascade";
+        public const string ExitKindArmedProfit = "ArmedProfit";
+        public const string ExitKindArmedDeadline = "ArmedDeadline";
+        public const string ExitKindForcePriceUnknown = "ForcePriceUnknown";
+        public const string ExitKindHedge = "Hedge";
+        public const string ExitKindTimeExit = "TimeExit";
+        public const string ExitKindArmedOther = "ArmedOther";
+        public const string ExitKindHold = "Hold";
+        public const string ExitKindUnknown = "Unknown";
+
+        public static string ClassifyExitKind(
+            string exitDetail,
+            bool tradingExitArmed,
+            int fundingSettlementCount)
+        {
+            string detail = exitDetail ?? string.Empty;
+
+            if (detail.IndexOf(CarryTradeLegIntegrityLogic.HedgeCloseSignal, StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return ExitKindHedge;
+            }
+
+            if (IsOiCascadeDetail(detail))
+            {
+                return ExitKindOiCascade;
+            }
+
+            if (detail.IndexOf("PNL_trading", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                detail.IndexOf("> 0", StringComparison.Ordinal) >= 0)
+            {
+                return ExitKindArmedProfit;
+            }
+
+            if (detail.IndexOf("достигнута", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                detail.IndexOf("без учёта PNL_trading", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                detail.IndexOf("немедленное закрытие", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return ExitKindArmedDeadline;
+            }
+
+            if (detail.IndexOf("price unknown", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                detail.IndexOf("неизвестен", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return ExitKindForcePriceUnknown;
+            }
+
+            if (detail.IndexOf("дедлайн", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                detail.IndexOf("UTC", StringComparison.Ordinal) >= 0)
+            {
+                return ExitKindTimeExit;
+            }
+
+            if (tradingExitArmed)
+            {
+                return ExitKindArmedOther;
+            }
+
+            if (fundingSettlementCount > 0)
+            {
+                return ExitKindHold;
+            }
+
+            return ExitKindUnknown;
+        }
+
+        public static bool IsOiCascadeDetail(string exitDetail)
+        {
+            string detail = exitDetail ?? string.Empty;
+            return detail.IndexOf("OI long", StringComparison.OrdinalIgnoreCase) >= 0
+                || detail.IndexOf("OI short", StringComparison.OrdinalIgnoreCase) >= 0
+                || detail.IndexOf("(каскад)", StringComparison.OrdinalIgnoreCase) >= 0
+                || detail.IndexOf("OI cascade", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        /// <summary>
+        /// Journal TimeClose часто равен TimeOpen в момент archive (ещё не проставлен Done) —
+        /// тогда hold=0 при реальных settlement. Fallback: ClosingSinceUtc / UtcNow.
+        /// </summary>
+        public static DateTime ResolveCloseTimeUtc(
+            DateTime entryUtc,
+            DateTime journalMaxCloseUtc,
+            DateTime closingSinceUtc,
+            DateTime nowUtc,
+            int fundingSettlementCount)
+        {
+            DateTime entry = NormalizeUtc(entryUtc);
+            DateTime now = NormalizeUtc(nowUtc);
+            DateTime close = NormalizeUtc(journalMaxCloseUtc);
+
+            if (close.Year <= 1970)
+            {
+                close = closingSinceUtc.Year > 1970 ? NormalizeUtc(closingSinceUtc) : now;
+            }
+
+            if (entry.Year <= 1970)
+            {
+                return close.Year > 1970 ? close : now;
+            }
+
+            double holdMin = (close - entry).TotalMinutes;
+            bool implausibleZeroHold = holdMin < 0.5d
+                && (fundingSettlementCount > 0
+                    || (closingSinceUtc.Year > 1970 && NormalizeUtc(closingSinceUtc) > entry));
+
+            if (close <= entry || implausibleZeroHold)
+            {
+                if (closingSinceUtc.Year > 1970 && NormalizeUtc(closingSinceUtc) > entry)
+                {
+                    close = now > NormalizeUtc(closingSinceUtc) ? now : NormalizeUtc(closingSinceUtc);
+                }
+                else
+                {
+                    close = now;
+                }
+            }
+
+            if (close < entry)
+            {
+                close = now;
+            }
+
+            return close;
+        }
+
+        public static decimal CalculateHoldMinutes(DateTime openUtc, DateTime closeUtc)
+        {
+            DateTime open = NormalizeUtc(openUtc);
+            DateTime close = NormalizeUtc(closeUtc);
+            if (open.Year <= 1970 || close.Year <= 1970 || close < open)
+            {
+                return 0m;
+            }
+
+            return (decimal)(close - open).TotalMinutes;
+        }
+
+        private static DateTime NormalizeUtc(DateTime value)
+        {
+            if (value.Year <= 1970)
+            {
+                return value;
+            }
+
+            if (value.Kind == DateTimeKind.Utc)
+            {
+                return value;
+            }
+
+            if (value.Kind == DateTimeKind.Local)
+            {
+                return value.ToUniversalTime();
+            }
+
+            return DateTime.SpecifyKind(value, DateTimeKind.Utc);
         }
     }
 

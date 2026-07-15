@@ -4545,6 +4545,70 @@ public class FundingSignalCarryTradeSupportTests
     }
 
     [Fact]
+    public void CarryTradeOiCascadeExitLogic_DefersUntilFirstSettlement()
+    {
+        Assert.True(CarryTradeOiCascadeExitLogic.ShouldDeferOiExitUntilFirstSettlement(
+            oiExitTriggered: true, fundingSettlementCount: 0));
+        Assert.False(CarryTradeOiCascadeExitLogic.ShouldDeferOiExitUntilFirstSettlement(
+            oiExitTriggered: true, fundingSettlementCount: 1));
+        Assert.False(CarryTradeOiCascadeExitLogic.ShouldApplyOiCascadeExit(
+            oiExitTriggered: true, fundingSettlementCount: 0));
+        Assert.True(CarryTradeOiCascadeExitLogic.ShouldApplyOiCascadeExit(
+            oiExitTriggered: true, fundingSettlementCount: 1));
+        Assert.False(CarryTradeOiCascadeExitLogic.ShouldApplyOiCascadeExit(
+            oiExitTriggered: false, fundingSettlementCount: 0));
+    }
+
+    [Fact]
+    public void TradeHistoryArchiveLogic_ClassifiesOiCascade_NotUnknownOrHold()
+    {
+        Assert.Equal(
+            CarryTradeTradeHistoryArchiveLogic.ExitKindOiCascade,
+            CarryTradeTradeHistoryArchiveLogic.ClassifyExitKind(
+                "OI short -27.6% за 1h ≤ -15.0% (каскад)",
+                tradingExitArmed: false,
+                fundingSettlementCount: 0));
+        Assert.Equal(
+            CarryTradeTradeHistoryArchiveLogic.ExitKindOiCascade,
+            CarryTradeTradeHistoryArchiveLogic.ClassifyExitKind(
+                "OI long -15.4% за 1h ≤ -15.0% (каскад)",
+                tradingExitArmed: false,
+                fundingSettlementCount: 1));
+        Assert.Equal(
+            CarryTradeTradeHistoryArchiveLogic.ExitKindArmedProfit,
+            CarryTradeTradeHistoryArchiveLogic.ClassifyExitKind(
+                "PNL_trading=0.1450 USDT > 0 (armed, до :50 UTC)",
+                tradingExitArmed: true,
+                fundingSettlementCount: 9));
+    }
+
+    [Fact]
+    public void TradeHistoryArchiveLogic_ResolveCloseTime_FixesZeroHoldWithSettlements()
+    {
+        var entry = new DateTime(2026, 7, 7, 23, 55, 7, DateTimeKind.Utc);
+        var bogusClose = entry;
+        var now = entry.AddHours(5);
+        DateTime resolved = CarryTradeTradeHistoryArchiveLogic.ResolveCloseTimeUtc(
+            entry,
+            bogusClose,
+            closingSinceUtc: entry.AddHours(4).AddMinutes(50),
+            nowUtc: now,
+            fundingSettlementCount: 5);
+        Assert.True(resolved > entry);
+        Assert.True(CarryTradeTradeHistoryArchiveLogic.CalculateHoldMinutes(entry, resolved) >= 290m);
+    }
+
+    [Fact]
+    public void TradeHistoryArchiveLogic_ResolveCloseTime_KeepsValidJournalClose()
+    {
+        var entry = new DateTime(2026, 7, 7, 15, 55, 6, DateTimeKind.Utc);
+        var close = new DateTime(2026, 7, 9, 8, 55, 9, DateTimeKind.Utc);
+        DateTime resolved = CarryTradeTradeHistoryArchiveLogic.ResolveCloseTimeUtc(
+            entry, close, DateTime.MinValue, close.AddMinutes(1), fundingSettlementCount: 10);
+        Assert.Equal(close, resolved);
+    }
+
+    [Fact]
     public void CarryTradeRecoveryCloseLogic_ShouldForceCloseSingleLeg()
     {
         Assert.True(CarryTradeRecoveryCloseLogic.ShouldForceCloseSingleLeg(true, posLong: 551, posShort: 0));
