@@ -99,7 +99,9 @@ namespace OsEngine.Robots.Arbitrage
                 }
 
                 var openPairs = _shared.TradePairs
-                    .Where(OpenPositionConnectionPolicy.PairHasOpenLegs)
+                    .Where(p =>
+                        OpenPositionConnectionPolicy.PairHasOpenLegs(p)
+                        || CarryTradeOpeningInProgressLogic.IsOpeningInProgress(p))
                     .ToList();
 
                 bool onePerExchange = _bot.PerExchangeCoinMode.ValueString == CarryTradeCoinLimitModes.OneCoinOnly;
@@ -128,7 +130,9 @@ namespace OsEngine.Robots.Arbitrage
 
                 if (relaxAgainstOpen &&
                     TryResolveSettlementUtcForOpenGuard(targetPair, now, out DateTime settlementUtc) &&
-                    _shared.LastBestPnlBatchOpenSettlementUtc.ToUniversalTime() == settlementUtc)
+                    CarryTradeOpeningRollbackLogic.IsBestPnlSettlementSlotTaken(
+                        _shared.LastBestPnlBatchOpenSettlementUtc,
+                        settlementUtc))
                 {
                     skipReason = "best-pnl-with-open: уже 1 вход в settlement";
                     LogDebug($"🔍 {targetPair.SecurityName}: {skipReason}");
@@ -161,15 +165,14 @@ namespace OsEngine.Robots.Arbitrage
 
                 ExecuteOpenPositions(pairsToTrade);
 
+                if (relaxAgainstOpen &&
+                    TryResolveSettlementUtcForOpenGuard(targetPair, now, out DateTime firedSettlementUtc))
+                {
+                    _shared.LastBestPnlBatchOpenSettlementUtc = firedSettlementUtc;
+                }
+
                 if (_bot.UsePaperTrading.ValueBool)
                 {
-                    if (OpenPositionConnectionPolicy.PairHasOpenLegs(targetPair) &&
-                        relaxAgainstOpen &&
-                        TryResolveSettlementUtcForOpenGuard(targetPair, now, out DateTime paperSettlementUtc))
-                    {
-                        _shared.LastBestPnlBatchOpenSettlementUtc = paperSettlementUtc;
-                    }
-
                     return OpenPositionConnectionPolicy.PairHasOpenLegs(targetPair);
                 }
 
@@ -226,11 +229,14 @@ namespace OsEngine.Robots.Arbitrage
                 _lifecycle.WireSignalTabs();
 
                 var openPairs = _shared.TradePairs
-                    .Where(OpenPositionConnectionPolicy.PairHasOpenLegs)
+                    .Where(p =>
+                        OpenPositionConnectionPolicy.PairHasOpenLegs(p)
+                        || CarryTradeOpeningInProgressLogic.IsOpeningInProgress(p))
                     .ToList();
 
                 bool onePerExchange = _bot.PerExchangeCoinMode.ValueString == CarryTradeCoinLimitModes.OneCoinOnly;
                 bool oneGlobal = _bot.GlobalCoinMode.ValueString == CarryTradeCoinLimitModes.OneCoinOnly;
+                // OpeningInProgress тоже «занятость»: иначе Best PNL with open пускает 2-й вход, пока 1-й ещё в fill.
                 bool relaxAgainstOpen = _bot.AllowBestPnlWithOpenPosition.ValueBool && openPairs.Count > 0;
 
                 var passed = new List<CarryTradeOpenCandidate>();
@@ -441,7 +447,9 @@ namespace OsEngine.Robots.Arbitrage
             Dictionary<string, string> skippedReasons)
         {
             DateTime settlementUtc = targetFundingUtc.ToUniversalTime();
-            if (_shared.LastBestPnlBatchOpenSettlementUtc.ToUniversalTime() == settlementUtc)
+            if (CarryTradeOpeningRollbackLogic.IsBestPnlSettlementSlotTaken(
+                    _shared.LastBestPnlBatchOpenSettlementUtc,
+                    settlementUtc))
             {
                 foreach (CarryTradeOpenCandidate candidate in passed)
                 {
@@ -496,12 +504,15 @@ namespace OsEngine.Robots.Arbitrage
 
             ExecuteOpenPositions(selected);
 
+            // Слот settlement занимаем сразу при submit ордеров. Раньше live-path при
+            // OpeningInProgress выходил без метки → следующий poll (~9с) пускал второй вход.
+            _shared.LastBestPnlBatchOpenSettlementUtc = settlementUtc;
+            openedCoins.Add(winnerCoin);
+
             if (_bot.UsePaperTrading.ValueBool)
             {
                 if (OpenPositionConnectionPolicy.PairHasOpenLegs(winner))
                 {
-                    openedCoins.Add(winnerCoin);
-                    _shared.LastBestPnlBatchOpenSettlementUtc = settlementUtc;
                     _shared.PositionsOpened = _lifecycle.HasOpenCarryLegs();
                     if (_shared.PositionOpenTime == DateTime.MinValue)
                     {

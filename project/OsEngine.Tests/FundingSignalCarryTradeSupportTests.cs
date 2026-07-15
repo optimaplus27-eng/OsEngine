@@ -3032,6 +3032,43 @@ public class FundingSignalCarryTradeSupportTests
     }
 
     [Fact]
+    public void OpeningConfirmLogic_ExtremeMismatch_WithinGrace_ImmediateRollback()
+    {
+        // 1000XEC-like 3210 vs 166 (≥2x) — grace не применяется.
+        var openStarted = new DateTime(2026, 7, 15, 3, 55, 10, DateTimeKind.Utc);
+        var now = openStarted.AddSeconds(9);
+
+        var status = CarryTradeOpeningConfirmLogic.Evaluate(
+            longFound: true,
+            longIsOpen: true,
+            longOpenVolume: 3210m,
+            shortFound: true,
+            shortIsOpen: true,
+            shortOpenVolume: 166m,
+            expectedAlignedVolume: 3210m,
+            out string reason,
+            longHasActiveOpenOrder: false,
+            shortHasActiveOpenOrder: false,
+            openInProgressUtc: openStarted,
+            nowUtc: now);
+
+        Assert.Equal(CarryTradeOpeningConfirmLogic.ConfirmStatus.VolumeMismatch, status);
+        Assert.True(CarryTradeOpeningRollbackLogic.IsExtremeOpenVolumeMismatch(3210m, 166m));
+        Assert.Contains("контрактов", reason);
+    }
+
+    [Fact]
+    public void BestPnlSettlementSlot_TakenAfterFirstFire()
+    {
+        var settlement = new DateTime(2026, 7, 15, 4, 0, 0, DateTimeKind.Utc);
+        Assert.False(CarryTradeOpeningRollbackLogic.IsBestPnlSettlementSlotTaken(DateTime.MinValue, settlement));
+        Assert.True(CarryTradeOpeningRollbackLogic.IsBestPnlSettlementSlotTaken(settlement, settlement));
+        Assert.False(CarryTradeOpeningRollbackLogic.IsBestPnlSettlementSlotTaken(
+            settlement,
+            settlement.AddHours(1)));
+    }
+
+    [Fact]
     public void OpeningConfirmLogic_AnkrLikeMismatch_AfterGrace_TriggersRollback()
     {
         var openStarted = new DateTime(2026, 7, 11, 15, 55, 11, DateTimeKind.Utc);

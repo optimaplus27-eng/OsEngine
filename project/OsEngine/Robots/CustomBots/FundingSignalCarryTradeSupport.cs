@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.90";
+        public const string Version = "1.6.91";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -46,7 +46,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.76";
+        public const string Version = "1.3.77";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -5900,6 +5900,15 @@ namespace OsEngine.Robots.Arbitrage
                 return true;
             }
 
+            // Экстремальный разрыв (напр. 3210 vs 166) — не ждём grace: immediate rollback.
+            if (IsExtremeOpenVolumeMismatch(longOpenVolume, shortOpenVolume))
+            {
+                reason =
+                    $"extreme volume mismatch long={longOpenVolume} short={shortOpenVolume} " +
+                    $"(ratio>{ExtremeOpenVolumeMismatchRatio:F1}x) — без grace";
+                return false;
+            }
+
             if (openInProgressUtc == default || nowUtc == default || gracePeriod <= TimeSpan.Zero)
             {
                 return false;
@@ -5925,6 +5934,46 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return false;
+        }
+
+        /// <summary>
+        /// Ratio max/min объёмов ног выше порога (или одна нога = 0 при другой &gt; 0).
+        /// </summary>
+        public const decimal ExtremeOpenVolumeMismatchRatio = 2m;
+
+        public static bool IsExtremeOpenVolumeMismatch(
+            decimal longOpenVolume,
+            decimal shortOpenVolume,
+            decimal maxRatio = ExtremeOpenVolumeMismatchRatio)
+        {
+            if (maxRatio < 1m)
+            {
+                maxRatio = 1m;
+            }
+
+            decimal longAbs = Math.Abs(longOpenVolume);
+            decimal shortAbs = Math.Abs(shortOpenVolume);
+            if (longAbs <= 0m || shortAbs <= 0m)
+            {
+                return longAbs != shortAbs;
+            }
+
+            decimal max = Math.Max(longAbs, shortAbs);
+            decimal min = Math.Min(longAbs, shortAbs);
+            return max > min * maxRatio;
+        }
+
+        /// <summary>
+        /// True после фактического submit Best-PNL-with-open входа на данный settlement.
+        /// </summary>
+        public static bool IsBestPnlSettlementSlotTaken(DateTime lastOpenSettlementUtc, DateTime settlementUtc)
+        {
+            if (lastOpenSettlementUtc.Year <= 1970 || settlementUtc.Year <= 1970)
+            {
+                return false;
+            }
+
+            return lastOpenSettlementUtc.ToUniversalTime() == settlementUtc.ToUniversalTime();
         }
 
         /// <param name="protectForeignPortfolioResidual">
