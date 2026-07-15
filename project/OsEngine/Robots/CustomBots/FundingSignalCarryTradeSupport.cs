@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.91";
+        public const string Version = "1.6.92";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -46,7 +46,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.77";
+        public const string Version = "1.3.78";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -5625,9 +5625,13 @@ namespace OsEngine.Robots.Arbitrage
 
     /// <summary>
     /// Poll tick: skip overlap не сбрасывает stuck-детектор; метка живости — только после завершённого RunPollTickWork.
+    /// Зависший тик (CSV/ReloadSecurities) снимается generation-abandon: сброс running-слота без ожидания hung-потока.
     /// </summary>
     public static class CarryTradePollTickPolicy
     {
+        public static readonly TimeSpan DefaultStuckThreshold = TimeSpan.FromMinutes(3);
+        public static readonly TimeSpan DefaultHardWorkTimeout = TimeSpan.FromMinutes(2);
+
         public static bool ShouldSkipOverlappingTick(bool lockTaken) => !lockTaken;
 
         public static bool ShouldTouchPollWorkUtc(bool monitoringActive, bool disposed, bool pollWorkCompleted) =>
@@ -5638,6 +5642,103 @@ namespace OsEngine.Robots.Arbitrage
         /// </summary>
         public static bool ShouldDeferJournalHeavySteps(bool screenerRefreshInProgress) =>
             screenerRefreshInProgress;
+
+        public static bool ShouldAbandonStuckPoll(
+            DateTime lastPollWorkUtc,
+            DateTime nowUtc,
+            TimeSpan stuckThreshold,
+            DateTime lastRecoveryUtc,
+            bool monitoringActive,
+            bool disposed)
+        {
+            if (disposed || !monitoringActive)
+            {
+                return false;
+            }
+
+            if (lastPollWorkUtc == DateTime.MinValue || stuckThreshold <= TimeSpan.Zero)
+            {
+                return false;
+            }
+
+            if ((nowUtc - lastPollWorkUtc) < stuckThreshold)
+            {
+                return false;
+            }
+
+            if (lastRecoveryUtc != DateTime.MinValue && (nowUtc - lastRecoveryUtc) < stuckThreshold)
+            {
+                return false;
+            }
+
+            return true;
+        }
+
+        public static bool IsWorkerGenerationCurrent(int workerGeneration, int currentGeneration) =>
+            workerGeneration == currentGeneration;
+
+        public static bool IsHardWorkTimeoutExceeded(
+            DateTime workStartedUtc,
+            DateTime nowUtc,
+            TimeSpan hardWorkTimeout)
+        {
+            if (hardWorkTimeout <= TimeSpan.Zero || workStartedUtc == DateTime.MinValue)
+            {
+                return false;
+            }
+
+            return (nowUtc - workStartedUtc) >= hardWorkTimeout;
+        }
+
+        public static bool ShouldAbortPollWork(
+            int workerGeneration,
+            int currentGeneration,
+            DateTime workStartedUtc,
+            DateTime nowUtc,
+            TimeSpan hardWorkTimeout)
+        {
+            if (!IsWorkerGenerationCurrent(workerGeneration, currentGeneration))
+            {
+                return true;
+            }
+
+            return IsHardWorkTimeoutExceeded(workStartedUtc, nowUtc, hardWorkTimeout);
+        }
+
+        /// <summary>
+        /// Atomically bump generation and clear running slot so a new poll tick can enter
+        /// while the hung worker (if any) is ignored when it resumes.
+        /// </summary>
+        public static int AbandonStuckPollSlot(ref int pollGeneration, ref int pollRunning)
+        {
+            int newGeneration = Interlocked.Increment(ref pollGeneration);
+            Interlocked.Exchange(ref pollRunning, 0);
+            return newGeneration;
+        }
+
+        public static bool TryAcquirePollSlot(ref int pollRunning) =>
+            Interlocked.CompareExchange(ref pollRunning, 1, 0) == 0;
+
+        public static void ReleasePollSlotIfCurrent(
+            ref int pollRunning,
+            int workerGeneration,
+            int currentGeneration)
+        {
+            if (IsWorkerGenerationCurrent(workerGeneration, currentGeneration))
+            {
+                Interlocked.Exchange(ref pollRunning, 0);
+            }
+        }
+
+        public static string FormatPollAbandonLog(
+            double stuckMinutes,
+            string source,
+            int newGeneration)
+        {
+            return
+                $"♻️ poll-цикл не отрабатывал {stuckMinutes:F1} мин при Regime=On " +
+                $"(источник: {source}) — abandon gen={newGeneration}, сброс poll-слота + пересоздание таймера";
+        }
     }
 
     /// <summary>

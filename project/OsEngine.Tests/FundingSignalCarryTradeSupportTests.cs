@@ -2823,6 +2823,60 @@ public class FundingSignalCarryTradeSupportTests
     }
 
     [Fact]
+    public void PollTickPolicy_AbandonStuckPoll_ClearsRunningSlot()
+    {
+        int generation = 3;
+        int running = 1;
+        int newGen = CarryTradePollTickPolicy.AbandonStuckPollSlot(ref generation, ref running);
+        Assert.Equal(4, newGen);
+        Assert.Equal(4, generation);
+        Assert.Equal(0, running);
+    }
+
+    [Fact]
+    public void PollTickPolicy_ShouldAbandonStuckPoll_RespectsThresholdAndThrottle()
+    {
+        var lastWork = new DateTime(2026, 7, 15, 5, 39, 0, DateTimeKind.Utc);
+        var now = lastWork.AddMinutes(4);
+        Assert.True(CarryTradePollTickPolicy.ShouldAbandonStuckPoll(
+            lastWork, now, TimeSpan.FromMinutes(3), DateTime.MinValue, monitoringActive: true, disposed: false));
+        Assert.False(CarryTradePollTickPolicy.ShouldAbandonStuckPoll(
+            lastWork, now, TimeSpan.FromMinutes(3), now.AddMinutes(-1), monitoringActive: true, disposed: false));
+        Assert.False(CarryTradePollTickPolicy.ShouldAbandonStuckPoll(
+            lastWork, lastWork.AddMinutes(1), TimeSpan.FromMinutes(3), DateTime.MinValue, monitoringActive: true, disposed: false));
+    }
+
+    [Fact]
+    public void PollTickPolicy_ShouldAbortPollWork_OnStaleGenerationOrHardTimeout()
+    {
+        var started = new DateTime(2026, 7, 15, 5, 41, 0, DateTimeKind.Utc);
+        Assert.True(CarryTradePollTickPolicy.ShouldAbortPollWork(
+            workerGeneration: 1, currentGeneration: 2, started, started.AddSeconds(10), TimeSpan.FromMinutes(2)));
+        Assert.False(CarryTradePollTickPolicy.ShouldAbortPollWork(
+            workerGeneration: 2, currentGeneration: 2, started, started.AddSeconds(30), TimeSpan.FromMinutes(2)));
+        Assert.True(CarryTradePollTickPolicy.ShouldAbortPollWork(
+            workerGeneration: 2, currentGeneration: 2, started, started.AddMinutes(2), TimeSpan.FromMinutes(2)));
+    }
+
+    [Fact]
+    public void PollTickPolicy_ReleaseSlot_OnlyIfGenerationCurrent()
+    {
+        int running = 1;
+        CarryTradePollTickPolicy.ReleasePollSlotIfCurrent(ref running, workerGeneration: 1, currentGeneration: 2);
+        Assert.Equal(1, running);
+        CarryTradePollTickPolicy.ReleasePollSlotIfCurrent(ref running, workerGeneration: 2, currentGeneration: 2);
+        Assert.Equal(0, running);
+    }
+
+    [Fact]
+    public void PollTickPolicy_FormatAbandonLog_ContainsGeneration()
+    {
+        string log = CarryTradePollTickPolicy.FormatPollAbandonLog(12.5, "heartbeat", 7);
+        Assert.Contains("abandon gen=7", log);
+        Assert.Contains("12", log);
+    }
+
+    [Fact]
     public void TabCacheKey_SkipsNullOrEmptySecurityName()
     {
         Assert.False(CoinNameNormalizer.TryGetTabCacheKey(null, "USDT", out string nullKey));

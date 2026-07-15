@@ -39,7 +39,8 @@ namespace OsEngine.Robots.Arbitrage
         // System.Threading.Timer перестал выполнять полезную работу (watchdog замолчал на 1.5 ч,
         // funding-окна пропускались). Независимый heartbeat-таймер + проверка из обработчика свечей
         // (управляется рыночными данными) пересоздают poll-таймер, если цикл «замолчал».
-        private static readonly TimeSpan PollStuckThreshold = TimeSpan.FromMinutes(3);
+        private static readonly TimeSpan PollStuckThreshold = CarryTradePollTickPolicy.DefaultStuckThreshold;
+        private static readonly TimeSpan PollHardWorkTimeout = CarryTradePollTickPolicy.DefaultHardWorkTimeout;
         private static readonly TimeSpan HeartbeatInterval = TimeSpan.FromMinutes(5);
 
         private readonly List<BotTabScreener> _screeners = new List<BotTabScreener>();
@@ -48,7 +49,10 @@ namespace OsEngine.Robots.Arbitrage
         private readonly List<StrategyParameterDecimal> _commissionPercents = new List<StrategyParameterDecimal>();
         private readonly FundingSignalBotSharedState _shared = new FundingSignalBotSharedState();
         private readonly object _sync = new object();
-        private readonly object _pollSync = new object();
+        // Interlocked slot вместо Monitor: hung ReloadSecurities не должен вечно блокировать poll.
+        // Generation-abandon сбрасывает слот; устаревший worker при выходе не трогает новый слот.
+        private int _pollRunning;
+        private int _pollGeneration;
         // Отдельный лок жизненного цикла poll-таймера: create/dispose могут вызываться из разных
         // потоков (heartbeat, обработчик свечей, смена параметров, Dispose) — защищаем от гонки,
         // чтобы не «потерять» (не Dispose) старый Timer при пересоздании.
@@ -946,31 +950,30 @@ namespace OsEngine.Robots.Arbitrage
             }
         }
 
-        // Если при Regime=On poll-цикл не отрабатывал дольше порога — пересоздаём poll-таймер.
-        // Вызывается из двух независимых источников: heartbeat-таймер и обработчик свечей
-        // (рыночные данные), чтобы восстановление сработало даже при сбое планировщика таймеров.
+        // Если при Regime=On poll-цикл не отрабатывал дольше порога — abandon generation + сброс слота
+        // + пересоздание таймера. Важно: Monitor.TryEnter нельзя «сбросить» из другого потока;
+        // Interlocked-слот позволяет новому тику войти, пока hung-worker ещё крутится.
         private void MaybeRecoverStuckPoll(DateTime now, string source)
         {
-            if (_shared.IsDisposed || !_signalMonitoringActive || !IsRegimeMonitoringActive)
+            if (!CarryTradePollTickPolicy.ShouldAbandonStuckPoll(
+                    _lastPollWorkUtc,
+                    now,
+                    PollStuckThreshold,
+                    _lastPollRecoveryUtc,
+                    IsRegimeMonitoringActive && _signalMonitoringActive,
+                    _shared.IsDisposed))
             {
                 return;
             }
 
-            if (_lastPollWorkUtc == DateTime.MinValue || (now - _lastPollWorkUtc) < PollStuckThreshold)
-            {
-                return;
-            }
-
-            // не пересоздаём чаще порога, чтобы не зациклить восстановление
-            if (_lastPollRecoveryUtc != DateTime.MinValue && (now - _lastPollRecoveryUtc) < PollStuckThreshold)
-            {
-                return;
-            }
-
+            double stuckMinutes = (now - _lastPollWorkUtc).TotalMinutes;
             _lastPollRecoveryUtc = now;
+            int newGen = CarryTradePollTickPolicy.AbandonStuckPollSlot(ref _pollGeneration, ref _pollRunning);
+            // Сбрасываем stuck-часы, иначе heartbeat спамит abandon каждые 3 мин без шанса на recovery tick.
+            _lastPollWorkUtc = now;
+
             SendBotLog(
-                $"♻️ poll-цикл не отрабатывал {(now - _lastPollWorkUtc).TotalMinutes:F1} мин при Regime=On " +
-                $"(источник: {source}) — пересоздаю poll-таймер (self-heal)",
+                CarryTradePollTickPolicy.FormatPollAbandonLog(stuckMinutes, source, newGen),
                 LogMessageType.Error);
 
             RestartPollTimer();
@@ -1032,6 +1035,8 @@ namespace OsEngine.Robots.Arbitrage
         private void OnPollTick()
         {
             bool pollWorkCompleted = false;
+            bool acquired = false;
+            int workerGeneration = 0;
             try
             {
                 if (_shared.IsDisposed || !IsRegimeMonitoringActive)
@@ -1045,11 +1050,16 @@ namespace OsEngine.Robots.Arbitrage
                     return;
                 }
 
-                if (!Monitor.TryEnter(_pollSync))
+                // Generation читаем ПОСЛЕ acquire: иначе abandon между read и acquire
+                // оставляет running=1 без владельца (release пропустит stale gen).
+                if (!CarryTradePollTickPolicy.TryAcquirePollSlot(ref _pollRunning))
                 {
                     MaybeLogPollOverlapSkip();
                     return;
                 }
+
+                acquired = true;
+                workerGeneration = Volatile.Read(ref _pollGeneration);
 
                 try
                 {
@@ -1058,23 +1068,40 @@ namespace OsEngine.Robots.Arbitrage
                         return;
                     }
 
-                    RunPollTickWork();
-                    pollWorkCompleted = true;
+                    DateTime workStartedUtc = DateTime.UtcNow;
+                    RunPollTickWork(workerGeneration, workStartedUtc);
+
+                    if (CarryTradePollTickPolicy.IsWorkerGenerationCurrent(
+                            workerGeneration,
+                            Volatile.Read(ref _pollGeneration)))
+                    {
+                        pollWorkCompleted = true;
+                    }
                 }
                 catch (Exception ex)
                 {
-                    pollWorkCompleted = true;
+                    if (CarryTradePollTickPolicy.IsWorkerGenerationCurrent(
+                            workerGeneration,
+                            Volatile.Read(ref _pollGeneration)))
+                    {
+                        pollWorkCompleted = true;
+                    }
+
                     SendBotLog(
                         $"⚠️ Ошибка poll tick: {ex.Message}\n{ex.StackTrace}",
                         LogMessageType.Error);
                 }
-                finally
-                {
-                    Monitor.Exit(_pollSync);
-                }
             }
             finally
             {
+                if (acquired)
+                {
+                    CarryTradePollTickPolicy.ReleasePollSlotIfCurrent(
+                        ref _pollRunning,
+                        workerGeneration,
+                        Volatile.Read(ref _pollGeneration));
+                }
+
                 if (CarryTradePollTickPolicy.ShouldTouchPollWorkUtc(
                         IsRegimeMonitoringActive,
                         _shared.IsDisposed,
@@ -1085,18 +1112,53 @@ namespace OsEngine.Robots.Arbitrage
             }
         }
 
-        private void RunPollTickWork()
+        private void RunPollTickWork(int workerGeneration, DateTime workStartedUtc)
         {
+            if (ShouldAbortPollWork(workerGeneration, workStartedUtc))
+            {
+                return;
+            }
+
             Connections.EnsureJournalLegTabsConnected();
+            if (ShouldAbortPollWork(workerGeneration, workStartedUtc))
+            {
+                return;
+            }
+
             Connections.EnforceSelectiveConnection();
+            if (ShouldAbortPollWork(workerGeneration, workStartedUtc))
+            {
+                return;
+            }
+
             Connections.LogJournalLegTabMap();
             Connections.AuditDisabledJournalLegTabs();
             Connections.RetryPendingConnects();
+            if (ShouldAbortPollWork(workerGeneration, workStartedUtc))
+            {
+                return;
+            }
+
             Connections.RefreshFundingFromSignalPairs();
             Ui.UpdateConnectionsTableIfDue();
+            if (ShouldAbortPollWork(workerGeneration, workStartedUtc))
+            {
+                return;
+            }
+
             CheckFundingCycle();
             Trade.MonitorOpeningInProgress();
+            if (ShouldAbortPollWork(workerGeneration, workStartedUtc))
+            {
+                return;
+            }
+
             ProcessSignalFile();
+            if (ShouldAbortPollWork(workerGeneration, workStartedUtc))
+            {
+                LogPollWorkAborted(workerGeneration, workStartedUtc, "после ProcessSignalFile");
+                return;
+            }
 
             if (CarryTradePollTickPolicy.ShouldDeferJournalHeavySteps(Connections.IsScreenerRefreshInProgress))
             {
@@ -1105,11 +1167,44 @@ namespace OsEngine.Robots.Arbitrage
             else
             {
                 Connections.RefreshJournalLegScreenerGrids(force: false);
+                if (ShouldAbortPollWork(workerGeneration, workStartedUtc))
+                {
+                    return;
+                }
+
                 RunPollJournalHeavySteps();
+            }
+
+            if (ShouldAbortPollWork(workerGeneration, workStartedUtc))
+            {
+                return;
             }
 
             Connections.TrimFundingCaches();
             LogWatchdogHeartbeat();
+        }
+
+        private bool ShouldAbortPollWork(int workerGeneration, DateTime workStartedUtc)
+        {
+            return CarryTradePollTickPolicy.ShouldAbortPollWork(
+                workerGeneration,
+                Volatile.Read(ref _pollGeneration),
+                workStartedUtc,
+                DateTime.UtcNow,
+                PollHardWorkTimeout);
+        }
+
+        private void LogPollWorkAborted(int workerGeneration, DateTime workStartedUtc, string where)
+        {
+            bool stale = !CarryTradePollTickPolicy.IsWorkerGenerationCurrent(
+                workerGeneration,
+                Volatile.Read(ref _pollGeneration));
+            string reason = stale
+                ? $"generation устарела (abandon)"
+                : $"hard-timeout {PollHardWorkTimeout.TotalMinutes:F0} мин";
+            SendBotLog(
+                $"⏭️ poll work abort {where}: {reason}, elapsed={(DateTime.UtcNow - workStartedUtc).TotalSeconds:F0}s",
+                LogMessageType.System);
         }
 
         private void RunPollJournalHeavySteps()

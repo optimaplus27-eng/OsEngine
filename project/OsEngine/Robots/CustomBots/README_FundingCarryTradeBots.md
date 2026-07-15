@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.7`, **Executor PNL `v1.3.77`** (CarryTradeCore `v1.6.91`), FundingSignals `v1.3.1`, **Smart Money Scanner `v1.2.0` / Executor `v1.4.3`**, **ManagerBot `v1.0.7`**. MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.7`, **Executor PNL `v1.3.78`** (CarryTradeCore `v1.6.92`), FundingSignals `v1.3.1`, **Smart Money Scanner `v1.2.0` / Executor `v1.4.3`**, **ManagerBot `v1.0.7`**. MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -517,8 +517,8 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | Компонент | Класс | Версия | Лог OsEngine |
 |-----------|-------|--------|--------------|
 | Scanner | `FundingShortListSignalCarryTradeBot` | **v1.8.5** | `{имя_экземпляра}Log_*.txt` (часто `v140`) |
-| Executor (production) | `FundingSignalCarryTradePNLBot` | **v1.3.77** | `{имя_экземпляра}Log_*.txt` (часто `PricePNL`) |
-| Core (CSV/connect/warm) | `CarryTradeCore` | **v1.6.78** | в init PricePNL: `CarryTradeCore v1.6.78` |
+| Executor (production) | `FundingSignalCarryTradePNLBot` | **v1.3.78** | `{имя_экземпляра}Log_*.txt` (часто `PricePNL`) |
+| Core (CSV/connect/warm) | `CarryTradeCore` | **v1.6.92** | в init PricePNL: `CarryTradeCore v1.6.92` |
 
 > Имена экземпляров в UI (`v140`, `PricePNL`) — это **папки логов/параметров**, не версии ботов. Скрипты Phase 4 по умолчанию ищут `v140Log_*` и `PricePNLLog_*`; при других именах передайте пути в `Invoke-Phase4Check.ps1`.
 
@@ -533,8 +533,8 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 ### Подготовка (до старта)
 
 - [ ] `dotnet build OsEngine.sln -c Debug`; OsEngine.exe из `project/OsEngine/bin/Debug`
-- [ ] Scanner **v1.8.7** `Regime = On`, PricePNL **v1.3.77** `Regime = On`
-- [ ] В логе init: `FundingShortListSignalCarryTradeBot v1.8.7`, `FundingSignalCarryTradePNLBot v1.3.77`, `CarryTradeCore v1.6.91`, `funding ledger Engine\Log\FundingLedger`
+- [ ] Scanner **v1.8.7** `Regime = On`, PricePNL **v1.3.78** `Regime = On`
+- [ ] В логе init: `FundingShortListSignalCarryTradeBot v1.8.7`, `FundingSignalCarryTradePNLBot v1.3.78`, `CarryTradeCore v1.6.92`, `funding ledger Engine\Log\FundingLedger`
 - [ ] `Paper Trading = true` на executor (live balance filter **не** проверяется)
 - [ ] Один путь `current.csv` у scanner и executor (`Signals Path`)
 - [ ] Коннекторы Binance / Bybit / OKX / Bitget подключены, API валидны
@@ -607,7 +607,7 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 - [ ] Heartbeat каждые 5 мин: `💓 watchdog … жив` (Regime=On) или `💤 Heartbeat: бот жив` (Regime=Off/OnlyClose)
 - [ ] OsEngine UI отвечает в :35 и :54 (нет freeze >30 с)
 - [ ] WorkingSet стабилизируется < **3 GB** за 24 ч (рост <500 MB/ч без новых монет)
-- [ ] Нет `poll-цикл не отрабатывал` при Regime=On (poll stuck self-heal v1.6.66+)
+- [ ] При stuck: лог `♻️ … abandon gen=` и poll снова пишет watchdog ≤3–5 мин (v1.6.92); нет бесконечного hang `⏭️ poll tick пропущен`
 - [ ] Settlement/armed обрабатываются **до** open в funding-цикле (v1.6.66+)
 - [ ] Ledger на диске: число `FundingLedger/*.csv` ≈ числу открытых carry-пар (не растёт без открытых позиций)
 
@@ -641,7 +641,7 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 
 **Когда:** реальные ордера на **малых** объёмах; допустим старт с **уже открытыми** carry-парами. Инфраструктурные пункты (scanner, CSV diff, warm, settlement, ledger, память) — те же, что в [Фазе 4](#фаза-4--24ч-paper-валидация-чеклист); ниже — **только отличия live**.
 
-**Версии и скрипты:** Scanner v1.8.7, PNL v1.3.77, Core v1.6.91, FundingSignals v1.3.1. `Invoke-Phase4Check.ps1 -Live` — tail 3000, CSV 1 h, heartbeat <5 m.
+**Версии и скрипты:** Scanner v1.8.7, PNL v1.3.78, Core v1.6.92, FundingSignals v1.3.1. `Invoke-Phase4Check.ps1 -Live` — tail 3000, CSV 1 h, heartbeat <5 m.
 
 ```powershell
 cd C:\OsEngine-master\scripts
@@ -795,11 +795,27 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.7** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.91** |
-| FundingSignalCarryTradePNLBot | **1.3.77** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.92** |
+| FundingSignalCarryTradePNLBot | **1.3.78** |
 | FundingSignalsService | **1.3.1** |
 | SmartMoneyDivergenceScannerBot / ExecutorBot | **1.2.0 / 1.4.2** |
 | Microsoft.Playwright | 1.50.0 |
+
+### Carry v1.6.92 / PNL v1.3.78 (2026-07-15) — poll abandon self-heal
+
+**Инцидент:** 15.07 — poll hung ~5 ч на CSV/`ReloadSecurities` под `Monitor(_pollSync)`: self-heal только пересоздавал timer, слот оставался занят → вечный `⏭️ poll tick пропущен`.
+
+**Executor Core (v1.6.92):**
+- Interlocked `_pollRunning` + `_pollGeneration` вместо `Monitor.TryEnter`.
+- Stuck ≥3 мин: `AbandonStuckPollSlot` (bump gen, force running=0) + restart timer + touch `_lastPollWorkUtc`.
+- Hard-timeout ~2 мин между checkpoint в `RunPollTickWork`; stale worker не `Release` нового слота.
+- Generation читается после acquire (нет orphan running=1).
+
+**Executor PNL (v1.3.78):**
+- Наследует core v1.6.92.
+
+**Память (аудит v1.6.92):**
+- Без новых коллекций/таймеров; два `int` вместо `object _pollSync`.
 
 ### Carry v1.6.91 / PNL v1.3.77 (2026-07-15) — Best PNL 1/settlement + extreme volume
 
@@ -1168,6 +1184,11 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 - **Инцидент:** poll tick `PruneInactiveKeys` vs candle/funding events — concurrent Dictionary + null key.
 - **Память:** без новых коллекций/таймеров/event-подписок; reuse существующего `_sync`.
 
+### Executor PnL v1.3.78 (2026-07-15) — `FundingSignalCarryTradePNLBot` (production)
+
+- **Наследует core v1.6.92** (poll abandon self-heal).
+- UI Version: `1.3.78 (core 1.6.92)`.
+
 ### Executor PnL v1.3.77 (2026-07-15) — `FundingSignalCarryTradePNLBot` (production)
 
 - **Наследует core v1.6.91** (Best PNL 1/settlement on submit + extreme volume rollback).
@@ -1177,6 +1198,11 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 
 - **Наследует core v1.6.90** (residual sweep foreign-comment guard + portfolio≠journal alert).
 - UI Version: `1.3.76 (core 1.6.90)`.
+
+### Executor v1.6.92 (2026-07-15) — poll abandon self-heal (core)
+
+- Interlocked poll slot + generation abandon / hard-timeout; нет бесконечного hang на `Monitor`.
+- UI Version: `1.3.78 (core 1.6.92)`.
 
 ### Executor v1.6.91 (2026-07-15) — Best PNL settlement slot + extreme volume (core)
 
