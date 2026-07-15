@@ -259,20 +259,116 @@ namespace OsEngine.Robots.Arbitrage
                 ClearArmedExitDiagnostics(pair.SecurityName);
             }
 
+            bool nextFundingKnown = TryEstimateUpcomingFundingNet(
+                pair, out decimal expectedNextFundingNet, out string fundingEstReason);
+
             bool shouldClose = CarryTradeClosePnlLogic.ShouldCloseWhenArmed(
                 pair.TradingExitArmedUtc,
                 now,
                 exitBeforeMinute,
                 tradingPnl,
                 tradingKnown,
-                out reason);
+                expectedNextFundingNet,
+                nextFundingKnown,
+                pair.ArmedDeadlineDeferUntilUtc,
+                out reason,
+                out bool deferredDeadline);
+
+            if (deferredDeadline)
+            {
+                pair.ArmedDeadlineDeferUntilUtc =
+                    CarryTradeClosePnlLogic.GetNextArmedDeadlineUtc(now, exitBeforeMinute);
+                SendBotLog($"↪️ {pair.SecurityName}: {reason}", LogMessageType.System);
+                if (!nextFundingKnown && ShouldLogDebug)
+                {
+                    SendBotLog(
+                        $"🔍 {pair.SecurityName}: funding estimate — {fundingEstReason}",
+                        LogMessageType.System);
+                }
+
+                return false;
+            }
 
             if (shouldClose)
             {
                 pair.FundingOpenWindowMissed = true;
+                pair.ArmedDeadlineDeferUntilUtc = DateTime.MinValue;
             }
 
             return shouldClose;
+        }
+
+        /// <summary>
+        /// Ожидаемый net funding на ближайший settlement (без round-trip комиссий) —
+        /// для сравнения с убытком немедленного close на :50.
+        /// </summary>
+        private bool TryEstimateUpcomingFundingNet(
+            CarryTradePair pair,
+            out decimal netUsdt,
+            out string reason)
+        {
+            netUsdt = 0m;
+            reason = string.Empty;
+
+            if (pair == null || pair.OpenVolume <= 0m)
+            {
+                reason = "нет объёма";
+                return false;
+            }
+
+            Connections.ResolvePairTabs(pair, out BotTabSimple tLong, out BotTabSimple tShort);
+            if (tLong == null || tShort == null)
+            {
+                reason = "вкладки ног не найдены";
+                return false;
+            }
+
+            if (!CarryTradePairCoinGuard.TryGetCoin(pair, out string coin))
+            {
+                coin = pair.SecurityName;
+            }
+
+            DateTime now = DateTime.UtcNow;
+            Connections.UpdateFundingFromOsEngine(tLong, coin, pair.LongExIdx, now);
+            Connections.UpdateFundingFromOsEngine(tShort, coin, pair.ShortExIdx, now);
+
+            decimal rateLong = tLong.Funding != null
+                ? CarryTradePnlLogic.FromOsEngineValue(tLong.Funding.CurrentValue)
+                : pair.FundingLong;
+            decimal rateShort = tShort.Funding != null
+                ? CarryTradePnlLogic.FromOsEngineValue(tShort.Funding.CurrentValue)
+                : pair.FundingShort;
+
+            if (rateLong == 0m && rateShort == 0m && pair.FundingLong == 0m && pair.FundingShort == 0m)
+            {
+                reason = "нет ставки funding";
+                return false;
+            }
+
+            decimal askLong = tLong.PriceBestAsk;
+            decimal bidShort = tShort.PriceBestBid;
+            if (askLong <= 0m || bidShort <= 0m)
+            {
+                reason = $"нет стакана (askL={askLong}, bidS={bidShort})";
+                return false;
+            }
+
+            bool includeShort = CarryTradePnlLogic.ShouldSubtractShortLegFunding(
+                pair.NextFundingTimeLong,
+                pair.NextFundingTimeShort,
+                FundingLegToleranceMinutes.ValueInt);
+
+            CarryTradeFundingSettlementAmounts amounts =
+                CarryTradeFundingAccumulatorLogic.ComputeSettlementAmounts(
+                    pair.OpenVolume,
+                    rateLong,
+                    rateShort,
+                    askLong,
+                    bidShort,
+                    includeShort);
+
+            netUsdt = amounts.NetUsdt;
+            return true;
         }
 
         /// <summary>
@@ -338,6 +434,7 @@ namespace OsEngine.Robots.Arbitrage
             {
                 pair.TradingExitArmed = true;
                 pair.TradingExitArmedUtc = now;
+                pair.ArmedDeadlineDeferUntilUtc = DateTime.MinValue;
                 int exitMinute = _pnlExitBeforeMinuteOfHour?.ValueInt ?? 50;
                 SendBotLog(
                     $"🎯 ARMED {pair.SecurityName}: settlement {settledUtc:HH:mm} UTC — " +

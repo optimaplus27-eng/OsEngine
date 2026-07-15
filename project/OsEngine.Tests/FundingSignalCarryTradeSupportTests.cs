@@ -2268,11 +2268,81 @@ public class FundingSignalCarryTradeSupportTests
         var armed = new DateTime(2026, 6, 30, 13, 0, 0, DateTimeKind.Utc);
         var now = new DateTime(2026, 6, 30, 13, 50, 0, DateTimeKind.Utc);
 
+        // Без оценки funding — прежнее поведение: close на дедлайне.
         bool close = CarryTradeClosePnlLogic.ShouldCloseWhenArmed(
             armed, now, exitBeforeMinuteOfHour: 50, tradingPnl: -100m, tradingPnlKnown: true, out string reason);
 
         Assert.True(close);
         Assert.Contains(":50", reason);
+    }
+
+    [Fact]
+    public void ShouldCloseWhenArmed_Deadline_DefersWhenCloseLossExceedsFundingLoss()
+    {
+        var armed = new DateTime(2026, 6, 30, 13, 0, 0, DateTimeKind.Utc);
+        var now = new DateTime(2026, 6, 30, 13, 50, 0, DateTimeKind.Utc);
+
+        bool close = CarryTradeClosePnlLogic.ShouldCloseWhenArmed(
+            armed, now, 50,
+            tradingPnl: -1.0m, tradingPnlKnown: true,
+            expectedNextFundingNet: -0.2m, nextFundingKnown: true,
+            deadlineDeferUntilUtc: DateTime.MinValue,
+            out string reason,
+            out bool deferred);
+
+        Assert.False(close);
+        Assert.True(deferred);
+        Assert.Contains("defer", reason);
+    }
+
+    [Fact]
+    public void ShouldCloseWhenArmed_Deadline_ClosesWhenCloseLossLessOrEqualFundingLoss()
+    {
+        var armed = new DateTime(2026, 6, 30, 13, 0, 0, DateTimeKind.Utc);
+        var now = new DateTime(2026, 6, 30, 13, 50, 0, DateTimeKind.Utc);
+
+        bool close = CarryTradeClosePnlLogic.ShouldCloseWhenArmed(
+            armed, now, 50,
+            tradingPnl: -0.1m, tradingPnlKnown: true,
+            expectedNextFundingNet: -0.5m, nextFundingKnown: true,
+            deadlineDeferUntilUtc: DateTime.MinValue,
+            out string reason,
+            out bool deferred);
+
+        Assert.True(close);
+        Assert.False(deferred);
+        Assert.Contains("closeLoss", reason);
+    }
+
+    [Fact]
+    public void ShouldCloseWhenArmed_Deadline_SuppressedUntilDeferUntil()
+    {
+        var armed = new DateTime(2026, 6, 30, 13, 0, 0, DateTimeKind.Utc);
+        var now = new DateTime(2026, 6, 30, 13, 55, 0, DateTimeKind.Utc);
+        var deferUntil = new DateTime(2026, 6, 30, 14, 50, 0, DateTimeKind.Utc);
+
+        Assert.False(CarryTradeClosePnlLogic.ShouldCloseWhenArmed(
+            armed, now, 50,
+            tradingPnl: -1m, tradingPnlKnown: true,
+            expectedNextFundingNet: -0.01m, nextFundingKnown: true,
+            deadlineDeferUntilUtc: deferUntil,
+            out _, out bool deferred));
+        Assert.False(deferred);
+    }
+
+    [Fact]
+    public void ArmedDeadlineHelpers_CloseAndFundingLoss()
+    {
+        Assert.Equal(1.5m, CarryTradeClosePnlLogic.CloseLossFromTradingPnl(-1.5m));
+        Assert.Equal(0m, CarryTradeClosePnlLogic.CloseLossFromTradingPnl(0.2m));
+        Assert.Equal(0.4m, CarryTradeClosePnlLogic.FundingLossFromExpectedNet(-0.4m));
+        Assert.Equal(0m, CarryTradeClosePnlLogic.FundingLossFromExpectedNet(0.3m));
+        Assert.True(CarryTradeClosePnlLogic.ShouldDeferArmedDeadlineForFunding(1m, 0.2m));
+        Assert.False(CarryTradeClosePnlLogic.ShouldDeferArmedDeadlineForFunding(0.1m, 0.5m));
+        Assert.Equal(
+            new DateTime(2026, 6, 30, 14, 50, 0, DateTimeKind.Utc),
+            CarryTradeClosePnlLogic.GetNextArmedDeadlineUtc(
+                new DateTime(2026, 6, 30, 13, 50, 0, DateTimeKind.Utc), 50));
     }
 
     [Fact]
@@ -2285,7 +2355,7 @@ public class FundingSignalCarryTradeSupportTests
             armed, now, exitBeforeMinuteOfHour: 50, tradingPnl: 0m, tradingPnlKnown: false, out string reason);
 
         Assert.True(close);
-        Assert.Contains("без учёта PNL_trading", reason);
+        Assert.Contains("нет оценки", reason);
     }
 
     [Fact]
@@ -2465,7 +2535,7 @@ public class FundingSignalCarryTradeSupportTests
     }
 
     [Fact]
-    public void ShouldCloseWhenArmed_ArmedAfterDeadline_ClosesImmediately()
+    public void ShouldCloseWhenArmed_ArmedAfterDeadline_ClosesWhenFundingUnknown()
     {
         var armed = new DateTime(2026, 6, 30, 13, 52, 0, DateTimeKind.Utc);
 
@@ -2473,7 +2543,20 @@ public class FundingSignalCarryTradeSupportTests
             armed, armed, exitBeforeMinuteOfHour: 50, tradingPnl: -100m, tradingPnlKnown: true, out string reason);
 
         Assert.True(close);
-        Assert.Contains("немедленное", reason);
+        Assert.Contains("нет оценки", reason);
+    }
+
+    [Fact]
+    public void ShouldCloseWhenArmed_PositiveTradingAtDeadline_PrefersArmedProfit()
+    {
+        var armed = new DateTime(2026, 6, 30, 13, 0, 0, DateTimeKind.Utc);
+        var now = new DateTime(2026, 6, 30, 13, 50, 0, DateTimeKind.Utc);
+
+        bool close = CarryTradeClosePnlLogic.ShouldCloseWhenArmed(
+            armed, now, 50, tradingPnl: 0.5m, tradingPnlKnown: true, out string reason);
+
+        Assert.True(close);
+        Assert.Contains("PNL_trading", reason);
     }
 
     [Fact]

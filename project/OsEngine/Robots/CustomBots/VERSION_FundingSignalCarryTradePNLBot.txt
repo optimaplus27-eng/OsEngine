@@ -1,15 +1,16 @@
 FundingSignalCarryTradePNLBot (production executor)
-Version: 1.3.80
+Version: 1.3.81
 Platform: OsEngine 2.0.1.8
 Date: 2026-07-15
 
-Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.94
+Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.95
 
-Changes: v1.3.80 — наследует core v1.6.94 (OI after settlement + TradeHistory). Память: без новых полей/static.
+Changes: v1.3.81 — наследует core v1.6.95 (Armed :50 close vs funding); TryEstimateUpcomingFundingNet. Память: без новых коллекций.
+Changes: v1.3.80 — наследует core v1.6.94 (OI after settlement + TradeHistory).
 Changes: v1.3.79 — наследует core v1.6.93 (limit close + chase A1).
 Changes: v1.3.78 — наследует core v1.6.92 (poll abandon self-heal).
-Changes: v1.3.77 — наследует core v1.6.91 (Best PNL settlement slot + extreme volume).
-Changes: v1.3.76 — наследует core v1.6.90 (residual sweep foreign-comment guard).
-Changes: v1.3.75 — наследует core v1.6.89 (Legacy Debug Logs).
+Changes: v1.3.77 — наследует core v1.6.91.
+Changes: v1.3.76 — наследует core v1.6.90.
+Changes: v1.3.75 — наследует core v1.6.89.
 Changes: v1.3.74 — наследует core v1.6.88.
 Changes: v1.3.73 — наследует core v1.6.87.

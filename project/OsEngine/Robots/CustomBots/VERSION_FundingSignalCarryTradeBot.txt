@@ -1,14 +1,15 @@
 FundingSignalCarryTradeBot (CarryTradeCore)
-Version: 1.6.94
+Version: 1.6.95
 Platform: OsEngine 2.0.1.8
 Date: 2026-07-15
 
 Base bot: FundingSignalCarryTradeBot
-Changes: v1.6.94 — OI cascade не до 1-го settlement; TradeHistory exit_kind=OiCascade; ResolveCloseTimeUtc чинит hold_minutes=0. Память: pure helpers.
-Changes: v1.6.93 — limit close + chase (A1): Close Slippage %, reprice, chase timeout→market.
-Changes: v1.6.92 — poll abandon self-heal: Interlocked `_pollRunning`+`_pollGeneration`.
-Changes: v1.6.91 — Best PNL settlement slot on submit; extreme ≥2× volume mismatch.
+Changes: v1.6.95 — Armed :50: closeLoss vs next fundLoss → defer hunting б/у или limit-close; ArmedDeadlineDeferUntilUtc. Память: 1 DateTime на пару.
+Changes: v1.6.94 — OI cascade не до 1-го settlement; TradeHistory OiCascade; ResolveCloseTimeUtc.
+Changes: v1.6.93 — limit close + chase (A1).
+Changes: v1.6.92 — poll abandon self-heal.
+Changes: v1.6.91 — Best PNL settlement slot on submit; extreme volume.
 Changes: v1.6.90 — residual sweep foreign-comment guard.
 Changes: v1.6.89 — Enable Legacy Debug Logs.
 Changes: v1.6.88 — OI cascade post-open grace 120s.
-Changes: v1.6.87 — warm-state thread safety lock(_bot.Sync).
+Changes: v1.6.87 — warm-state thread safety.

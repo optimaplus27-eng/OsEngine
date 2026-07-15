@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.94";
+        public const string Version = "1.6.95";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -46,7 +46,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.80";
+        public const string Version = "1.3.81";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -3494,9 +3494,66 @@ namespace OsEngine.Robots.Arbitrage
         }
 
         /// <summary>
-        /// Закрытие в armed-режиме: PNL_trading &gt; 0 до дедлайна
-        /// или безусловно при достижении exitBeforeMinuteOfHour UTC-часа
-        /// (PNL Exit Before Minute Of Hour — страховка только после PNL_funding &lt; 0).
+        /// Убыток от немедленного close по цене: −min(0, PNL_trading).
+        /// </summary>
+        public static decimal CloseLossFromTradingPnl(decimal tradingPnl) =>
+            tradingPnl < 0m ? -tradingPnl : 0m;
+
+        /// <summary>
+        /// Убыток от ожидаемой выплаты funding на след. settlement: −min(0, expectedNet).
+        /// </summary>
+        public static decimal FundingLossFromExpectedNet(decimal expectedNextFundingNet) =>
+            expectedNextFundingNet < 0m ? -expectedNextFundingNet : 0m;
+
+        /// <summary>
+        /// Переносим в новый час, если close-убыток строго больше expected funding-убытка.
+        /// </summary>
+        public static bool ShouldDeferArmedDeadlineForFunding(
+            decimal closeLossUsdt,
+            decimal nextFundingLossUsdt) =>
+            closeLossUsdt > nextFundingLossUsdt;
+
+        /// <summary>
+        /// Следующий :N UTC (exitBeforeMinute) строго после now — точка, до которой deadline подавлен после defer.
+        /// </summary>
+        public static DateTime GetNextArmedDeadlineUtc(DateTime nowUtc, int exitBeforeMinuteOfHour)
+        {
+            if (exitBeforeMinuteOfHour <= 0 || exitBeforeMinuteOfHour > 59)
+            {
+                return DateTime.MinValue;
+            }
+
+            DateTime now = nowUtc.ToUniversalTime();
+            var candidate = new DateTime(
+                now.Year, now.Month, now.Day, now.Hour, exitBeforeMinuteOfHour, 0, DateTimeKind.Utc);
+            if (now < candidate)
+            {
+                return candidate;
+            }
+
+            return candidate.AddHours(1);
+        }
+
+        public static bool IsArmedDeadlineSuppressed(DateTime nowUtc, DateTime deferUntilUtc) =>
+            deferUntilUtc.Year > 1970
+            && nowUtc.ToUniversalTime() < deferUntilUtc.ToUniversalTime();
+
+        public static string FormatArmedDeadlineDeferReason(
+            decimal closeLossUsdt,
+            decimal fundingLossUsdt,
+            DateTime deferUntilUtc) =>
+            $"armed :deadline defer — closeLoss={closeLossUsdt:F4} > fundLoss={fundingLossUsdt:F4}; " +
+            $"перенос hunting б/у до {deferUntilUtc:HH:mm} UTC";
+
+        public static string FormatArmedDeadlineCloseReason(
+            int exitBeforeMinuteOfHour,
+            decimal closeLossUsdt,
+            decimal fundingLossUsdt) =>
+            $"достигнута :{exitBeforeMinuteOfHour:D2} UTC — closeLoss={closeLossUsdt:F4} ≤ fundLoss={fundingLossUsdt:F4} (лимит-close)";
+
+        /// <summary>
+        /// Закрытие в armed-режиме: PNL_trading &gt; 0 до дедлайна;
+        /// на :N — сравнить убыток close vs убыток next funding (иначе close; если close&gt;fund — defer).
         /// </summary>
         public static bool ShouldCloseWhenArmed(
             DateTime armedAtUtc,
@@ -3504,9 +3561,33 @@ namespace OsEngine.Robots.Arbitrage
             int exitBeforeMinuteOfHour,
             decimal tradingPnl,
             bool tradingPnlKnown,
-            out string reason)
+            out string reason) =>
+            ShouldCloseWhenArmed(
+                armedAtUtc,
+                nowUtc,
+                exitBeforeMinuteOfHour,
+                tradingPnl,
+                tradingPnlKnown,
+                expectedNextFundingNet: 0m,
+                nextFundingKnown: false,
+                deadlineDeferUntilUtc: DateTime.MinValue,
+                out reason,
+                out _);
+
+        public static bool ShouldCloseWhenArmed(
+            DateTime armedAtUtc,
+            DateTime nowUtc,
+            int exitBeforeMinuteOfHour,
+            decimal tradingPnl,
+            bool tradingPnlKnown,
+            decimal expectedNextFundingNet,
+            bool nextFundingKnown,
+            DateTime deadlineDeferUntilUtc,
+            out string reason,
+            out bool deferredDeadline)
         {
             reason = string.Empty;
+            deferredDeadline = false;
 
             if (armedAtUtc == DateTime.MinValue)
             {
@@ -3516,20 +3597,6 @@ namespace OsEngine.Robots.Arbitrage
             DateTime armed = armedAtUtc.ToUniversalTime();
             DateTime now = nowUtc.ToUniversalTime();
 
-            if (WasArmedAfterExitDeadline(armed, exitBeforeMinuteOfHour))
-            {
-                reason =
-                    $"armed в :{armed.Minute:D2} UTC (после :{exitBeforeMinuteOfHour:D2}) — немедленное закрытие";
-                return true;
-            }
-
-            if (IsArmedExitDeadlineReached(now, exitBeforeMinuteOfHour))
-            {
-                reason =
-                    $"достигнута :{exitBeforeMinuteOfHour:D2} UTC — закрытие без учёта PNL_trading";
-                return true;
-            }
-
             if (tradingPnlKnown && tradingPnl > 0m)
             {
                 reason =
@@ -3537,7 +3604,34 @@ namespace OsEngine.Robots.Arbitrage
                 return true;
             }
 
-            return false;
+            bool rawDeadline = WasArmedAfterExitDeadline(armed, exitBeforeMinuteOfHour)
+                || IsArmedExitDeadlineReached(now, exitBeforeMinuteOfHour);
+
+            if (!rawDeadline || IsArmedDeadlineSuppressed(now, deadlineDeferUntilUtc))
+            {
+                return false;
+            }
+
+            if (!tradingPnlKnown || !nextFundingKnown)
+            {
+                reason =
+                    $"достигнута :{exitBeforeMinuteOfHour:D2} UTC — закрытие (нет оценки close/funding)";
+                return true;
+            }
+
+            decimal closeLoss = CloseLossFromTradingPnl(tradingPnl);
+            decimal fundLoss = FundingLossFromExpectedNet(expectedNextFundingNet);
+
+            if (ShouldDeferArmedDeadlineForFunding(closeLoss, fundLoss))
+            {
+                DateTime deferUntil = GetNextArmedDeadlineUtc(now, exitBeforeMinuteOfHour);
+                deferredDeadline = true;
+                reason = FormatArmedDeadlineDeferReason(closeLoss, fundLoss, deferUntil);
+                return false;
+            }
+
+            reason = FormatArmedDeadlineCloseReason(exitBeforeMinuteOfHour, closeLoss, fundLoss);
+            return true;
         }
 
         /// <summary>
@@ -7051,6 +7145,9 @@ namespace OsEngine.Robots.Arbitrage
         public DateTime LastProcessedSettlementUtc { get; set; }
         public DateTime LastSettlementReportUtc { get; set; }
 
+        // Runtime-only: после defer :50 — не повторять deadline-close до следующего :N UTC.
+        public DateTime ArmedDeadlineDeferUntilUtc { get; set; }
+
         // Runtime-only (PNL-бот): учёт модельного funding cash-flow по settlement + CSV ledger.
         public decimal LastSettlementFundingLongUsdt { get; set; }
         public decimal LastSettlementFundingShortUsdt { get; set; }
@@ -7281,6 +7378,7 @@ namespace OsEngine.Robots.Arbitrage
             target.TargetFundingUtc = source.TargetFundingUtc;
             target.TradingExitArmed = source.TradingExitArmed;
             target.TradingExitArmedUtc = source.TradingExitArmedUtc;
+            target.ArmedDeadlineDeferUntilUtc = source.ArmedDeadlineDeferUntilUtc;
             target.OpenInProgressUtc = source.OpenInProgressUtc;
             target.OpenRollbackAttemptedUtc = source.OpenRollbackAttemptedUtc;
             target.LastProcessedSettlementUtc = source.LastProcessedSettlementUtc;
