@@ -707,4 +707,177 @@ namespace OsEngine.Robots.Arbitrage
             return true;
         }
     }
+
+    /// <summary>
+    /// На каждой бирже не более 1 Long + 1 Short (по screener index).
+    /// Занятость: open legs и OpeningInProgress (передаёт caller в alreadyOpen).
+    /// </summary>
+    public static class CarryTradeExchangeDirectionSlotLogic
+    {
+        public const string SkipPrefix = "ex-slots";
+
+        public static void CollectOccupiedSlots(
+            IReadOnlyList<CarryTradePair> openPairs,
+            HashSet<int> longOccupiedExIdx,
+            HashSet<int> shortOccupiedExIdx)
+        {
+            if (openPairs == null || longOccupiedExIdx == null || shortOccupiedExIdx == null)
+            {
+                return;
+            }
+
+            foreach (CarryTradePair pair in openPairs)
+            {
+                if (pair == null)
+                {
+                    continue;
+                }
+
+                longOccupiedExIdx.Add(pair.LongExIdx);
+                shortOccupiedExIdx.Add(pair.ShortExIdx);
+            }
+        }
+
+        public static bool CanOpenPair(
+            CarryTradePair candidate,
+            HashSet<int> longOccupiedExIdx,
+            HashSet<int> shortOccupiedExIdx,
+            out string skipReason)
+        {
+            skipReason = string.Empty;
+            if (candidate == null)
+            {
+                skipReason = $"{SkipPrefix}: нет пары";
+                return false;
+            }
+
+            bool longBusy = longOccupiedExIdx != null &&
+                            longOccupiedExIdx.Contains(candidate.LongExIdx);
+            bool shortBusy = shortOccupiedExIdx != null &&
+                             shortOccupiedExIdx.Contains(candidate.ShortExIdx);
+
+            if (!longBusy && !shortBusy)
+            {
+                return true;
+            }
+
+            if (longBusy && shortBusy)
+            {
+                skipReason =
+                    $"{SkipPrefix}: long busy ex={candidate.LongExIdx}, short busy ex={candidate.ShortExIdx}";
+            }
+            else if (longBusy)
+            {
+                skipReason = $"{SkipPrefix}: long busy ex={candidate.LongExIdx}";
+            }
+            else
+            {
+                skipReason = $"{SkipPrefix}: short busy ex={candidate.ShortExIdx}";
+            }
+
+            return false;
+        }
+
+        public static void OccupySlots(
+            CarryTradePair pair,
+            HashSet<int> longOccupiedExIdx,
+            HashSet<int> shortOccupiedExIdx)
+        {
+            if (pair == null || longOccupiedExIdx == null || shortOccupiedExIdx == null)
+            {
+                return;
+            }
+
+            longOccupiedExIdx.Add(pair.LongExIdx);
+            shortOccupiedExIdx.Add(pair.ShortExIdx);
+        }
+
+        public static bool CanOpenPairAgainstOpen(
+            CarryTradePair candidate,
+            IReadOnlyList<CarryTradePair> alreadyOpenPairs,
+            out string skipReason)
+        {
+            var longOccupied = new HashSet<int>();
+            var shortOccupied = new HashSet<int>();
+            CollectOccupiedSlots(alreadyOpenPairs, longOccupied, shortOccupied);
+            return CanOpenPair(candidate, longOccupied, shortOccupied, out skipReason);
+        }
+
+        /// <summary>
+        /// Жадный отбор после сортировки: каждая выбранная пара занимает L/S слоты бирж.
+        /// </summary>
+        public static List<CarryTradeOpenCandidate> ApplyDirectionSlots(
+            IReadOnlyList<CarryTradeOpenCandidate> sortedCandidates,
+            IReadOnlyList<CarryTradePair> alreadyOpenPairs)
+        {
+            if (sortedCandidates == null || sortedCandidates.Count == 0)
+            {
+                return new List<CarryTradeOpenCandidate>();
+            }
+
+            var longOccupied = new HashSet<int>();
+            var shortOccupied = new HashSet<int>();
+            CollectOccupiedSlots(alreadyOpenPairs, longOccupied, shortOccupied);
+
+            var selected = new List<CarryTradeOpenCandidate>();
+            foreach (CarryTradeOpenCandidate candidate in sortedCandidates)
+            {
+                if (candidate?.Pair == null)
+                {
+                    continue;
+                }
+
+                if (!CanOpenPair(candidate.Pair, longOccupied, shortOccupied, out _))
+                {
+                    continue;
+                }
+
+                selected.Add(candidate);
+                OccupySlots(candidate.Pair, longOccupied, shortOccupied);
+            }
+
+            return selected;
+        }
+
+        public static List<CarryTradePair> FilterPairsByDirectionSlots(
+            IReadOnlyList<CarryTradePair> ranked,
+            IReadOnlyList<CarryTradePair> alreadyOpenPairs,
+            IDictionary<string, string> skippedReasons)
+        {
+            var selected = new List<CarryTradePair>();
+            if (ranked == null || ranked.Count == 0)
+            {
+                return selected;
+            }
+
+            var longOccupied = new HashSet<int>();
+            var shortOccupied = new HashSet<int>();
+            CollectOccupiedSlots(alreadyOpenPairs, longOccupied, shortOccupied);
+
+            foreach (CarryTradePair pair in ranked)
+            {
+                if (pair == null)
+                {
+                    continue;
+                }
+
+                if (!CanOpenPair(pair, longOccupied, shortOccupied, out string skipReason))
+                {
+                    if (skippedReasons != null &&
+                        CarryTradePairCoinGuard.TryGetCoin(pair, out string coin) &&
+                        !skippedReasons.ContainsKey(coin))
+                    {
+                        skippedReasons[coin] = skipReason;
+                    }
+
+                    continue;
+                }
+
+                selected.Add(pair);
+                OccupySlots(pair, longOccupied, shortOccupied);
+            }
+
+            return selected;
+        }
+    }
 }

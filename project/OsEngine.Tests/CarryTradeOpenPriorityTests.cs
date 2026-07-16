@@ -204,6 +204,89 @@ public class CarryTradeOpenPriorityTests
     }
 
     [Fact]
+    public void ExchangeDirectionSlots_BlocksSecondLongOnSameExchange()
+    {
+        var open = new CarryTradePair { SecurityName = "GWEI", LongExIdx = 0, ShortExIdx = 1 };
+        var candidate = new CarryTradePair { SecurityName = "ANKR", LongExIdx = 0, ShortExIdx = 2 };
+
+        Assert.False(CarryTradeExchangeDirectionSlotLogic.CanOpenPairAgainstOpen(
+            candidate,
+            new[] { open },
+            out string reason));
+        Assert.Contains("long busy ex=0", reason);
+    }
+
+    [Fact]
+    public void ExchangeDirectionSlots_BlocksSecondShortOnSameExchange()
+    {
+        var open = new CarryTradePair { SecurityName = "GWEI", LongExIdx = 0, ShortExIdx = 1 };
+        var candidate = new CarryTradePair { SecurityName = "T", LongExIdx = 2, ShortExIdx = 1 };
+
+        Assert.False(CarryTradeExchangeDirectionSlotLogic.CanOpenPairAgainstOpen(
+            candidate,
+            new[] { open },
+            out string reason));
+        Assert.Contains("short busy ex=1", reason);
+    }
+
+    [Fact]
+    public void ExchangeDirectionSlots_AllowsCrossExchangeWhenSlotsFree()
+    {
+        var open = new CarryTradePair { SecurityName = "GWEI", LongExIdx = 0, ShortExIdx = 1 };
+        // Long on ex2, Short on ex3 — free
+        var candidate = new CarryTradePair { SecurityName = "LAB", LongExIdx = 2, ShortExIdx = 3 };
+
+        Assert.True(CarryTradeExchangeDirectionSlotLogic.CanOpenPairAgainstOpen(
+            candidate,
+            new[] { open },
+            out _));
+    }
+
+    [Fact]
+    public void ExchangeDirectionSlots_ApplyGreedy_OneLongOneShortPerExchange()
+    {
+        // Sorted by score: A first (L0/S1), B wants L0 again → skip, C uses L2/S3 → ok,
+        // D wants S1 again → skip, E uses free L1 and free S2 → ok (ex1 short free? open A took S1;
+        // E long=1 short=2 — ex1 long free, ex2 short free)
+        var candidates = new List<CarryTradeOpenCandidate>
+        {
+            Candidate("A", 0, 0.20m, longEx: 0, shortEx: 1),
+            Candidate("B", 1, 0.19m, longEx: 0, shortEx: 2),
+            Candidate("C", 2, 0.18m, longEx: 2, shortEx: 3),
+            Candidate("D", 3, 0.17m, longEx: 3, shortEx: 1),
+            Candidate("E", 4, 0.16m, longEx: 1, shortEx: 2),
+        };
+
+        var selected = CarryTradeExchangeDirectionSlotLogic.ApplyDirectionSlots(candidates, alreadyOpenPairs: null);
+
+        Assert.Equal(3, selected.Count);
+        Assert.Contains(selected, c => c.Pair.SecurityName == "A");
+        Assert.Contains(selected, c => c.Pair.SecurityName == "C");
+        Assert.Contains(selected, c => c.Pair.SecurityName == "E");
+        Assert.DoesNotContain(selected, c => c.Pair.SecurityName == "B");
+        Assert.DoesNotContain(selected, c => c.Pair.SecurityName == "D");
+    }
+
+    [Fact]
+    public void ExchangeDirectionSlots_RespectsAlreadyOpenPortfolio()
+    {
+        var open = new[]
+        {
+            new CarryTradePair { SecurityName = "OPEN", LongExIdx = 0, ShortExIdx = 1 }
+        };
+        var candidates = new List<CarryTradeOpenCandidate>
+        {
+            Candidate("X", 0, 0.10m, longEx: 0, shortEx: 2),
+            Candidate("Y", 1, 0.09m, longEx: 2, shortEx: 3),
+        };
+
+        var selected = CarryTradeExchangeDirectionSlotLogic.ApplyDirectionSlots(candidates, open);
+
+        Assert.Single(selected);
+        Assert.Equal("Y", selected[0].Pair.SecurityName);
+    }
+
+    [Fact]
     public void CanOpenPairWithCoinLimits_Relaxed_AllowsDifferentCoinWithOpen()
     {
         var open = new CarryTradePair { SecurityName = "GWEI", LongExIdx = 0, ShortExIdx = 1 };

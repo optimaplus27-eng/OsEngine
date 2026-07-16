@@ -120,6 +120,20 @@ namespace OsEngine.Robots.Arbitrage
                     return false;
                 }
 
+                if (_bot.LimitExchangeDirectionSlots.ValueBool &&
+                    !CarryTradeExchangeDirectionSlotLogic.CanOpenPairAgainstOpen(
+                        targetPair,
+                        openPairs,
+                        out string slotSkip))
+                {
+                    skipReason = slotSkip;
+                    LogDebug($"🔍 {targetPair.SecurityName}: отсев {skipReason}");
+                    _bot.SendBotLog(
+                        $"⛔ {targetPair.SecurityName}: открытие пропущено — {skipReason}",
+                        LogMessageType.System);
+                    return false;
+                }
+
                 if (relaxAgainstOpen &&
                     CarryTradeOpenSelection.CoinAlreadyHasOpenLegs(targetPair, openPairs))
                 {
@@ -288,6 +302,16 @@ namespace OsEngine.Robots.Arbitrage
                         continue;
                     }
 
+                    if (_bot.LimitExchangeDirectionSlots.ValueBool &&
+                        !CarryTradeExchangeDirectionSlotLogic.CanOpenPairAgainstOpen(
+                            pair,
+                            openPairs,
+                            out string slotSkip))
+                    {
+                        skippedReasons[coin] = slotSkip;
+                        continue;
+                    }
+
                     if (!TryBuildOpenCandidate(pair, out CarryTradeOpenCandidate candidate, out string buildSkipReason))
                     {
                         if (!string.IsNullOrEmpty(buildSkipReason))
@@ -350,6 +374,14 @@ namespace OsEngine.Robots.Arbitrage
                     }
 
                     selected.Add(pair);
+                }
+
+                if (_bot.LimitExchangeDirectionSlots.ValueBool)
+                {
+                    selected = CarryTradeExchangeDirectionSlotLogic.FilterPairsByDirectionSlots(
+                        selected,
+                        openPairs,
+                        skippedReasons);
                 }
 
                 RecordBatchPrioritySkips(passed, selected, skippedReasons, openedCoins);
@@ -479,6 +511,19 @@ namespace OsEngine.Robots.Arbitrage
                 skippedReasons[winnerCoin] = "best-pnl-with-open: монета уже с открытыми ногами";
                 _bot.SendBotLog(
                     $"⛔ Best PNL with open: {winner.SecurityName} — повторный вход заблокирован (уже есть open legs)",
+                    LogMessageType.System);
+                return;
+            }
+
+            if (_bot.LimitExchangeDirectionSlots.ValueBool &&
+                !CarryTradeExchangeDirectionSlotLogic.CanOpenPairAgainstOpen(
+                    winner,
+                    openPairs,
+                    out string slotSkip))
+            {
+                skippedReasons[winnerCoin] = slotSkip;
+                _bot.SendBotLog(
+                    $"⛔ Best PNL with open: {winner.SecurityName} — открытие пропущено — {slotSkip}",
                     LogMessageType.System);
                 return;
             }
@@ -1472,6 +1517,22 @@ namespace OsEngine.Robots.Arbitrage
             bool onePerExchange = _bot.PerExchangeCoinMode.ValueString == CarryTradeCoinLimitModes.OneCoinOnly;
             bool oneGlobal = _bot.GlobalCoinMode.ValueString == CarryTradeCoinLimitModes.OneCoinOnly;
             var selected = CarryTradeOpenSelection.ApplyCoinLimits(sorted, onePerExchange, oneGlobal);
+
+            if (_bot.LimitExchangeDirectionSlots.ValueBool)
+            {
+                var openPairs = _shared.TradePairs
+                    .Where(p =>
+                        OpenPositionConnectionPolicy.PairHasOpenLegs(p)
+                        || CarryTradeOpeningInProgressLogic.IsOpeningInProgress(p))
+                    .ToList();
+                int beforeSlots = selected.Count;
+                selected = CarryTradeExchangeDirectionSlotLogic.ApplyDirectionSlots(selected, openPairs);
+                if (selected.Count < beforeSlots)
+                {
+                    LogDebug(
+                        $"🔍 Exchange direction slots 1L+1S: {selected.Count}/{beforeSlots} пар после слотов");
+                }
+            }
 
             if (oneGlobal && sorted.Count > 0)
             {

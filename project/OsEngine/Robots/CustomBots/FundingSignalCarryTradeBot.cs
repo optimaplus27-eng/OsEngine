@@ -87,6 +87,7 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterString _perExchangeCoinMode;
         private StrategyParameterString _globalCoinMode;
         private StrategyParameterBool _allowBestPnlWithOpenPosition;
+        private StrategyParameterBool _limitExchangeDirectionSlots;
         private StrategyParameterString _maxOpenPriorityScore;
         private StrategyParameterInt _maxWarmCoins;
         private StrategyParameterInt _warmTierMinutes;
@@ -193,6 +194,7 @@ namespace OsEngine.Robots.Arbitrage
         internal StrategyParameterString PerExchangeCoinMode => _perExchangeCoinMode;
         internal StrategyParameterString GlobalCoinMode => _globalCoinMode;
         internal StrategyParameterBool AllowBestPnlWithOpenPosition => _allowBestPnlWithOpenPosition;
+        internal StrategyParameterBool LimitExchangeDirectionSlots => _limitExchangeDirectionSlots;
         internal StrategyParameterString MaxOpenPriorityScore => _maxOpenPriorityScore;
         internal StrategyParameterInt MaxWarmCoins => _maxWarmCoins;
         internal StrategyParameterInt WarmTierMinutes => _warmTierMinutes;
@@ -465,6 +467,12 @@ namespace OsEngine.Robots.Arbitrage
             _allowBestPnlWithOpenPosition = CreateParameter(
                 "Allow Best PNL With Open Position",
                 false,
+                openFilters);
+            // На каждой бирже (screener) не более 1 Long + 1 Short среди open / OpeningInProgress.
+            // Новая пара занимает long-слот на LongEx и short-слот на ShortEx; иначе skip.
+            _limitExchangeDirectionSlots = CreateParameter(
+                "Exchange Direction Slots (1L+1S)",
+                true,
                 openFilters);
             // Сколько монет держать «прогретыми» (подключёнными) одновременно. Включение EventsIsOn
             // на десятках инструментов (4 биржи × N) перегружает rate-limited загрузку candle-series,
