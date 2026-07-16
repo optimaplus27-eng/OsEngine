@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.96";
+        public const string Version = "1.6.97";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -46,7 +46,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.82";
+        public const string Version = "1.3.83";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -3544,12 +3544,13 @@ namespace OsEngine.Robots.Arbitrage
             expectedNextFundingNet < 0m ? -expectedNextFundingNet : 0m;
 
         /// <summary>
-        /// Переносим в новый час, если close-убыток строго больше expected funding-убытка.
+        /// Переносим в новый час только если есть реальный funding-убыток и close дороже него.
+        /// fundLoss=0 (следующий funding ≥0 / нулевые ставки) — не defer: иначе :50 крутится вечно.
         /// </summary>
         public static bool ShouldDeferArmedDeadlineForFunding(
             decimal closeLossUsdt,
             decimal nextFundingLossUsdt) =>
-            closeLossUsdt > nextFundingLossUsdt;
+            nextFundingLossUsdt > 0m && closeLossUsdt > nextFundingLossUsdt;
 
         /// <summary>
         /// Следующий :N UTC (exitBeforeMinute) строго после now — точка, до которой deadline подавлен после defer.
@@ -3668,7 +3669,9 @@ namespace OsEngine.Robots.Arbitrage
                 return false;
             }
 
-            reason = FormatArmedDeadlineCloseReason(exitBeforeMinuteOfHour, closeLoss, fundLoss);
+            reason = fundLoss <= 0m
+                ? $"достигнута :{exitBeforeMinuteOfHour:D2} UTC — fundLoss=0, limit-close (closeLoss={closeLoss:F4})"
+                : FormatArmedDeadlineCloseReason(exitBeforeMinuteOfHour, closeLoss, fundLoss);
             return true;
         }
 
@@ -3711,19 +3714,54 @@ namespace OsEngine.Robots.Arbitrage
             decimal bidShort,
             out decimal exitLong,
             out decimal exitShort,
-            out bool usedShortAskFallback)
-        {
-            exitLong = bidLong;
-            exitShort = askShort;
-            usedShortAskFallback = false;
+            out bool usedShortAskFallback) =>
+            TryResolveExitPrices(
+                bidLong,
+                askShort,
+                bidShort,
+                centerLong: 0m,
+                centerShort: 0m,
+                entryLong: 0m,
+                entryShort: 0m,
+                out exitLong,
+                out exitShort,
+                out usedShortAskFallback,
+                out _);
 
+        /// <summary>
+        /// Как базовая ResolveExitPrices, плюс fallback mid стакана → цена входа (пустой Bybit/оффлайн стакан).
+        /// </summary>
+        public static bool TryResolveExitPrices(
+            decimal bidLong,
+            decimal askShort,
+            decimal bidShort,
+            decimal centerLong,
+            decimal centerShort,
+            decimal entryLong,
+            decimal entryShort,
+            out decimal exitLong,
+            out decimal exitShort,
+            out bool usedShortAskFallback,
+            out string fallbackKind)
+        {
+            usedShortAskFallback = false;
+            fallbackKind = string.Empty;
+
+            exitLong = FirstPositive(bidLong, centerLong, entryLong);
             if (exitLong <= 0m)
             {
+                exitShort = 0m;
                 return false;
             }
 
-            if (exitShort > 0m)
+            if (bidLong <= 0m)
             {
+                fallbackKind = centerLong > 0m ? "long=center" : "long=entry";
+            }
+
+            if (askShort > 0m)
+            {
+                exitShort = askShort;
                 return true;
             }
 
@@ -3731,10 +3769,80 @@ namespace OsEngine.Robots.Arbitrage
             {
                 exitShort = bidShort;
                 usedShortAskFallback = true;
+                fallbackKind = string.IsNullOrEmpty(fallbackKind)
+                    ? "short=bid"
+                    : fallbackKind + ",short=bid";
                 return true;
             }
 
-            return false;
+            exitShort = FirstPositive(centerShort, entryShort);
+            if (exitShort <= 0m)
+            {
+                return false;
+            }
+
+            usedShortAskFallback = true;
+            string shortKind = centerShort > 0m ? "short=center" : "short=entry";
+            fallbackKind = string.IsNullOrEmpty(fallbackKind)
+                ? shortKind
+                : fallbackKind + "," + shortKind;
+            return true;
+        }
+
+        public static decimal FirstPositive(params decimal[] values)
+        {
+            if (values == null)
+            {
+                return 0m;
+            }
+
+            for (int i = 0; i < values.Length; i++)
+            {
+                if (values[i] > 0m)
+                {
+                    return values[i];
+                }
+            }
+
+            return 0m;
+        }
+
+        /// <summary>
+        /// Цены для оценки следующего funding: ask long / bid short с mid→entry fallback.
+        /// </summary>
+        public static bool TryResolveFundingMarkPrices(
+            decimal askLong,
+            decimal bidShort,
+            decimal centerLong,
+            decimal centerShort,
+            decimal entryLong,
+            decimal entryShort,
+            out decimal markLong,
+            out decimal markShort,
+            out string fallbackKind)
+        {
+            fallbackKind = string.Empty;
+            markLong = FirstPositive(askLong, centerLong, entryLong);
+            markShort = FirstPositive(bidShort, centerShort, entryShort);
+            if (markLong <= 0m || markShort <= 0m)
+            {
+                return false;
+            }
+
+            if (askLong <= 0m)
+            {
+                fallbackKind = centerLong > 0m ? "long=center" : "long=entry";
+            }
+
+            if (bidShort <= 0m)
+            {
+                string shortKind = centerShort > 0m ? "short=center" : "short=entry";
+                fallbackKind = string.IsNullOrEmpty(fallbackKind)
+                    ? shortKind
+                    : fallbackKind + "," + shortKind;
+            }
+
+            return true;
         }
 
         public static bool ShouldLogArmedStuck(

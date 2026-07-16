@@ -48,6 +48,7 @@ namespace OsEngine.Robots.Arbitrage
         {
             public DateTime PriceUnknownSinceUtc = DateTime.MinValue;
             public DateTime LastStuckLogUtc = DateTime.MinValue;
+            public DateTime LastBookReconnectUtc = DateTime.MinValue;
         }
 
         public FundingSignalCarryTradePNLBot(string name, StartProgram startProgram)
@@ -317,6 +318,8 @@ namespace OsEngine.Robots.Arbitrage
                 return false;
             }
 
+            EnsureArmedPairMarketData(pair);
+
             Connections.ResolvePairTabs(pair, out BotTabSimple tLong, out BotTabSimple tShort);
             if (tLong == null || tShort == null)
             {
@@ -346,12 +349,26 @@ namespace OsEngine.Robots.Arbitrage
                 return false;
             }
 
-            decimal askLong = tLong.PriceBestAsk;
-            decimal bidShort = tShort.PriceBestBid;
-            if (askLong <= 0m || bidShort <= 0m)
+            if (!CarryTradeClosePnlLogic.TryResolveFundingMarkPrices(
+                    tLong.PriceBestAsk,
+                    tShort.PriceBestBid,
+                    tLong.PriceCenterMarketDepth,
+                    tShort.PriceCenterMarketDepth,
+                    pair.EntryPriceLong,
+                    pair.EntryPriceShort,
+                    out decimal askLong,
+                    out decimal bidShort,
+                    out string priceFallback))
             {
-                reason = $"нет стакана (askL={askLong}, bidS={bidShort})";
+                reason = $"нет стакана (askL={tLong.PriceBestAsk}, bidS={tShort.PriceBestBid})";
                 return false;
+            }
+
+            if (!string.IsNullOrEmpty(priceFallback) && ShouldLogDebug)
+            {
+                SendBotLog(
+                    $"ℹ️ {pair.SecurityName}: funding mark fallback ({priceFallback})",
+                    LogMessageType.System);
             }
 
             bool includeShort = CarryTradePnlLogic.ShouldSubtractShortLegFunding(
@@ -808,6 +825,8 @@ namespace OsEngine.Robots.Arbitrage
                 return false;
             }
 
+            EnsureArmedPairMarketData(pair);
+
             Connections.ResolvePairTabs(pair, out BotTabSimple tLong, out BotTabSimple tShort);
 
             if (tLong == null || tShort == null)
@@ -824,18 +843,26 @@ namespace OsEngine.Robots.Arbitrage
                     exitLong,
                     exitShortAsk,
                     exitShortBid,
+                    tLong.PriceCenterMarketDepth,
+                    tShort.PriceCenterMarketDepth,
+                    pair.EntryPriceLong,
+                    pair.EntryPriceShort,
                     out decimal resolvedExitLong,
                     out decimal resolvedExitShort,
-                    out bool usedShortAskFallback))
+                    out bool usedShortAskFallback,
+                    out string fallbackKind))
             {
                 reason = $"нет цены выхода (bidLong={exitLong}, askShort={exitShortAsk}, bidShort={exitShortBid})";
                 return false;
             }
 
-            if (usedShortAskFallback && ShouldLogDebug)
+            if ((!string.IsNullOrEmpty(fallbackKind) || usedShortAskFallback) && ShouldLogDebug)
             {
+                string detail = string.IsNullOrEmpty(fallbackKind)
+                    ? "askShort=0→bidShort"
+                    : fallbackKind;
                 SendBotLog(
-                    $"ℹ️ {pair.SecurityName}: armed exit — askShort=0, оценка PNL_trading по bidShort={exitShortBid}",
+                    $"ℹ️ {pair.SecurityName}: armed exit — fallback ({detail})",
                     LogMessageType.System);
             }
 
@@ -853,6 +880,68 @@ namespace OsEngine.Robots.Arbitrage
                 feeShort);
 
             return true;
+        }
+
+        /// <summary>
+        /// Подключает ноги и при пустом стакане/офлайне форсит EventsIsOn (throttle 60s).
+        /// </summary>
+        private void EnsureArmedPairMarketData(CarryTradePair pair)
+        {
+            if (pair == null)
+            {
+                return;
+            }
+
+            Connections.EnsureOpenLegTabsConnected(pair);
+            Connections.ResolvePairTabs(pair, out BotTabSimple tLong, out BotTabSimple tShort);
+
+            DateTime now = DateTime.UtcNow;
+            bool needReconnect =
+                TabBookLooksEmpty(tLong)
+                || TabBookLooksEmpty(tShort)
+                || (tLong != null && !tLong.IsConnected)
+                || (tShort != null && !tShort.IsConnected);
+
+            if (!needReconnect)
+            {
+                return;
+            }
+
+            if (!_armedExitDiagnostics.TryGetValue(pair.SecurityName ?? string.Empty, out ArmedExitDiagnostics diag))
+            {
+                diag = new ArmedExitDiagnostics();
+                if (!string.IsNullOrWhiteSpace(pair.SecurityName))
+                {
+                    _armedExitDiagnostics[pair.SecurityName] = diag;
+                }
+            }
+
+            if (diag.LastBookReconnectUtc.Year > 1970
+                && (now - diag.LastBookReconnectUtc).TotalSeconds < 60)
+            {
+                return;
+            }
+
+            diag.LastBookReconnectUtc = now;
+            if (tLong != null && (TabBookLooksEmpty(tLong) || !tLong.IsConnected))
+            {
+                Connections.ForceReconnectTab(tLong);
+            }
+
+            if (tShort != null && (TabBookLooksEmpty(tShort) || !tShort.IsConnected))
+            {
+                Connections.ForceReconnectTab(tShort);
+            }
+        }
+
+        private static bool TabBookLooksEmpty(BotTabSimple tab)
+        {
+            if (tab == null)
+            {
+                return true;
+            }
+
+            return tab.PriceBestBid <= 0m && tab.PriceBestAsk <= 0m;
         }
 
         private void LogArmedStuckIfNeeded(

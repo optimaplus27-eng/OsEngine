@@ -63,7 +63,7 @@ alwaysApply: false
 - Poll (v1.6.92): Interlocked `_pollRunning` + `_pollGeneration` (не `Monitor` — hung `ReloadSecurities` иначе держит lock вечно). Stuck ≥3 мин → abandon gen + сброс слота + restart timer; hard-timeout work ~2 мин между checkpoint; stale worker не трогает новый слот.
 - **Close limit+chase (v1.6.93 / A1):** штатные/rollback/hedge/orphan → `CloseAtLimit` + reprice за bid/ask (`Close Slippage %`, interval, chase timeout→market). Flatten без journal и force offline ≥3 мин — market.
 - **OI cascade (v1.6.94):** не форсить OI-exit до `FundingSettlementCount ≥ 1`; TradeHistory `exit_kind=OiCascade` (не Unknown/Hold); `ResolveCloseTimeUtc` чинит hold_minutes=0 при bogus journal TimeClose.
-- **Armed :50 (v1.6.95):** на дедлайне сравнить closeLoss (−PNL_trading) vs fundLoss (−expected next funding); если closeLoss &gt; fundLoss — defer hunting б/у до след. :50; иначе limit-close. PNL_trading&gt;0 имеет приоритет.
+- **Armed :50 (v1.6.95 / v1.6.97):** на дедлайне сравнить closeLoss (−PNL_trading) vs fundLoss (−expected next funding); если fundLoss&gt;0 и closeLoss &gt; fundLoss — defer hunting б/у до след. :50; иначе limit-close. **v1.6.97:** fundLoss=0 больше не defer (иначе :50 вечно). PNL_trading&gt;0 имеет приоритет. Empty book: EnsureOpenLegTabsConnected + mid/entry fallback + ForceReconnect throttle 60s.
 - **Auto-trim screener (v1.6.96):** после полного закрытия ног — `RequestAutoTrimScreener` (pending); `TryRunPendingAutoTrim` на poll, когда нет open/unowned (full trim, не safe). Throttle 2 мин. Триггер также: integrity both-gone / hedge clear / OpeningFail clear.
 - Journal-heavy шаги откладывать при screener refresh.
 

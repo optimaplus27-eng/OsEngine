@@ -2391,10 +2391,93 @@ public class FundingSignalCarryTradeSupportTests
         Assert.Equal(0m, CarryTradeClosePnlLogic.FundingLossFromExpectedNet(0.3m));
         Assert.True(CarryTradeClosePnlLogic.ShouldDeferArmedDeadlineForFunding(1m, 0.2m));
         Assert.False(CarryTradeClosePnlLogic.ShouldDeferArmedDeadlineForFunding(0.1m, 0.5m));
+        Assert.False(CarryTradeClosePnlLogic.ShouldDeferArmedDeadlineForFunding(1m, 0m));
+        Assert.False(CarryTradeClosePnlLogic.ShouldDeferArmedDeadlineForFunding(0.5m, 0m));
         Assert.Equal(
             new DateTime(2026, 6, 30, 14, 50, 0, DateTimeKind.Utc),
             CarryTradeClosePnlLogic.GetNextArmedDeadlineUtc(
                 new DateTime(2026, 6, 30, 13, 50, 0, DateTimeKind.Utc), 50));
+    }
+
+    [Fact]
+    public void ShouldCloseWhenArmed_Deadline_ClosesWhenFundLossZero_NoInfiniteDefer()
+    {
+        var armed = new DateTime(2026, 6, 30, 13, 0, 0, DateTimeKind.Utc);
+        var now = new DateTime(2026, 6, 30, 13, 50, 0, DateTimeKind.Utc);
+
+        bool close = CarryTradeClosePnlLogic.ShouldCloseWhenArmed(
+            armed, now, 50,
+            tradingPnl: -0.2393m, tradingPnlKnown: true,
+            expectedNextFundingNet: 0m, nextFundingKnown: true,
+            deadlineDeferUntilUtc: DateTime.MinValue,
+            out string reason,
+            out bool deferred);
+
+        Assert.True(close);
+        Assert.False(deferred);
+        Assert.Contains("fundLoss=0", reason);
+    }
+
+    [Fact]
+    public void ShouldCloseWhenArmed_Deadline_ClosesWhenExpectedFundingPositive()
+    {
+        var armed = new DateTime(2026, 6, 30, 13, 0, 0, DateTimeKind.Utc);
+        var now = new DateTime(2026, 6, 30, 13, 50, 0, DateTimeKind.Utc);
+
+        bool close = CarryTradeClosePnlLogic.ShouldCloseWhenArmed(
+            armed, now, 50,
+            tradingPnl: -1m, tradingPnlKnown: true,
+            expectedNextFundingNet: 0.05m, nextFundingKnown: true,
+            deadlineDeferUntilUtc: DateTime.MinValue,
+            out _,
+            out bool deferred);
+
+        Assert.True(close);
+        Assert.False(deferred);
+    }
+
+    [Fact]
+    public void TryResolveExitPrices_FallbackCenterAndEntryWhenBookEmpty()
+    {
+        bool ok = CarryTradeClosePnlLogic.TryResolveExitPrices(
+            bidLong: 0m,
+            askShort: 0m,
+            bidShort: 0m,
+            centerLong: 0.04m,
+            centerShort: 0m,
+            entryLong: 0.041m,
+            entryShort: 0.042m,
+            out decimal exitLong,
+            out decimal exitShort,
+            out bool usedFallback,
+            out string kind);
+
+        Assert.True(ok);
+        Assert.Equal(0.04m, exitLong);
+        Assert.Equal(0.042m, exitShort);
+        Assert.True(usedFallback);
+        Assert.Contains("long=center", kind);
+        Assert.Contains("short=entry", kind);
+    }
+
+    [Fact]
+    public void TryResolveFundingMarkPrices_UsesEntryWhenAskBidMissing()
+    {
+        bool ok = CarryTradeClosePnlLogic.TryResolveFundingMarkPrices(
+            askLong: 0m,
+            bidShort: 0m,
+            centerLong: 0m,
+            centerShort: 0m,
+            entryLong: 1.1m,
+            entryShort: 1.2m,
+            out decimal markLong,
+            out decimal markShort,
+            out string kind);
+
+        Assert.True(ok);
+        Assert.Equal(1.1m, markLong);
+        Assert.Equal(1.2m, markShort);
+        Assert.Contains("entry", kind);
     }
 
     [Fact]
