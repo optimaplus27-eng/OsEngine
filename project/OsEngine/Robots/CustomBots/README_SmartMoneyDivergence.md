@@ -4,8 +4,8 @@
 
 | Роль | Бот | CSV |
 |------|-----|-----|
-| **Scanner (writer)** | `SmartMoneyDivergenceScannerBot` v1.3.0 | `smart_money_signals.csv` |
-| **Executor (reader)** | `SmartMoneyDivergenceExecutorBot` v1.5.9 | читает тот же файл |
+| **Scanner (writer)** | `SmartMoneyDivergenceScannerBot` v1.3.1 | `smart_money_signals.csv` |
+| **Executor (reader)** | `SmartMoneyDivergenceExecutorBot` v1.5.10 | читает тот же файл |
 
 Связь — только через CSV. Не смешивать с `FundingSignalCarryTradeBot` / `current.csv`.
 
@@ -15,7 +15,7 @@
 
 ```mermaid
 flowchart LR
-    subgraph Scanner["SmartMoneyDivergenceScannerBot v1.3.0"]
+    subgraph Scanner["SmartMoneyDivergenceScannerBot v1.3.1"]
         CAT[TradableInstrumentsCache\nExchange Catalog]
         LIGHT[SmartMoneyLightMetricsFetcher\nbulk OI/volume]
         REST[FundingRestFetcher\nparallel deep fetch]
@@ -27,7 +27,7 @@ flowchart LR
 
     CSV[(smart_money_signals.csv)]
 
-    subgraph Executor["SmartMoneyDivergenceExecutorBot v1.5.9"]
+    subgraph Executor["SmartMoneyDivergenceExecutorBot v1.5.10"]
         CSVR[SmartMoneySignalCsvParser]
         CONF[Confirm cycles]
         FILT[Open Filters\nPriority / coin limits]
@@ -286,12 +286,14 @@ SM Exit (v1.5.8, фаза A): при `SM Exit Enabled` — периодичес�
 - Phase 4 runbook: [`RUNBOOK_SmartMoneyDivergence_Phase4.md`](RUNBOOK_SmartMoneyDivergence_Phase4.md)
 - Сборка: `dotnet build OsEngine.sln`
 
-### Память (аудит v1.5.9 executor / v1.3.0 scanner)
+### Память (аудит v1.5.10 executor / v1.3.1 scanner)
 
 | Компонент | Политика |
 |-----------|----------|
 | Scanner | один `_pollTimer`; `_scanCts` + `_catalogRefreshCts` cancel+Dispose; **`DeleteEvent` unsubscribe**; **без screener** |
-| `TradableInstrumentsCache` | instance на бот; **Clear** в `DeleteBot`; keep-last-good на refresh |
+| `TradableInstrumentsCache` (v1.3.1) | **общий на процесс** (`SharedTradableInstrumentsRegistry.Global`); **не** чистится при `DeleteBot` (мал, живёт с процессом); keep-last-good на refresh |
+| `MarketMetricsHub` (v1.3.1) | static `ConcurrentDictionary` с TTL; `Prune` по возрасту при `Count > 20000` (защита от роста); значения `decimal` |
+| `ExchangeRestThrottle` (v1.3.1) | static per-host gate (≤5 хостов); `SemaphoreSlim(1,1)` на хост; без роста коллекции |
 | `_dynamicTradFiBaseCoins` | instance `HashSet`; **null** в `DeleteBot` |
 | Light / pipeline | `SmartMoneyLightMetricsFetcher`, `SmartMoneyScanPipeline` — stateless; эфемерные `Dictionary`/`Task` на цикл скана |
 | Parallel deep fetch | `FetchAllExchangesParallelAsync` — `SemaphoreSlim` + `ParallelSync` на цикл; без static-коллекций |
@@ -308,11 +310,48 @@ SM Exit (v1.5.8, фаза A): при `SM Exit Enabled` — периодичес�
 | Parameter tooltips (v1.5.9) | `ParameterTooltips` на `ParamGuiSettings` (GC с ботом); popup `CloseOpen` при Dispose Parameters |
 | Support | stateless logic; `SmartMoneyOpenPositionStore.FileSync` только на I/O |
 
-Аудит v1.5.9: утечек не найдено (SM Exit queue Clear; tooltip popup Dispose; ParameterTooltips фиксированный размер).
+Аудит v1.5.10: утечек не найдено. Общий слой (`MarketDataHub`) — static, но ограничен: Hub-кэш prune по возрасту + hard cap 20000; throttle ≤5 хостов; общий instrument-кэш мал (4 биржи × сотни символов). Scanner-ы больше не чистят общий instrument-кэш в `DeleteBot` (намеренно, чтобы не заставлять другие боты перезапрашивать каталоги).
+
+---
+
+## Общий слой рыночных данных (v1.3.1 / v1.5.10) — оптимизация API
+
+`FundingSignals/MarketDataHub.cs` координирует REST-нагрузку **всех** ботов ОДНОГО процесса OsEngine (Smart Money / Carry / PumpDump), чтобы не словить бан при общем публичном IP.
+
+| Компонент | Что делает |
+|-----------|-----------|
+| `ExchangeRestThrottle` | Глобальный per-host троттл в единой точке `FundingRestFetcher.GetJsonDocumentAsync` + backoff на 429/418. Min-интервалы: binance 40мс (~25/s), bybit 50мс (~20/s), **okx 130мс (~7.7/s — узкое место, лимит 10/s IP)**, bitget 60мс (~16/s). |
+| `MarketMetricsHub` | Общий кэш L/S / OI / volume с TTL = гранулярности данных биржи (L/S 300с = период 5m, OI/vol 120с). Read-through/write-through в `EnrichRowAsync` и `TryFetchLsRatioAccounts`/`TryFetchOpenInterestContracts`. Убирает дубли live-запросов executor↔scanner. |
+| `SharedTradableInstrumentsRegistry` | Один общий `TradableInstrumentsCache` на процесс — каталоги инструментов тянутся 1×, а не по разу на каждого сканера. |
+
+### Межпроцессность (TEST ↔ live, один IP)
+
+In-process слой координирует только один `OsEngine.exe`. Второй инстанс — отдельный процесс с тем же IP. Согласованное решение (без прокси): **разнести расписания сканов**, чтобы окна не совпадали, и полагаться на per-host троттл в каждом процессе.
+
+Рекомендуемые смещения (UTC), чтобы deep-L/S окна не пересекались:
+
+| Бот / инстанс | Scan Interval | Смещение окна скана |
+|---------------|---------------|----------------------|
+| SmartMoney Scanner (TEST) | 15–20 мин | :00 / :20 / :40 |
+| PumpDump Scanner (TEST) | 15–20 мин | :07 / :27 / :47 |
+| Carry Scanner (live) | 1 час | :35 (как сейчас) |
+| Catalog refresh (все) | 3×/день | разные минуты (00:45 / 08:45 / 16:45) |
+
+### «Все монеты на 4 биржах» — согласованный режим (filtered)
+
+- **Сканер** видит всю вселенную, но deep-L/S тянет только по монетам, прошедшим `Min OI USDT` / `Min Volume 24h` (иначе OKX не успевает пройти вселенную за интервал при лимите 10/s).
+- **Executor** открывает websocket-вкладки **только под сигналы** из CSV (on-demand provision), а не сразу под все ~1500–1800 инструментов 4 бирж.
 
 ---
 
 ## Changelog
+
+### Общий слой v1.3.1 / v1.5.10 (2026-07-16) — оптимизация API (Фазы 1–2)
+
+- `MarketDataHub.cs`: `ExchangeRestThrottle` (per-host троттл + 429 backoff в единой точке REST), `MarketMetricsHub` (общий кэш L/S/OI/volume с TTL), `SharedTradableInstrumentsRegistry` (общий instrument-кэш на процесс)
+- Wire: throttle в `FundingRestFetcher.GetJsonDocumentAsync`; read/write-through в `ExchangeMarketMetricsFetcher.EnrichRowAsync` + `TryFetch*`; 3 сканера → общий instrument-кэш (без `Clear` в `DeleteBot`)
+- Фаза 3 (межпроцессно): разнесение расписаний сканов (док), один IP, без прокси
+- Unit-тесты: `MarketDataHubTests` (13) — TTL/промах/кейс-инсенситив/host-resolve/throttle-spacing/shared-instance
 
 ### Scanner v1.3.0 (2026-07-12)
 

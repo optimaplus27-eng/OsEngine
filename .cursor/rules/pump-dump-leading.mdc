@@ -79,7 +79,7 @@ Collect: `PriceChangePct=0`, `VolumeSpikeRatio=1.0` (нет short-window volume 
 |-----------|-----|
 | Scanner `_pollTimer` | Dispose в DeleteBot |
 | Scanner `_scanCts` / `_catalogRefreshCts` | Cancel + Dispose |
-| `TradableInstrumentsCache` | Clear в DeleteBot |
+| `TradableInstrumentsCache` | **общий на процесс** (`SharedTradableInstrumentsRegistry`); **не** Clear в DeleteBot |
 | `_dynamicTradFiBaseCoins` | null в DeleteBot |
 | Collector `_pollTimer` / `_scanCts` | Dispose в DeleteBot |
 | Executor `_pollTimer` | Dispose в DeleteBot |

@@ -109,7 +109,8 @@ namespace OsEngine.Robots.Arbitrage
 
         // Кэш торгуемых инструментов: грузится один раз (первый скан после старта),
         // обновляется по расписанию (Tradable Refresh Times). Снижает нагрузку на API.
-        private readonly TradableInstrumentsCache _tradableCache = new TradableInstrumentsCache();
+        // Общий на процесс кэш инструментов: каталоги тянутся 1×, а не по разу на каждого сканера.
+        private readonly TradableInstrumentsCache _tradableCache = SharedTradableInstrumentsRegistry.Global;
         private int _tradableRefreshInProgress;
         private System.Threading.CancellationTokenSource _tradableRefreshCts;
         private CancellationTokenSource _scanCts;
@@ -1624,7 +1625,8 @@ namespace OsEngine.Robots.Arbitrage
             {
             }
 
-            _tradableCache.Clear();
+            // _tradableCache — общий на процесс (SharedTradableInstrumentsRegistry): не чистим при удалении
+            // одного бота, иначе другие сканеры вынуждены заново тянуть каталоги. Кэш мал и живёт с процессом.
 
             lock (_sync)
             {

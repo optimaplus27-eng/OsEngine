@@ -23,7 +23,8 @@ namespace OsEngine.Robots.Arbitrage
 
         private readonly List<StrategyParameterString> _exchangeIds = new List<StrategyParameterString>();
         private readonly List<StrategyParameterDecimal> _commissionPercents = new List<StrategyParameterDecimal>();
-        private readonly TradableInstrumentsCache _tradableCache = new TradableInstrumentsCache();
+        // Общий на процесс кэш инструментов: каталоги тянутся 1×, а не по разу на каждого сканера.
+        private readonly TradableInstrumentsCache _tradableCache = SharedTradableInstrumentsRegistry.Global;
         private readonly object _sync = new object();
 
         private StrategyParameterInt _exchangeCount;
@@ -529,7 +530,8 @@ namespace OsEngine.Robots.Arbitrage
             _scanCts = null;
             _pollTimer?.Dispose();
             _pollTimer = null;
-            _tradableCache.Clear();
+            // _tradableCache — общий на процесс (SharedTradableInstrumentsRegistry): не чистим при удалении
+            // одного бота, иначе другие сканеры вынуждены заново тянуть каталоги. Кэш мал и живёт с процессом.
             _dynamicTradFiBaseCoins = null;
         }
 

@@ -24,20 +24,46 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
                 return;
             }
 
-            switch (row.ExchangeId?.Trim().ToLowerInvariant())
+            string exId = row.ExchangeId?.Trim().ToLowerInvariant();
+
+            // Read-through: если ВСЕ поля (OI, volume, L/S accounts, L/S top) есть в общем кэше и свежие
+            // (TTL совпадает с гранулярностью данных биржи), берём из кэша и не шлём сетевых запросов.
+            // Так live-опрос SM Exit у executor-а переиспользует то, что уже получил сканер, и наоборот.
+            bool haveOi = MarketMetricsHub.TryGet(exId, "oi_contracts", row.Symbol, MarketMetricsHub.TtlOpenInterestSec, out decimal cOi);
+            bool haveVol = MarketMetricsHub.TryGet(exId, "vol24h", row.Symbol, MarketMetricsHub.TtlOpenInterestSec, out decimal cVol);
+            bool haveAcct = MarketMetricsHub.TryGet(exId, "ls_acct", row.Symbol, MarketMetricsHub.TtlLsRatioSec, out decimal cAcct);
+            bool haveTop = MarketMetricsHub.TryGet(exId, "ls_top", row.Symbol, MarketMetricsHub.TtlLsRatioSec, out decimal cTop);
+
+            if (haveOi && haveVol && haveAcct && haveTop)
             {
-                case "binance":
-                    await EnrichBinanceAsync(row, options, cancellationToken).ConfigureAwait(false);
-                    break;
-                case "bybit":
-                    await EnrichBybitAsync(row, options, cancellationToken).ConfigureAwait(false);
-                    break;
-                case "okx":
-                    await EnrichOkxAsync(row, options, cancellationToken).ConfigureAwait(false);
-                    break;
-                case "bitget":
-                    await EnrichBitgetAsync(row, options, cancellationToken).ConfigureAwait(false);
-                    break;
+                row.OpenInterest = cOi;
+                row.Volume24h = cVol;
+                row.LsRatioAccounts = cAcct;
+                row.LsRatioTop = cTop;
+            }
+            else
+            {
+                switch (exId)
+                {
+                    case "binance":
+                        await EnrichBinanceAsync(row, options, cancellationToken).ConfigureAwait(false);
+                        break;
+                    case "bybit":
+                        await EnrichBybitAsync(row, options, cancellationToken).ConfigureAwait(false);
+                        break;
+                    case "okx":
+                        await EnrichOkxAsync(row, options, cancellationToken).ConfigureAwait(false);
+                        break;
+                    case "bitget":
+                        await EnrichBitgetAsync(row, options, cancellationToken).ConfigureAwait(false);
+                        break;
+                }
+
+                // Write-through: кладём свежие значения в общий кэш для остальных ботов процесса.
+                MarketMetricsHub.Set(exId, "oi_contracts", row.Symbol, row.OpenInterest);
+                MarketMetricsHub.Set(exId, "vol24h", row.Symbol, row.Volume24h);
+                MarketMetricsHub.Set(exId, "ls_acct", row.Symbol, row.LsRatioAccounts);
+                MarketMetricsHub.Set(exId, "ls_top", row.Symbol, row.LsRatioTop);
             }
 
             if (row.OpenInterest > 0m && oiBatch != null)
@@ -505,9 +531,15 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
             options ??= new FundingRestFetchOptions();
             string ex = exchangeId.Trim().ToLowerInvariant();
 
+            // Общий кэш: не дублируем live-запрос OI, если другой бот процесса уже брал его недавно.
+            if (MarketMetricsHub.TryGet(ex, "oi_contracts", standardSymbol, MarketMetricsHub.TtlOpenInterestSec, out decimal cachedOi))
+            {
+                return cachedOi;
+            }
+
             try
             {
-                return ex switch
+                decimal oi = ex switch
                 {
                     "binance" => await FetchBinanceOpenInterestAsync(standardSymbol, options, cancellationToken)
                         .ConfigureAwait(false),
@@ -519,6 +551,9 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
                         .ConfigureAwait(false),
                     _ => 0m
                 };
+
+                MarketMetricsHub.Set(ex, "oi_contracts", standardSymbol, oi);
+                return oi;
             }
             catch
             {
@@ -626,9 +661,16 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
             options ??= new FundingRestFetchOptions();
             string ex = exchangeId.Trim().ToLowerInvariant();
 
+            // Общий кэш: L/S на биржах обновляется раз в ~5 мин, поэтому переиспользуем свежее значение
+            // (TTL 300с) вместо повторного REST от executor-ов/carry для той же монеты.
+            if (MarketMetricsHub.TryGet(ex, "ls_acct", standardSymbol, MarketMetricsHub.TtlLsRatioSec, out decimal cachedLs))
+            {
+                return cachedLs;
+            }
+
             try
             {
-                return ex switch
+                decimal ls = ex switch
                 {
                     "binance" => await FetchBinanceLsRatioAccountsAsync(standardSymbol, options, cancellationToken)
                         .ConfigureAwait(false),
@@ -640,6 +682,9 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
                         .ConfigureAwait(false),
                     _ => 0m
                 };
+
+                MarketMetricsHub.Set(ex, "ls_acct", standardSymbol, ls);
+                return ls;
             }
             catch
             {

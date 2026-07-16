@@ -1,8 +1,9 @@
 SmartMoneyDivergenceScannerBot / SmartMoneyDivergenceExecutorBot
-Version: Scanner 1.3.0 / Executor 1.5.9
+Version: Scanner 1.3.1 / Executor 1.5.10
 Platform: OsEngine 2.0.1.8
 Date: 2026-07-16
 
+v1.5.10/1.3.1 Общий слой рыночных данных на процесс (API-оптимизация, Фазы 1–2): `MarketDataHub.cs` — (1) ExchangeRestThrottle: глобальный per-host троттл в единой точке `FundingRestFetcher.GetJsonDocumentAsync` + backoff на 429/418 (все боты процесса делят бюджет лимитов /IP: binance ~25/s, bybit ~20/s, okx ~7.7/s, bitget ~16/s); (2) MarketMetricsHub: общий кэш L/S/OI/volume с TTL (L/S 300с = период 5m, OI/vol 120с) — read-through/write-through в `EnrichRowAsync` + `TryFetchLsRatioAccounts`/`TryFetchOpenInterestContracts`, убирает дубли live-запросов executor↔scanner; (3) SharedTradableInstrumentsRegistry: один общий TradableInstrumentsCache на процесс (каталоги 1×, а не по разу на сканера). Scanner-ы больше не чистят общий кэш в DeleteBot. Фаза 3 (межпроцессно TEST↔live, один IP): разнесение расписаний сканов — см. README. Тесты: MarketDataHubTests (13).
 v1.5.9 Executor/Scanner: русские пояснения параметров в окне Parameters — ToolTip при наведении + всплывающее окно по клику (`ParamGuiSettings.SetParameterTooltip`, `SmartMoneyUiParameterHints`). Memory audit: ParameterTooltips GC с ботом; ParameterTooltipPopup.CloseOpen в ParamTabPainter.Dispose; `_smExitMetricsQueue`/`_smExitMetricsQueued` Clear в DeleteBot.
 v1.5.8 Executor: SM Exit (фаза A) — live L/S poll для открытых позиций; Full close при divergence collapse / composite floor. Params: SM Exit Enabled (default off), SM Exit Poll (sec), SM Exit Div Factor, SM Exit Min Composite. При Enabled — legacy entry collapse не используется.
 v1.5.7 Executor: staged exit — TP1 (N% объёма при +NN% PnL) + TP2 trailing (NNN%) на остаток. Params: TP1 Volume %, TP1 Trigger %, TP2 Trailing %. TP1 Volume=0 → прежний полный Take Profit / Trailing Stop %.

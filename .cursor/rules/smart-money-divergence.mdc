@@ -18,6 +18,7 @@ alwaysApply: false
 | Executor | `SmartMoneyDivergenceExecutorBot.cs` |
 | UI | `SmartMoneyDivergenceExecutorUi.cs`, `SmartMoneyPnlReportUi.cs` |
 | Market metrics (reuse) | `FundingSignals/ExchangeMarketMetricsFetcher.cs`, `OiSnapshotStore.cs`, `FundingRestFetcher.cs`, `SmartMoneyLightMetricsFetcher.cs` |
+| Общий слой API (v1.3.1) | `FundingSignals/MarketDataHub.cs` — `ExchangeRestThrottle`, `MarketMetricsHub`, `SharedTradableInstrumentsRegistry` (общие на процесс) |
 | Carry (только идеи) | `FundingSignalCarryTradeBot`, `FundingSignalConnectionManager` — не наследование |
 
 ---
@@ -134,13 +135,24 @@ alwaysApply: false
 - `Configure` на старте и при `ParametrsChangeByUser`; `Dispose` в `DeleteBot` (worker join + `HttpClient`).
 - Outbound only — без command poll; не использовать тот же token, что carry «Telegram (доп.)».
 
-## 12. Память (аудит v1.5.9)
+## 11b. Общий слой API (v1.3.1 / v1.5.10) — оптимизация нагрузки
+
+`FundingSignals/MarketDataHub.cs` координирует REST **всех** ботов одного процесса (общий публичный IP → общий бюджет лимитов):
+
+- **`ExchangeRestThrottle`** — глобальный per-host троттл в единой точке `FundingRestFetcher.GetJsonDocumentAsync` + backoff на 429/418. Интервалы: binance 40мс / bybit 50мс / **okx 130мс (узкое место, лимит 10/s IP)** / bitget 60мс. Не менять на более агрессивные без проверки лимитов.
+- **`MarketMetricsHub`** — общий кэш L/S/OI/volume с TTL = гранулярности биржи (L/S 300с, OI/vol 120с). Read/write-through в `EnrichRowAsync` + `TryFetchLsRatioAccounts`/`TryFetchOpenInterestContracts`. Кэшировать метрику **нельзя дольше** её биржевой гранулярности.
+- **`SharedTradableInstrumentsRegistry.Global`** — один общий `TradableInstrumentsCache`; сканеры **не** чистят его в `DeleteBot`.
+- **Фаза 3 (межпроцессно, TEST↔live, один IP):** разнести расписания сканов (SmartMoney :00/:20/:40, PumpDump :07/:27/:47, carry :35). Без прокси.
+- **«Все монеты» = filtered:** deep-L/S только по прошедшим `Min OI`/`Min Volume`; executor открывает вкладки on-demand под сигналы, не все ~1500 инструментов.
+
+## 12. Память (аудит v1.5.10)
 
 | Компонент | OK |
 |-----------|-----|
 | Scanner `_pollTimer` | Dispose в DeleteBot |
 | Scanner `_catalogRefreshCts` | Cancel + Dispose |
-| `TradableInstrumentsCache` | Clear в DeleteBot |
+| `TradableInstrumentsCache` | **общий на процесс** (`SharedTradableInstrumentsRegistry`); **не** Clear в DeleteBot (мал, живёт с процессом) |
+| `MarketMetricsHub` / `ExchangeRestThrottle` | static; Hub prune по возрасту + cap 20000; throttle ≤5 хостов |
 | `_dynamicTradFiBaseCoins` | null в DeleteBot |
 | Scanner screener | **нет** (v1.2.0+) — REST only |
 | Scanner `_scanCts` | Cancel + Dispose |
@@ -161,7 +173,7 @@ alwaysApply: false
 | `ParamGuiSettings.ParameterTooltips` | фиксированный Dictionary на бот (~десятки строк); GC с ботом (v1.5.9) |
 | `ParameterTooltipPopup` | один static Form; `CloseOpen` в `ParamTabPainter.Dispose` при закрытии Parameters |
 
-Без static Dictionary роста; без второго poll timer. Аудит v1.5.9: утечек не найдено.
+Без static Dictionary роста; без второго poll timer. Аудит v1.5.10: утечек не найдено (общий слой ограничен prune/cap; instrument-кэш мал и живёт с процессом).
 
 ## 13. Phase 4 ops (v1.4.4)
 

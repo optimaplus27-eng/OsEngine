@@ -803,9 +803,26 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
             int timeoutSeconds,
             CancellationToken cancellationToken)
         {
+            // Единая точка публичного REST для всех ботов процесса: глобальный per-host троттл,
+            // чтобы суммарная частота запросов к бирже не пробила лимиты /IP (общий IP инстансов).
+            await ExchangeRestThrottle.WaitAsync(url, cancellationToken).ConfigureAwait(false);
+
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             cts.CancelAfter(TimeSpan.FromSeconds(Math.Max(timeoutSeconds, 5)));
             using HttpResponseMessage response = await HttpClient.GetAsync(url, cts.Token).ConfigureAwait(false);
+
+            // 429 Too Many Requests / 418 — зарегистрировать backoff по хосту, затем пробросить как ошибку.
+            if ((int)response.StatusCode == 429 || (int)response.StatusCode == 418)
+            {
+                TimeSpan? retryAfter = response.Headers?.RetryAfter?.Delta;
+                if (retryAfter == null && response.Headers?.RetryAfter?.Date != null)
+                {
+                    retryAfter = response.Headers.RetryAfter.Date.Value.UtcDateTime - DateTime.UtcNow;
+                }
+
+                ExchangeRestThrottle.NotifyThrottled(url, retryAfter);
+            }
+
             response.EnsureSuccessStatusCode();
             string body = await response.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
             return JsonDocument.Parse(body);
