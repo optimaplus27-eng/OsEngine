@@ -1,10 +1,11 @@
 FundingSignalCarryTradePNLBot (production executor)
-Version: 1.3.83
+Version: 1.3.84
 Platform: OsEngine 2.0.1.8
 Date: 2026-07-16
 
-Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.97
+Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.98
 
+Changes: v1.3.84 — наследует core v1.6.98 (Wake OKX / stale warm ReconnectHard). Память: без новых коллекций в PNL.
 Changes: v1.3.83 — наследует core v1.6.97 (fundLoss=0 no defer); EnsureArmedPairMarketData + book reconnect. Память: LastBookReconnectUtc в diagnostics.
 Changes: v1.3.82 — наследует core v1.6.96 (auto-trim after all legs closed); OnPairPositionFullyClosed → base. Память: без новых коллекций.
 Changes: v1.3.81 — наследует core v1.6.95 (Armed :50 close vs funding); TryEstimateUpcomingFundingNet. Память: без новых коллекций.

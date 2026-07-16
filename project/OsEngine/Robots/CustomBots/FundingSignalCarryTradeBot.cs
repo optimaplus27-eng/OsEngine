@@ -1140,6 +1140,12 @@ namespace OsEngine.Robots.Arbitrage
                 return;
             }
 
+            Connections.WakeStaleWarmTabs();
+            if (ShouldAbortPollWork(workerGeneration, workStartedUtc))
+            {
+                return;
+            }
+
             Connections.LogJournalLegTabMap();
             Connections.AuditDisabledJournalLegTabs();
             Connections.RetryPendingConnects();

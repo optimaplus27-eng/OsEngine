@@ -70,6 +70,8 @@ namespace OsEngine.Robots.Arbitrage
         private string _autoTrimReason = string.Empty;
         private DateTime _lastAutoTrimUtc = DateTime.MinValue;
         private static readonly TimeSpan AutoTrimThrottle = CarryTradeScreenerTrimLogic.DefaultAutoTrimThrottle;
+        private DateTime _lastStaleTabWakeUtc = DateTime.MinValue;
+        private static readonly TimeSpan StaleTabWakeThrottle = CarryTradeStaleTabWakeLogic.DefaultWakeThrottle;
         private readonly Dictionary<BotTabSimple, string> _tabWarmReasons = new Dictionary<BotTabSimple, string>();
         private DateTime _lastJournalPinAuditUtc = DateTime.MinValue;
         private DateTime _lastJournalMapLogUtc = DateTime.MinValue;
@@ -1011,13 +1013,14 @@ namespace OsEngine.Robots.Arbitrage
                 bool wasOn = tab.EventsIsOn;
                 if (wasOn != shouldConnect)
                 {
-                    tab.EventsIsOn = shouldConnect;
                     if (shouldConnect)
                     {
+                        ForceReconnectTab(tab);
                         _enforceEventsOnTabs.Add(tab);
                     }
                     else
                     {
+                        tab.EventsIsOn = false;
                         _enforceEventsOnTabs.Remove(tab);
                     }
 
@@ -3570,7 +3573,8 @@ namespace OsEngine.Robots.Arbitrage
         }
 
         /// <summary>
-        /// Форсированное переподключение вкладки открытой ноги (для восстановления закрытия при IsConnected=false).
+        /// Форсированное переподключение вкладки: EventsIsOn + Connector.ReconnectHard
+        /// (пересоздаёт candle series / market depth после reconnect биржи).
         /// </summary>
         public void ForceReconnectTab(BotTabSimple tab)
         {
@@ -3591,6 +3595,103 @@ namespace OsEngine.Robots.Arbitrage
                     _shared.ConnectedTabs.Add(tab);
                 }
             }
+
+            try
+            {
+                tab.Connector?.ReconnectHard();
+            }
+            catch (Exception ex)
+            {
+                _bot.SendBotLog(
+                    $"⚠️ ForceReconnect {tab.Connector?.SecurityName ?? tab.TabName}: {ex.Message}",
+                    LogMessageType.Error);
+            }
+        }
+
+        /// <summary>
+        /// Разбудить warm-вкладки без стакана (OKX после WS reconnect и т.п.).
+        /// </summary>
+        /// <param name="exchangeFilter">например "okx"; null/empty — все биржи.</param>
+        /// <param name="forceWake">true — ReconnectHard по всем EventsIsOn (кнопка UI), игнор throttle.</param>
+        public int WakeStaleWarmTabs(string exchangeFilter = null, bool forceWake = false)
+        {
+            if (_shared.IsDisposed)
+            {
+                return 0;
+            }
+
+            DateTime now = DateTime.UtcNow;
+            if (!CarryTradeStaleTabWakeLogic.ShouldRunWakeCycle(
+                    forceWake,
+                    _lastStaleTabWakeUtc,
+                    now,
+                    StaleTabWakeThrottle))
+            {
+                return 0;
+            }
+
+            int woken = 0;
+            int maxTabs = CarryTradeStaleTabWakeLogic.DefaultMaxTabsPerWake;
+            if (forceWake)
+            {
+                maxTabs = Math.Max(maxTabs, 80);
+            }
+
+            for (int i = 0; i < _screeners.Count && woken < maxTabs; i++)
+            {
+                string exchangeId = GetExchangeId(i);
+                if (!CarryTradeStaleTabWakeLogic.ExchangeMatchesFilter(exchangeId, exchangeFilter))
+                {
+                    continue;
+                }
+
+                foreach (BotTabSimple tab in SnapshotScreenerTabs(i))
+                {
+                    if (tab == null || woken >= maxTabs)
+                    {
+                        break;
+                    }
+
+                    if (_shared.ManuallyDisconnectedTabs.Contains(tab))
+                    {
+                        continue;
+                    }
+
+                    if (!CarryTradeStaleTabWakeLogic.ShouldWakeTab(
+                            tab.EventsIsOn,
+                            tab.IsConnected,
+                            tab.PriceBestBid,
+                            tab.PriceBestAsk,
+                            forceWake: forceWake && tab.EventsIsOn))
+                    {
+                        continue;
+                    }
+
+                    ForceReconnectTab(tab);
+                    woken++;
+                }
+            }
+
+            if (woken > 0)
+            {
+                _lastStaleTabWakeUtc = now;
+                RebuildTabCaches();
+                string scope = string.IsNullOrWhiteSpace(exchangeFilter) ? "all" : exchangeFilter.Trim();
+                _bot.SendBotLog(
+                    $"⏰ Wake stale tabs ({scope}): ReconnectHard ×{woken}" +
+                    (forceWake ? " [force]" : string.Empty),
+                    LogMessageType.System);
+            }
+            else if (forceWake)
+            {
+                _lastStaleTabWakeUtc = now;
+                string scope = string.IsNullOrWhiteSpace(exchangeFilter) ? "all" : exchangeFilter.Trim();
+                _bot.SendBotLog(
+                    $"⏰ Wake stale tabs ({scope}): нечего будить (нет EventsIsOn / уже живы)",
+                    LogMessageType.System);
+            }
+
+            return woken;
         }
 
         public void RebuildTabCaches()

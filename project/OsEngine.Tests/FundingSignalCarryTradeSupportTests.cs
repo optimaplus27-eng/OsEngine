@@ -861,6 +861,36 @@ public class FundingSignalCarryTradeSupportTests
     }
 
     [Fact]
+    public void StaleTabWake_ShouldWakeWhenBookEmptyOrOffline()
+    {
+        Assert.False(CarryTradeStaleTabWakeLogic.ShouldWakeTab(
+            eventsIsOn: false, isConnected: true, bestBid: 0m, bestAsk: 0m, forceWake: false));
+        Assert.False(CarryTradeStaleTabWakeLogic.ShouldWakeTab(
+            eventsIsOn: true, isConnected: true, bestBid: 1m, bestAsk: 1.1m, forceWake: false));
+        Assert.True(CarryTradeStaleTabWakeLogic.ShouldWakeTab(
+            eventsIsOn: true, isConnected: true, bestBid: 0m, bestAsk: 0m, forceWake: false));
+        Assert.True(CarryTradeStaleTabWakeLogic.ShouldWakeTab(
+            eventsIsOn: true, isConnected: false, bestBid: 1m, bestAsk: 1m, forceWake: false));
+        Assert.True(CarryTradeStaleTabWakeLogic.ShouldWakeTab(
+            eventsIsOn: true, isConnected: true, bestBid: 1m, bestAsk: 1m, forceWake: true));
+    }
+
+    [Fact]
+    public void StaleTabWake_ThrottleAndExchangeFilter()
+    {
+        DateTime now = new DateTime(2026, 7, 16, 6, 0, 0, DateTimeKind.Utc);
+        Assert.True(CarryTradeStaleTabWakeLogic.ShouldRunWakeCycle(
+            forceWake: true, lastWakeUtc: now, nowUtc: now, throttle: TimeSpan.FromMinutes(2)));
+        Assert.False(CarryTradeStaleTabWakeLogic.ShouldRunWakeCycle(
+            forceWake: false, lastWakeUtc: now.AddMinutes(-1), nowUtc: now, throttle: TimeSpan.FromMinutes(2)));
+        Assert.True(CarryTradeStaleTabWakeLogic.ShouldRunWakeCycle(
+            forceWake: false, lastWakeUtc: now.AddMinutes(-3), nowUtc: now, throttle: TimeSpan.FromMinutes(2)));
+        Assert.True(CarryTradeStaleTabWakeLogic.ExchangeMatchesFilter("okx", "okx"));
+        Assert.True(CarryTradeStaleTabWakeLogic.ExchangeMatchesFilter("okx", null));
+        Assert.False(CarryTradeStaleTabWakeLogic.ExchangeMatchesFilter("binance", "okx"));
+    }
+
+    [Fact]
     public void ScreenerTrim_DeduplicateSecurityEntries()
     {
         var entries = new List<(string Key, bool IsOn)>

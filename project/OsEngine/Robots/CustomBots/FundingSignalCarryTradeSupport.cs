@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.97";
+        public const string Version = "1.6.98";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -46,7 +46,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.83";
+        public const string Version = "1.3.84";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -6125,6 +6125,76 @@ namespace OsEngine.Robots.Arbitrage
             string signalType,
             string reason) =>
             $"⚡ close market fallback {securityName}: {signalType} ({reason})";
+    }
+
+    /// <summary>
+    /// Пробуждение «спящих» warm-вкладок: EventsIsOn=true, но стакан пуст / не Connected
+    /// (типично OKX после WS reconnect без re-subscribe).
+    /// </summary>
+    public static class CarryTradeStaleTabWakeLogic
+    {
+        public static readonly TimeSpan DefaultWakeThrottle = TimeSpan.FromMinutes(2);
+        public const int DefaultMaxTabsPerWake = 25;
+
+        public static bool TabBookLooksEmpty(decimal bestBid, decimal bestAsk) =>
+            bestBid <= 0m && bestAsk <= 0m;
+
+        public static bool ShouldWakeTab(
+            bool eventsIsOn,
+            bool isConnected,
+            decimal bestBid,
+            decimal bestAsk,
+            bool forceWake)
+        {
+            if (!eventsIsOn)
+            {
+                return false;
+            }
+
+            if (forceWake)
+            {
+                return true;
+            }
+
+            return !isConnected || TabBookLooksEmpty(bestBid, bestAsk);
+        }
+
+        public static bool ShouldRunWakeCycle(
+            bool forceWake,
+            DateTime lastWakeUtc,
+            DateTime nowUtc,
+            TimeSpan throttle)
+        {
+            if (forceWake)
+            {
+                return true;
+            }
+
+            if (throttle <= TimeSpan.Zero || lastWakeUtc.Year <= 1970)
+            {
+                return true;
+            }
+
+            return (nowUtc - lastWakeUtc) >= throttle;
+        }
+
+        public static bool ExchangeMatchesFilter(string exchangeId, string exchangeFilter)
+        {
+            if (string.IsNullOrWhiteSpace(exchangeFilter))
+            {
+                return true;
+            }
+
+            if (string.IsNullOrWhiteSpace(exchangeId))
+            {
+                return false;
+            }
+
+            return string.Equals(
+                exchangeId.Trim(),
+                exchangeFilter.Trim(),
+                StringComparison.OrdinalIgnoreCase);
+        }
     }
 
     /// <summary>
