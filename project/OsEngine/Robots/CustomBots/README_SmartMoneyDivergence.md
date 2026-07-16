@@ -5,7 +5,7 @@
 | Роль | Бот | CSV |
 |------|-----|-----|
 | **Scanner (writer)** | `SmartMoneyDivergenceScannerBot` v1.3.0 | `smart_money_signals.csv` |
-| **Executor (reader)** | `SmartMoneyDivergenceExecutorBot` v1.5.5 | читает тот же файл |
+| **Executor (reader)** | `SmartMoneyDivergenceExecutorBot` v1.5.9 | читает тот же файл |
 
 Связь — только через CSV. Не смешивать с `FundingSignalCarryTradeBot` / `current.csv`.
 
@@ -27,7 +27,7 @@ flowchart LR
 
     CSV[(smart_money_signals.csv)]
 
-    subgraph Executor["SmartMoneyDivergenceExecutorBot v1.5.5"]
+    subgraph Executor["SmartMoneyDivergenceExecutorBot v1.5.9"]
         CSVR[SmartMoneySignalCsvParser]
         CONF[Confirm cycles]
         FILT[Open Filters\nPriority / coin limits]
@@ -89,11 +89,18 @@ flowchart LR
 | Триггер | Параметр (default) |
 |---------|-------------------|
 | Stop Loss | 2% |
-| Take Profit | 4% |
-| Trailing Stop | 0% (off) |
+| **SM Exit** (live L/S) | off — Full close при collapse / low composite |
+| **TP1** — часть позиции | Volume 50% при Trigger +2% PnL |
+| **TP2** — трейлинг остатка | Trailing 1% от peak (после TP1) |
+| Take Profit (полный) | 4% — только если **TP1 Volume % = 0** |
+| Trailing Stop (полный) | 0% (off) — только если TP1 выключен |
 | Funding Flip Exit | off |
 | Max Hold | 48 ч |
-| Divergence collapse | `ShouldExitOnDivergenceCollapse` (сигнал при входе) |
+| Divergence collapse (legacy) | entry L/S — только если **SM Exit Enabled = false** |
+
+Staged exit (v1.5.7): при `TP1 Volume %` ∈ (0; 100) сначала частичный TP1, затем на остатке только TP2 trailing (полный Take Profit не срабатывает). `TP1 Volume % = 0` — прежний режим SL / Take Profit / Trailing Stop %.
+
+SM Exit (v1.5.8, фаза A): при `SM Exit Enabled` — периодический REST L/S по открытым слотам; Full exit если live div collapse или live composite &lt; Min Composite. Приоритет: SL → SM Exit → TP1/TP2.
 
 `Regime = OnlyClose` — закрыть открытую позицию без новых входов.
 
@@ -187,8 +194,15 @@ flowchart LR
 | Regime | Off / On / OnlyClose |
 | Min Composite Score | 0.45 |
 | Stop Loss % | 2 |
-| Take Profit % | 4 |
-| Trailing Stop % | 0 (off) |
+| Take Profit % | 4 (если TP1 Volume = 0) |
+| Trailing Stop % | 0 (off; если TP1 Volume = 0) |
+| TP1 Volume % | 50 (0 = staged off) |
+| TP1 Trigger % | 2 |
+| TP2 Trailing % | 1 (после TP1) |
+| SM Exit Enabled | false |
+| SM Exit Poll (sec) | 90 |
+| SM Exit Div Factor | 0.5 |
+| SM Exit Min Composite | 0.30 |
 | Funding Flip Exit | false |
 | Max Hold (hours) | 48 |
 | Smart Money TG вкл. | false |
@@ -272,7 +286,7 @@ flowchart LR
 - Phase 4 runbook: [`RUNBOOK_SmartMoneyDivergence_Phase4.md`](RUNBOOK_SmartMoneyDivergence_Phase4.md)
 - Сборка: `dotnet build OsEngine.sln`
 
-### Память (аудит v1.3.0 scanner / v1.5.5 executor)
+### Память (аудит v1.5.9 executor / v1.3.0 scanner)
 
 | Компонент | Политика |
 |-----------|----------|
@@ -283,7 +297,7 @@ flowchart LR
 | Parallel deep fetch | `FetchAllExchangesParallelAsync` — `SemaphoreSlim` + `ParallelSync` на цикл; без static-коллекций |
 | Executor | один `_pollTimer`; **`DeleteEvent` + `ParametrsChangeByUser` unsubscribe**; все instance Dictionary/Queue **Clear** в `DeleteBot` |
 | Confirm-log maps | `_lastConfirmLogKeys`, `_lastConfirmReadyLogKeys` — **Clear** в `DeleteBot` (v1.5.2) |
-| Refetch queue | async loop с `_isDisposed` guard; очередь **Clear** в `DeleteBot`; без static/CTS |
+| Refetch / SM-exit queues | `_refetchQueue`, `_smExitMetricsQueue`/`_smExitMetricsQueued` — Clear в `DeleteBot`; `_isDisposed` guard |
 | `_reentryBlockedUntilByCoin` | instance Dictionary + `Prune` каждый poll |
 | `_loggedMissingTabSymbols` | instance `HashSet`, **Clear** в `DeleteBot`; throttle 1× на symbol/session |
 | `_sessionExcludedCoinKeys` | instance `HashSet` (delist/not-listed); **Clear** в `DeleteBot` (v1.5.4) |
@@ -291,9 +305,10 @@ flowchart LR
 | `SmartMoneyOpenPositionStore` | один файл на экземпляр бота; **TryClear** на close; без static-коллекций |
 | Telegram | `SmartMoneyTelegramNotifier` Dispose (worker + HttpClient) |
 | UI | `DisposeUi` закрывает PNL form |
+| Parameter tooltips (v1.5.9) | `ParameterTooltips` на `ParamGuiSettings` (GC с ботом); popup `CloseOpen` при Dispose Parameters |
 | Support | stateless logic; `SmartMoneyOpenPositionStore.FileSync` только на I/O |
 
-Аудит v1.5.5: утечек не найдено; IsOn-activate только мутирует существующий `ActivatedSecurity` (без новых коллекций); `_sessionExcludedCoinKeys` Clear в `DeleteBot`; без static Dictionary.
+Аудит v1.5.9: утечек не найдено (SM Exit queue Clear; tooltip popup Dispose; ParameterTooltips фиксированный размер).
 
 ---
 
@@ -307,6 +322,34 @@ flowchart LR
 - CoinGlass → **legacy** (`CoinGlass (legacy)`)
 - **Memory audit:** `_catalogRefreshCts` Dispose; `TradableInstrumentsCache.Clear`; `_dynamicTradFiBaseCoins = null`; `_isDisposed` guard в async
 - Unit-тесты: `SmartMoneyUniverseResolver_*`, `SmartMoneyLightMetricsFetcher_FilterUniverse_*`
+
+### Executor v1.5.9 (2026-07-16) — подсказки параметров UI
+
+- Русские пояснения в окне Parameters: наведение (ToolTip) + клик (всплывающее окно)
+- `ParamGuiSettings.SetParameterTooltip` + `SmartMoneyUiParameterHints` (Executor и Scanner)
+
+### Executor v1.5.8 (2026-07-16) — SM Exit фаза A (live metrics)
+
+- **SM Exit Enabled** (default off) — Full close при live divergence collapse / composite floor
+- REST L/S poll открытых слотов (`SM Exit Poll (sec)`), очередь `_smExitMetricsQueue`
+- `SmartMoneySmExitLogic` + приоритет SL → SM Exit → TP1/TP2
+- При Enabled legacy entry-signal collapse не используется
+
+### Executor v1.5.7 (2026-07-16) — staged exit TP1 + TP2 trailing
+
+- **TP1 Volume %** / **TP1 Trigger %** — закрыть N% позиции при +NN% PnL от входа
+- **TP2 Trailing %** — трейлинг остатка после TP1 (peak − current ≥ NNN%)
+- `TP1 Volume % = 0` — прежний полный Take Profit / Trailing Stop %
+- Paper: мгновенный partial + persist `Tp1Done`/`InitialVolume`; live: `CloseAtLimit` partial + reprice (`SmartMoneyTp1`)
+
+### Executor v1.5.6 (2026-07-16) — limit exit (PricePNL SubmitCloseOrder)
+
+- Штатный live close: `CloseAtLimit` + **Close Slippage %** (long→bid×(1−slip), short→ask×(1+slip), round PriceStep)
+- Reprice каждые **Close Reprice Interval (sec)** (default 3)
+- Market только **Close Chase Timeout (sec)** (default 90) или force
+- `CloseInProgressUtc` + `_lastCloseRepriceUtc` (prune 10 мин, Clear в DeleteBot)
+- Paper: синтетический close; stray live — тот же SubmitCloseOrder
+- Unit-тесты: `SmartMoneyExitOrderLogic_*`
 
 ### Executor v1.5.5 (2026-07-14) — provision IsOn=true
 

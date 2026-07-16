@@ -18,7 +18,7 @@ namespace OsEngine.Robots.Arbitrage
     public static class SmartMoneyDivergenceVersion
     {
         public const string ScannerVersion = "1.3.0";
-        public const string ExecutorVersion = "1.5.5";
+        public const string ExecutorVersion = "1.5.9";
         public const string ScannerBotName = "SmartMoneyDivergenceScannerBot";
         public const string ExecutorBotName = "SmartMoneyDivergenceExecutorBot";
     }
@@ -54,6 +54,9 @@ namespace OsEngine.Robots.Arbitrage
         public SmartMoneyDirection Direction { get; set; }
         public decimal EntryPrice { get; set; }
         public decimal Volume { get; set; }
+        /// <summary>Объём на открытии (для расчёта TP1 %). 0 = брать Volume.</summary>
+        public decimal InitialVolume { get; set; }
+        public bool Tp1Done { get; set; }
         public DateTime EntryUtc { get; set; }
         public SmartMoneySignalRecord EntrySignal { get; set; }
         public decimal CompositeScoreAtEntry { get; set; }
@@ -141,28 +144,85 @@ namespace OsEngine.Robots.Arbitrage
             SmartMoneyExitOptions options,
             SmartMoneySignalRecord entrySignal = null)
         {
+            SmartMoneyExitDecision decision = Evaluate(
+                openedDirection,
+                pnlPct,
+                entryUtc,
+                nowUtc,
+                options,
+                entrySignal);
+            return decision?.Reason;
+        }
+
+        public static SmartMoneyExitDecision Evaluate(
+            SmartMoneyDirection openedDirection,
+            decimal pnlPct,
+            DateTime entryUtc,
+            DateTime nowUtc,
+            SmartMoneyExitOptions options,
+            SmartMoneySignalRecord entrySignal = null)
+        {
             options ??= new SmartMoneyExitOptions();
 
             if (options.OnlyClose)
             {
-                return "OnlyClose";
+                return SmartMoneyExitDecision.Full("OnlyClose");
             }
 
             if (pnlPct <= -options.StopLossPct)
             {
-                return $"stop loss {pnlPct:F2}%";
+                return SmartMoneyExitDecision.Full($"stop loss {pnlPct:F2}%");
             }
 
-            if (options.TrailingStopPct > 0m &&
+            // Фаза A: live SM invalidation → полный выход (до TP1/TP2).
+            if (options.SmExitEnabled && options.LiveSmMetricsReady)
+            {
+                string smReason = SmartMoneySmExitLogic.TryGetInvalidationReason(
+                    openedDirection,
+                    options.LiveLsRatioTop,
+                    options.LiveLsRatioAccounts,
+                    options.LiveCompositeScore,
+                    options.SmExitDivFactor,
+                    options.SmExitMinDivScore,
+                    options.SmExitMinComposite);
+                if (!string.IsNullOrEmpty(smReason))
+                {
+                    return SmartMoneyExitDecision.Full(smReason);
+                }
+            }
+
+            bool tp1Enabled = SmartMoneyStagedExitLogic.IsTp1Enabled(
+                options.Tp1VolumePct,
+                options.Tp1TriggerPct);
+
+            if (tp1Enabled &&
+                !options.Tp1Done &&
+                pnlPct >= options.Tp1TriggerPct)
+            {
+                return SmartMoneyExitDecision.PartialTp1(
+                    $"TP1 {options.Tp1VolumePct:F0}% @ +{pnlPct:F2}%",
+                    options.Tp1VolumePct);
+            }
+
+            decimal trailingPct = tp1Enabled
+                ? options.Tp2TrailingPct
+                : options.TrailingStopPct;
+            bool trailingArmed = !tp1Enabled || options.Tp1Done;
+
+            if (trailingArmed &&
+                trailingPct > 0m &&
                 options.PeakPnlPct > 0m &&
-                SmartMoneyTrailingStopLogic.ShouldTrigger(options.PeakPnlPct, pnlPct, options.TrailingStopPct))
+                SmartMoneyTrailingStopLogic.ShouldTrigger(options.PeakPnlPct, pnlPct, trailingPct))
             {
-                return $"trailing stop (peak {options.PeakPnlPct:F2}% → {pnlPct:F2}%)";
+                string label = tp1Enabled ? "TP2 trailing" : "trailing stop";
+                return SmartMoneyExitDecision.Full(
+                    $"{label} (peak {options.PeakPnlPct:F2}% → {pnlPct:F2}%)");
             }
 
-            if (pnlPct >= options.TakeProfitPct)
+            // Полный TP только если staged TP1 выключен (иначе остаток ведёт TP2 trailing).
+            if (!tp1Enabled && pnlPct >= options.TakeProfitPct)
             {
-                return $"take profit {pnlPct:F2}%";
+                return SmartMoneyExitDecision.Full($"take profit {pnlPct:F2}%");
             }
 
             if (options.FundingFlipExitEnabled &&
@@ -173,25 +233,137 @@ namespace OsEngine.Robots.Arbitrage
                     entrySignal.FundingRate,
                     options.LiveFundingRate.Value))
             {
-                return "funding flip";
+                return SmartMoneyExitDecision.Full("funding flip");
             }
 
             if ((nowUtc - entryUtc).TotalHours >= options.MaxHoldHours)
             {
-                return "max hold";
+                return SmartMoneyExitDecision.Full("max hold");
             }
 
-            if (entrySignal != null &&
+            // Stale entry collapse — только если live SM Exit выключен (legacy).
+            if (!options.SmExitEnabled &&
+                entrySignal != null &&
                 SmartMoneyDivergenceLogic.ShouldExitOnDivergenceCollapse(
                     openedDirection,
                     entrySignal.LsRatioTop,
                     entrySignal.LsRatioAccounts))
             {
-                return "divergence collapse";
+                return SmartMoneyExitDecision.Full("divergence collapse");
             }
 
             return null;
         }
+    }
+
+    /// <summary>
+    /// Live Smart Money invalidation (фаза A): div collapse + composite floor по свежим L/S.
+    /// </summary>
+    public static class SmartMoneySmExitLogic
+    {
+        public static string TryGetInvalidationReason(
+            SmartMoneyDirection openedDirection,
+            decimal liveLsTop,
+            decimal liveLsAccounts,
+            decimal liveComposite,
+            decimal exitDivFactor = 0.5m,
+            decimal minDivScoreEntry = 0.18m,
+            decimal minCompositeExit = 0.30m)
+        {
+            if (liveLsTop <= 0m || liveLsAccounts <= 0m)
+            {
+                return null;
+            }
+
+            if (SmartMoneyDivergenceLogic.ShouldExitOnDivergenceCollapse(
+                    openedDirection,
+                    liveLsTop,
+                    liveLsAccounts,
+                    exitDivFactor,
+                    minDivScoreEntry))
+            {
+                decimal div = SmartMoneyDivergenceLogic.CalculateDivScore(liveLsTop, liveLsAccounts);
+                return $"SM exit: divergence collapse (div={div:F3}, lsTop={liveLsTop:F3})";
+            }
+
+            if (minCompositeExit > 0m && liveComposite < minCompositeExit)
+            {
+                return $"SM exit: composite {liveComposite:F2} < {minCompositeExit:F2}";
+            }
+
+            return null;
+        }
+
+        public static SmartMoneyLiveExitSnapshot BuildSnapshot(
+            SmartMoneyDirection openedDirection,
+            decimal lsTop,
+            decimal lsAccounts,
+            decimal fundingRate,
+            decimal oiChange24hPct,
+            SmartMoneyDivergenceConfig config = null)
+        {
+            config ??= new SmartMoneyDivergenceConfig();
+            if (lsTop <= 0m || lsAccounts <= 0m)
+            {
+                return new SmartMoneyLiveExitSnapshot { Ready = false };
+            }
+
+            decimal div = SmartMoneyDivergenceLogic.CalculateDivScore(lsTop, lsAccounts);
+            decimal composite = SmartMoneyDivergenceLogic.CalculateCompositeScore(
+                openedDirection,
+                div,
+                fundingRate,
+                oiChange24hPct,
+                config);
+
+            return new SmartMoneyLiveExitSnapshot
+            {
+                Ready = true,
+                LsRatioTop = lsTop,
+                LsRatioAccounts = lsAccounts,
+                DivScore = div,
+                CompositeScore = composite,
+                FundingRate = fundingRate,
+                OiChange24hPct = oiChange24hPct
+            };
+        }
+    }
+
+    public sealed class SmartMoneyLiveExitSnapshot
+    {
+        public bool Ready { get; set; }
+        public decimal LsRatioTop { get; set; }
+        public decimal LsRatioAccounts { get; set; }
+        public decimal DivScore { get; set; }
+        public decimal CompositeScore { get; set; }
+        public decimal FundingRate { get; set; }
+        public decimal OiChange24hPct { get; set; }
+    }
+
+    public enum SmartMoneyExitKind
+    {
+        None = 0,
+        PartialTp1 = 1,
+        Full = 2
+    }
+
+    public sealed class SmartMoneyExitDecision
+    {
+        public SmartMoneyExitKind Kind { get; set; }
+        public string Reason { get; set; }
+        /// <summary>Доля позиции 0–100 для TP1.</summary>
+        public decimal Tp1VolumePct { get; set; }
+
+        public static SmartMoneyExitDecision Full(string reason) =>
+            new SmartMoneyExitDecision { Kind = SmartMoneyExitKind.Full, Reason = reason };
+
+        public static SmartMoneyExitDecision PartialTp1(string reason, decimal tp1VolumePct) =>
+            new SmartMoneyExitDecision
+            {
+                Kind = SmartMoneyExitKind.PartialTp1,
+                Reason = reason,
+                Tp1VolumePct = tp1VolumePct
+            };
     }
 
     public sealed class SmartMoneyExitOptions
@@ -204,6 +376,56 @@ namespace OsEngine.Robots.Arbitrage
         public bool FundingFlipExitEnabled { get; set; }
         public decimal PeakPnlPct { get; set; }
         public decimal? LiveFundingRate { get; set; }
+        public decimal Tp1VolumePct { get; set; }
+        public decimal Tp1TriggerPct { get; set; }
+        public decimal Tp2TrailingPct { get; set; }
+        public bool Tp1Done { get; set; }
+        public bool SmExitEnabled { get; set; }
+        public bool LiveSmMetricsReady { get; set; }
+        public decimal LiveLsRatioTop { get; set; }
+        public decimal LiveLsRatioAccounts { get; set; }
+        public decimal LiveCompositeScore { get; set; }
+        public decimal SmExitDivFactor { get; set; } = 0.5m;
+        public decimal SmExitMinDivScore { get; set; } = 0.18m;
+        public decimal SmExitMinComposite { get; set; } = 0.30m;
+    }
+
+    public static class SmartMoneyStagedExitLogic
+    {
+        public static bool IsTp1Enabled(decimal tp1VolumePct, decimal tp1TriggerPct) =>
+            tp1VolumePct > 0m && tp1VolumePct < 100m && tp1TriggerPct > 0m;
+
+        public static decimal ResolveTp1CloseVolume(
+            decimal openVolume,
+            decimal initialVolume,
+            decimal tp1VolumePct,
+            decimal volumeStep,
+            int decimalsVolume)
+        {
+            if (openVolume <= 0m || tp1VolumePct <= 0m)
+            {
+                return 0m;
+            }
+
+            decimal basis = initialVolume > 0m ? initialVolume : openVolume;
+            decimal raw = basis * (tp1VolumePct / 100m);
+            decimal closed = SmartMoneyVolumeLogic.NormalizeStep(raw, volumeStep, decimalsVolume);
+            if (closed <= 0m)
+            {
+                return 0m;
+            }
+
+            if (closed >= openVolume)
+            {
+                // Оставляем минимальный шаг остатка, если возможно.
+                decimal step = volumeStep > 0m ? volumeStep : closed;
+                decimal leave = SmartMoneyVolumeLogic.NormalizeStep(step, volumeStep, decimalsVolume);
+                decimal candidate = openVolume - leave;
+                return candidate > 0m ? candidate : openVolume;
+            }
+
+            return closed;
+        }
     }
 
     public static class SmartMoneyTrailingStopLogic
@@ -418,6 +640,178 @@ namespace OsEngine.Robots.Arbitrage
         public static bool ShouldMonitorOpeningState(string positionStateName) =>
             string.Equals(positionStateName, "Opening", StringComparison.OrdinalIgnoreCase)
             || string.Equals(positionStateName, "OpeningFail", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Штатный выход как PricePNL SubmitCloseOrder: CloseAtLimit (bid/ask ± Close Slippage %) + reprice;
+    /// market — только chase-timeout / force.
+    /// </summary>
+    public static class SmartMoneyExitOrderLogic
+    {
+        public static readonly TimeSpan DefaultRepriceInterval = TimeSpan.FromSeconds(3);
+        public static readonly TimeSpan DefaultChaseTimeout = TimeSpan.FromSeconds(90);
+
+        public static bool ShouldUseMarketClose(
+            bool forceClose,
+            bool chaseTimedOut,
+            bool allowMarketFallback) =>
+            forceClose || (allowMarketFallback && chaseTimedOut);
+
+        public static bool IsChaseTimedOut(
+            DateTime closingSinceUtc,
+            DateTime nowUtc,
+            TimeSpan chaseTimeout)
+        {
+            if (closingSinceUtc == DateTime.MinValue || chaseTimeout <= TimeSpan.Zero)
+            {
+                return false;
+            }
+
+            return (nowUtc - closingSinceUtc) >= chaseTimeout;
+        }
+
+        /// <summary>
+        /// Long (Buy) закрываем sell у bid×(1−slip); short (Sell) — buy у ask×(1+slip).
+        /// </summary>
+        public static bool TryCalculateCloseLimitPrice(
+            bool isLongPosition,
+            decimal bestBid,
+            decimal bestAsk,
+            decimal closeSlippagePercent,
+            decimal priceStep,
+            int priceDecimals,
+            out decimal limitPrice)
+        {
+            limitPrice = 0m;
+            decimal slip = closeSlippagePercent / 100m;
+            if (slip < 0m)
+            {
+                slip = 0m;
+            }
+
+            decimal raw;
+            if (isLongPosition)
+            {
+                if (bestBid <= 0m)
+                {
+                    return false;
+                }
+
+                raw = bestBid * (1m - slip);
+            }
+            else
+            {
+                if (bestAsk <= 0m)
+                {
+                    return false;
+                }
+
+                raw = bestAsk * (1m + slip);
+            }
+
+            if (raw <= 0m)
+            {
+                return false;
+            }
+
+            limitPrice = RoundClosePrice(raw, priceStep, priceDecimals);
+            return limitPrice > 0m;
+        }
+
+        public static decimal RoundClosePrice(decimal price, decimal priceStep, int priceDecimals)
+        {
+            if (priceStep > 0m)
+            {
+                decimal steps = Math.Floor(price / priceStep);
+                price = steps * priceStep;
+            }
+
+            if (priceDecimals >= 0)
+            {
+                price = Math.Round(price, priceDecimals, MidpointRounding.AwayFromZero);
+            }
+
+            return price;
+        }
+
+        public static bool ShouldRepriceClose(
+            bool hasActiveCloseOrder,
+            decimal activeOrderPrice,
+            decimal newLimitPrice,
+            decimal priceStep,
+            DateTime lastRepriceUtc,
+            DateTime nowUtc,
+            TimeSpan repriceInterval)
+        {
+            if (newLimitPrice <= 0m)
+            {
+                return false;
+            }
+
+            if (!hasActiveCloseOrder)
+            {
+                return true;
+            }
+
+            if (repriceInterval > TimeSpan.Zero
+                && lastRepriceUtc != DateTime.MinValue
+                && (nowUtc - lastRepriceUtc) < repriceInterval)
+            {
+                return false;
+            }
+
+            decimal minMove = priceStep > 0m ? priceStep : 0m;
+            decimal diff = Math.Abs(newLimitPrice - activeOrderPrice);
+            return diff >= minMove && diff > 0m;
+        }
+
+        public static bool IsActiveCloseOrderState(int orderStateCode) =>
+            orderStateCode == 1 // None
+            || orderStateCode == 2 // Active
+            || orderStateCode == 3 // Pending
+            || orderStateCode == 5; // Partial
+
+        public static bool IsCloseInProgress(DateTime closeInProgressUtc) =>
+            closeInProgressUtc != DateTime.MinValue;
+
+        public static DateTime MarkCloseStarted(DateTime nowUtc) => nowUtc;
+
+        public static DateTime ClearCloseInProgress() => DateTime.MinValue;
+
+        public static bool IsLivePositionStillOpen(string positionStateName, decimal openVolume)
+        {
+            if (openVolume <= 0m)
+            {
+                return false;
+            }
+
+            if (string.IsNullOrWhiteSpace(positionStateName))
+            {
+                return true;
+            }
+
+            return !string.Equals(positionStateName, "Done", StringComparison.OrdinalIgnoreCase)
+                   && !string.Equals(positionStateName, "Deleted", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static string FormatLimitCloseLog(
+            string securityName,
+            string signalType,
+            decimal volume,
+            decimal limitPrice,
+            bool isReprice) =>
+            isReprice
+                ? $"♻️ SmartMoney close reprice {securityName}: {signalType} vol={volume:F4} @ {limitPrice}"
+                : $"📤 SmartMoney close limit {securityName}: {signalType} vol={volume:F4} @ {limitPrice}";
+
+        public static string FormatMarketFallbackLog(
+            string securityName,
+            string signalType,
+            string reason) =>
+            $"⚡ SmartMoney close market fallback {securityName}: {signalType} ({reason})";
+
+        public static string BuildCloseOrderKey(string tabName, int positionNumber) =>
+            $"{tabName ?? "?"}|{positionNumber}";
     }
 
     public static class SmartMoneyLiveRestoreLogic
@@ -1505,6 +1899,19 @@ namespace OsEngine.Robots.Arbitrage
         public decimal PeakPnlPct { get; set; }
         public DateTime EntryUtc { get; set; }
         public DateTime OpenInProgressUtc { get; set; }
+        public DateTime CloseInProgressUtc { get; set; }
+        /// <summary>Объём на открытии (TP1 % от него). 0 = текущий OpenVolume.</summary>
+        public decimal InitialVolume { get; set; }
+        public bool Tp1Done { get; set; }
+        public DateTime Tp1CloseInProgressUtc { get; set; }
+        /// <summary>Целевой остаток после TP1 (live).</summary>
+        public decimal Tp1TargetRemainingVolume { get; set; }
+        public bool LiveSmMetricsReady { get; set; }
+        public DateTime LiveSmMetricsUtc { get; set; }
+        public decimal LiveLsRatioTop { get; set; }
+        public decimal LiveLsRatioAccounts { get; set; }
+        public decimal LiveDivScore { get; set; }
+        public decimal LiveCompositeScore { get; set; }
 
         public static string BuildPositionKey(string symbol, string exchangeId) =>
             $"{symbol?.Trim()}@{exchangeId?.Trim().ToLowerInvariant()}";
@@ -1591,7 +1998,7 @@ namespace OsEngine.Robots.Arbitrage
             return NormalizeStep(qty, request.VolumeStep, request.DecimalsVolume);
         }
 
-        private static decimal NormalizeStep(decimal volume, decimal volumeStep, int decimalsVolume)
+        public static decimal NormalizeStep(decimal volume, decimal volumeStep, int decimalsVolume)
         {
             if (volume <= 0m)
             {
@@ -2369,6 +2776,7 @@ namespace OsEngine.Robots.Arbitrage
         private static string FormatLine(SmartMoneyPaperPosition paper, decimal peakPnlPct)
         {
             SmartMoneySignalRecord signal = paper.EntrySignal ?? new SmartMoneySignalRecord();
+            decimal initialVolume = paper.InitialVolume > 0m ? paper.InitialVolume : paper.Volume;
             return string.Join("|", new[]
             {
                 paper.UniqueComment,
@@ -2389,7 +2797,9 @@ namespace OsEngine.Robots.Arbitrage
                 signal.MarkPrice.ToString(CultureInfo.InvariantCulture),
                 FormatIso(signal.CreatedAt),
                 FormatIso(signal.ValidUntilUtc),
-                peakPnlPct.ToString(CultureInfo.InvariantCulture)
+                peakPnlPct.ToString(CultureInfo.InvariantCulture),
+                paper.Tp1Done ? "1" : "0",
+                initialVolume.ToString(CultureInfo.InvariantCulture)
             });
         }
 
@@ -2432,6 +2842,7 @@ namespace OsEngine.Robots.Arbitrage
                 ValidUntilUtc = validUntil ?? entryUtc.Value.AddHours(1)
             };
 
+            decimal volume = ParseDecimal(parts[5]);
             paper = new SmartMoneyPaperPosition
             {
                 UniqueComment = parts[0],
@@ -2441,12 +2852,19 @@ namespace OsEngine.Robots.Arbitrage
                     ? SmartMoneyDirection.Short
                     : SmartMoneyDirection.Long,
                 EntryPrice = ParseDecimal(parts[4]),
-                Volume = ParseDecimal(parts[5]),
+                Volume = volume,
                 EntryUtc = entryUtc.Value,
                 EntrySignal = signal,
                 CompositeScoreAtEntry = ParseDecimal(parts[7]),
-                DivScoreAtEntry = ParseDecimal(parts[8])
+                DivScoreAtEntry = ParseDecimal(parts[8]),
+                Tp1Done = parts.Length > 19 && parts[19] == "1",
+                InitialVolume = parts.Length > 20 ? ParseDecimal(parts[20]) : volume
             };
+            if (paper.InitialVolume <= 0m)
+            {
+                paper.InitialVolume = volume;
+            }
+
             peakPnlPct = ParseDecimal(parts[18]);
             return paper.EntryPrice > 0m && !string.IsNullOrWhiteSpace(paper.Symbol);
         }

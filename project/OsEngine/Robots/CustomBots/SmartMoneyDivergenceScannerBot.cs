@@ -80,6 +80,8 @@ namespace OsEngine.Robots.Arbitrage
                 _commissionPercents.Add(CreateParameter($"Commission Ex {i + 1} %", 0.05m, 0m, 1m, 0.01m, "Exchange Mapping"));
             }
 
+            SmartMoneyUiParameterHints.ApplyScanner(ParamGuiSettings, count);
+
             SendLog(
                 $"✅ {SmartMoneyDivergenceVersion.ScannerBotName} v{SmartMoneyDivergenceVersion.ScannerVersion} инициализирован",
                 LogMessageType.System);

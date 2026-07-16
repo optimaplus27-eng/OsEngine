@@ -1,8 +1,12 @@
 SmartMoneyDivergenceScannerBot / SmartMoneyDivergenceExecutorBot
-Version: Scanner 1.3.0 / Executor 1.5.5
+Version: Scanner 1.3.0 / Executor 1.5.9
 Platform: OsEngine 2.0.1.8
-Date: 2026-07-14
+Date: 2026-07-16
 
+v1.5.9 Executor/Scanner: русские пояснения параметров в окне Parameters — ToolTip при наведении + всплывающее окно по клику (`ParamGuiSettings.SetParameterTooltip`, `SmartMoneyUiParameterHints`). Memory audit: ParameterTooltips GC с ботом; ParameterTooltipPopup.CloseOpen в ParamTabPainter.Dispose; `_smExitMetricsQueue`/`_smExitMetricsQueued` Clear в DeleteBot.
+v1.5.8 Executor: SM Exit (фаза A) — live L/S poll для открытых позиций; Full close при divergence collapse / composite floor. Params: SM Exit Enabled (default off), SM Exit Poll (sec), SM Exit Div Factor, SM Exit Min Composite. При Enabled — legacy entry collapse не используется.
+v1.5.7 Executor: staged exit — TP1 (N% объёма при +NN% PnL) + TP2 trailing (NNN%) на остаток. Params: TP1 Volume %, TP1 Trigger %, TP2 Trailing %. TP1 Volume=0 → прежний полный Take Profit / Trailing Stop %.
+v1.5.6 Executor: live exit как PricePNL SubmitCloseOrder — CloseAtLimit (Close Slippage %), reprice каждые Close Reprice Interval (3s), market только chase timeout (90s) / force. Paper синтетический.
 v1.5.5 Executor: provision включает IsOn=true для монет уже в SecuritiesNames (Select All / выключенные) — иначе вкладка не создаётся (ZRO и др.).
 v1.5.4 Executor: on-demand coin provision из CSV (как PricePNL EnsureCoinProvisioned) — ReloadSecurities throttle 5 мин → merge в SecuritiesNames → TryReLoadTabs add-only. Select All на screener не нужен. Memory audit: _sessionExcludedCoinKeys Clear в DeleteBot.
 v1.5.3 Executor fix-pack E6–E8/E10: poll overlap guard (Monitor.TryEnter); live position restore после restart; opening timeout/rollback 120s; refetch queue CTS cancel в DeleteBot. Scanner: poll overlap guard.
@@ -19,4 +23,4 @@ v1.4.1: отдельный Telegram (Smart Money) — [PAPER] CLOSED.
 v1.4.0: CoinGlass universe, trailing stop, funding flip exit, Bybit/OKX/Bitget L/S normalization.
 v1.3.0: Signals UI + TradeHistory + PNL Report.
 v1.2.0: Re-fetch L/S + confirm cycles + reentry cooldown + max signal age.
-Память: scanner — `_pollTimer`, `_pollSync`, `_scanCts`, `_catalogRefreshCts` (cancel+Dispose), `TradableInstrumentsCache.Clear`, `_dynamicTradFiBaseCoins=null`, `_isDisposed` guard в async, `DeleteEvent` unsubscribe; executor — `_pollTimer`, `_pollSync`, `_refetchCts` (cancel+Dispose), `DeleteEvent`+`ParametrsChangeByUser` unsubscribe, все instance Dictionary/Queue Clear в DeleteBot (v1.5.2: confirm-log maps), `_loggedMissingTabSymbols` Clear, `SmartMoneyOpenPositionStore` 1 файл/бот, `SmartMoneyTelegramNotifier` Dispose; pipeline/light fetch — stateless, эфемерные коллекции на цикл скана; без static-коллекций.
+Память: scanner — `_pollTimer`, `_pollSync`, `_scanCts`, `_catalogRefreshCts` (cancel+Dispose), `TradableInstrumentsCache.Clear`, `_dynamicTradFiBaseCoins=null`, `_isDisposed` guard в async, `DeleteEvent` unsubscribe; executor — `_pollTimer`, `_pollSync`, `_refetchCts` (cancel+Dispose), `DeleteEvent`+`ParametrsChangeByUser` unsubscribe, все instance Dictionary/Queue Clear в DeleteBot (v1.5.2: confirm-log maps; v1.5.8: `_smExitMetricsQueue`/`_smExitMetricsQueued`; v1.5.9: ParameterTooltips + popup Dispose), `_loggedMissingTabSymbols` Clear, `SmartMoneyOpenPositionStore` 1 файл/бот, `SmartMoneyTelegramNotifier` Dispose; pipeline/light fetch — stateless, эфемерные коллекции на цикл скана; без static-коллекций.

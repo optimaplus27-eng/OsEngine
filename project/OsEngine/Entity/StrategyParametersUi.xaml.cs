@@ -600,11 +600,14 @@ namespace OsEngine.Entity
                 {
                     _grid.CellValueChanged -= _grid_CellValueChanged;
                     _grid.CellClick -= _grid_Click;
+                    _grid.CellClick -= _grid_CellClickTooltip;
                     _grid.DataError -= _grid_DataError;
 
                     _grid.RowPostPaint -= _grid_RowPostPaint;
                     _grid.CellFormatting -= _grid_CellFormatting;
                     _grid.CellPainting -= _grid_CellPainting;
+
+                    ParameterTooltipPopup.CloseOpen();
 
                     _grid.Rows.Clear();
                     _grid.Columns.Clear();
@@ -655,8 +658,10 @@ namespace OsEngine.Entity
 
             _grid.Rows.Add(null, null);
 
+            _grid.ShowCellToolTips = true;
             _grid.CellValueChanged += _grid_CellValueChanged;
             _grid.CellClick += _grid_Click;
+            _grid.CellClick += _grid_CellClickTooltip;
             _grid.DataError += _grid_DataError;
 
             _grid.RowPostPaint += _grid_RowPostPaint;
@@ -820,7 +825,60 @@ namespace OsEngine.Entity
                     row.Cells.Add(cell2);
                 }
 
+                ApplyParameterTooltip(row, _parameters[i].Name);
                 _grid.Rows.Add(row);
+            }
+        }
+
+        private void ApplyParameterTooltip(DataGridViewRow row, string parameterName)
+        {
+            if (row == null ||
+                _parametersGuiSettings == null ||
+                string.IsNullOrWhiteSpace(parameterName))
+            {
+                return;
+            }
+
+            if (!_parametersGuiSettings.ParameterTooltips.TryGetValue(parameterName, out string tip) ||
+                string.IsNullOrWhiteSpace(tip))
+            {
+                return;
+            }
+
+            for (int c = 0; c < row.Cells.Count; c++)
+            {
+                row.Cells[c].ToolTipText = tip;
+            }
+        }
+
+        private void _grid_CellClickTooltip(object sender, DataGridViewCellEventArgs e)
+        {
+            try
+            {
+                if (e.RowIndex < 0 || _grid == null || e.RowIndex >= _grid.Rows.Count)
+                {
+                    return;
+                }
+
+                string paramName = _grid.Rows[e.RowIndex].Cells[0].Value?.ToString();
+                if (string.IsNullOrWhiteSpace(paramName) && _grid.Rows[e.RowIndex].Cells.Count > 1)
+                {
+                    paramName = _grid.Rows[e.RowIndex].Cells[1].Value?.ToString();
+                }
+
+                if (string.IsNullOrWhiteSpace(paramName) ||
+                    _parametersGuiSettings == null ||
+                    !_parametersGuiSettings.ParameterTooltips.TryGetValue(paramName, out string tip) ||
+                    string.IsNullOrWhiteSpace(tip))
+                {
+                    return;
+                }
+
+                ParameterTooltipPopup.Show(paramName, tip);
+            }
+            catch (Exception ex)
+            {
+                ErrorEvent?.Invoke(ex.ToString());
             }
         }
 

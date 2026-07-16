@@ -4165,6 +4165,183 @@ public class FundingSignalCarryTradeSupportTests
     }
 
     [Fact]
+    public void SmartMoneyExitLogic_Tp1_TriggersPartialBeforeTrailing()
+    {
+        SmartMoneyExitDecision decision = SmartMoneyExitLogic.Evaluate(
+            SmartMoneyDirection.Long,
+            pnlPct: 2.5m,
+            entryUtc: DateTime.UtcNow.AddHours(-1),
+            nowUtc: DateTime.UtcNow,
+            new SmartMoneyExitOptions
+            {
+                StopLossPct = 2m,
+                TakeProfitPct = 10m,
+                MaxHoldHours = 48,
+                Tp1VolumePct = 50m,
+                Tp1TriggerPct = 2m,
+                Tp2TrailingPct = 1m,
+                PeakPnlPct = 2.5m,
+                Tp1Done = false
+            });
+
+        Assert.NotNull(decision);
+        Assert.Equal(SmartMoneyExitKind.PartialTp1, decision.Kind);
+        Assert.Contains("TP1", decision.Reason);
+    }
+
+    [Fact]
+    public void SmartMoneyExitLogic_Tp2Trailing_TriggersAfterTp1()
+    {
+        SmartMoneyExitDecision decision = SmartMoneyExitLogic.Evaluate(
+            SmartMoneyDirection.Long,
+            pnlPct: 3.5m,
+            entryUtc: DateTime.UtcNow.AddHours(-1),
+            nowUtc: DateTime.UtcNow,
+            new SmartMoneyExitOptions
+            {
+                StopLossPct = 2m,
+                TakeProfitPct = 10m,
+                MaxHoldHours = 48,
+                Tp1VolumePct = 50m,
+                Tp1TriggerPct = 2m,
+                Tp2TrailingPct = 1m,
+                PeakPnlPct = 5m,
+                Tp1Done = true
+            });
+
+        Assert.NotNull(decision);
+        Assert.Equal(SmartMoneyExitKind.Full, decision.Kind);
+        Assert.Contains("TP2 trailing", decision.Reason);
+    }
+
+    [Fact]
+    public void SmartMoneyStagedExitLogic_ResolveTp1CloseVolume_LeavesRemainder()
+    {
+        decimal closed = SmartMoneyStagedExitLogic.ResolveTp1CloseVolume(
+            openVolume: 10m,
+            initialVolume: 10m,
+            tp1VolumePct: 50m,
+            volumeStep: 0.1m,
+            decimalsVolume: 1);
+
+        Assert.Equal(5m, closed);
+    }
+
+    [Fact]
+    public void SmartMoneyExitLogic_Tp1Disabled_UsesFullTakeProfit()
+    {
+        string reason = SmartMoneyExitLogic.TryGetExitReason(
+            SmartMoneyDirection.Long,
+            pnlPct: 4.5m,
+            entryUtc: DateTime.UtcNow.AddHours(-1),
+            nowUtc: DateTime.UtcNow,
+            new SmartMoneyExitOptions
+            {
+                StopLossPct = 2m,
+                TakeProfitPct = 4m,
+                MaxHoldHours = 48,
+                Tp1VolumePct = 0m,
+                Tp1TriggerPct = 2m,
+                Tp2TrailingPct = 1m
+            });
+
+        Assert.Contains("take profit", reason);
+    }
+
+    [Fact]
+    public void SmartMoneySmExitLogic_InvalidatesOnLiveDivergenceCollapse()
+    {
+        // Long: lsTop < 1.05 → collapse
+        string reason = SmartMoneySmExitLogic.TryGetInvalidationReason(
+            SmartMoneyDirection.Long,
+            liveLsTop: 1.02m,
+            liveLsAccounts: 1.0m,
+            liveComposite: 0.55m,
+            exitDivFactor: 0.5m,
+            minDivScoreEntry: 0.18m,
+            minCompositeExit: 0.30m);
+
+        Assert.Contains("SM exit: divergence collapse", reason);
+    }
+
+    [Fact]
+    public void SmartMoneySmExitLogic_InvalidatesOnLowComposite()
+    {
+        // Strong long div (lsTop >> accounts) but composite below floor
+        string reason = SmartMoneySmExitLogic.TryGetInvalidationReason(
+            SmartMoneyDirection.Long,
+            liveLsTop: 1.4m,
+            liveLsAccounts: 0.9m,
+            liveComposite: 0.20m,
+            exitDivFactor: 0.5m,
+            minDivScoreEntry: 0.18m,
+            minCompositeExit: 0.30m);
+
+        Assert.Contains("SM exit: composite", reason);
+    }
+
+    [Fact]
+    public void SmartMoneyExitLogic_SmExit_UsesLiveMetricsNotEntry()
+    {
+        var entrySignal = new SmartMoneySignalRecord
+        {
+            LsRatioTop = 1.5m,
+            LsRatioAccounts = 0.8m
+        };
+
+        SmartMoneyExitDecision decision = SmartMoneyExitLogic.Evaluate(
+            SmartMoneyDirection.Long,
+            pnlPct: 0.5m,
+            entryUtc: DateTime.UtcNow.AddHours(-1),
+            nowUtc: DateTime.UtcNow,
+            new SmartMoneyExitOptions
+            {
+                StopLossPct = 2m,
+                TakeProfitPct = 10m,
+                MaxHoldHours = 48,
+                SmExitEnabled = true,
+                LiveSmMetricsReady = true,
+                LiveLsRatioTop = 1.02m,
+                LiveLsRatioAccounts = 1.0m,
+                LiveCompositeScore = 0.55m,
+                SmExitDivFactor = 0.5m,
+                SmExitMinDivScore = 0.18m,
+                SmExitMinComposite = 0.30m
+            },
+            entrySignal);
+
+        Assert.NotNull(decision);
+        Assert.Equal(SmartMoneyExitKind.Full, decision.Kind);
+        Assert.Contains("SM exit", decision.Reason);
+    }
+
+    [Fact]
+    public void SmartMoneyExitLogic_SmExitDisabled_KeepsLegacyEntryCollapse()
+    {
+        var entrySignal = new SmartMoneySignalRecord
+        {
+            LsRatioTop = 1.02m,
+            LsRatioAccounts = 1.0m
+        };
+
+        string reason = SmartMoneyExitLogic.TryGetExitReason(
+            SmartMoneyDirection.Long,
+            pnlPct: 0.5m,
+            entryUtc: DateTime.UtcNow.AddHours(-1),
+            nowUtc: DateTime.UtcNow,
+            new SmartMoneyExitOptions
+            {
+                StopLossPct = 2m,
+                TakeProfitPct = 10m,
+                MaxHoldHours = 48,
+                SmExitEnabled = false
+            },
+            entrySignal);
+
+        Assert.Equal("divergence collapse", reason);
+    }
+
+    [Fact]
     public void SmartMoneyFundingFlipLogic_Long_ExitsWhenFundingTurnsPositive()
     {
         Assert.True(SmartMoneyFundingFlipLogic.ShouldExitOnFundingFlip(
@@ -4309,7 +4486,9 @@ public class FundingSignalCarryTradeSupportTests
                 ExchangeId = signal.ExchangeId,
                 Direction = SmartMoneyDirection.Long,
                 EntryPrice = 0.01041m,
-                Volume = 1m,
+                Volume = 0.5m,
+                InitialVolume = 1m,
+                Tp1Done = true,
                 EntryUtc = entryUtc,
                 EntrySignal = signal,
                 CompositeScoreAtEntry = 0.58m,
@@ -4320,6 +4499,9 @@ public class FundingSignalCarryTradeSupportTests
             Assert.True(SmartMoneyOpenPositionStore.TryLoad(botName, out SmartMoneyPaperPosition loaded, out decimal peakPnl));
             Assert.Equal(paper.UniqueComment, loaded.UniqueComment);
             Assert.Equal(paper.EntryPrice, loaded.EntryPrice);
+            Assert.Equal(0.5m, loaded.Volume);
+            Assert.Equal(1m, loaded.InitialVolume);
+            Assert.True(loaded.Tp1Done);
             Assert.Equal(1.5m, peakPnl);
             Assert.Equal(signal.LsRatioTop, loaded.EntrySignal.LsRatioTop);
         }
@@ -4617,6 +4799,86 @@ public class FundingSignalCarryTradeSupportTests
         Assert.True(SmartMoneyOpeningInProgressLogic.ShouldMonitorOpeningState("Opening"));
         Assert.True(SmartMoneyOpeningInProgressLogic.ShouldMonitorOpeningState("OpeningFail"));
         Assert.False(SmartMoneyOpeningInProgressLogic.ShouldMonitorOpeningState("Open"));
+    }
+
+    [Fact]
+    public void SmartMoneyExitOrderLogic_TryCalculateCloseLimitPrice_UsesCloseSlippage()
+    {
+        Assert.True(SmartMoneyExitOrderLogic.TryCalculateCloseLimitPrice(
+            isLongPosition: true,
+            bestBid: 100m,
+            bestAsk: 101m,
+            closeSlippagePercent: 0.5m,
+            priceStep: 0.1m,
+            priceDecimals: 1,
+            out decimal longClose));
+        Assert.Equal(99.5m, longClose);
+
+        Assert.True(SmartMoneyExitOrderLogic.TryCalculateCloseLimitPrice(
+            isLongPosition: false,
+            bestBid: 100m,
+            bestAsk: 101m,
+            closeSlippagePercent: 0.5m,
+            priceStep: 0.001m,
+            priceDecimals: 3,
+            out decimal shortClose));
+        Assert.Equal(101.505m, shortClose);
+    }
+
+    [Fact]
+    public void SmartMoneyExitOrderLogic_ShouldRepriceClose_RespectsIntervalAndPriceMove()
+    {
+        DateTime t0 = new DateTime(2026, 7, 16, 10, 0, 0, DateTimeKind.Utc);
+        Assert.True(SmartMoneyExitOrderLogic.ShouldRepriceClose(
+            hasActiveCloseOrder: false,
+            activeOrderPrice: 0m,
+            newLimitPrice: 100m,
+            priceStep: 0.1m,
+            lastRepriceUtc: DateTime.MinValue,
+            nowUtc: t0,
+            repriceInterval: TimeSpan.FromSeconds(3)));
+
+        Assert.False(SmartMoneyExitOrderLogic.ShouldRepriceClose(
+            hasActiveCloseOrder: true,
+            activeOrderPrice: 100m,
+            newLimitPrice: 100.05m,
+            priceStep: 0.1m,
+            lastRepriceUtc: t0,
+            nowUtc: t0.AddSeconds(1),
+            repriceInterval: TimeSpan.FromSeconds(3)));
+
+        Assert.True(SmartMoneyExitOrderLogic.ShouldRepriceClose(
+            hasActiveCloseOrder: true,
+            activeOrderPrice: 100m,
+            newLimitPrice: 99.8m,
+            priceStep: 0.1m,
+            lastRepriceUtc: t0,
+            nowUtc: t0.AddSeconds(3),
+            repriceInterval: TimeSpan.FromSeconds(3)));
+    }
+
+    [Fact]
+    public void SmartMoneyExitOrderLogic_ShouldUseMarketClose_OnlyForceOrChaseTimeout()
+    {
+        Assert.True(SmartMoneyExitOrderLogic.ShouldUseMarketClose(true, false, true));
+        Assert.True(SmartMoneyExitOrderLogic.ShouldUseMarketClose(false, true, true));
+        Assert.False(SmartMoneyExitOrderLogic.ShouldUseMarketClose(false, true, false));
+        Assert.False(SmartMoneyExitOrderLogic.ShouldUseMarketClose(false, false, true));
+
+        DateTime started = new DateTime(2026, 7, 16, 10, 0, 0, DateTimeKind.Utc);
+        Assert.False(SmartMoneyExitOrderLogic.IsChaseTimedOut(
+            started, started.AddSeconds(89), TimeSpan.FromSeconds(90)));
+        Assert.True(SmartMoneyExitOrderLogic.IsChaseTimedOut(
+            started, started.AddSeconds(90), TimeSpan.FromSeconds(90)));
+    }
+
+    [Fact]
+    public void SmartMoneyExitOrderLogic_IsLivePositionStillOpen()
+    {
+        Assert.True(SmartMoneyExitOrderLogic.IsLivePositionStillOpen("Open", 1m));
+        Assert.True(SmartMoneyExitOrderLogic.IsLivePositionStillOpen("Closing", 1m));
+        Assert.False(SmartMoneyExitOrderLogic.IsLivePositionStillOpen("Done", 1m));
+        Assert.False(SmartMoneyExitOrderLogic.IsLivePositionStillOpen("Open", 0m));
     }
 
     [Fact]

@@ -50,16 +50,23 @@ alwaysApply: false
 - **Live guard (v1.5.1):** `Max Portfolio Exposure %`; hard-block order book depth; `ValidateTradableInstruments` на refetch; reentry `symbol@exchange`; one base coin open (`SmartMoneyOpenEntryGuard`).
 - **Live ops (v1.5.3):** poll overlap `Monitor.TryEnter`; live restore `SM_*`/`SmartMoneyDiv`; opening timeout 120s rollback; refetch `_refetchCts` cancel в `DeleteBot`.
 - **On-demand provision (v1.5.4–v1.5.5):** как PricePNL `EnsureCoinProvisioned` — `ReloadSecurities` (throttle 5 мин) → merge/activate в `SecuritiesNames` → `TryReLoadTabs(allowDeleteOrphanTabs: false)`. **v1.5.5:** если монета уже в списке с `IsOn=false` — включить `IsOn=true` (иначе вкладка не создаётся, лог `📎` отсутствовал). Select All не нужен.
+- **Limit exit (v1.5.6):** как PricePNL `SubmitCloseOrder` — `CloseAtLimit` + Close Slippage % + reprice (Close Reprice Interval); market только chase timeout (Close Chase Timeout, default 90s) / force.
+- **Staged exit (v1.5.7):** TP1 Volume % / TP1 Trigger % / TP2 Trailing % — частичный TP1, затем trailing остатка; `TP1 Volume %=0` → полный Take Profit / Trailing Stop %.
+- **SM Exit (v1.5.8, default off):** live L/S poll → Full close на divergence collapse / composite floor (`SmartMoneySmExitLogic`).
+- **UI tooltips (v1.5.9):** русские пояснения параметров — hover ToolTip + popup по клику (`SetParameterTooltip`).
 - Slippage default 0.05%: long `ask×(1+slip)`, short `bid×(1−slip)`.
 - `Regime`: Off / On / OnlyClose.
-- Max 1 позиция (текущая реализация) — не открывать при активной paper/live позиции.
+- **Max Open Positions** (default 4); не открывать дубль по `symbol@exchange` / Global Coin Mode.
 
 ## 4. Executor: выход
 
-- `SmartMoneyExitLogic.TryGetExitReason` — единая точка для SL/TP/max hold/collapse/OnlyClose/trailing/funding flip.
-- **Trailing Stop %** (0 = off): peak PnL в executor, `SmartMoneyTrailingStopLogic`.
+- `SmartMoneyExitLogic.Evaluate` / `TryGetExitReason` — единая точка для SL/SM Exit/TP1/TP2/max hold/collapse/OnlyClose/trailing/funding flip.
+- **SM Exit** (v1.5.8): live Div + LsTop + Composite; params SM Exit Enabled / Poll / Div Factor / Min Composite; Full mode.
+- **TP1** (v1.5.7): N% объёма при +NN% PnL; paper reduce + persist; live partial `CloseAtLimit` (`SmartMoneyTp1`).
+- **TP2 Trailing %**: после TP1; peak − current ≥ NNN%.
+- **Trailing Stop %** (0 = off): только если TP1 выключен; peak PnL в executor, `SmartMoneyTrailingStopLogic`.
 - **Funding Flip Exit**: sign flip vs entry funding, live `tab.Funding.CurrentValue`.
-- Divergence collapse: `ShouldExitOnDivergenceCollapse` по L/S **сигнала при входе**.
+- Divergence collapse (legacy entry L/S): только если SM Exit выключен.
 - PNL%: `SmartMoneyPnlLogic.CalculatePnlPct`.
 
 ## 5. Paper mode (v1.1.0+)
@@ -127,7 +134,7 @@ alwaysApply: false
 - `Configure` на старте и при `ParametrsChangeByUser`; `Dispose` в `DeleteBot` (worker join + `HttpClient`).
 - Outbound only — без command poll; не использовать тот же token, что carry «Telegram (доп.)».
 
-## 12. Память (аудит v1.5.5)
+## 12. Память (аудит v1.5.9)
 
 | Компонент | OK |
 |-----------|-----|
@@ -140,6 +147,7 @@ alwaysApply: false
 | `DeleteEvent` | unsubscribe в DeleteBot (scanner + executor) |
 | Executor `_pollTimer` | Dispose в DeleteBot |
 | `_refetchCts` | Cancel + Dispose в DeleteBot (v1.5.3) |
+| `_smExitMetricsQueue` / `_smExitMetricsQueued` | Clear в DeleteBot (v1.5.8); `_isDisposed` guard на async |
 | `_reentryBlockedUntilByCoin` | Prune каждый poll + Clear на DeleteBot |
 | `_loggedMissingTabSymbols` | instance HashSet; **Clear** в DeleteBot; bounded по числу символов |
 | `_sessionExcludedCoinKeys` | instance HashSet (provision delist); **Clear** в DeleteBot (v1.5.4) |
@@ -150,8 +158,10 @@ alwaysApply: false
 | `_ui` | DisposeUi |
 | `ParametrsChangeByUser` | unsubscribe в DeleteBot |
 | `_lastConfirmLogKeys` / `_lastConfirmReadyLogKeys` | Clear в DeleteBot (v1.5.2) |
+| `ParamGuiSettings.ParameterTooltips` | фиксированный Dictionary на бот (~десятки строк); GC с ботом (v1.5.9) |
+| `ParameterTooltipPopup` | один static Form; `CloseOpen` в `ParamTabPainter.Dispose` при закрытии Parameters |
 
-Без static Dictionary; без второго poll timer.
+Без static Dictionary роста; без второго poll timer. Аудит v1.5.9: утечек не найдено.
 
 ## 13. Phase 4 ops (v1.4.4)
 

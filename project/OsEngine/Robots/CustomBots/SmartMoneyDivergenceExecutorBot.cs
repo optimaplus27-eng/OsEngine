@@ -47,9 +47,19 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterDecimal _stopLossPct;
         private StrategyParameterDecimal _takeProfitPct;
         private StrategyParameterDecimal _trailingStopPct;
+        private StrategyParameterDecimal _tp1VolumePct;
+        private StrategyParameterDecimal _tp1TriggerPct;
+        private StrategyParameterDecimal _tp2TrailingPct;
+        private StrategyParameterBool _smExitEnabled;
+        private StrategyParameterInt _smExitPollSec;
+        private StrategyParameterDecimal _smExitDivFactor;
+        private StrategyParameterDecimal _smExitMinComposite;
         private StrategyParameterBool _fundingFlipExit;
         private StrategyParameterInt _maxHoldHours;
         private StrategyParameterDecimal _slippagePct;
+        private StrategyParameterDecimal _closeSlippagePct;
+        private StrategyParameterInt _closeRepriceIntervalSec;
+        private StrategyParameterInt _closeChaseTimeoutSec;
         private StrategyParameterString _volumeType;
         private StrategyParameterDecimal _volumeValue;
         private StrategyParameterString _tradeAssetInPortfolio;
@@ -74,11 +84,16 @@ namespace OsEngine.Robots.Arbitrage
             new Dictionary<string, SmartMoneyConfirmState>(StringComparer.Ordinal);
         private readonly List<RuntimeOpenSlot> _openSlots = new List<RuntimeOpenSlot>();
         private readonly Queue<SmartMoneyOpenCandidate> _refetchQueue = new Queue<SmartMoneyOpenCandidate>();
+        private readonly Queue<string> _smExitMetricsQueue = new Queue<string>();
+        private readonly HashSet<string> _smExitMetricsQueued = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> _pendingRestoreComments = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly SmartMoneyDivergenceExecutorUi _ui;
         private readonly string _botInstanceName;
         private readonly HashSet<string> _loggedMissingTabSymbols = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> _sessionExcludedCoinKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, DateTime> _lastCloseRepriceUtc =
+            new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        private static readonly TimeSpan CloseThrottleMapRetention = TimeSpan.FromMinutes(10);
         private DateTime _lastReloadSecuritiesUtc = DateTime.MinValue;
         private static readonly TimeSpan ReloadSecuritiesThrottle =
             CarryTradeCoinProvisionLogic.DefaultReloadSecuritiesThrottle;
@@ -86,6 +101,7 @@ namespace OsEngine.Robots.Arbitrage
         private readonly Dictionary<string, string> _lastConfirmLogKeys = new Dictionary<string, string>(StringComparer.Ordinal);
         private readonly Dictionary<string, string> _lastConfirmReadyLogKeys = new Dictionary<string, string>(StringComparer.Ordinal);
         private volatile bool _refetchInProgress;
+        private volatile bool _smExitMetricsInProgress;
         private bool _isDisposed;
 
         internal StrategyParameterBool UsePaperTrading => _usePaperTrading;
@@ -148,8 +164,18 @@ namespace OsEngine.Robots.Arbitrage
             _stopLossPct = CreateParameter("Stop Loss %", 2m, 0.1m, 20m, 0.1m, "Exit");
             _takeProfitPct = CreateParameter("Take Profit %", 4m, 0.1m, 50m, 0.1m, "Exit");
             _trailingStopPct = CreateParameter("Trailing Stop %", 0m, 0m, 20m, 0.1m, "Exit");
+            _tp1VolumePct = CreateParameter("TP1 Volume %", 50m, 0m, 99m, 1m, "Exit");
+            _tp1TriggerPct = CreateParameter("TP1 Trigger %", 2m, 0.1m, 50m, 0.1m, "Exit");
+            _tp2TrailingPct = CreateParameter("TP2 Trailing %", 1m, 0m, 20m, 0.1m, "Exit");
+            _smExitEnabled = CreateParameter("SM Exit Enabled", false, "Exit");
+            _smExitPollSec = CreateParameter("SM Exit Poll (sec)", 90, 30, 600, 10, "Exit");
+            _smExitDivFactor = CreateParameter("SM Exit Div Factor", 0.5m, 0.1m, 1m, 0.05m, "Exit");
+            _smExitMinComposite = CreateParameter("SM Exit Min Composite", 0.30m, 0m, 1m, 0.05m, "Exit");
             _fundingFlipExit = CreateParameter("Funding Flip Exit", false, "Exit");
             _maxHoldHours = CreateParameter("Max Hold (hours)", 48, 1, 240, 1, "Exit");
+            _closeSlippagePct = CreateParameter("Close Slippage %", 0.05m, 0.01m, 1m, 0.01m, "Exit");
+            _closeRepriceIntervalSec = CreateParameter("Close Reprice Interval (sec)", 3, 1, 60, 1, "Exit");
+            _closeChaseTimeoutSec = CreateParameter("Close Chase Timeout (sec)", 90, 10, 600, 5, "Exit");
             _volumeType = CreateParameter(
                 "Volume type",
                 "Deposit percent",
@@ -191,6 +217,8 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             _ui.CreateAllTabs();
+
+            SmartMoneyUiParameterHints.ApplyExecutor(ParamGuiSettings, exchangeParamCount);
 
             SendNewLogMessage(
                 $"✅ {SmartMoneyDivergenceVersion.ExecutorBotName} v{SmartMoneyDivergenceVersion.ExecutorVersion} инициализирован",
@@ -529,12 +557,223 @@ namespace OsEngine.Robots.Arbitrage
                 TryManageExitForSlot(slot);
             }
 
+            if (_smExitEnabled.ValueBool)
+            {
+                MaybeQueueSmExitMetricsRefresh(slotsSnapshot, now);
+            }
+
             if (_regime.ValueString == "On" && !IsAtMaxOpenPositions())
             {
                 TryEvaluateEntry(now);
             }
 
             _ui.UpdateAllTables();
+        }
+
+        private void MaybeQueueSmExitMetricsRefresh(IReadOnlyList<RuntimeOpenSlot> slots, DateTime now)
+        {
+            if (slots == null || slots.Count == 0)
+            {
+                return;
+            }
+
+            int pollSec = Math.Max(30, _smExitPollSec.ValueInt);
+            bool queuedAny = false;
+            lock (_sync)
+            {
+                foreach (RuntimeOpenSlot runtimeSlot in slots)
+                {
+                    SmartMoneyOpenSlot slot = runtimeSlot?.Slot;
+                    if (slot == null || string.IsNullOrWhiteSpace(slot.UniqueComment))
+                    {
+                        continue;
+                    }
+
+                    if (slot.LiveSmMetricsReady &&
+                        slot.LiveSmMetricsUtc != DateTime.MinValue &&
+                        (now - slot.LiveSmMetricsUtc).TotalSeconds < pollSec)
+                    {
+                        continue;
+                    }
+
+                    if (!_smExitMetricsQueued.Add(slot.UniqueComment))
+                    {
+                        continue;
+                    }
+
+                    _smExitMetricsQueue.Enqueue(slot.UniqueComment);
+                    queuedAny = true;
+                }
+            }
+
+            if (queuedAny)
+            {
+                _ = ProcessSmExitMetricsQueueAsync();
+            }
+        }
+
+        private async Task ProcessSmExitMetricsQueueAsync()
+        {
+            if (_smExitMetricsInProgress)
+            {
+                return;
+            }
+
+            _smExitMetricsInProgress = true;
+            try
+            {
+                while (!_isDisposed)
+                {
+                    string uniqueComment;
+                    lock (_sync)
+                    {
+                        if (_smExitMetricsQueue.Count == 0)
+                        {
+                            return;
+                        }
+
+                        uniqueComment = _smExitMetricsQueue.Dequeue();
+                        _smExitMetricsQueued.Remove(uniqueComment);
+                    }
+
+                    await RefreshSmExitMetricsAsync(uniqueComment).ConfigureAwait(false);
+
+                    int delayMs = Math.Max(0, _apiRequestDelayMs.ValueInt);
+                    if (delayMs > 0 && !_isDisposed)
+                    {
+                        await Task.Delay(delayMs, _refetchCts?.Token ?? CancellationToken.None)
+                            .ConfigureAwait(false);
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // ignored on bot shutdown
+            }
+            catch (Exception ex)
+            {
+                if (!_isDisposed)
+                {
+                    SendNewLogMessage($"⚠️ SmartMoney SM-exit metrics queue: {ex.Message}", LogMessageType.Error);
+                }
+            }
+            finally
+            {
+                _smExitMetricsInProgress = false;
+                bool hasMore;
+                lock (_sync)
+                {
+                    hasMore = _smExitMetricsQueue.Count > 0;
+                }
+
+                if (hasMore && !_isDisposed)
+                {
+                    _ = ProcessSmExitMetricsQueueAsync();
+                }
+            }
+        }
+
+        private async Task RefreshSmExitMetricsAsync(string uniqueComment)
+        {
+            RuntimeOpenSlot runtimeSlot;
+            SmartMoneySignalRecord signal;
+            SmartMoneyDirection direction;
+            lock (_sync)
+            {
+                runtimeSlot = _openSlots.FirstOrDefault(s =>
+                    string.Equals(s.Slot?.UniqueComment, uniqueComment, StringComparison.OrdinalIgnoreCase));
+                signal = runtimeSlot?.Slot?.Signal ?? runtimeSlot?.Slot?.Paper?.EntrySignal;
+                if (runtimeSlot?.Slot?.Paper != null)
+                {
+                    direction = runtimeSlot.Slot.Paper.Direction;
+                }
+                else
+                {
+                    direction = ParseDirection(signal?.Direction);
+                }
+            }
+
+            if (_isDisposed || runtimeSlot?.Slot == null || signal == null)
+            {
+                return;
+            }
+
+            try
+            {
+                string exchangeId = (signal.ExchangeId ?? string.Empty).Trim().ToLowerInvariant();
+                if (string.IsNullOrEmpty(exchangeId) || string.IsNullOrWhiteSpace(signal.Symbol))
+                {
+                    return;
+                }
+
+                var options = new FundingRestFetchOptions
+                {
+                    FetchMarketMetrics = true,
+                    ValidateTradableInstruments = false,
+                    RequestDelayMs = _apiRequestDelayMs.ValueInt
+                };
+
+                FundingRestFetchResult fetchResult = await FundingRestFetcher.FetchAllExchangesAsync(
+                    new[] { exchangeId },
+                    new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase) { { exchangeId, 0m } },
+                    new[] { signal.Symbol },
+                    options,
+                    _refetchCts?.Token ?? CancellationToken.None).ConfigureAwait(false);
+
+                if (_isDisposed)
+                {
+                    return;
+                }
+
+                FundingMetricsRow liveRow = fetchResult?.Metrics?.FirstOrDefault();
+                if (liveRow == null)
+                {
+                    return;
+                }
+
+                SmartMoneyLsRatioNormalizer.NormalizeRow(liveRow);
+                SmartMoneyLiveExitSnapshot snapshot = SmartMoneySmExitLogic.BuildSnapshot(
+                    direction,
+                    liveRow.LsRatioTop,
+                    liveRow.LsRatioAccounts,
+                    liveRow.FundingRate,
+                    liveRow.OiChange24hPct ?? 0m);
+
+                if (!snapshot.Ready)
+                {
+                    return;
+                }
+
+                lock (_sync)
+                {
+                    RuntimeOpenSlot current = _openSlots.FirstOrDefault(s =>
+                        string.Equals(s.Slot?.UniqueComment, uniqueComment, StringComparison.OrdinalIgnoreCase));
+                    if (current?.Slot == null)
+                    {
+                        return;
+                    }
+
+                    current.Slot.LiveSmMetricsReady = true;
+                    current.Slot.LiveSmMetricsUtc = DateTime.UtcNow;
+                    current.Slot.LiveLsRatioTop = snapshot.LsRatioTop;
+                    current.Slot.LiveLsRatioAccounts = snapshot.LsRatioAccounts;
+                    current.Slot.LiveDivScore = snapshot.DivScore;
+                    current.Slot.LiveCompositeScore = snapshot.CompositeScore;
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // ignored
+            }
+            catch (Exception ex)
+            {
+                if (!_isDisposed)
+                {
+                    SendNewLogMessage(
+                        $"⚠️ SmartMoney SM-exit L/S fetch {signal.Symbol}@{signal.ExchangeId}: {ex.Message}",
+                        LogMessageType.Error);
+                }
+            }
         }
 
         private bool IsAtMaxOpenPositions()
@@ -1128,6 +1367,7 @@ namespace OsEngine.Robots.Arbitrage
                     ExchangeIndex = exchangeIndex,
                     EntryUtc = now,
                     PeakPnlPct = 0m,
+                    InitialVolume = volume,
                     OpenInProgressUtc = pos.State == PositionStateType.Open
                         ? SmartMoneyOpeningInProgressLogic.Confirm()
                         : SmartMoneyOpeningInProgressLogic.MarkStarted(now)
@@ -1171,6 +1411,7 @@ namespace OsEngine.Robots.Arbitrage
                 Direction = direction,
                 EntryPrice = entryPrice,
                 Volume = volume,
+                InitialVolume = volume,
                 EntryUtc = now,
                 EntrySignal = signal,
                 CompositeScoreAtEntry = signal.CompositeScore,
@@ -1188,7 +1429,8 @@ namespace OsEngine.Robots.Arbitrage
                     Paper = paper,
                     ExchangeIndex = exchangeIndex,
                     EntryUtc = now,
-                    PeakPnlPct = 0m
+                    PeakPnlPct = 0m,
+                    InitialVolume = volume
                 }
             };
 
@@ -1341,6 +1583,20 @@ namespace OsEngine.Robots.Arbitrage
                 PersistPaperPositions();
             }
 
+            if (paper == null &&
+                SmartMoneyExitOrderLogic.IsCloseInProgress(runtimeSlot.Slot.CloseInProgressUtc))
+            {
+                ContinueLiveLimitClose(runtimeSlot, livePosition, forceMarket: false);
+                return;
+            }
+
+            if (paper == null &&
+                SmartMoneyExitOrderLogic.IsCloseInProgress(runtimeSlot.Slot.Tp1CloseInProgressUtc))
+            {
+                ContinueLiveTp1PartialClose(runtimeSlot, livePosition);
+                return;
+            }
+
             bool onlyClose = _regime.ValueString == "OnlyClose";
             decimal? liveFunding = null;
             if (_fundingFlipExit.ValueBool && tab.Funding != null)
@@ -1348,6 +1604,7 @@ namespace OsEngine.Robots.Arbitrage
                 liveFunding = tab.Funding.CurrentValue;
             }
 
+            bool tp1Done = paper?.Tp1Done ?? runtimeSlot.Slot.Tp1Done;
             var exitOptions = new SmartMoneyExitOptions
             {
                 StopLossPct = _stopLossPct.ValueDecimal,
@@ -1357,10 +1614,22 @@ namespace OsEngine.Robots.Arbitrage
                 TrailingStopPct = _trailingStopPct.ValueDecimal,
                 FundingFlipExitEnabled = _fundingFlipExit.ValueBool,
                 PeakPnlPct = runtimeSlot.Slot.PeakPnlPct,
-                LiveFundingRate = liveFunding
+                LiveFundingRate = liveFunding,
+                Tp1VolumePct = _tp1VolumePct.ValueDecimal,
+                Tp1TriggerPct = _tp1TriggerPct.ValueDecimal,
+                Tp2TrailingPct = _tp2TrailingPct.ValueDecimal,
+                Tp1Done = tp1Done,
+                SmExitEnabled = _smExitEnabled.ValueBool,
+                LiveSmMetricsReady = runtimeSlot.Slot.LiveSmMetricsReady,
+                LiveLsRatioTop = runtimeSlot.Slot.LiveLsRatioTop,
+                LiveLsRatioAccounts = runtimeSlot.Slot.LiveLsRatioAccounts,
+                LiveCompositeScore = runtimeSlot.Slot.LiveCompositeScore,
+                SmExitDivFactor = _smExitDivFactor.ValueDecimal,
+                SmExitMinDivScore = 0.18m,
+                SmExitMinComposite = _smExitMinComposite.ValueDecimal
             };
 
-            string exitReason = SmartMoneyExitLogic.TryGetExitReason(
+            SmartMoneyExitDecision decision = SmartMoneyExitLogic.Evaluate(
                 direction,
                 pnlPct,
                 entryUtc,
@@ -1368,24 +1637,454 @@ namespace OsEngine.Robots.Arbitrage
                 exitOptions,
                 signal);
 
-            if (string.IsNullOrEmpty(exitReason))
+            if (decision == null || decision.Kind == SmartMoneyExitKind.None)
             {
+                return;
+            }
+
+            if (decision.Kind == SmartMoneyExitKind.PartialTp1)
+            {
+                decimal openVolume = paper?.Volume ?? livePosition?.OpenVolume ?? 0m;
+                decimal initialVolume = paper != null
+                    ? (paper.InitialVolume > 0m ? paper.InitialVolume : paper.Volume)
+                    : (runtimeSlot.Slot.InitialVolume > 0m
+                        ? runtimeSlot.Slot.InitialVolume
+                        : openVolume);
+                decimal volumeStep = tab.Security?.VolumeStep ?? 0m;
+                int decimalsVolume = tab.Security?.DecimalsVolume ?? 0;
+                decimal closeVolume = SmartMoneyStagedExitLogic.ResolveTp1CloseVolume(
+                    openVolume,
+                    initialVolume,
+                    decision.Tp1VolumePct,
+                    volumeStep,
+                    decimalsVolume);
+                if (closeVolume <= 0m)
+                {
+                    return;
+                }
+
+                if (closeVolume >= openVolume)
+                {
+                    // Нельзя оставить остаток — полный выход.
+                    if (paper != null)
+                    {
+                        ClosePaperPosition(tab, paper, mark, decision.Reason);
+                        return;
+                    }
+
+                    BeginLiveLimitClose(runtimeSlot, livePosition, direction, mark, decision.Reason);
+                    return;
+                }
+
+                if (paper != null)
+                {
+                    ExecutePaperTp1(tab, runtimeSlot, paper, mark, closeVolume, decision.Reason);
+                    return;
+                }
+
+                BeginLiveTp1PartialClose(runtimeSlot, livePosition, direction, mark, closeVolume, decision.Reason);
                 return;
             }
 
             if (paper != null)
             {
-                ClosePaperPosition(tab, paper, mark, exitReason);
+                ClosePaperPosition(tab, paper, mark, decision.Reason);
                 return;
             }
 
-            ArchiveClosedTrade(uniqueComment, direction, signal, entryPrice, mark, volume, entryUtc, exitReason, isPaper: false, out _);
-            tab.CloseAtMarket(livePosition, livePosition.OpenVolume, "SmartMoneyClose");
-            SendNewLogMessage($"🔻 SmartMoney CLOSE {signal?.Symbol} — {exitReason}", LogMessageType.User);
+            BeginLiveLimitClose(runtimeSlot, livePosition, direction, mark, decision.Reason);
+        }
+
+        private void ExecutePaperTp1(
+            BotTabSimple tab,
+            RuntimeOpenSlot runtimeSlot,
+            SmartMoneyPaperPosition paper,
+            decimal exitPrice,
+            decimal closeVolume,
+            string exitReason)
+        {
+            if (paper == null || closeVolume <= 0m || closeVolume >= paper.Volume)
+            {
+                return;
+            }
+
+            ArchiveClosedTrade(
+                paper.UniqueComment,
+                paper.Direction,
+                paper.EntrySignal,
+                paper.EntryPrice,
+                exitPrice,
+                closeVolume,
+                paper.EntryUtc,
+                exitReason,
+                isPaper: true,
+                out SmartMoneyTradeHistoryRow closeRow);
+
+            paper.Volume -= closeVolume;
+            paper.Tp1Done = true;
+            lock (_sync)
+            {
+                runtimeSlot.Slot.Tp1Done = true;
+                if (runtimeSlot.Slot.InitialVolume <= 0m)
+                {
+                    runtimeSlot.Slot.InitialVolume = paper.InitialVolume > 0m
+                        ? paper.InitialVolume
+                        : paper.Volume + closeVolume;
+                }
+            }
+
+            PersistPaperPositions();
+
+            SendNewLogMessage(
+                $"[PAPER] TP1 {paper.Symbol} closed {closeVolume} — remain {paper.Volume} — {exitReason}",
+                LogMessageType.Trade);
+            NotifyPaperClosedTelegram(closeRow);
+        }
+
+        private void BeginLiveTp1PartialClose(
+            RuntimeOpenSlot runtimeSlot,
+            Position livePosition,
+            SmartMoneyDirection direction,
+            decimal mark,
+            decimal closeVolume,
+            string exitReason)
+        {
+            if (runtimeSlot?.Slot == null || livePosition == null || closeVolume <= 0m)
+            {
+                return;
+            }
+
+            SmartMoneySignalRecord signal = runtimeSlot.Slot.Signal;
+            BotTabSimple tab = runtimeSlot.Tab;
+            string uniqueComment = runtimeSlot.Slot.UniqueComment;
+            decimal entryPrice = livePosition.EntryPrice;
+            DateTime entryUtc = runtimeSlot.Slot.EntryUtc;
+            decimal remaining = livePosition.OpenVolume - closeVolume;
+            if (remaining <= 0m)
+            {
+                BeginLiveLimitClose(runtimeSlot, livePosition, direction, mark, exitReason);
+                return;
+            }
+
+            ArchiveClosedTrade(
+                uniqueComment,
+                direction,
+                signal,
+                entryPrice,
+                mark,
+                closeVolume,
+                entryUtc,
+                exitReason,
+                isPaper: false,
+                out _);
+
+            runtimeSlot.Slot.Tp1CloseInProgressUtc = SmartMoneyExitOrderLogic.MarkCloseStarted(DateTime.UtcNow);
+            runtimeSlot.Slot.Tp1TargetRemainingVolume = remaining;
+            if (runtimeSlot.Slot.InitialVolume <= 0m)
+            {
+                runtimeSlot.Slot.InitialVolume = livePosition.OpenVolume;
+            }
+
+            SubmitCloseOrder(
+                tab,
+                livePosition,
+                "SmartMoneyTp1",
+                closeVolume,
+                forceMarket: false,
+                runtimeSlot.Slot.Tp1CloseInProgressUtc);
+
+            SendNewLogMessage(
+                $"🎯 SmartMoney TP1 {signal?.Symbol} close {closeVolume} — {exitReason}",
+                LogMessageType.User);
             NotifySmartMoneyTelegram(
                 SmartMoneyTelegramEventKind.LiveClose,
                 SmartMoneyTelegramMessages.FormatLiveClosed(signal?.Symbol ?? string.Empty, exitReason));
-            ClearOpenState(uniqueComment, signal?.Symbol, signal?.ExchangeId);
+        }
+
+        private void ContinueLiveTp1PartialClose(RuntimeOpenSlot runtimeSlot, Position livePosition)
+        {
+            if (runtimeSlot?.Slot == null)
+            {
+                return;
+            }
+
+            SmartMoneySignalRecord signal = runtimeSlot.Slot.Signal;
+            string uniqueComment = runtimeSlot.Slot.UniqueComment;
+            DateTime now = DateTime.UtcNow;
+            PruneCloseThrottleMaps(now);
+
+            bool stillOpen = livePosition != null &&
+                             SmartMoneyExitOrderLogic.IsLivePositionStillOpen(
+                                 livePosition.State.ToString(),
+                                 livePosition.OpenVolume);
+
+            if (!stillOpen)
+            {
+                // TP1 закрыл всё — слот закрыт.
+                ClearCloseThrottleForPosition(runtimeSlot.Tab, livePosition);
+                runtimeSlot.Slot.Tp1CloseInProgressUtc = SmartMoneyExitOrderLogic.ClearCloseInProgress();
+                runtimeSlot.Slot.Tp1Done = true;
+                ClearOpenState(uniqueComment, signal?.Symbol, signal?.ExchangeId);
+                return;
+            }
+
+            decimal targetRemaining = runtimeSlot.Slot.Tp1TargetRemainingVolume;
+            if (targetRemaining > 0m && livePosition.OpenVolume <= targetRemaining * 1.0001m)
+            {
+                ClearCloseThrottleForPosition(runtimeSlot.Tab, livePosition);
+                runtimeSlot.Slot.Tp1CloseInProgressUtc = SmartMoneyExitOrderLogic.ClearCloseInProgress();
+                runtimeSlot.Slot.Tp1Done = true;
+                SendNewLogMessage(
+                    $"✅ SmartMoney TP1 done {signal?.Symbol} remain={livePosition.OpenVolume}",
+                    LogMessageType.System);
+                return;
+            }
+
+            BotTabSimple tab = runtimeSlot.Tab ?? ResolveTab(signal?.Symbol, signal?.ExchangeId);
+            if (tab == null)
+            {
+                return;
+            }
+
+            runtimeSlot.Tab = tab;
+            decimal stillToClose = livePosition.OpenVolume - targetRemaining;
+            if (stillToClose <= 0m)
+            {
+                runtimeSlot.Slot.Tp1CloseInProgressUtc = SmartMoneyExitOrderLogic.ClearCloseInProgress();
+                runtimeSlot.Slot.Tp1Done = true;
+                return;
+            }
+
+            SubmitCloseOrder(
+                tab,
+                livePosition,
+                "SmartMoneyTp1",
+                stillToClose,
+                forceMarket: false,
+                runtimeSlot.Slot.Tp1CloseInProgressUtc);
+        }
+
+        private void BeginLiveLimitClose(
+            RuntimeOpenSlot runtimeSlot,
+            Position livePosition,
+            SmartMoneyDirection direction,
+            decimal mark,
+            string exitReason)
+        {
+            if (runtimeSlot?.Slot == null || livePosition == null)
+            {
+                return;
+            }
+
+            SmartMoneySignalRecord signal = runtimeSlot.Slot.Signal;
+            BotTabSimple tab = runtimeSlot.Tab;
+            string uniqueComment = runtimeSlot.Slot.UniqueComment;
+            decimal entryPrice = livePosition.EntryPrice;
+            decimal volume = livePosition.OpenVolume;
+            DateTime entryUtc = runtimeSlot.Slot.EntryUtc;
+
+            ArchiveClosedTrade(uniqueComment, direction, signal, entryPrice, mark, volume, entryUtc, exitReason, isPaper: false, out _);
+            runtimeSlot.Slot.CloseInProgressUtc = SmartMoneyExitOrderLogic.MarkCloseStarted(DateTime.UtcNow);
+
+            SubmitCloseOrder(tab, livePosition, "SmartMoneyClose", volume, forceMarket: false, runtimeSlot.Slot.CloseInProgressUtc);
+
+            SendNewLogMessage(
+                $"🔻 SmartMoney CLOSE {signal?.Symbol} — {exitReason}",
+                LogMessageType.User);
+            NotifySmartMoneyTelegram(
+                SmartMoneyTelegramEventKind.LiveClose,
+                SmartMoneyTelegramMessages.FormatLiveClosed(signal?.Symbol ?? string.Empty, exitReason));
+        }
+
+        private void ContinueLiveLimitClose(
+            RuntimeOpenSlot runtimeSlot,
+            Position livePosition,
+            bool forceMarket)
+        {
+            if (runtimeSlot?.Slot == null)
+            {
+                return;
+            }
+
+            SmartMoneySignalRecord signal = runtimeSlot.Slot.Signal;
+            string uniqueComment = runtimeSlot.Slot.UniqueComment;
+            DateTime now = DateTime.UtcNow;
+            PruneCloseThrottleMaps(now);
+
+            bool stillOpen = livePosition != null &&
+                             SmartMoneyExitOrderLogic.IsLivePositionStillOpen(
+                                 livePosition.State.ToString(),
+                                 livePosition.OpenVolume);
+
+            if (!stillOpen)
+            {
+                ClearCloseThrottleForPosition(runtimeSlot.Tab, livePosition);
+                runtimeSlot.Slot.CloseInProgressUtc = SmartMoneyExitOrderLogic.ClearCloseInProgress();
+                ClearOpenState(uniqueComment, signal?.Symbol, signal?.ExchangeId);
+                return;
+            }
+
+            BotTabSimple tab = runtimeSlot.Tab ?? ResolveTab(signal?.Symbol, signal?.ExchangeId);
+            if (tab == null)
+            {
+                return;
+            }
+
+            runtimeSlot.Tab = tab;
+            SubmitCloseOrder(
+                tab,
+                livePosition,
+                "SmartMoneyClose",
+                livePosition.OpenVolume,
+                forceMarket,
+                runtimeSlot.Slot.CloseInProgressUtc);
+        }
+
+        /// <summary>
+        /// Как PricePNL SubmitCloseOrder: limit + reprice; market — force или chase-timeout.
+        /// </summary>
+        private bool SubmitCloseOrder(
+            BotTabSimple tab,
+            Position pos,
+            string signalType,
+            decimal volume,
+            bool forceMarket,
+            DateTime closingSinceUtc)
+        {
+            if (tab == null || pos == null || volume <= 0m || pos.OpenVolume <= 0m)
+            {
+                return true;
+            }
+
+            if (volume > pos.OpenVolume)
+            {
+                volume = pos.OpenVolume;
+            }
+
+            string key = SmartMoneyExitOrderLogic.BuildCloseOrderKey(tab.TabName, pos.Number);
+            DateTime now = DateTime.UtcNow;
+
+            DateTime since = closingSinceUtc != DateTime.MinValue
+                ? closingSinceUtc
+                : now;
+
+            TimeSpan chaseTimeout = TimeSpan.FromSeconds(
+                Math.Max(1, _closeChaseTimeoutSec.ValueInt));
+            bool chaseTimedOut = SmartMoneyExitOrderLogic.IsChaseTimedOut(since, now, chaseTimeout);
+            bool useMarket = SmartMoneyExitOrderLogic.ShouldUseMarketClose(
+                forceClose: forceMarket,
+                chaseTimedOut: chaseTimedOut,
+                allowMarketFallback: true);
+
+            if (useMarket)
+            {
+                string reason = forceMarket
+                    ? "force"
+                    : $"chase timeout {chaseTimeout.TotalSeconds:F0}s";
+                SendNewLogMessage(
+                    SmartMoneyExitOrderLogic.FormatMarketFallbackLog(
+                        tab.Connector?.SecurityName ?? pos.SecurityName ?? "?",
+                        signalType,
+                        reason),
+                    LogMessageType.System);
+                tab.CloseAtMarket(pos, volume, signalType + "MarketFallback");
+                _lastCloseRepriceUtc[key] = now;
+                return true;
+            }
+
+            bool isLong = pos.Direction == Side.Buy;
+            decimal priceStep = tab.Security?.PriceStep ?? 0m;
+            int decimals = tab.Security?.Decimals ?? 0;
+            if (!SmartMoneyExitOrderLogic.TryCalculateCloseLimitPrice(
+                    isLong,
+                    tab.PriceBestBid,
+                    tab.PriceBestAsk,
+                    _closeSlippagePct.ValueDecimal,
+                    priceStep,
+                    decimals,
+                    out decimal limitPrice))
+            {
+                // Нет стакана — ждём следующий poll (не эскалируем до chase-timeout).
+                return false;
+            }
+
+            Order activeClose = FindActiveCloseOrder(pos);
+            bool hasActive = activeClose != null;
+            decimal activePrice = activeClose?.Price ?? 0m;
+            _lastCloseRepriceUtc.TryGetValue(key, out DateTime lastReprice);
+            TimeSpan repriceInterval = TimeSpan.FromSeconds(
+                Math.Max(1, _closeRepriceIntervalSec.ValueInt));
+
+            if (!SmartMoneyExitOrderLogic.ShouldRepriceClose(
+                    hasActive,
+                    activePrice,
+                    limitPrice,
+                    priceStep,
+                    lastReprice,
+                    now,
+                    repriceInterval))
+            {
+                return hasActive;
+            }
+
+            tab.CloseAtLimit(pos, limitPrice, volume, signalType);
+            _lastCloseRepriceUtc[key] = now;
+            SendNewLogMessage(
+                SmartMoneyExitOrderLogic.FormatLimitCloseLog(
+                    tab.Connector?.SecurityName ?? pos.SecurityName ?? "?",
+                    signalType,
+                    volume,
+                    limitPrice,
+                    isReprice: hasActive),
+                LogMessageType.Trade);
+            return true;
+        }
+
+        private static Order FindActiveCloseOrder(Position pos)
+        {
+            if (pos?.CloseOrders == null || pos.CloseOrders.Count == 0)
+            {
+                return null;
+            }
+
+            for (int i = pos.CloseOrders.Count - 1; i >= 0; i--)
+            {
+                Order order = pos.CloseOrders[i];
+                if (order != null && SmartMoneyExitOrderLogic.IsActiveCloseOrderState((int)order.State))
+                {
+                    return order;
+                }
+            }
+
+            return null;
+        }
+
+        private void ClearCloseThrottleForPosition(BotTabSimple tab, Position pos)
+        {
+            if (pos == null)
+            {
+                return;
+            }
+
+            string key = SmartMoneyExitOrderLogic.BuildCloseOrderKey(tab?.TabName, pos.Number);
+            _lastCloseRepriceUtc.Remove(key);
+        }
+
+        private void PruneCloseThrottleMaps(DateTime nowUtc)
+        {
+            if (_lastCloseRepriceUtc.Count == 0)
+            {
+                return;
+            }
+
+            var expired = _lastCloseRepriceUtc
+                .Where(kvp => (nowUtc - kvp.Value) > CloseThrottleMapRetention)
+                .Select(kvp => kvp.Key)
+                .ToList();
+            foreach (string key in expired)
+            {
+                _lastCloseRepriceUtc.Remove(key);
+            }
         }
 
         private void ClosePaperPosition(BotTabSimple tab, SmartMoneyPaperPosition paper, decimal exitPrice, string exitReason)
@@ -1393,9 +2092,10 @@ namespace OsEngine.Robots.Arbitrage
             List<Position> livePositions = CollectSmartMoneyPositions(tab, paper.UniqueComment);
             if (livePositions.Count > 0)
             {
+                DateTime since = DateTime.UtcNow;
                 foreach (Position pos in livePositions)
                 {
-                    tab.CloseAtMarket(pos, pos.OpenVolume, "SmartMoneyClose");
+                    SubmitCloseOrder(tab, pos, "SmartMoneyClose", pos.OpenVolume, forceMarket: false, since);
                 }
             }
 
@@ -1644,6 +2344,7 @@ namespace OsEngine.Robots.Arbitrage
                     ExchangeIndex = exchangeIndex,
                     EntryUtc = position.TimeOpen != DateTime.MinValue ? position.TimeOpen : DateTime.UtcNow,
                     PeakPnlPct = 0m,
+                    InitialVolume = position.OpenVolume,
                     OpenInProgressUtc = DateTime.MinValue
                 }
             };
@@ -2449,7 +3150,9 @@ namespace OsEngine.Robots.Arbitrage
                     Paper = paper,
                     ExchangeIndex = exchangeIndex,
                     EntryUtc = paper.EntryUtc,
-                    PeakPnlPct = peakPnlPct
+                    PeakPnlPct = peakPnlPct,
+                    InitialVolume = paper.InitialVolume > 0m ? paper.InitialVolume : paper.Volume,
+                    Tp1Done = paper.Tp1Done
                 }
             };
 
@@ -2551,6 +3254,7 @@ namespace OsEngine.Robots.Arbitrage
             _pollTimer = null;
             _loggedMissingTabSymbols.Clear();
             _sessionExcludedCoinKeys.Clear();
+            _lastCloseRepriceUtc.Clear();
             _reentryBlockedUntilByCoin.Clear();
             _lastConfirmLogKeys.Clear();
             _lastConfirmReadyLogKeys.Clear();
@@ -2559,6 +3263,8 @@ namespace OsEngine.Robots.Arbitrage
                 _confirmStates.Clear();
                 _openSlots.Clear();
                 _refetchQueue.Clear();
+                _smExitMetricsQueue.Clear();
+                _smExitMetricsQueued.Clear();
                 _pendingRestoreComments.Clear();
             }
 

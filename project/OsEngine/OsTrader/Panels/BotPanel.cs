@@ -2910,6 +2910,28 @@ position => position.State != PositionStateType.OpeningFail
 
         private Dictionary<string, ParamDesign> _parameterDesigns = new Dictionary<string, ParamDesign>();
 
+        /// <summary>
+        /// Краткие пояснения параметров (по имени). Показываются как ToolTip при наведении
+        /// и во всплывающем окне при клике/выделении строки.
+        /// </summary>
+        public IReadOnlyDictionary<string, string> ParameterTooltips => _parameterTooltips;
+
+        private readonly Dictionary<string, string> _parameterTooltips =
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// Задать пояснение для параметра (имя как в CreateParameter).
+        /// </summary>
+        public void SetParameterTooltip(string parameterName, string tooltipText)
+        {
+            if (string.IsNullOrWhiteSpace(parameterName) || string.IsNullOrWhiteSpace(tooltipText))
+            {
+                return;
+            }
+
+            _parameterTooltips[parameterName.Trim()] = tooltipText.Trim();
+        }
+
         /// <summary>	
         ///  repaint Parameter tables (it is not recommended to call often, recommended >100 ms)
         /// </summary>
