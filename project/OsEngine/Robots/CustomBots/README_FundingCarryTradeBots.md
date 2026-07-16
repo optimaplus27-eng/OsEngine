@@ -1314,7 +1314,7 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 
 ### Executor v1.6.101 (2026-07-16) — RU UI parameter hints (core)
 
-- Hover ToolTip + клик по имени параметра → `CustomMessageBoxUi`.
+- Hover ToolTip + клик по строке параметра → `ParameterTooltipPopup`.
 - UI Version: `1.3.87 (core 1.6.101)`.
 
 ### Executor PnL v1.3.86 (2026-07-16) — `FundingSignalCarryTradePNLBot` (production)
