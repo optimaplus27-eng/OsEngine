@@ -5,8 +5,11 @@
 | Роль | Бот | Версия | Данные |
 |------|-----|--------|--------|
 | **Scanner (writer)** | `PumpDumpLeadingScannerBot` | **0.3.0** | `pump_dump_signals.csv` |
-| **Executor (reader)** | `PumpDumpLeadingExecutorBot` | **0.3.0** | читает тот же CSV |
+| **Executor (reader)** | `PumpDumpLeadingExecutorBot` | **0.4.1** | читает тот же CSV |
 | **Snapshot collector** | `PumpDumpSnapshotCollectorBot` | **0.1.1** | `snapshots_yyyyMMdd.csv` |
+
+> **v0.4.1** — memory `_screeners.Clear`; BotTabScreener null-safe (гонка Delete→TryCreateTab).  
+> **v0.4.0** — Executor: **N screener'ов** = `Exchange Count` (1 на биржу, паттерн PricePNL) + on-demand `EnsureCoinProvisioned` монет из CSV на `_screeners[exchangeIndex]`. Select All не нужен.
 
 Связь scanner↔executor — только через CSV. Не смешивать с `current.csv` / `smart_money_signals.csv`.
 
@@ -27,12 +30,15 @@ flowchart LR
 
   CSV[(pump_dump_signals.csv)]
 
-  subgraph Executor["PumpDumpLeadingExecutorBot 0.3.0"]
+  subgraph Executor["PumpDumpLeadingExecutorBot 0.4.1"]
+    SCR[N screeners\n1 per exchange]
     CSVR[CsvParser]
+    PROV[EnsureCoinProvisioned]
     CONF[Confirm]
     OPEN[Paper / live single-leg]
     EXIT[SL TP hold collapse]
-    CSVR --> CONF --> OPEN --> EXIT
+    CSVR --> PROV --> CONF --> OPEN --> EXIT
+    SCR --> PROV
   end
 
   subgraph Calib["Collector 0.1.1"]
@@ -61,6 +67,8 @@ flowchart LR
 | Переиспользуется | `FundingRestFetcher`, `ExchangeMarketMetricsFetcher`, `OiSnapshotStore`, `SmartMoneyLightMetricsFetcher`, `TradableInstrumentsCache` |
 
 Правила агентов: [`.cursor/rules/pump-dump-leading.mdc`](../../../.cursor/rules/pump-dump-leading.mdc)
+
+Операционный runbook (биржи / screener / hit-rate): [`RUNBOOK_PumpDumpLeading_Wire.md`](RUNBOOK_PumpDumpLeading_Wire.md)
 
 ---
 
@@ -144,6 +152,14 @@ dotnet test project/OsEngine.Tests/OsEngine.Tests.csproj --filter "FullyQualifie
 ---
 
 ## Changelog
+
+### 0.4.1 (2026-07-16)
+- Executor memory: `_screeners.Clear` в DeleteBot.
+- Core: `BotTabScreener` null-safe TryCreateTab / UpdateTabSettings / TabIsAlive; purge зомби Connector==null даже при `allowDeleteOrphanTabs=false`.
+
+### 0.4.0 (2026-07-16)
+- Executor multi-screener (N=`Exchange Count`) + CSV on-demand provision (PricePNL pattern).
+- RUNBOOK §D обновлён: один бот, N screener'ов вместо N инстансов.
 
 ### 0.3.0 (2026-07-14)
 - Интеграция parallel deliverables: scanner + executor + snapshot/calibration.

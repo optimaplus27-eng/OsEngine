@@ -29,7 +29,8 @@ alwaysApply: false
 - Atomic write: `SmartMoneySignalCsvWriter` (`File.Replace`).
 - Reload executor по fingerprint (`SmartMoneySignalCsvParser.BuildFingerprint`).
 - Один `_pollTimer` на бот; `Dispose` в `DeleteBot`.
-- Scanner **без screener** — только REST (`FundingRestFetcher`); executor screener обязателен для котировок/ордеров.
+- Scanner **без screener** — только REST (`FundingRestFetcher`); executor — **N `BotTabScreener`** = `Exchange Count` (1 на биржу, паттерн PricePNL). Нельзя смешивать Binance+Bybit в одном screener UI.
+- Монеты из CSV — on-demand `EnsureCoinProvisioned` на `_screeners[exchangeIndex]` (Select All не нужен).
 - Без static `Dictionary` без prune; без лишних event-подписок.
 
 ## 2. Скоринг и сигналы
@@ -43,7 +44,7 @@ alwaysApply: false
 
 ## 3. Executor: вход
 
-- Single-leg: один screener, вкладки по `Exchange Mapping` + `Symbol Example Ex N`.
+- Single-leg: **N screener'ов** = `Exchange Count` (1 на биржу); вкладки по `Exchange Mapping` + `Symbol Example Ex N` на `_screeners[i]`.
 - Фильтр биржи: `Exchange Id 1–N` vs `exchange` в CSV (multi-exchange в одном боте).
 - **Max Open Positions** (default 4) — несколько одновременных сделок.
 - **Open Filters:** Priority Mode / Global Coin Mode / Per Exchange Coin Mode (как PricePNL).
@@ -145,7 +146,7 @@ alwaysApply: false
 - **Фаза 3 (межпроцессно, TEST↔live, один IP):** разнести расписания сканов (SmartMoney :00/:20/:40, PumpDump :07/:27/:47, carry :35). Без прокси.
 - **«Все монеты» = filtered:** deep-L/S только по прошедшим `Min OI`/`Min Volume`; executor открывает вкладки on-demand под сигналы, не все ~1500 инструментов.
 
-## 12. Память (аудит v1.5.10)
+## 12. Память (аудит v1.6.1)
 
 | Компонент | OK |
 |-----------|-----|
@@ -163,8 +164,10 @@ alwaysApply: false
 | `_reentryBlockedUntilByCoin` | Prune каждый poll + Clear на DeleteBot |
 | `_loggedMissingTabSymbols` | instance HashSet; **Clear** в DeleteBot; bounded по числу символов |
 | `_sessionExcludedCoinKeys` | instance HashSet (provision delist); **Clear** в DeleteBot (v1.5.4) |
+| `_lastReloadSecuritiesUtc` | `Dictionary<int,DateTime>` per screener; **Clear** в DeleteBot (v1.6.0+) |
+| `_screeners` | List N; **Clear** в DeleteBot (v1.6.1) |
+| BotTabScreener core (v1.6.1) | null-safe TryCreateTab; purge зомби Connector==null даже в safe mode |
 | Provision IsOn activate (v1.5.5) | мутация существующего `ActivatedSecurity`; без новых коллекций |
-| `_lastReloadSecuritiesUtc` | scalar DateTime; без коллекции |
 | `SmartMoneyOpenPositionStore` | 1 файл на экземпляр бота; TryClear на close; FileSync только I/O |
 | `_smartMoneyTelegram` | Dispose (join + HttpClient) |
 | `_ui` | DisposeUi |
@@ -173,7 +176,7 @@ alwaysApply: false
 | `ParamGuiSettings.ParameterTooltips` | фиксированный Dictionary на бот (~десятки строк); GC с ботом (v1.5.9) |
 | `ParameterTooltipPopup` | один static Form; `CloseOpen` в `ParamTabPainter.Dispose` при закрытии Parameters |
 
-Без static Dictionary роста; без второго poll timer. Аудит v1.5.10: утечек не найдено (общий слой ограничен prune/cap; instrument-кэш мал и живёт с процессом).
+Без static Dictionary роста; без второго poll timer. Аудит v1.6.1: утечек не найдено (`_screeners`/`_lastReloadSecuritiesUtc` Clear; BotTabScreener зомби purge; общий слой ограничен prune/cap).
 
 ## 13. Phase 4 ops (v1.4.4)
 

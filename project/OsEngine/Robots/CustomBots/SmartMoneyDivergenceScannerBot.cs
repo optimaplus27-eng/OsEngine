@@ -74,14 +74,15 @@ namespace OsEngine.Robots.Arbitrage
 
             InitializeParameters();
 
-            int count = Math.Min(Math.Max(_exchangeCount.ValueInt, 1), MaxExchanges);
-            for (int i = 0; i < count; i++)
+            // Всегда создаём MaxExchanges слотов: смена Exchange Count в GUI не умеет
+            // досоздавать CreateParameter — иначе в окне остаются только уже созданные Id.
+            for (int i = 0; i < MaxExchanges; i++)
             {
                 _exchangeIds.Add(CreateParameter($"Exchange Id {i + 1}", DefaultExchangeId(i), "Exchange Mapping"));
                 _commissionPercents.Add(CreateParameter($"Commission Ex {i + 1} %", 0.05m, 0m, 1m, 0.01m, "Exchange Mapping"));
             }
 
-            SmartMoneyUiParameterHints.ApplyScanner(ParamGuiSettings, count);
+            SmartMoneyUiParameterHints.ApplyScanner(ParamGuiSettings, MaxExchanges);
 
             SendLog(
                 $"✅ {SmartMoneyDivergenceVersion.ScannerBotName} v{SmartMoneyDivergenceVersion.ScannerVersion} инициализирован",

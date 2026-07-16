@@ -30,7 +30,8 @@ alwaysApply: false
 - Atomic write: `PumpDumpSignalCsvWriter` (`File.Replace`).
 - Reload executor по fingerprint (`PumpDumpSignalCsvParser.BuildFingerprint`).
 - Один `_pollTimer` на бот; `Dispose` + CTS `Cancel`/`Dispose` в `DeleteBot`.
-- Scanner / Collector — REST-only (без screener). Executor — screener для котировок/ордеров.
+- Scanner / Collector — REST-only (без screener). Executor — **N `BotTabScreener`** = `Exchange Count` (1 на биржу, паттерн PricePNL); нельзя смешивать биржи в одном screener UI.
+- Монеты из CSV — on-demand `EnsureCoinProvisioned` на `_screeners[exchangeIndex]` (Select All не нужен).
 - Без static `Dictionary` без prune; `FileSync` только для I/O store.
 
 ## 2. Паттерны и скоринг
@@ -72,6 +73,7 @@ Collect: `PriceChangePct=0`, `VolumeSpikeRatio=1.0` (нет short-window volume 
 - Exit: SL / TP / max hold / bias collapse (`PumpDumpExitLogic`).
 - Persist paper: `PumpDumpOpenPositionStore` (файл на экземпляр бота).
 - Volume: `PumpDumpVolumeLogic` (Contracts / Contract currency / Deposit percent).
+- Multi-screener: `Exchange Id N` ↔ screener N; `EnsureCoinProvisioned` per index.
 
 ## 6. Память (аудит)
 
@@ -83,18 +85,21 @@ Collect: `PriceChangePct=0`, `VolumeSpikeRatio=1.0` (нет short-window volume 
 | `_dynamicTradFiBaseCoins` | null в DeleteBot |
 | Collector `_pollTimer` / `_scanCts` | Dispose в DeleteBot |
 | Executor `_pollTimer` | Dispose в DeleteBot |
+| Executor `_screeners` | Clear в DeleteBot |
 | `_reentryBlockedUntilByCoin` | Prune каждый poll + Clear DeleteBot |
 | `_confirmStates` | prune stale keys + Clear DeleteBot |
 | `_loggedMissingTabSymbols` / `_lastConfirmLogKeys` | Clear DeleteBot |
+| `_sessionExcludedCoinKeys` / `_lastReloadSecuritiesUtc` | Clear DeleteBot |
 | `_openSlots` | bounded Max Open Positions; Clear DeleteBot |
 | Static `FileSync` | только archive/store I/O |
 | `PumpDumpUniqueComment._sequence` | int counter OK |
+| BotTabScreener (core) | null-safe TryCreateTab; purge зомби Connector==null даже в safe mode |
 
 Без второго poll timer; без screener на scanner/collector.
 
 ## 7. Версии и тесты
 
-- `PumpDumpLeadingSignalVersion` + `VERSION_PumpDumpLeading.txt`
+- `PumpDumpLeadingSignalVersion` (**Executor 0.4.1**) + `VERSION_PumpDumpLeading.txt`
 - Snapshot: `PumpDumpSnapshotArchiveVersion` + `VERSION_PumpDumpSnapshot.txt`
 - Тесты: `OsEngine.Tests` — `PumpDumpLeadingSignalTests`, `PumpDumpExecutorSupportTests`, `PumpDumpCalibrationTests`
 - После правок: `dotnet test ... --filter FullyQualifiedName~PumpDump` и rebuild TEST OsEngine (`Stop-TestOsEngine.ps1` перед copy exe).

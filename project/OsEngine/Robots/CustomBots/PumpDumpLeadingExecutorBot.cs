@@ -7,6 +7,9 @@ using System.Linq;
 using System.Threading;
 using OsEngine.Entity;
 using OsEngine.Logging;
+using OsEngine.Market;
+using OsEngine.Market.Connectors;
+using OsEngine.Market.Servers;
 using OsEngine.OsTrader.Panels;
 using OsEngine.OsTrader.Panels.Attributes;
 using OsEngine.OsTrader.Panels.Tab;
@@ -19,7 +22,7 @@ namespace OsEngine.Robots.Arbitrage
         private const int MaxExchanges = 8;
         private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(5);
 
-        private BotTabScreener _screener;
+        private readonly List<BotTabScreener> _screeners = new List<BotTabScreener>();
         private StrategyParameterString _regime;
         private StrategyParameterBool _usePaperTrading;
         private StrategyParameterString _signalsPath;
@@ -52,6 +55,10 @@ namespace OsEngine.Robots.Arbitrage
         private readonly List<RuntimeOpenSlot> _openSlots = new List<RuntimeOpenSlot>();
         private readonly HashSet<string> _pendingRestoreComments = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> _loggedMissingTabSymbols = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> _sessionExcludedCoinKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<int, DateTime> _lastReloadSecuritiesUtc = new Dictionary<int, DateTime>();
+        private static readonly TimeSpan ReloadSecuritiesThrottle =
+            CarryTradeCoinProvisionLogic.DefaultReloadSecuritiesThrottle;
         private readonly Dictionary<string, string> _lastConfirmLogKeys =
             new Dictionary<string, string>(StringComparer.Ordinal);
         private readonly string _botInstanceName;
@@ -73,8 +80,6 @@ namespace OsEngine.Robots.Arbitrage
                 return;
             }
 
-            TabCreate(BotTabType.Screener);
-            _screener = TabsScreener[0];
             _botInstanceName = name ?? string.Empty;
 
             _regime = CreateParameter("Regime", "Off", new[] { "Off", "On", "OnlyClose" }, "Settings");
@@ -84,6 +89,16 @@ namespace OsEngine.Robots.Arbitrage
                 @"C:\FundingArbitrageSignalsBot\data\signals\pump_dump_signals.csv",
                 "Settings");
             _exchangeCount = CreateParameter("Exchange Count", 4, 1, MaxExchanges, 1, "Exchange Mapping");
+
+            // Один screener на биржу (1:1). Смешивать Binance+Bybit в одном BotTabScreener нельзя,
+            // поэтому создаём N=Exchange Count screener'ов сразу после параметра (паттерн PricePNL).
+            int screenerCount = Math.Min(Math.Max(_exchangeCount.ValueInt, 1), MaxExchanges);
+            for (int i = 0; i < screenerCount; i++)
+            {
+                TabCreate(BotTabType.Screener);
+                _screeners.Add(TabsScreener[i]);
+            }
+
             _suffixesToStrip = CreateParameter("Suffixes to Strip", ".P, -USDT-SWAP, USDT, /USDT", "Exchange Mapping");
             _maxOpenPositions = CreateParameter("Max Open Positions", 4, 0, 32, 1, "Settings");
             _minCompositeScore = CreateParameter("Min Composite Score", 0.45m, 0.1m, 1m, 0.05m, "Open Filters");
@@ -103,8 +118,9 @@ namespace OsEngine.Robots.Arbitrage
             _volumeValue = CreateParameter("Volume", 1m, 0.01m, 100m, 0.01m, "Volume");
             _tradeAssetInPortfolio = CreateParameter("Asset in portfolio", "Prime", "Volume");
 
-            int exchangeParamCount = Math.Min(Math.Max(_exchangeCount.ValueInt, 1), MaxExchanges);
-            for (int i = 0; i < exchangeParamCount; i++)
+            // Всегда создаём MaxExchanges слотов Exchange Id / Symbol Example (как SmartMoney):
+            // смена Exchange Count в GUI не досоздаёт CreateParameter, иначе остаётся только Id 1.
+            for (int i = 0; i < MaxExchanges; i++)
             {
                 _exchangeIds.Add(CreateParameter($"Exchange Id {i + 1}", DefaultExchangeId(i), "Exchange Mapping"));
                 _symbolExamples.Add(CreateParameter(
@@ -114,7 +130,8 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             SendNewLogMessage(
-                $"✅ {PumpDumpLeadingSignalVersion.ExecutorBotName} v{PumpDumpLeadingSignalVersion.ExecutorVersion} инициализирован",
+                $"✅ {PumpDumpLeadingSignalVersion.ExecutorBotName} v{PumpDumpLeadingSignalVersion.ExecutorVersion} инициализирован " +
+                $"({_screeners.Count} screener'ов, 1 на биржу)",
                 LogMessageType.System);
             TryRestoreAllOpenPaperPositions();
             DeleteEvent += DeleteBot;
@@ -795,26 +812,48 @@ namespace OsEngine.Robots.Arbitrage
 
         private BotTabSimple ResolveTab(string symbol, string exchangeId)
         {
-            if (string.IsNullOrWhiteSpace(symbol) || _screener?.Tabs == null)
+            BotTabSimple tab = FindTabForSymbol(symbol, exchangeId);
+            if (tab != null)
+            {
+                return tab;
+            }
+
+            if (EnsureCoinProvisioned(symbol, exchangeId))
+            {
+                return FindTabForSymbol(symbol, exchangeId);
+            }
+
+            return null;
+        }
+
+        private BotTabSimple FindTabForSymbol(string symbol, string exchangeId)
+        {
+            if (string.IsNullOrWhiteSpace(symbol))
+            {
+                return null;
+            }
+
+            int exchangeIndex = ResolveExchangeIndex(exchangeId);
+            if (exchangeIndex < 0 || exchangeIndex >= _screeners.Count)
+            {
+                return null;
+            }
+
+            BotTabScreener screener = _screeners[exchangeIndex];
+            if (screener?.Tabs == null)
             {
                 return null;
             }
 
             string coin = CoinNameNormalizer.GetBaseCoinFromSignalSymbol(symbol, _suffixesToStrip.ValueString);
-            int exchangeIndex = ResolveExchangeIndex(exchangeId);
-            string symbolExample = exchangeIndex >= 0 && exchangeIndex < _symbolExamples.Count
+            string symbolExample = exchangeIndex < _symbolExamples.Count
                 ? _symbolExamples[exchangeIndex].ValueString
                 : string.Empty;
             string normalizedExchangeId = NormalizeExchangeId(exchangeId);
 
-            foreach (BotTabSimple tab in _screener.Tabs)
+            foreach (BotTabSimple tab in screener.Tabs)
             {
                 if (tab?.Security == null)
-                {
-                    continue;
-                }
-
-                if (!TabMatchesExchange(tab, normalizedExchangeId))
                 {
                     continue;
                 }
@@ -833,22 +872,256 @@ namespace OsEngine.Robots.Arbitrage
             return null;
         }
 
-        private bool TabMatchesExchange(BotTabSimple tab, string normalizedExchangeId)
+        private bool EnsureCoinProvisioned(string symbol, string exchangeId)
         {
-            if (string.IsNullOrEmpty(normalizedExchangeId) || tab?.Connector == null)
+            if (string.IsNullOrWhiteSpace(symbol))
+            {
+                return false;
+            }
+
+            string coin = CoinNameNormalizer.GetBaseCoinFromSignalSymbol(symbol, _suffixesToStrip.ValueString);
+            if (string.IsNullOrWhiteSpace(coin))
+            {
+                return false;
+            }
+
+            string normalizedExchangeId = NormalizeExchangeId(exchangeId);
+            string exclusionKey = $"{coin}@{normalizedExchangeId}";
+            if (_sessionExcludedCoinKeys.Contains(exclusionKey))
+            {
+                return false;
+            }
+
+            int exchangeIndex = ResolveExchangeIndex(exchangeId);
+            if (exchangeIndex < 0 || exchangeIndex >= _screeners.Count)
+            {
+                return false;
+            }
+
+            BotTabScreener screener = _screeners[exchangeIndex];
+            if (screener == null)
+            {
+                return false;
+            }
+
+            string symbolExample = exchangeIndex < _symbolExamples.Count
+                ? _symbolExamples[exchangeIndex].ValueString
+                : string.Empty;
+            string suffixes = _suffixesToStrip.ValueString;
+            IServer server = ResolveScreenerServer(screener);
+            if (server == null)
+            {
+                return false;
+            }
+
+            MaybeReloadSecuritiesForProvision(exchangeIndex, server);
+
+            SmartMoneyScreenerProvisionLogic.ListedSecurityState listStateBefore =
+                SmartMoneyScreenerProvisionLogic.GetListedSecurityState(
+                    screener.SecuritiesNames.Select(s => (s.SecurityName, s.IsOn)),
+                    coin,
+                    normalizedExchangeId,
+                    symbolExample,
+                    suffixes);
+
+            int changed = MergeCoinIntoScreenerSecurities(screener, coin, server, normalizedExchangeId, symbolExample);
+
+            if (changed == 0 && listStateBefore == SmartMoneyScreenerProvisionLogic.ListedSecurityState.Missing)
+            {
+                if (IsCoinListedOnExchange(screener, server, "BTC", normalizedExchangeId, symbolExample) &&
+                    !IsCoinListedOnExchange(screener, server, coin, normalizedExchangeId, symbolExample))
+                {
+                    AddSessionCoinExclusion(exclusionKey, coin, normalizedExchangeId);
+                }
+
+                return false;
+            }
+
+            if (!SmartMoneyScreenerProvisionLogic.NeedsTabReloadAfterListChange(
+                    changed,
+                    listStateBefore,
+                    tabExists: false))
+            {
+                return FindTabForSymbol(symbol, exchangeId) != null;
+            }
+
+            screener.TryLoadTabs();
+            if (FindTabForSymbol(symbol, exchangeId) != null)
             {
                 return true;
             }
 
-            string serverName = tab.Connector.ServerFullName?.ToLowerInvariant() ?? string.Empty;
-            string serverType = tab.Connector.ServerType.ToString().ToLowerInvariant();
-            return serverName.Contains(normalizedExchangeId) || serverType.Contains(normalizedExchangeId);
+            try
+            {
+                screener.NeedToReloadTabs = true;
+                screener.TryReLoadTabs(allowDeleteOrphanTabs: false);
+            }
+            catch (Exception ex) when (ex is InvalidOperationException || ex is IndexOutOfRangeException)
+            {
+                SendNewLogMessage(
+                    $"⚠️ PumpDump provision TryReLoadTabs {coin}@{normalizedExchangeId}: {ex.Message}",
+                    LogMessageType.System);
+            }
+
+            if (changed > 0)
+            {
+                string action = listStateBefore == SmartMoneyScreenerProvisionLogic.ListedSecurityState.Inactive
+                    ? "IsOn=true"
+                    : $"SecuritiesNames +{changed}";
+                SendNewLogMessage(
+                    $"📎 PumpDump provision: {coin} → {normalizedExchangeId} ({action})",
+                    LogMessageType.System);
+            }
+
+            return FindTabForSymbol(symbol, exchangeId) != null;
+        }
+
+        private static IServer ResolveScreenerServer(BotTabScreener screener)
+        {
+            List<IServer> servers = ServerMaster.GetServers();
+            if (servers == null || screener == null)
+            {
+                return null;
+            }
+
+            for (int i = 0; i < servers.Count; i++)
+            {
+                IServer server = servers[i];
+                if (server.ServerType == screener.ServerType &&
+                    string.Equals(server.ServerNameAndPrefix, screener.ServerName, StringComparison.Ordinal))
+                {
+                    return server;
+                }
+            }
+
+            return null;
+        }
+
+        private void MaybeReloadSecuritiesForProvision(int screenerIdx, IServer server)
+        {
+            DateTime now = DateTime.UtcNow;
+            _lastReloadSecuritiesUtc.TryGetValue(screenerIdx, out DateTime lastReload);
+            if (CarryTradeCoinProvisionLogic.ShouldThrottleReloadSecurities(
+                    lastReload,
+                    now,
+                    ReloadSecuritiesThrottle))
+            {
+                return;
+            }
+
+            if (server is AServer aServer)
+            {
+                try
+                {
+                    aServer.ReloadSecurities();
+                }
+                catch
+                {
+                }
+            }
+
+            _lastReloadSecuritiesUtc[screenerIdx] = now;
+        }
+
+        private int MergeCoinIntoScreenerSecurities(
+            BotTabScreener screener,
+            string coin,
+            IServer server,
+            string exchangeId,
+            string symbolExample)
+        {
+            if (screener == null || server?.Securities == null || string.IsNullOrWhiteSpace(coin))
+            {
+                return 0;
+            }
+
+            string suffixes = _suffixesToStrip.ValueString;
+            for (int i = 0; i < screener.SecuritiesNames.Count; i++)
+            {
+                ActivatedSecurity entry = screener.SecuritiesNames[i];
+                if (entry == null ||
+                    !ExchangeSymbolTemplate.SecurityMatchesCoin(
+                        entry.SecurityName,
+                        coin,
+                        exchangeId,
+                        symbolExample,
+                        suffixes))
+                {
+                    continue;
+                }
+
+                if (entry.IsOn)
+                {
+                    return 0;
+                }
+
+                entry.IsOn = true;
+                return 1;
+            }
+
+            string secClassFilter = screener.SecuritiesClass;
+            var catalog = server.Securities.Select(s => (s.Name, s.NameClass));
+            (string Name, string NameClass)? match = SmartMoneyScreenerProvisionLogic.TryFindSecurityForCoin(
+                catalog,
+                coin,
+                exchangeId,
+                symbolExample,
+                suffixes,
+                secClassFilter);
+            if (!match.HasValue)
+            {
+                return 0;
+            }
+
+            screener.SecuritiesNames.Add(new ActivatedSecurity
+            {
+                SecurityName = match.Value.Name,
+                SecurityClass = match.Value.NameClass,
+                IsOn = true
+            });
+            return 1;
+        }
+
+        private bool IsCoinListedOnExchange(
+            BotTabScreener screener,
+            IServer server,
+            string coin,
+            string exchangeId,
+            string symbolExample)
+        {
+            if (server?.Securities == null)
+            {
+                return false;
+            }
+
+            var catalog = server.Securities.Select(s => (s.Name, s.NameClass));
+            return SmartMoneyScreenerProvisionLogic.IsCoinListedInCatalog(
+                catalog,
+                coin,
+                exchangeId,
+                symbolExample,
+                _suffixesToStrip.ValueString,
+                screener?.SecuritiesClass);
+        }
+
+        private void AddSessionCoinExclusion(string exclusionKey, string coin, string exchangeId)
+        {
+            if (!_sessionExcludedCoinKeys.Add(exclusionKey))
+            {
+                return;
+            }
+
+            SendNewLogMessage(
+                $"❌ PumpDump: монета {coin} не найдена на screener ({exchangeId}). " +
+                "Инструмент отсутствует в server.Securities.",
+                LogMessageType.Error);
         }
 
         private int ResolveExchangeIndex(string exchangeId)
         {
             string normalized = NormalizeExchangeId(exchangeId);
-            for (int i = 0; i < _exchangeIds.Count; i++)
+            int active = Math.Min(Math.Max(_exchangeCount?.ValueInt ?? 1, 1), MaxExchanges);
+            for (int i = 0; i < active && i < _exchangeIds.Count; i++)
             {
                 if (string.Equals(NormalizeExchangeId(_exchangeIds[i].ValueString), normalized, StringComparison.OrdinalIgnoreCase))
                 {
@@ -861,7 +1134,9 @@ namespace OsEngine.Robots.Arbitrage
 
         private HashSet<string> GetConfiguredExchangeSet()
         {
+            int active = Math.Min(Math.Max(_exchangeCount?.ValueInt ?? 1, 1), MaxExchanges);
             return _exchangeIds
+                .Take(active)
                 .Select(p => NormalizeExchangeId(p.ValueString))
                 .Where(id => !string.IsNullOrEmpty(id))
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -1134,6 +1409,8 @@ namespace OsEngine.Robots.Arbitrage
             _pollTimer?.Dispose();
             _pollTimer = null;
             _loggedMissingTabSymbols.Clear();
+            _sessionExcludedCoinKeys.Clear();
+            _lastReloadSecuritiesUtc.Clear();
             _reentryBlockedUntilByCoin.Clear();
             _lastConfirmLogKeys.Clear();
             lock (_sync)
@@ -1144,6 +1421,7 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             _lastSignals = new List<PumpDumpSignalRecord>();
+            _screeners.Clear();
         }
 
         public override string GetNameStrategyType() => PumpDumpLeadingSignalVersion.ExecutorBotName;

@@ -1,18 +1,21 @@
 PumpDump Leading Signals
 Platform: OsEngine 2.0.1.8
-Date: 2026-07-14
+Date: 2026-07-16
 
 Scanner: PumpDumpLeadingScannerBot 0.3.0
-Executor: PumpDumpLeadingExecutorBot 0.3.0
-Support: PumpDumpLeadingSignalSupport / PumpDumpExecutorSupport 0.3.0
+Executor: PumpDumpLeadingExecutorBot 0.4.1
+Support: PumpDumpLeadingSignalSupport / PumpDumpExecutorSupport
 
 CSV: C:\FundingArbitrageSignalsBot\data\signals\pump_dump_signals.csv
-Columns: symbol,exchange,bias,direction,pattern,composite_score,div_score,funding_rate,oi_24h_change,
-ls_ratio_accounts,ls_ratio_top,mark_price,volume_spike_ratio,price_change_pct,created_at,valid_until_utc
 
-v0.3.0: integrated module; memory audit; scanner source compact; README + .cursor rules.
+v0.4.1 Executor: memory — `_screeners.Clear()` в DeleteBot; зависит от BotTabScreener null-safe
+  (TryCreateTab/UpdateTabSettings/TabIsAlive + purge зомби Connector==null даже в safe mode).
+v0.4.0 Executor: multi-screener (N=Exchange Count, 1 screener на биржу) + EnsureCoinProvisioned
+  из CSV (паттерн PricePNL). Монеты выборочно на нужный screener — Select All не нужен.
+v0.3.0: integrated scanner + executor + snapshot/calibration; memory audit.
 v0.2.0: scanner REST→CSV; executor paper; Evaluate/CSV pipeline.
 v0.1.0: pattern Evaluate / RankTradeable / event-study.
 
-Snapshot module: see VERSION_PumpDumpSnapshot.txt (collector 0.1.1).
-Docs: README_PumpDumpLeading.md, .cursor/rules/pump-dump-leading.mdc
+Snapshot module: VERSION_PumpDumpSnapshot.txt
+Docs: README_PumpDumpLeading.md, RUNBOOK_PumpDumpLeading_Wire.md, .cursor/rules/pump-dump-leading.mdc
+Tools: scripts/Invoke-PumpDumpCalibration.ps1, project/Tools/PumpDumpCalibrationCli

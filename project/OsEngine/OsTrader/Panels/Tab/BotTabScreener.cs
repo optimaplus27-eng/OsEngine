@@ -568,6 +568,11 @@ namespace OsEngine.OsTrader.Panels.Tab
 
                     for (int i = 0; i < SecuritiesNames.Count; i++)
                     {
+                        if (SecuritiesNames[i] == null)
+                        {
+                            continue;
+                        }
+
                         writer.WriteLine(SecuritiesNames[i].GetSaveStr());
                     }
 
@@ -1010,22 +1015,39 @@ namespace OsEngine.OsTrader.Panels.Tab
                 // иначе TryCreateTab/Find падает или плодит дубликаты.
                 for (int i = 0; i < Tabs.Count; i++)
                 {
-                    if (Tabs[i] == null || Tabs[i].Connector == null)
+                    BotTabSimple tab = Tabs[i];
+                    if (tab != null && tab.Connector != null)
                     {
+                        continue;
+                    }
+
+                    if (tab != null)
+                    {
+                        string chartName = tab.TabName + "_Engine";
+
+                        for (int i2 = 0; _chartEngines != null && i2 < _chartEngines.Count; i2++)
+                        {
+                            if (chartName == _chartEngines[i2].NameStrategyUniq)
+                            {
+                                _chartEngines[i2].CloseGui();
+                                break;
+                            }
+                        }
+
                         try
                         {
-                            Tabs[i]?.Clear();
-                            Tabs[i]?.Delete();
+                            tab.Clear();
+                            tab.Delete();
                         }
                         catch
                         {
-                            // ignore
+                            // already disposed during race with Delete()
                         }
-
-                        Tabs.RemoveAt(i);
-                        i--;
-                        deleteSomeTabs = true;
                     }
+
+                    Tabs.RemoveAt(i);
+                    i--;
+                    deleteSomeTabs = true;
                 }
 
                 if (allowDeleteOrphanTabs)
@@ -1414,6 +1436,11 @@ namespace OsEngine.OsTrader.Panels.Tab
 
             for (int i = 0; i < SecuritiesNames.Count; i++)
             {
+                if (SecuritiesNames[i] == null)
+                {
+                    continue;
+                }
+
                 if (SecuritiesNames[i].SecurityName == securityName
                     && SecuritiesNames[i].SecurityClass == securityClass)
                 {

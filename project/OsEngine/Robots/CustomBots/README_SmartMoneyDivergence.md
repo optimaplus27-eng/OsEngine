@@ -4,10 +4,13 @@
 
 | Роль | Бот | CSV |
 |------|-----|-----|
-| **Scanner (writer)** | `SmartMoneyDivergenceScannerBot` v1.3.1 | `smart_money_signals.csv` |
-| **Executor (reader)** | `SmartMoneyDivergenceExecutorBot` v1.5.10 | читает тот же файл |
+| **Scanner (writer)** | `SmartMoneyDivergenceScannerBot` v1.3.2 | `smart_money_signals.csv` |
+| **Executor (reader)** | `SmartMoneyDivergenceExecutorBot` v1.6.1 | читает тот же файл |
 
 Связь — только через CSV. Не смешивать с `FundingSignalCarryTradeBot` / `current.csv`.
+
+> **v1.6.1** — `_screeners.Clear` + BotTabScreener null-safe (гонка Delete→TryCreateTab при provision).  
+> **v1.6.0** — Executor создаёт **один `BotTabScreener` на биржу** (N = `Exchange Count`, паттерн PricePNL / FundingSignalCarryTradeBot). Нельзя смешивать Binance+Bybit в одном screener. On-demand provision монет из CSV идёт на `_screeners[exchangeIndex]`.
 
 ---
 
@@ -240,7 +243,8 @@ SM Exit (v1.5.8, фаза A): при `SM Exit Enabled` — периодичес�
 ## Быстрый старт (paper)
 
 1. Добавить **SmartMoneyDivergenceScannerBot** → `Regime = On`, `Coin Source = Exchange Catalog` (default), настроить биржи.
-2. Добавить **SmartMoneyDivergenceExecutorBot** → screener с монетами на нужной бирже, `Paper Trading = true`, `Regime = On`.
+2. Добавить **SmartMoneyDivergenceExecutorBot** → `Exchange Count = N`, у каждого screener свой Server (Binance/Bybit/…); Select All не обязателен — монеты из CSV provision on-demand; `Paper Trading = true`, `Regime = On`.
+   - **Важно:** число screener'ов фиксируется при создании бота (= Exchange Count). Чтобы сменить N — удалить и добавить бота заново.
 3. Убедиться, что пути CSV совпадают.
 4. Дождаться `📤 SmartMoney CSV: N сигналов` в логе scanner.
 5. При срабатывании — `[PAPER] LONG/SHORT` в Trade-логе и строка на вкладке Paper Positions.
@@ -345,6 +349,15 @@ In-process слой координирует только один `OsEngine.exe
 ---
 
 ## Changelog
+
+### Executor v1.6.1 (2026-07-16) — memory + BotTabScreener race
+
+- `_screeners.Clear()` в DeleteBot
+- Core `BotTabScreener`: null-safe TryCreateTab / UpdateTabSettings / TabIsAlive; всегда purge зомби `Connector==null` (даже при `allowDeleteOrphanTabs=false`)
+
+### Executor v1.6.0 (2026-07-16) — multi-screener
+
+- N = `Exchange Count` screener'ов (1 на биржу, паттерн PricePNL); on-demand provision на `_screeners[exchangeIndex]`
 
 ### Общий слой v1.3.1 / v1.5.10 (2026-07-16) — оптимизация API (Фазы 1–2)
 
