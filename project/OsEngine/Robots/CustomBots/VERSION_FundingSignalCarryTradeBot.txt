@@ -1,9 +1,10 @@
 FundingSignalCarryTradeBot (CarryTradeCore)
-Version: 1.6.101
+Version: 1.6.102
 Platform: OsEngine 2.0.1.8
 Date: 2026-07-16
 
 Base bot: FundingSignalCarryTradeBot
+Changes: v1.6.102 — BotTabScreener NRE: null-safe TryCreateTab/TabIsAlive; purge Connector=null zombies. Память: без новых коллекций.
 Changes: v1.6.101 — RU UI hints via SetParameterTooltip + ParameterTooltipPopup (как Smart Money). Память: Dictionary tooltips.
 Changes: v1.6.100 — Exchange Direction Slots (1L+1S): на бирже ≤1 Long + ≤1 Short; skip если слоты заняты. Память: эфемерные HashSet.
 Changes: v1.6.99 — UI Wake Tabs на все биржи (forceWake, без filter okx). Память: без изменений.
