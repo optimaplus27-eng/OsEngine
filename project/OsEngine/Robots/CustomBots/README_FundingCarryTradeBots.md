@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.7`, **Executor PNL `v1.3.84`** (CarryTradeCore `v1.6.98`), FundingSignals `v1.3.1`, **Smart Money Scanner `v1.2.0` / Executor `v1.4.3`**, **ManagerBot `v1.0.7`**. MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.7`, **Executor PNL `v1.3.85`** (CarryTradeCore `v1.6.99`), FundingSignals `v1.3.1`, **Smart Money Scanner `v1.2.0` / Executor `v1.4.3`**, **ManagerBot `v1.0.7`**. MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -517,8 +517,8 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | Компонент | Класс | Версия | Лог OsEngine |
 |-----------|-------|--------|--------------|
 | Scanner | `FundingShortListSignalCarryTradeBot` | **v1.8.5** | `{имя_экземпляра}Log_*.txt` (часто `v140`) |
-| Executor (production) | `FundingSignalCarryTradePNLBot` | **v1.3.84** | `{имя_экземпляра}Log_*.txt` (часто `PricePNL`) |
-| Core (CSV/connect/warm) | `CarryTradeCore` | **v1.6.98** | в init PricePNL: `CarryTradeCore v1.6.98` |
+| Executor (production) | `FundingSignalCarryTradePNLBot` | **v1.3.85** | `{имя_экземпляра}Log_*.txt` (часто `PricePNL`) |
+| Core (CSV/connect/warm) | `CarryTradeCore` | **v1.6.99** | в init PricePNL: `CarryTradeCore v1.6.99` |
 
 > Имена экземпляров в UI (`v140`, `PricePNL`) — это **папки логов/параметров**, не версии ботов. Скрипты Phase 4 по умолчанию ищут `v140Log_*` и `PricePNLLog_*`; при других именах передайте пути в `Invoke-Phase4Check.ps1`.
 
@@ -533,8 +533,8 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 ### Подготовка (до старта)
 
 - [ ] `dotnet build OsEngine.sln -c Debug`; OsEngine.exe из `project/OsEngine/bin/Debug`
-- [ ] Scanner **v1.8.7** `Regime = On`, PricePNL **v1.3.84** `Regime = On`
-- [ ] В логе init: `FundingShortListSignalCarryTradeBot v1.8.7`, `FundingSignalCarryTradePNLBot v1.3.84`, `CarryTradeCore v1.6.98`, `funding ledger Engine\Log\FundingLedger`
+- [ ] Scanner **v1.8.7** `Regime = On`, PricePNL **v1.3.85** `Regime = On`
+- [ ] В логе init: `FundingShortListSignalCarryTradeBot v1.8.7`, `FundingSignalCarryTradePNLBot v1.3.85`, `CarryTradeCore v1.6.99`, `funding ledger Engine\Log\FundingLedger`
 - [ ] `Paper Trading = true` на executor (live balance filter **не** проверяется)
 - [ ] Один путь `current.csv` у scanner и executor (`Signals Path`)
 - [ ] Коннекторы Binance / Bybit / OKX / Bitget подключены, API валидны
@@ -641,7 +641,7 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 
 **Когда:** реальные ордера на **малых** объёмах; допустим старт с **уже открытыми** carry-парами. Инфраструктурные пункты (scanner, CSV diff, warm, settlement, ledger, память) — те же, что в [Фазе 4](#фаза-4--24ч-paper-валидация-чеклист); ниже — **только отличия live**.
 
-**Версии и скрипты:** Scanner v1.8.7, PNL v1.3.84, Core v1.6.98, FundingSignals v1.3.1. `Invoke-Phase4Check.ps1 -Live` — tail 3000, CSV 1 h, heartbeat <5 m.
+**Версии и скрипты:** Scanner v1.8.7, PNL v1.3.85, Core v1.6.99, FundingSignals v1.3.1. `Invoke-Phase4Check.ps1 -Live` — tail 3000, CSV 1 h, heartbeat <5 m.
 
 ```powershell
 cd C:\OsEngine-master\scripts
@@ -795,20 +795,30 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.7** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.98** |
-| FundingSignalCarryTradePNLBot | **1.3.84** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.99** |
+| FundingSignalCarryTradePNLBot | **1.3.85** |
 | FundingSignalsService | **1.3.1** |
 | SmartMoneyDivergenceScannerBot / ExecutorBot | **1.2.0 / 1.4.2** |
 | Microsoft.Playwright | 1.50.0 |
 
-### Carry v1.6.98 / PNL v1.3.84 (2026-07-16) — Wake stale OKX warm tabs
+### Carry v1.6.99 / PNL v1.3.85 (2026-07-16) — Wake Tabs all exchanges
 
-**Задача:** OKX Connect зелёный, но warm-вкладки без стакана после WS reconnect (EventsIsOn без re-subscribe).
+**Задача:** кнопка Wake OKX только для OKX — нужна для всех бирж после WS reconnect.
+
+**Executor Core (v1.6.99):**
+- Coin Connect: **Wake Tabs** → `WakeStaleWarmTabs(null, forceWake: true)`.
+
+**Память (аудит v1.6.99):**
+- без новых полей/коллекций/таймеров (reuse v1.6.98).
+
+### Carry v1.6.98 / PNL v1.3.84 (2026-07-16) — Wake stale warm tabs
+
+**Задача:** Connect зелёный, но warm-вкладки без стакана после WS reconnect (EventsIsOn без re-subscribe).
 
 **Executor Core (v1.6.98):**
 - `ForceReconnectTab` → `Connector.ReconnectHard()` (не только EventsIsOn).
 - Poll `WakeStaleWarmTabs` (пустой book / !IsConnected, throttle 2 мин, max 25).
-- Coin Connect: кнопка **Wake OKX** (`forceWake`, filter okx).
+- Coin Connect: кнопка **Wake Tabs** (`forceWake`, все биржи).
 - `CarryTradeStaleTabWakeLogic` — unit-тесты.
 
 **Память (аудит v1.6.98):**
@@ -1271,14 +1281,24 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 - **Инцидент:** poll tick `PruneInactiveKeys` vs candle/funding events — concurrent Dictionary + null key.
 - **Память:** без новых коллекций/таймеров/event-подписок; reuse существующего `_sync`.
 
+### Executor PnL v1.3.85 (2026-07-16) — `FundingSignalCarryTradePNLBot` (production)
+
+- **Наследует core v1.6.99** (Wake Tabs все биржи).
+- UI Version: `1.3.85 (core 1.6.99)`.
+
+### Executor v1.6.99 (2026-07-16) — Wake Tabs all exchanges (core)
+
+- UI **Wake Tabs** без exchange filter (`forceWake`).
+- UI Version: `1.3.85 (core 1.6.99)`.
+
 ### Executor PnL v1.3.84 (2026-07-16) — `FundingSignalCarryTradePNLBot` (production)
 
-- **Наследует core v1.6.98** (Wake OKX / stale warm ReconnectHard).
+- **Наследует core v1.6.98** (Wake Tabs / stale warm ReconnectHard).
 - UI Version: `1.3.84 (core 1.6.98)`.
 
 ### Executor v1.6.98 (2026-07-16) — Wake stale warm tabs (core)
 
-- `ForceReconnectTab` → ReconnectHard; poll + UI **Wake OKX**.
+- `ForceReconnectTab` → ReconnectHard; poll + UI **Wake Tabs** (все биржи).
 - UI Version: `1.3.84 (core 1.6.98)`.
 
 ### Executor PnL v1.3.83 (2026-07-16) — `FundingSignalCarryTradePNLBot` (production)

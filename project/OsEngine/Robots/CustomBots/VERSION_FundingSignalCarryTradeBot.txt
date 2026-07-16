@@ -1,10 +1,11 @@
 FundingSignalCarryTradeBot (CarryTradeCore)
-Version: 1.6.98
+Version: 1.6.99
 Platform: OsEngine 2.0.1.8
 Date: 2026-07-16
 
 Base bot: FundingSignalCarryTradeBot
-Changes: v1.6.98 — Wake stale warm tabs: ForceReconnectTab→ReconnectHard; poll WakeStaleWarmTabs; UI Wake OKX. Память: DateTime throttle.
+Changes: v1.6.99 — UI Wake Tabs на все биржи (forceWake, без filter okx). Память: без изменений.
+Changes: v1.6.98 — Wake stale warm tabs: ForceReconnectTab→ReconnectHard; poll WakeStaleWarmTabs; UI Wake Tabs. Память: DateTime throttle.
 Changes: v1.6.97 — armed :50: не defer при fundLoss=0; exit/funding prices mid→entry fallback. Память: без новых коллекций.
 Changes: v1.6.96 — auto-trim screener после закрытия всех open ног (pending + poll); throttle 2 мин. Память: bool+string+DateTime.
 Changes: v1.6.95 — Armed :50: closeLoss vs next fundLoss → defer hunting б/у или limit-close; ArmedDeadlineDeferUntilUtc. Память: 1 DateTime на пару.
