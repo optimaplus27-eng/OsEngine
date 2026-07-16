@@ -533,6 +533,10 @@ namespace OsEngine.Robots.Arbitrage
                     SecondaryTelegramLevels.WithOff,
                     mainTelegramTab));
             }
+
+            CarryTradeParameterUiHints.Apply(
+                ParamGuiSettings,
+                isPnlExecutor: this is FundingSignalCarryTradePNLBot);
         }
 
         private void ConfigureSecondaryTelegram()

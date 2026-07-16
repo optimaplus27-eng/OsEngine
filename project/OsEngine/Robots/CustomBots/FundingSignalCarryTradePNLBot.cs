@@ -65,6 +65,7 @@ namespace OsEngine.Robots.Arbitrage
             _oiCascadeLookbackHours = CreateParameter("OI Cascade Lookback (hours)", 1, 1, 6, 1, "Exit");
             _oiCascadeSampleIntervalMin = CreateParameter("OI Cascade Sample Interval (min)", 5, 1, 60, 1, "Exit");
             ParamGuiSettings.Title = "Funding Signal Carry Trade PNL Bot";
+            CarryTradeParameterUiHints.Apply(ParamGuiSettings, isPnlExecutor: true);
 
             SendBotLog(
                 $"✅ {FundingSignalPnlBotVersion.BotName} v{FundingSignalPnlBotVersion.Version} инициализирован — " +
