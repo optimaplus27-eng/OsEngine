@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.103";
+        public const string Version = "1.6.104";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -46,7 +46,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.89";
+        public const string Version = "1.3.90";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -86,6 +86,41 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return set;
+        }
+
+        /// <summary>
+        /// CSV для параметра Open Filters «TradFi Coins (CSV)»: union(param, Default, Binance), sorted.
+        /// Сохраняет ручные кросс-биржевые тикеры (UNH…) и подтягивает новые с Binance.
+        /// </summary>
+        public static string BuildAutoUpdateCsv(string parameterCsv, IReadOnlyCollection<string> dynamicCoins) =>
+            FormatSortedCsv(BuildMergedSet(parameterCsv, dynamicCoins));
+
+        public static string FormatSortedCsv(IEnumerable<string> coins)
+        {
+            if (coins == null)
+            {
+                return string.Empty;
+            }
+
+            return string.Join(
+                ", ",
+                coins
+                    .Where(c => !string.IsNullOrWhiteSpace(c))
+                    .Select(c => c.Trim())
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .OrderBy(c => c, StringComparer.OrdinalIgnoreCase));
+        }
+
+        /// <summary>
+        /// Сравнение двух CSV как наборов монет (без учёта порядка/пробелов/регистра).
+        /// </summary>
+        public static bool SameCoinSet(string csvA, string csvB)
+        {
+            var a = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var b = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            MergeCsv(a, csvA);
+            MergeCsv(b, csvB);
+            return a.SetEquals(b);
         }
 
         public static bool IsTradFiCoin(string coin, HashSet<string> mergedSet)

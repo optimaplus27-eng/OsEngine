@@ -93,6 +93,7 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterInt _warmTierMinutes;
         private StrategyParameterInt _maxTabsPerExchange;
         private StrategyParameterBool _skipTradFiPerps;
+        private StrategyParameterBool _autoUpdateTradFiCoins;
         private StrategyParameterBool _enableMaxEntryPriceSpreadFilter;
         private StrategyParameterDecimal _maxEntryPriceSpreadPct;
         private StrategyParameterBool _enableShortLegSqueezeFilter;
@@ -492,6 +493,9 @@ namespace OsEngine.Robots.Arbitrage
             // встают на halt/выходных — окна торгов и стопы у разных бирж расходятся, риск незакрытой
             // ноги. По умолчанию executor их НЕ торгует. Список — базовые монеты (как в CSV/Screener).
             _skipTradFiPerps = CreateParameter("Skip TradFi Perps", true, openFilters);
+            // При плановом refresh с Binance перезаписывает «TradFi Coins (CSV)» union(param, Default, Binance).
+            // Off = динамика только в RAM (параметр вручную). keep-last-good при ошибке REST.
+            _autoUpdateTradFiCoins = CreateParameter("Auto Update TradFi Coins", true, openFilters);
             _enableMaxEntryPriceSpreadFilter = CreateParameter("Max Entry Price Spread Filter", false, openFilters);
             _maxEntryPriceSpreadPct = CreateParameter("Max Entry Price Spread %", 1.5m, 0.1m, 20m, 0.1m, openFilters);
             _enableShortLegSqueezeFilter = CreateParameter("Short Leg Squeeze Filter", true, openFilters);
@@ -702,7 +706,8 @@ namespace OsEngine.Robots.Arbitrage
         /// <summary>
         /// Подтягивает актуальные базовые монеты TradFi-перпов с Binance и обновляет динамический
         /// блок-лист. Fire-and-forget из планового screener-refresh; не блокирует UI. keep-last-good:
-        /// при ошибке прошлый набор сохраняется. Параметр «TradFi Coins (CSV)» не перезаписывается.
+        /// при ошибке прошлый набор сохраняется. При «Auto Update TradFi Coins» также перезаписывает
+        /// параметр Open Filters «TradFi Coins (CSV)» (union param+Default+Binance).
         /// </summary>
         internal void RefreshTradFiCoinsFromBinance()
         {
@@ -740,10 +745,13 @@ namespace OsEngine.Robots.Arbitrage
 
                         MainWindow.GetDispatcher.BeginInvoke(() =>
                         {
-                            if (!_shared.IsDisposed)
+                            if (_shared.IsDisposed)
                             {
-                                PurgeTradFiPairsFromState("обновление списка Binance");
+                                return;
                             }
+
+                            TryAutoUpdateTradFiCoinsParameter(coins);
+                            PurgeTradFiPairsFromState("обновление списка Binance");
                         });
                     }
                 }
@@ -762,6 +770,36 @@ namespace OsEngine.Robots.Arbitrage
                     Interlocked.Exchange(ref _tradFiRefreshInProgress, 0);
                 }
             }, token);
+        }
+
+        /// <summary>
+        /// Пишет объединённый TradFi CSV в параметр UI (если Auto Update вкл.). Только UI-thread.
+        /// </summary>
+        private void TryAutoUpdateTradFiCoinsParameter(IReadOnlyCollection<string> binanceCoins)
+        {
+            if (_autoUpdateTradFiCoins == null ||
+                !_autoUpdateTradFiCoins.ValueBool ||
+                _tradFiCoins == null ||
+                binanceCoins == null ||
+                binanceCoins.Count == 0)
+            {
+                return;
+            }
+
+            string current = _tradFiCoins.ValueString ?? string.Empty;
+            string next = TradFiCoinRegistry.BuildAutoUpdateCsv(current, binanceCoins);
+            if (string.IsNullOrWhiteSpace(next) || TradFiCoinRegistry.SameCoinSet(current, next))
+            {
+                return;
+            }
+
+            int beforeCount = TradFiCoinRegistry.BuildMergedSet(current, null).Count;
+            _tradFiCoins.ValueString = next;
+            _tradFiMergedSet = null;
+            int afterCount = TradFiCoinRegistry.BuildMergedSet(next, null).Count;
+            SendBotLog(
+                $"🧾 TradFi Coins (CSV) автообновлён: {afterCount} монет (было {beforeCount})",
+                LogMessageType.System);
         }
 
         private static string DefaultExchangeId(int index)

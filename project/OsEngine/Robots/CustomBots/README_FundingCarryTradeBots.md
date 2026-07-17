@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.7`, **Executor PNL `v1.3.89`** (CarryTradeCore `v1.6.103`), FundingSignals `v1.3.1`, **Smart Money Scanner `v1.2.0` / Executor `v1.4.3`**, **ManagerBot `v1.0.7`**. MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.7`, **Executor PNL `v1.3.90`** (CarryTradeCore `v1.6.104`), FundingSignals `v1.3.1`, **Smart Money Scanner `v1.2.0` / Executor `v1.4.3`**, **ManagerBot `v1.0.7`**. MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -519,8 +519,8 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | Компонент | Класс | Версия | Лог OsEngine |
 |-----------|-------|--------|--------------|
 | Scanner | `FundingShortListSignalCarryTradeBot` | **v1.8.5** | `{имя_экземпляра}Log_*.txt` (часто `v140`) |
-| Executor (production) | `FundingSignalCarryTradePNLBot` | **v1.3.89** | `{имя_экземпляра}Log_*.txt` (часто `PricePNL`) |
-| Core (CSV/connect/warm) | `CarryTradeCore` | **v1.6.103** | в init PricePNL: `CarryTradeCore v1.6.103` |
+| Executor (production) | `FundingSignalCarryTradePNLBot` | **v1.3.90** | `{имя_экземпляра}Log_*.txt` (часто `PricePNL`) |
+| Core (CSV/connect/warm) | `CarryTradeCore` | **v1.6.104** | в init PricePNL: `CarryTradeCore v1.6.104` |
 
 > Имена экземпляров в UI (`v140`, `PricePNL`) — это **папки логов/параметров**, не версии ботов. Скрипты Phase 4 по умолчанию ищут `v140Log_*` и `PricePNLLog_*`; при других именах передайте пути в `Invoke-Phase4Check.ps1`.
 
@@ -535,8 +535,8 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 ### Подготовка (до старта)
 
 - [ ] `dotnet build OsEngine.sln -c Debug`; OsEngine.exe из `project/OsEngine/bin/Debug`
-- [ ] Scanner **v1.8.7** `Regime = On`, PricePNL **v1.3.89** `Regime = On`
-- [ ] В логе init: `FundingShortListSignalCarryTradeBot v1.8.7`, `FundingSignalCarryTradePNLBot v1.3.89`, `CarryTradeCore v1.6.103`, `funding ledger Engine\Log\FundingLedger`
+- [ ] Scanner **v1.8.7** `Regime = On`, PricePNL **v1.3.90** `Regime = On`
+- [ ] В логе init: `FundingShortListSignalCarryTradeBot v1.8.7`, `FundingSignalCarryTradePNLBot v1.3.90`, `CarryTradeCore v1.6.104`, `funding ledger Engine\Log\FundingLedger`
 - [ ] `Paper Trading = true` на executor (live balance filter **не** проверяется)
 - [ ] Один путь `current.csv` у scanner и executor (`Signals Path`)
 - [ ] Коннекторы Binance / Bybit / OKX / Bitget подключены, API валидны
@@ -643,7 +643,7 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 
 **Когда:** реальные ордера на **малых** объёмах; допустим старт с **уже открытыми** carry-парами. Инфраструктурные пункты (scanner, CSV diff, warm, settlement, ledger, память) — те же, что в [Фазе 4](#фаза-4--24ч-paper-валидация-чеклист); ниже — **только отличия live**.
 
-**Версии и скрипты:** Scanner v1.8.7, PNL v1.3.89, Core v1.6.103, FundingSignals v1.3.1. `Invoke-Phase4Check.ps1 -Live` — tail 3000, CSV 1 h, heartbeat <5 m.
+**Версии и скрипты:** Scanner v1.8.7, PNL v1.3.90, Core v1.6.104, FundingSignals v1.3.1. `Invoke-Phase4Check.ps1 -Live` — tail 3000, CSV 1 h, heartbeat <5 m.
 
 ```powershell
 cd C:\OsEngine-master\scripts
@@ -797,11 +797,23 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.7** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.103** |
-| FundingSignalCarryTradePNLBot | **1.3.89** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.104** |
+| FundingSignalCarryTradePNLBot | **1.3.90** |
 | FundingSignalsService | **1.3.1** |
 | SmartMoneyDivergenceScannerBot / ExecutorBot | **1.2.0 / 1.4.2** |
 | Microsoft.Playwright | 1.50.0 |
+
+### Carry v1.6.104 / PNL v1.3.90 (2026-07-17) — Auto Update TradFi Coins
+
+**Задача:** поле Open Filters «TradFi Coins (CSV)» устаревало — динамика Binance жила только в RAM.
+
+**Core (v1.6.104):**
+- Параметр **`Auto Update TradFi Coins`** (default On).
+- При `RefreshTradFiCoinsFromBinance` (Regime On / Screener Refresh) пишет `BuildAutoUpdateCsv` = union(param + Default + Binance) в «TradFi Coins (CSV)»; ручные extras (UNH…) сохраняются.
+- Off — параметр не трогается (как раньше).
+- Лог: `🧾 TradFi Coins (CSV) автообновлён: N монет (было M)`.
+
+**Память:** bool-параметр; эфемерные string/HashSet; reuse `_tradFiRefreshCts` Cancel+Dispose; без новых таймеров/event-подписок.
 
 ### Carry v1.6.103 / PNL v1.3.89 (2026-07-17) — TradFi list + tooltip edit fix
 
@@ -1327,6 +1339,16 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 - **`TabEventThrottle`:** `ShouldProcess` / `PruneInactiveKeys` под `lock(_sync)`; null-safe prune (без `Remove(null)`).
 - **Инцидент:** poll tick `PruneInactiveKeys` vs candle/funding events — concurrent Dictionary + null key.
 - **Память:** без новых коллекций/таймеров/event-подписок; reuse существующего `_sync`.
+
+### Executor PnL v1.3.90 (2026-07-17) — `FundingSignalCarryTradePNLBot` (production)
+
+- **Наследует core v1.6.104** (Auto Update TradFi Coins).
+- UI Version: `1.3.90 (core 1.6.104)`.
+
+### Executor v1.6.104 (2026-07-17) — Auto Update TradFi Coins (core)
+
+- Open Filters `Auto Update TradFi Coins`; пишет CSV при Binance refresh.
+- UI Version: `1.3.90 (core 1.6.104)`.
 
 ### Executor PnL v1.3.89 (2026-07-17) — `FundingSignalCarryTradePNLBot` (production)
 
@@ -2189,14 +2211,15 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 - **Автообновление списка TradFi-монет с Binance в плановом screener-refresh — блок-лист больше не устаревает.** Список TradFi (v1.6.10) был статичным дефолтом и устаревал по мере добавления Binance новых equity-перпов. Теперь в плановом screener-refresh (`Screener Refresh Times (UTC)`, по умолч. 01:45/09:45/17:45) executor подтягивает актуальные базовые монеты TradFi с Binance:
   - `FundingRestFetcher.FetchBinanceTradFiBaseCoinsAsync` — `GET /fapi/v1/exchangeInfo`, отбор `contractType=TRADIFI_PERPETUAL` + `quoteAsset=USDT` + `status=TRADING`, возвращает базовые монеты (TSLA, NVDA, XAU, SKHYNIX…).
   - Фоновая задача (fire-and-forget, не блокирует refresh/UI), `Interlocked`-guard от наложения, отдельный `CancellationTokenSource` (отменяется в `DeleteBot`).
-  - **keep-last-good:** при ошибке сети прошлый набор сохраняется; параметр `TradFi Coins (CSV)` **не перезаписывается** — динамический набор Binance объединяется с ручным списком (`IsTradFiCoin` проверяет оба).
-  - В лог: `🧾 Список TradFi-монет обновлён с Binance: N`.
+  - **keep-last-good:** при ошибке сети прошлый набор сохраняется. При **`Auto Update TradFi Coins`** (v1.6.104, default On) параметр `TradFi Coins (CSV)` перезаписывается union(param+Default+Binance); при Off — только RAM-динамика как раньше.
+  - В лог: `🧾 Список TradFi-монет обновлён с Binance: N` (+ при auto: `TradFi Coins (CSV) автообновлён: N`).
 
 ### Executor v1.6.10 (2026-06-29)
 
 - **Фильтр TradFi-перпов на стороне executor — защита от риска незакрытой ноги вне торговой сессии.** После фикса сканера v1.8.1 в CSV приходят TradFi-перпы Binance (акции/товары/pre-market: TSLA, NVDA, XAU, SKHYNIX, BRKB…). Они торгуются только в часы соответствующего рынка (US/KR equity, товарные сессии), встают на halt и на выходных, и окна торгов/стопы у разных бирж расходятся — открытая carry-пара рискует остаться с одной ногой.
   - **Параметр `Skip TradFi Perps`** (вкладка Open Filters, по умолчанию **вкл.**) — пары, чья монета в списке TradFi, не загружаются из CSV (фильтр в `LoadPairsFromSignals` до создания пар/подключения).
-  - **Параметр `TradFi Coins (CSV)`** — редактируемый список базовых монет (дефолт = TradFi Binance на 2026-07-16 + кросс-биржевые вроде UNH). Сверяется с базовой монетой сигнала (как в CSV/Screener), регистронезависимо.
+  - **Параметр `TradFi Coins (CSV)`** — редактируемый список базовых монет (дефолт = TradFi Binance на 2026-07-16 + кросс-биржевые вроде UNH). При Auto Update актуализируется с Binance. Сверяется с базовой монетой сигнала (как в CSV/Screener), регистронезависимо.
+  - **Параметр `Auto Update TradFi Coins`** (Open Filters, default On) — писать объединённый список в CSV при refresh.
   - В лог: `🚫 Пропущено TradFi-перпов: N монет (…)`.
   - **Чтобы торговать TradFi** — снять галку `Skip TradFi Perps` (на свой риск) или убрать нужные монеты из списка. Список со временем устаревает (Binance добавляет equity-перпы) — при необходимости дополнить вручную.
 

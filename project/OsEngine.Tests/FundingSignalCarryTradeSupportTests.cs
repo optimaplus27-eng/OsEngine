@@ -1757,6 +1757,30 @@ public class FundingSignalCarryTradeSupportTests
     }
 
     [Fact]
+    public void TradFiCoinRegistry_BuildAutoUpdateCsv_MergesAndSorts_PreservesManualExtras()
+    {
+        var binance = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "ZZZNEW", "AAPL" };
+        string csv = TradFiCoinRegistry.BuildAutoUpdateCsv("UNH, custom", binance);
+
+        Assert.Contains("AAPL", csv, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("ZZZNEW", csv, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("UNH", csv, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("CUSTOM", csv, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("SKHYNIX", csv, StringComparison.OrdinalIgnoreCase);
+
+        string[] parts = csv.Split(new[] { ',', ' ' }, StringSplitOptions.RemoveEmptyEntries);
+        string[] sorted = parts.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToArray();
+        Assert.Equal(sorted, parts);
+    }
+
+    [Fact]
+    public void TradFiCoinRegistry_SameCoinSet_IgnoresOrderAndCase()
+    {
+        Assert.True(TradFiCoinRegistry.SameCoinSet("b, a", "A, B"));
+        Assert.False(TradFiCoinRegistry.SameCoinSet("A", "A, B"));
+    }
+
+    [Fact]
     public void LegTabResolver_PrefersPositionNumberMatch()
     {
         const string comment = "SLX_20260706_065505270_171";

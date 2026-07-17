@@ -68,6 +68,8 @@ namespace OsEngine.Robots.Arbitrage
                 "Макс. число прогретых вкладок на одну биржу. Открытые ноги не ограничиваются. 0 = выкл.");
             Hint("Skip TradFi Perps",
                 "Не торговать TradFi-перпы (акции/товары). Снижает риск halt вне сессии.");
+            Hint("Auto Update TradFi Coins",
+                "При refresh с Binance перезаписывать «TradFi Coins (CSV)» (union с ручными и Default).");
             Hint("Max Entry Price Spread Filter",
                 "Блокировать вход, если long дороже short и спред цены ног выше порога.");
             Hint("Max Entry Price Spread %",
@@ -79,7 +81,7 @@ namespace OsEngine.Robots.Arbitrage
             Hint("Short Leg Squeeze Max Funding %",
                 "Порог funding short (%) для squeeze-фильтра (OsEngine-шкала).");
             Hint("TradFi Coins (CSV)",
-                "Список базовых TradFi-монет через запятую (дополняет динамику Binance).");
+                "Список TradFi-монет. При Auto Update — актуализируется с Binance (ручные тикеры сохраняются).");
 
             // Exchange mapping / commissions (шаблоны имён)
             for (int i = 1; i <= 8; i++)
