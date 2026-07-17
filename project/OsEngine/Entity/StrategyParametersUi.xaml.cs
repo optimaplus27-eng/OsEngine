@@ -845,9 +845,10 @@ namespace OsEngine.Entity
                 return;
             }
 
-            for (int c = 0; c < row.Cells.Count; c++)
+            // Hover-подсказка только на «Название параметра» — значение остаётся для редактирования.
+            if (row.Cells.Count > 0)
             {
-                row.Cells[c].ToolTipText = tip;
+                row.Cells[0].ToolTipText = tip;
             }
         }
 
@@ -857,6 +858,14 @@ namespace OsEngine.Entity
             {
                 if (e.RowIndex < 0 || _grid == null || e.RowIndex >= _grid.Rows.Count)
                 {
+                    return;
+                }
+
+                // Popup только по клику на колонку названия (0).
+                // Клик по «Текущее значение» (1+) — редактирование без подсказки.
+                if (e.ColumnIndex != 0)
+                {
+                    ParameterTooltipPopup.CloseOpen();
                     return;
                 }
 

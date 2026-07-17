@@ -4,7 +4,9 @@ using OsEngine.OsTrader.Panels;
 namespace OsEngine.Robots.Arbitrage
 {
     /// <summary>
-    /// Краткие русские пояснения к параметрам UI (hover ToolTip + клик → ParameterTooltipPopup).
+    /// Краткие русские пояснения к параметрам UI
+    /// (hover/клик по колонке «Название параметра» → ToolTip / ParameterTooltipPopup;
+    /// колонка «Текущее значение» остаётся для редактирования).
     /// </summary>
     public static class CarryTradeParameterUiHints
     {

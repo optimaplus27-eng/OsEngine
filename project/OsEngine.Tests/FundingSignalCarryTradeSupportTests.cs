@@ -1743,6 +1743,8 @@ public class FundingSignalCarryTradeSupportTests
         Assert.True(merged.Contains("NEWCOIN"));
         Assert.True(merged.Contains("SKHYNIX"));
         Assert.True(merged.Contains("SAMSUNG"));
+        Assert.True(merged.Contains("UNH"));
+        Assert.True(merged.Contains("APP"));
     }
 
     [Fact]
@@ -1750,6 +1752,7 @@ public class FundingSignalCarryTradeSupportTests
     {
         var merged = TradFiCoinRegistry.BuildMergedSet(string.Empty, null);
         Assert.True(TradFiCoinRegistry.IsTradFiCoin("skhynix", merged));
+        Assert.True(TradFiCoinRegistry.IsTradFiCoin("unh", merged));
         Assert.False(TradFiCoinRegistry.IsTradFiCoin("BTC", merged));
     }
 

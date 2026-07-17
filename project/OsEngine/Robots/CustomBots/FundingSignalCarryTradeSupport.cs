@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.102";
+        public const string Version = "1.6.103";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -46,7 +46,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.88";
+        public const string Version = "1.3.89";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -55,15 +55,18 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class TradFiCoinRegistry
     {
-        // Базовые монеты TradFi-перпов Binance (contractType=TRADIFI_PERPETUAL) на 2026-06-29.
+        // Базовые монеты TradFi-перпов Binance (contractType=TRADIFI_PERPETUAL) на 2026-07-16
+        // + кросс-биржевые equity-перпы вне Binance (UNH и т.п. на OKX/Bitget).
         public const string DefaultTradFiCoins =
-            "AAOI, AAPL, ADBE, ALAB, AMAT, AMD, AMZN, ANTHROPIC, ARM, ASML, ASTS, AVGO, AXTI, BABA, " +
-            "BBX, BE, BMNR, BRKB, BX, BZ, CBRS, CIEN, CL, COHR, COIN, COPPER, COST, CRCL, CRDO, CRM, " +
-            "CRWD, CRWV, CSCO, DELL, DIS, DKNG, DRAM, EBAY, EWJ, EWT, EWY, EWZ, FLNC, GLW, GME, GOOGL, " +
-            "HD, HIMS, HOOD, HPE, HYUNDAI, IBM, INTC, IREN, IWM, JPM, KLAC, KORU, LITE, LLY, LRCX, META, " +
-            "MRVL, MSFT, MSTR, MU, NATGAS, NBIS, NFLX, NOK, NOW, NVDA, NVO, ONDS, OPENAI, ORCL, PAYP, " +
-            "PLTR, QCOM, QNTX, QQQ, RIVN, RKLB, SAMSUNG, SKHYNIX, SMCI, SNDK, SONY, SOXL, SPCX, SPY, " +
-            "STXX, TSLA, TSM, UBER, URNM, USAR, UVXY, V, WDC, WMT, XAG, XAU, XLE, XPD, XPT, ZM";
+            "AAOI, AAPL, ADBE, ALAB, AMAT, AMD, AMZN, ANTHROPIC, APP, ARM, ASML, ASTS, AVGO, AXTI, BABA, " +
+            "BBX, BE, BMNR, BNC, BOT, BRKB, BSP, BX, BZ, CAT, CBRS, CIEN, CL, COHR, COIN, COPPER, COST, " +
+            "CRCL, CRDO, CRM, CRWD, CRWV, CSCO, DELL, DIS, DKNG, DRAM, EBAY, EWJ, EWT, EWY, EWZ, FLEX, " +
+            "FLNC, FWDI, GEV, GLW, GME, GOOGL, HD, HIMS, HOOD, HPE, HYUNDAI, IBM, INTC, INTW, IREN, IWM, " +
+            "JPM, KLAC, KORU, KSTR, LITE, LLY, LRCX, META, MRVL, MSFT, MSTR, MU, MUU, MVLL, NATGAS, NBIS, " +
+            "NFLX, NOK, NOW, NVDA, NVO, ONDS, OPENAI, ORCL, PAYP, PLTR, QCOM, QNTX, QQQ, RIVN, RKLB, " +
+            "SAMSUNG, SKHY, SKHYNIX, SMCI, SNDK, SNOW, SNXX, SONY, SOXL, SOXS, SPCX, SPY, SQQQ, STRC, " +
+            "STXX, TER, TQQQ, TSLA, TSM, TTWO, TXN, TZA, UBER, UNH, URNM, USAR, UVXY, V, VRT, WDC, WEN, " +
+            "WMT, XAG, XAU, XBI, XLE, XPD, XPT, ZM";
 
         public static HashSet<string> BuildMergedSet(string parameterCsv, IReadOnlyCollection<string> dynamicCoins)
         {
