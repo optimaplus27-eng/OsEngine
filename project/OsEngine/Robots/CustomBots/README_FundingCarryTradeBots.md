@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.7`, **Executor PNL `v1.3.90`** (CarryTradeCore `v1.6.104`), FundingSignals `v1.3.1`, **Smart Money Scanner `v1.2.0` / Executor `v1.4.3`**, **ManagerBot `v1.0.7`**. MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.7`, **Executor PNL `v1.3.91`** (CarryTradeCore `v1.6.105`), FundingSignals `v1.3.1`, **Smart Money Scanner `v1.2.0` / Executor `v1.4.3`**, **ManagerBot `v1.0.7`**. MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -519,8 +519,8 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | Компонент | Класс | Версия | Лог OsEngine |
 |-----------|-------|--------|--------------|
 | Scanner | `FundingShortListSignalCarryTradeBot` | **v1.8.5** | `{имя_экземпляра}Log_*.txt` (часто `v140`) |
-| Executor (production) | `FundingSignalCarryTradePNLBot` | **v1.3.90** | `{имя_экземпляра}Log_*.txt` (часто `PricePNL`) |
-| Core (CSV/connect/warm) | `CarryTradeCore` | **v1.6.104** | в init PricePNL: `CarryTradeCore v1.6.104` |
+| Executor (production) | `FundingSignalCarryTradePNLBot` | **v1.3.91** | `{имя_экземпляра}Log_*.txt` (часто `PricePNL`) |
+| Core (CSV/connect/warm) | `CarryTradeCore` | **v1.6.105** | в init PricePNL: `CarryTradeCore v1.6.105` |
 
 > Имена экземпляров в UI (`v140`, `PricePNL`) — это **папки логов/параметров**, не версии ботов. Скрипты Phase 4 по умолчанию ищут `v140Log_*` и `PricePNLLog_*`; при других именах передайте пути в `Invoke-Phase4Check.ps1`.
 
@@ -535,8 +535,8 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 ### Подготовка (до старта)
 
 - [ ] `dotnet build OsEngine.sln -c Debug`; OsEngine.exe из `project/OsEngine/bin/Debug`
-- [ ] Scanner **v1.8.7** `Regime = On`, PricePNL **v1.3.90** `Regime = On`
-- [ ] В логе init: `FundingShortListSignalCarryTradeBot v1.8.7`, `FundingSignalCarryTradePNLBot v1.3.90`, `CarryTradeCore v1.6.104`, `funding ledger Engine\Log\FundingLedger`
+- [ ] Scanner **v1.8.7** `Regime = On`, PricePNL **v1.3.91** `Regime = On`
+- [ ] В логе init: `FundingShortListSignalCarryTradeBot v1.8.7`, `FundingSignalCarryTradePNLBot v1.3.91`, `CarryTradeCore v1.6.105`, `funding ledger Engine\Log\FundingLedger`
 - [ ] `Paper Trading = true` на executor (live balance filter **не** проверяется)
 - [ ] Один путь `current.csv` у scanner и executor (`Signals Path`)
 - [ ] Коннекторы Binance / Bybit / OKX / Bitget подключены, API валидны
@@ -643,7 +643,7 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 
 **Когда:** реальные ордера на **малых** объёмах; допустим старт с **уже открытыми** carry-парами. Инфраструктурные пункты (scanner, CSV diff, warm, settlement, ledger, память) — те же, что в [Фазе 4](#фаза-4--24ч-paper-валидация-чеклист); ниже — **только отличия live**.
 
-**Версии и скрипты:** Scanner v1.8.7, PNL v1.3.90, Core v1.6.104, FundingSignals v1.3.1. `Invoke-Phase4Check.ps1 -Live` — tail 3000, CSV 1 h, heartbeat <5 m.
+**Версии и скрипты:** Scanner v1.8.7, PNL v1.3.91, Core v1.6.105, FundingSignals v1.3.1. `Invoke-Phase4Check.ps1 -Live` — tail 3000, CSV 1 h, heartbeat <5 m.
 
 ```powershell
 cd C:\OsEngine-master\scripts
@@ -797,11 +797,22 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.7** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.104** |
-| FundingSignalCarryTradePNLBot | **1.3.90** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.105** |
+| FundingSignalCarryTradePNLBot | **1.3.91** |
 | FundingSignalsService | **1.3.1** |
 | SmartMoneyDivergenceScannerBot / ExecutorBot | **1.2.0 / 1.4.2** |
 | Microsoft.Playwright | 1.50.0 |
+
+### Carry v1.6.105 / PNL v1.3.91 (2026-07-17) — Portfolio board hedge read
+
+**Инцидент:** `portfolio≠journal` short p=0 при живом Binance `SYMBOL_SHORT` (PositionsOnBoard null после reconnect → ложный p=0).
+
+**Core (v1.6.105):**
+- `ReadPortfolioResidualVolume` — приоритет `_LONG`/`_SHORT` (Abs), игнор opposite side; filter по Security.Name.
+- `TryReadPortfolioLegResidual` — fallback на `Portfolio.GetPositionOnBoard` если вкладка null/пуста.
+- Audit: `ShouldSkipPortfolioJournalAudit` если доска недоступна (не слать p=0).
+
+**Память:** эфемерные List на audit-tick; без новых коллекций/таймеров/event-подписок.
 
 ### Carry v1.6.104 / PNL v1.3.90 (2026-07-17) — Auto Update TradFi Coins
 
@@ -1339,6 +1350,16 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 - **`TabEventThrottle`:** `ShouldProcess` / `PruneInactiveKeys` под `lock(_sync)`; null-safe prune (без `Remove(null)`).
 - **Инцидент:** poll tick `PruneInactiveKeys` vs candle/funding events — concurrent Dictionary + null key.
 - **Память:** без новых коллекций/таймеров/event-подписок; reuse существующего `_sync`.
+
+### Executor PnL v1.3.91 (2026-07-17) — `FundingSignalCarryTradePNLBot` (production)
+
+- **Наследует core v1.6.105** (portfolio board hedge read / skip stale audit).
+- UI Version: `1.3.91 (core 1.6.105)`.
+
+### Executor v1.6.105 (2026-07-17) — Portfolio board hedge read (core)
+
+- `_LONG`/`_SHORT` Abs; Portfolio fallback; skip audit если доска недоступна.
+- UI Version: `1.3.91 (core 1.6.105)`.
 
 ### Executor PnL v1.3.90 (2026-07-17) — `FundingSignalCarryTradePNLBot` (production)
 

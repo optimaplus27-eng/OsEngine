@@ -806,8 +806,13 @@ namespace OsEngine.Robots.Arbitrage
                     && !CarryTradeOpeningRollbackLogic.IsJournalLegFullyClosed((int)shortPos.State)
                     ? Math.Abs(shortPos.OpenVolume)
                     : 0m;
-                decimal longPortfolio = tLong != null ? ReadPortfolioLegResidual(tLong, isLong: true) : 0m;
-                decimal shortPortfolio = tShort != null ? ReadPortfolioLegResidual(tShort, isLong: false) : 0m;
+
+                bool longBoardOk = TryReadPortfolioLegResidual(tLong, isLong: true, out decimal longPortfolio);
+                bool shortBoardOk = TryReadPortfolioLegResidual(tShort, isLong: false, out decimal shortPortfolio);
+                if (CarryTradeOpeningRollbackLogic.ShouldSkipPortfolioJournalAudit(longBoardOk, shortBoardOk))
+                {
+                    continue;
+                }
 
                 if (!CarryTradeOpeningRollbackLogic.IsPortfolioJournalMismatch(
                         longJournal,
@@ -1159,12 +1164,12 @@ namespace OsEngine.Robots.Arbitrage
 
         private static List<PortfolioLegBoardRow> ReadPortfolioBoardRows(BotTabSimple tab)
         {
-            var rows = new List<PortfolioLegBoardRow>();
             if (tab?.PositionsOnBoard == null)
             {
-                return rows;
+                return null;
             }
 
+            var rows = new List<PortfolioLegBoardRow>();
             foreach (PositionOnBoard pob in tab.PositionsOnBoard)
             {
                 if (pob == null)
@@ -1182,11 +1187,69 @@ namespace OsEngine.Robots.Arbitrage
             return rows;
         }
 
+        /// <summary>
+        /// Доска вкладки; при null PositionsOnBoard (reconnect / Security=null) — fallback на Portfolio.
+        /// false = доска недоступна (не трактовать как p=0).
+        /// </summary>
+        private static bool TryReadPortfolioLegResidual(BotTabSimple tab, bool isLong, out decimal residual)
+        {
+            residual = 0m;
+            if (tab == null)
+            {
+                return false;
+            }
+
+            string securityName = tab.Security?.Name;
+            if (string.IsNullOrWhiteSpace(securityName))
+            {
+                securityName = tab.Connector?.SecurityName;
+            }
+
+            List<PortfolioLegBoardRow> rows = ReadPortfolioBoardRows(tab);
+            if (rows != null && rows.Count > 0)
+            {
+                residual = CarryTradeOpeningRollbackLogic.ReadPortfolioResidualVolume(
+                    rows, isLong, securityName);
+                return true;
+            }
+
+            // PositionsOnBoard == null при Security/Portfolio null → не шумим p=0.
+            // Fallback: полный Portfolio.GetPositionOnBoard с фильтром по имени инструмента.
+            if (tab.Portfolio == null || string.IsNullOrWhiteSpace(securityName))
+            {
+                return false;
+            }
+
+            List<PositionOnBoard> all = tab.Portfolio.GetPositionOnBoard();
+            if (all == null)
+            {
+                return false;
+            }
+
+            var fallback = new List<PortfolioLegBoardRow>(all.Count);
+            for (int i = 0; i < all.Count; i++)
+            {
+                PositionOnBoard pob = all[i];
+                if (pob == null || pob.ValueCurrent == 0m)
+                {
+                    continue;
+                }
+
+                fallback.Add(new PortfolioLegBoardRow
+                {
+                    SecurityNameCode = pob.SecurityNameCode ?? string.Empty,
+                    ValueCurrent = pob.ValueCurrent
+                });
+            }
+
+            residual = CarryTradeOpeningRollbackLogic.ReadPortfolioResidualVolume(
+                fallback, isLong, securityName);
+            return true;
+        }
+
         private static decimal ReadPortfolioLegResidual(BotTabSimple tab, bool isLong)
         {
-            return CarryTradeOpeningRollbackLogic.ReadPortfolioResidualVolume(
-                ReadPortfolioBoardRows(tab),
-                isLong);
+            return TryReadPortfolioLegResidual(tab, isLong, out decimal residual) ? residual : 0m;
         }
 
         private static bool PositionHasActiveOpenOrder(Position position)

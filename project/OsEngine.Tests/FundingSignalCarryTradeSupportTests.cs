@@ -3618,6 +3618,63 @@ public class FundingSignalCarryTradeSupportTests
     }
 
     [Fact]
+    public void OpeningRollback_ReadPortfolioResidualVolume_BinanceShort_SignedOrAbsolute()
+    {
+        var signed = new List<PortfolioLegBoardRow>
+        {
+            new() { SecurityNameCode = "1000XECUSDT_SHORT", ValueCurrent = -2660m },
+            new() { SecurityNameCode = "1000XECUSDT_LONG", ValueCurrent = 100m }
+        };
+        Assert.Equal(
+            2660m,
+            CarryTradeOpeningRollbackLogic.ReadPortfolioResidualVolume(signed, isLongLeg: false, "1000XECUSDT"));
+        Assert.Equal(
+            100m,
+            CarryTradeOpeningRollbackLogic.ReadPortfolioResidualVolume(signed, isLongLeg: true, "1000XECUSDT"));
+
+        var absoluteShort = new List<PortfolioLegBoardRow>
+        {
+            new() { SecurityNameCode = "1000XECUSDT_SHORT", ValueCurrent = 2660m }
+        };
+        Assert.Equal(
+            2660m,
+            CarryTradeOpeningRollbackLogic.ReadPortfolioResidualVolume(
+                absoluteShort, isLongLeg: false, "1000XECUSDT"));
+    }
+
+    [Fact]
+    public void OpeningRollback_ReadPortfolioResidualVolume_IgnoresUnrelatedAssets()
+    {
+        var rows = new List<PortfolioLegBoardRow>
+        {
+            new() { SecurityNameCode = "USDT", ValueCurrent = 99m },
+            new() { SecurityNameCode = "1000XECUSDT_SHORT", ValueCurrent = -2660m }
+        };
+        Assert.Equal(
+            2660m,
+            CarryTradeOpeningRollbackLogic.ReadPortfolioResidualVolume(rows, isLongLeg: false, "1000XECUSDT"));
+        Assert.Equal(
+            0m,
+            CarryTradeOpeningRollbackLogic.ReadPortfolioResidualVolume(rows, isLongLeg: true, "1000XECUSDT"));
+    }
+
+    [Fact]
+    public void OpeningRollback_ShouldSkipPortfolioJournalAudit_WhenBoardUnavailable()
+    {
+        Assert.True(CarryTradeOpeningRollbackLogic.ShouldSkipPortfolioJournalAudit(true, false));
+        Assert.True(CarryTradeOpeningRollbackLogic.ShouldSkipPortfolioJournalAudit(false, true));
+        Assert.False(CarryTradeOpeningRollbackLogic.ShouldSkipPortfolioJournalAudit(true, true));
+    }
+
+    [Fact]
+    public void OpeningRollback_IsBoardRowForSecurity_MatchesHedgeSuffixes()
+    {
+        Assert.True(CarryTradeOpeningRollbackLogic.IsBoardRowForSecurity("1000XECUSDT_SHORT", "1000XECUSDT"));
+        Assert.True(CarryTradeOpeningRollbackLogic.IsBoardRowForSecurity("1000XECUSDT.P_LONG", "1000XECUSDT.P"));
+        Assert.False(CarryTradeOpeningRollbackLogic.IsBoardRowForSecurity("USDT", "1000XECUSDT"));
+    }
+
+    [Fact]
     public void OpeningRollback_HasActiveOpenOrder_DetectsActiveStates()
     {
         Assert.True(CarryTradeOpeningRollbackLogic.HasActiveOpenOrder(

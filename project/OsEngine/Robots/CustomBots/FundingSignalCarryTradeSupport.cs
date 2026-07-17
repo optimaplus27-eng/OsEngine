@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.104";
+        public const string Version = "1.6.105";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -46,7 +46,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.90";
+        public const string Version = "1.3.91";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -6718,6 +6718,47 @@ namespace OsEngine.Robots.Arbitrage
                 || Math.Abs(shortJournal - shortPortfolio) > residualTolerance;
         }
 
+        /// <summary>
+        /// Не слать portfolio≠journal, если доска одной из ног недоступна (reconnect / Security=null).
+        /// Иначе p=0 ложно шумит при живой позиции на бирже.
+        /// </summary>
+        public static bool ShouldSkipPortfolioJournalAudit(
+            bool longBoardAvailable,
+            bool shortBoardAvailable) =>
+            !longBoardAvailable || !shortBoardAvailable;
+
+        /// <summary>
+        /// Строка PositionsOnBoard относится к инструменту вкладки (bare / _LONG / _SHORT / _BOTH).
+        /// </summary>
+        public static bool IsBoardRowForSecurity(string securityNameCode, string securityName)
+        {
+            if (string.IsNullOrWhiteSpace(securityNameCode))
+            {
+                return false;
+            }
+
+            if (string.IsNullOrWhiteSpace(securityName))
+            {
+                return true;
+            }
+
+            string code = securityNameCode.Trim();
+            string name = securityName.Trim();
+            if (code.Equals(name, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            if (code.Equals(name + "_LONG", StringComparison.OrdinalIgnoreCase) ||
+                code.Equals(name + "_SHORT", StringComparison.OrdinalIgnoreCase) ||
+                code.Equals(name + "_BOTH", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            return false;
+        }
+
         public static bool IsJournalLegFullyClosed(int? positionStateCode)
         {
             if (!positionStateCode.HasValue)
@@ -6748,12 +6789,30 @@ namespace OsEngine.Robots.Arbitrage
             IReadOnlyList<PortfolioLegBoardRow> rows,
             bool isLongLeg)
         {
+            return ReadPortfolioResidualVolume(rows, isLongLeg, securityName: null);
+        }
+
+        /// <summary>
+        /// Остаток на доске портфеля для long/short ноги.
+        /// Hedge (Binance/OKX/Bitget/Bybit): предпочитает суффикс _LONG/_SHORT (объём по Abs),
+        /// игнорирует противоположную сторону; иначе signed bare/_BOTH.
+        /// </summary>
+        public static decimal ReadPortfolioResidualVolume(
+            IReadOnlyList<PortfolioLegBoardRow> rows,
+            bool isLongLeg,
+            string securityName)
+        {
             if (rows == null || rows.Count == 0)
             {
                 return 0m;
             }
 
-            decimal residual = 0m;
+            string wantSuffix = isLongLeg ? "_LONG" : "_SHORT";
+            string ignoreSuffix = isLongLeg ? "_SHORT" : "_LONG";
+            decimal suffixResidual = 0m;
+            decimal signedResidual = 0m;
+            bool hasSuffixMatch = false;
+
             for (int i = 0; i < rows.Count; i++)
             {
                 PortfolioLegBoardRow row = rows[i];
@@ -6762,22 +6821,52 @@ namespace OsEngine.Robots.Arbitrage
                     continue;
                 }
 
+                string code = row.SecurityNameCode ?? string.Empty;
+                if (!IsBoardRowForSecurity(code, securityName))
+                {
+                    continue;
+                }
+
                 decimal abs = Math.Abs(row.ValueCurrent);
+                if (code.EndsWith(ignoreSuffix, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (code.EndsWith(wantSuffix, StringComparison.OrdinalIgnoreCase))
+                {
+                    hasSuffixMatch = true;
+                    if (abs > suffixResidual)
+                    {
+                        suffixResidual = abs;
+                    }
+
+                    continue;
+                }
+
+                // bare / _BOTH / без суффикса: знак объёма
                 if (isLongLeg && row.ValueCurrent > 0m)
                 {
-                    residual = Math.Max(residual, row.ValueCurrent);
+                    if (row.ValueCurrent > signedResidual)
+                    {
+                        signedResidual = row.ValueCurrent;
+                    }
                 }
                 else if (!isLongLeg && row.ValueCurrent < 0m)
                 {
-                    residual = Math.Max(residual, abs);
-                }
-                else if (abs > residual)
-                {
-                    residual = abs;
+                    if (abs > signedResidual)
+                    {
+                        signedResidual = abs;
+                    }
                 }
             }
 
-            return residual;
+            if (hasSuffixMatch)
+            {
+                return suffixResidual;
+            }
+
+            return signedResidual;
         }
     }
 
