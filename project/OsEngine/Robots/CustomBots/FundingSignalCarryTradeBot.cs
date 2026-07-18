@@ -765,7 +765,8 @@ namespace OsEngine.Robots.Arbitrage
 
         /// <summary>
         /// Удаляет TradFi-пары из TradePairs / WarmCarryover и отключает лишние вкладки.
-        /// Вызывается после обновления динамического списка с Binance и при hot-reload CSV.
+        /// Open / OpeningInProgress / armed — сохраняются (не orphan после Skip On / refresh списка).
+        /// Вызывается после обновления динамического списка с Binance, при hot-reload CSV и Skip On.
         /// </summary>
         internal void PurgeTradFiPairsFromState(string reason)
         {
@@ -776,40 +777,46 @@ namespace OsEngine.Robots.Arbitrage
 
             HashSet<string> merged = GetTradFiMergedSet();
             int removed = 0;
+            int preserved = 0;
 
             lock (_sync)
             {
-                removed += RemoveTradFiPairsFromList(_shared.TradePairs, merged);
-                removed += RemoveTradFiPairsFromList(_shared.WarmCarryoverPairs, merged);
+                removed += TradFiPairPurgeLogic.RemoveTradFiPairsFromList(
+                    _shared.TradePairs, merged, out int preservedTrade);
+                preserved += preservedTrade;
+                removed += TradFiPairPurgeLogic.RemoveTradFiPairsFromList(
+                    _shared.WarmCarryoverPairs, merged, out int preservedWarm);
+                preserved += preservedWarm;
             }
 
-            if (removed <= 0)
+            if (removed <= 0 && preserved <= 0)
             {
                 return;
             }
 
-            Connections.EnforceSelectiveConnection();
+            if (removed > 0)
+            {
+                Connections.EnforceSelectiveConnection();
+            }
+
+            string preservePart = preserved > 0
+                ? $", сохранено open/armed {preserved}"
+                : string.Empty;
             SendBotLog(
-                $"🚫 TradFi-фильтр ({reason}): удалено {removed} пар, вкладки отключены",
+                $"🚫 TradFi-фильтр ({reason}): удалено {removed} пар{preservePart}, вкладки отключены",
                 LogMessageType.System);
             Ui.UpdatePairsTable();
             Ui.ScheduleConnectionsTableUpdate();
         }
 
-        private static int RemoveTradFiPairsFromList(List<CarryTradePair> pairs, HashSet<string> tradFiCoins)
+        private void OnParametersChangedByUser()
         {
-            int removed = 0;
-            for (int i = pairs.Count - 1; i >= 0; i--)
+            ApplyRegimeMonitoring();
+            ConfigureSecondaryTelegram();
+            if (_skipTradFiPerps != null && _skipTradFiPerps.ValueBool)
             {
-                string coin = pairs[i].SecurityName?.Trim() ?? string.Empty;
-                if (coin.Length > 0 && tradFiCoins.Contains(coin))
-                {
-                    pairs.RemoveAt(i);
-                    removed++;
-                }
+                PurgeTradFiPairsFromState("Skip TradFi On");
             }
-
-            return removed;
         }
 
         /// <summary>
@@ -933,12 +940,6 @@ namespace OsEngine.Robots.Arbitrage
                 3 => "BTCUSDT",
                 _ => "BTCUSDT"
             };
-        }
-
-        private void OnParametersChangedByUser()
-        {
-            ApplyRegimeMonitoring();
-            ConfigureSecondaryTelegram();
         }
 
         private void ApplyRegimeMonitoring()

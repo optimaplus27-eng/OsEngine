@@ -980,6 +980,10 @@ namespace OsEngine.Robots.Arbitrage
             if (pair.TradFiHaltSinceUtc.Year <= 1970)
             {
                 pair.TradFiHaltSinceUtc = now;
+                int waitMin = TradFiHaltForceCloseMin?.ValueInt ?? 3;
+                SendUserLog(
+                    $"⚠️ TRADFI HALT {pair.SecurityName}: пустой стакан/offline " +
+                    $"(longOk={longOk}, shortOk={shortOk}) — ждём {waitMin} мин, затем force-close");
             }
 
             if (!TradFiTradabilityGate.ShouldForceCloseOnHalt(
@@ -995,6 +999,7 @@ namespace OsEngine.Robots.Arbitrage
                 return false;
             }
 
+            SendUserLog($"🛑 TRADFI HALT FORCE-CLOSE {pair.SecurityName}: {reason}");
             SendBotLog($"🛑 {pair.SecurityName}: {reason}", LogMessageType.System);
             pair.FundingOpenWindowMissed = true;
             return true;

@@ -1791,6 +1791,21 @@ namespace OsEngine.Robots.Arbitrage
                     skipReason = $"TradFi спред {tradFiSpreadPct:F3}% выше лимита";
                     return false;
                 }
+
+                bool longClosed = tLong?.Security?.State == SecurityStateType.Close;
+                bool shortClosed = tShort?.Security?.State == SecurityStateType.Close;
+                if (TradFiTradabilityGate.ShouldBlockByLegNotTrading(
+                        isTradFiCoin: true,
+                        longClosed,
+                        shortClosed,
+                        out string notTradingReason))
+                {
+                    _bot.SendBotLog(
+                        $"⛔ {pair.SecurityName}: TradFi gate — {notTradingReason}",
+                        LogMessageType.System);
+                    skipReason = notTradingReason;
+                    return false;
+                }
             }
 
             if (!_bot.TryGetPairVolume(tLong, tShort, out decimal volume, out string volumeReason))

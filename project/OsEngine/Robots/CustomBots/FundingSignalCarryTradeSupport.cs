@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.108";
+        public const string Version = "1.6.109";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -46,7 +46,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.94";
+        public const string Version = "1.3.95";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -439,6 +439,89 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return n;
+        }
+
+        /// <summary>
+        /// Pre-order: блок TradFi, если нога явно не TRADING (closed).
+        /// unknown — fail-open (многие коннекторы не заполняют State).
+        /// </summary>
+        public static bool ShouldBlockByLegNotTrading(
+            bool isTradFiCoin,
+            bool longLegClosed,
+            bool shortLegClosed,
+            out string reason)
+        {
+            reason = string.Empty;
+            if (!isTradFiCoin)
+            {
+                return false;
+            }
+
+            if (longLegClosed)
+            {
+                reason = "tradfi-halt: long leg not TRADING (State=Close)";
+                return true;
+            }
+
+            if (shortLegClosed)
+            {
+                reason = "tradfi-halt: short leg not TRADING (State=Close)";
+                return true;
+            }
+
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Purge TradFi из TradePairs/WarmCarryover: не трогать open / OpeningInProgress / armed.
+    /// </summary>
+    public static class TradFiPairPurgeLogic
+    {
+        public static bool ShouldPreservePair(CarryTradePair pair)
+        {
+            if (pair == null)
+            {
+                return false;
+            }
+
+            return OpenPositionConnectionPolicy.PairHasOpenLegs(pair)
+                || CarryTradeOpeningInProgressLogic.IsOpeningInProgress(pair)
+                || pair.TradingExitArmed;
+        }
+
+        public static int RemoveTradFiPairsFromList(
+            List<CarryTradePair> pairs,
+            HashSet<string> tradFiCoins,
+            out int preserved)
+        {
+            preserved = 0;
+            if (pairs == null || tradFiCoins == null || tradFiCoins.Count == 0)
+            {
+                return 0;
+            }
+
+            int removed = 0;
+            for (int i = pairs.Count - 1; i >= 0; i--)
+            {
+                CarryTradePair pair = pairs[i];
+                string coin = pair?.SecurityName?.Trim() ?? string.Empty;
+                if (coin.Length == 0 || !tradFiCoins.Contains(coin))
+                {
+                    continue;
+                }
+
+                if (ShouldPreservePair(pair))
+                {
+                    preserved++;
+                    continue;
+                }
+
+                pairs.RemoveAt(i);
+                removed++;
+            }
+
+            return removed;
         }
     }
 

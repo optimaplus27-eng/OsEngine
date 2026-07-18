@@ -18,14 +18,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.108", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.109", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.94", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.95", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -5301,6 +5301,43 @@ public class FundingSignalCarryTradeSupportTests
                 "tradfi-halt force-close: book/offline ≥3m",
                 tradingExitArmed: false,
                 fundingSettlementCount: 0));
+    }
+
+    [Fact]
+    public void TradFiTradabilityGate_BlocksLegNotTrading()
+    {
+        Assert.False(TradFiTradabilityGate.ShouldBlockByLegNotTrading(
+            isTradFiCoin: true, longLegClosed: false, shortLegClosed: false, out _));
+        Assert.True(TradFiTradabilityGate.ShouldBlockByLegNotTrading(
+            isTradFiCoin: true, longLegClosed: true, shortLegClosed: false, out string reason));
+        Assert.Contains("long", reason, StringComparison.OrdinalIgnoreCase);
+        Assert.True(TradFiTradabilityGate.ShouldBlockByLegNotTrading(
+            isTradFiCoin: true, longLegClosed: false, shortLegClosed: true, out string reasonShort));
+        Assert.Contains("short", reasonShort, StringComparison.OrdinalIgnoreCase);
+        Assert.False(TradFiTradabilityGate.ShouldBlockByLegNotTrading(
+            isTradFiCoin: false, longLegClosed: true, shortLegClosed: true, out _));
+    }
+
+    [Fact]
+    public void TradFiPairPurgeLogic_PreservesOpenAndArmed()
+    {
+        var pairs = new List<CarryTradePair>
+        {
+            new CarryTradePair { SecurityName = "TSLA", HasOpenPosition = true, PosLong = 1 },
+            new CarryTradePair { SecurityName = "NVDA", TradingExitArmed = true },
+            new CarryTradePair { SecurityName = "AMAT" },
+            new CarryTradePair { SecurityName = "BTC" }
+        };
+        var tradFi = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "TSLA", "NVDA", "AMAT" };
+
+        int removed = TradFiPairPurgeLogic.RemoveTradFiPairsFromList(pairs, tradFi, out int preserved);
+        Assert.Equal(1, removed);
+        Assert.Equal(2, preserved);
+        Assert.Equal(3, pairs.Count);
+        Assert.Contains(pairs, p => p.SecurityName == "TSLA");
+        Assert.Contains(pairs, p => p.SecurityName == "NVDA");
+        Assert.Contains(pairs, p => p.SecurityName == "BTC");
+        Assert.DoesNotContain(pairs, p => p.SecurityName == "AMAT");
     }
 
     [Fact]
