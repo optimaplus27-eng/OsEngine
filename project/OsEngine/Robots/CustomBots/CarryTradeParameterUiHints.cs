@@ -71,7 +71,19 @@ namespace OsEngine.Robots.Arbitrage
             Hint("Max Tabs Per Exchange (0=off)",
                 "Макс. число прогретых вкладок на одну биржу. Открытые ноги не ограничиваются. 0 = выкл.");
             Hint("Skip TradFi Perps",
-                "Не торговать TradFi-перпы (акции/товары). Снижает риск halt вне сессии.");
+                "On = не торговать TradFi. Off = торговать с сессией (equity RTH / commodity будни), Max TradFi Open, спредом и halt force-close.");
+            Hint("TradFi Entry Buffer After Open (min)",
+                "Минут после 09:30 ET до первого входа в equity TradFi. Default 5.");
+            Hint("TradFi Entry Buffer Before Close (min)",
+                "Минут до 16:00 ET — стоп новых входов equity TradFi. Default 30.");
+            Hint("Max TradFi Open Positions",
+                "Макс. одновременно открытых TradFi-пар (OpeningInProgress/open/armed). 0 = без лимита. Default 1.");
+            Hint("TradFi Max Entry Price Spread %",
+                "Отдельный порог спреда цены для TradFi (всегда при Skip=Off). Default 1.0%.");
+            Hint("TradFi Halt Force Close",
+                "При пустом стакане/offline ноги TradFi дольше порога — принудительно закрыть пару.");
+            Hint("TradFi Halt Force Close (min)",
+                "Сколько минут ждать halt/empty book перед force-close. Default 3.");
             Hint("Auto Update TradFi Coins",
                 "При refresh с Binance перезаписывать «TradFi Coins (CSV)» (union с ручными и Default).");
             Hint("Max Entry Price Spread Filter",

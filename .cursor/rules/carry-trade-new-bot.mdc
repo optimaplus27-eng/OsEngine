@@ -63,9 +63,11 @@ alwaysApply: false
 - **UI parameter hints (v1.6.101 / v1.6.103):** `ParamGuiSettings.SetParameterTooltip` — краткий RU-текст; hover/клик **только по колонке «Название параметра»** → ToolTip / `ParameterTooltipPopup`; колонка «Текущее значение» редактируется без popup. `CarryTradeParameterUiHints` (reuse платформенного API из Smart Money v1.5.9). Память: Dictionary tooltips bounded числом параметров; `CloseOpen` на dispose UI.
 - **Screener NRE (v1.6.102):** `BotTabScreener.TryCreateTab` — null-safe Find (`Connector` после `Delete()`); purge zombie tabs с `Connector==null` даже в safe mode; skip null `SecuritiesNames`. Память: без новых коллекций/таймеров.
 - **TradFi default list (v1.6.103):** `TradFiCoinRegistry.DefaultTradFiCoins` = Binance `TRADIFI_PERPETUAL` на 2026-07-16 + кросс-биржевые (UNH). `BuildMergedSet` = param + default + dynamic; без новых коллекций.
-- **Auto Update TradFi Coins (v1.6.104):** Open Filters bool (default On) — при `RefreshTradFiCoinsFromBinance` пишет `BuildAutoUpdateCsv` (union param+Default+Binance) в «TradFi Coins (CSV)»; Off = только RAM-динамика. Память: bool; эфемерные string/HashSet; reuse `_tradFiRefreshCts` Dispose.
+- **Auto Update TradFi Coins (v1.6.104):** вкладка TradFi bool (default On) — при `RefreshTradFiCoinsFromBinance` пишет `BuildAutoUpdateCsv` (union param+Default+Binance) в «TradFi Coins (CSV)»; Off = только RAM-динамика. Память: bool; эфемерные string/HashSet; reuse `_tradFiRefreshCts` Dispose.
 - **Portfolio board read (v1.6.105):** `ReadPortfolioResidualVolume` — `_LONG`/`_SHORT` Abs, ignore opposite; fallback Portfolio board; `ShouldSkipPortfolioJournalAudit` если PositionsOnBoard null. Память: эфемерные List на tick.
 - **Coin close reentry + TradeHistory extend (v1.6.106):** Open Filters `Coin Reentry Cooldown (min)` default 90, `Max Coin Entries / 24h` default 2; OI grace fail-safe если `EntryTime` пуст; TradeHistory +`time_armed_utc,ls_accounts_short,is_tradfi,is_best_pnl_entry,price_spread_close_pct`; `EntryForecastPnlPct` snapshot; `OrphanRecovery` classify. Память: 2 Dictionary prune; Clear в DeleteBot.
+- **TradFi session trading (v1.6.107 / PNL v1.3.93):** `Skip TradFi=Off` → equity RTH (ET 09:30–16:00 + buffers 5/30) / commodities weekday; Max TradFi Open=1; TradFi spread ≤1.0%; блок если другая пара open; halt empty book/offline → force close (`TradFiHalt`). Память: 6 params; `TradFiHaltSinceUtc` на паре.
+- **TradFi UI tab (v1.6.108):** вкладка **TradFi** — все TradFi-параметры (раньше в Open Filters). Память: без изменений.
 - **Post-fill exposure confirm (v1.6.83):** `OpenedLegExposureMatch` — contract count + notional USDT (2%/min $0.50) + journal vs portfolio board; confirm **только poll** (`MonitorOpeningInProgress`), не sync сразу после `ExecuteOpenPositions`.
 - Poll (v1.6.92): Interlocked `_pollRunning` + `_pollGeneration` (не `Monitor` — hung `ReloadSecurities` иначе держит lock вечно). Stuck ≥3 мин → abandon gen + сброс слота + restart timer; hard-timeout work ~2 мин между checkpoint; stale worker не трогает новый слот.
 - **Close limit+chase (v1.6.93 / A1):** штатные/rollback/hedge/orphan → `CloseAtLimit` + reprice за bid/ask (`Close Slippage %`, interval, chase timeout→market). Flatten без journal и force offline ≥3 мин — market.
@@ -135,6 +137,7 @@ alwaysApply: false
 
 ## 12. TradFi фильтр
 
+- Вкладка UI **TradFi** (v1.6.108): Skip, buffers, Max Open, spread, halt, Auto Update, Coins CSV.
 - `Skip TradFi Perps` default **on**; registry = manual CSV + `DefaultTradFiCoins` + dynamic Binance `TRADIFI_PERPETUAL`.
 - **v1.6.103:** дефолт обновлён (Binance 2026-07-16 + UNH и др. вне Binance); `BuildMergedSet` всегда мержит дефолт.
 - **v1.6.104:** `Auto Update TradFi Coins` (default On) — при screener/Regime refresh перезаписывает параметр CSV union'ом (ручные extras сохраняются); Off — параметр вручную.
@@ -191,7 +194,9 @@ alwaysApply: false
 - **Exchange direction slots (v1.6.100):** bool-параметр; эфемерные `HashSet<int>` long/short на open-tick; без instance-коллекций/таймеров/event-подписок.
 - **UI parameter hints (v1.6.101 / v1.6.103):** `_parameterTooltips` на `ParamGuiSettings` — Dictionary bounded числом параметров; popup только col0 (название); value col без ToolTipText/popup; Dispose через `ParameterTooltipPopup.CloseOpen`; без таймеров/event-подписок.
 - **TradFi default (v1.6.103):** const CSV string + эфемерный `HashSet` в `BuildMergedSet`; без instance/static коллекций/таймеров.
-- **Auto Update TradFi (v1.6.104):** bool-параметр; `BuildAutoUpdateCsv`/`SameCoinSet` — эфемерные HashSet/string; запись `_tradFiCoins.ValueString` на UI-thread; без новых таймеров/event-подписок (`_tradFiRefreshCts` уже Dispose в DeleteBot).
+- **Auto Update TradFi (v1.6.104):** bool-параметр (вкладка TradFi); `BuildAutoUpdateCsv`/`SameCoinSet` — эфемерные HashSet/string; запись `_tradFiCoins.ValueString` на UI-thread; без новых таймеров/event-подписок (`_tradFiRefreshCts` уже Dispose в DeleteBot).
+- **TradFi session + halt (v1.6.107 / PNL v1.3.93):** `TradFiSessionClock` / `TradFiTradabilityGate` — static helpers + bounded `UsHolidaysEt` / `DefaultCommodityCoins`; 6 StrategyParameter; `TradFiHaltSinceUtc` — один `DateTime` на `CarryTradePair` (CarryOver, сброс при book OK); `GetTradFiOpenCounts` — эфемерный snapshot iterate, без новых коллекций; без таймеров/event-подписок.
+- **TradFi UI tab (v1.6.108):** только tab string у `CreateParameter`; без новых полей/коллекций/таймеров.
 - **Portfolio board (v1.6.105):** suffix-aware residual + Portfolio fallback; skip audit при unavailable board; эфемерные List; без static/таймеров/event-подписок.
 - **Screener NRE (v1.6.102):** null-guards в `TryCreateTab`/`UpdateTabSettings`/`TabIsAlive`; purge `Connector==null` zombies; без новых коллекций/таймеров/event-подписок.
 - **Wake stale tabs (v1.6.98 / v1.6.99):** `_lastStaleTabWakeUtc` — один `DateTime`; throttle 2 мин / max 25 (UI force max 80) `ReconnectHard` per cycle; `ReconnectHard` отписывает candle events перед recreate series; UI filter=null (все биржи); без новых коллекций/таймеров/event-подписок.

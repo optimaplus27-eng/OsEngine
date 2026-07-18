@@ -176,6 +176,11 @@ namespace OsEngine.Robots.Arbitrage
                 return true;
             }
 
+            if (TryForceCloseTradFiHalt(pair, now, out reason))
+            {
+                return true;
+            }
+
             bool oiGrace = CarryTradeOiCascadeExitLogic.IsWithinPostOpenGrace(
                 CarryTradeOpeningInProgressLogic.IsOpeningInProgress(pair),
                 pair.EntryTime,
@@ -943,6 +948,56 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return tab.PriceBestBid <= 0m && tab.PriceBestAsk <= 0m;
+        }
+
+        /// <summary>
+        /// TradFi open + пустой стакан/offline дольше порога → force close (до armed/OI).
+        /// </summary>
+        private bool TryForceCloseTradFiHalt(CarryTradePair pair, DateTime now, out string reason)
+        {
+            reason = string.Empty;
+            if (pair == null || string.IsNullOrWhiteSpace(pair.SecurityName))
+            {
+                return false;
+            }
+
+            if (!IsTradFiCoinForHistory(pair.SecurityName))
+            {
+                pair.TradFiHaltSinceUtc = DateTime.MinValue;
+                return false;
+            }
+
+            Connections.ResolvePairTabs(pair, out BotTabSimple tLong, out BotTabSimple tShort);
+            bool longOk = tLong != null && tLong.IsConnected && !TabBookLooksEmpty(tLong);
+            bool shortOk = tShort != null && tShort.IsConnected && !TabBookLooksEmpty(tShort);
+
+            if (longOk && shortOk)
+            {
+                pair.TradFiHaltSinceUtc = DateTime.MinValue;
+                return false;
+            }
+
+            if (pair.TradFiHaltSinceUtc.Year <= 1970)
+            {
+                pair.TradFiHaltSinceUtc = now;
+            }
+
+            if (!TradFiTradabilityGate.ShouldForceCloseOnHalt(
+                    isTradFiOpen: true,
+                    haltForceCloseEnabled: TradFiHaltForceClose?.ValueBool ?? true,
+                    longBookOk: longOk,
+                    shortBookOk: shortOk,
+                    haltSinceUtc: pair.TradFiHaltSinceUtc,
+                    nowUtc: now,
+                    haltForceCloseMinutes: TradFiHaltForceCloseMin?.ValueInt ?? 3,
+                    out reason))
+            {
+                return false;
+            }
+
+            SendBotLog($"🛑 {pair.SecurityName}: {reason}", LogMessageType.System);
+            pair.FundingOpenWindowMissed = true;
+            return true;
         }
 
         private void LogArmedStuckIfNeeded(

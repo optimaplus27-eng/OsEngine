@@ -1752,6 +1752,47 @@ namespace OsEngine.Robots.Arbitrage
                 return false;
             }
 
+            bool isTradFi = _bot.IsTradFiCoinForHistory(pair.SecurityName);
+            if (isTradFi)
+            {
+                _bot.GetTradFiOpenCounts(pair, out int openTradFiCount, out int otherOpenPairsCount);
+                if (!TradFiTradabilityGate.CanEnterTradFi(
+                        _bot.SkipTradFiPerps.ValueBool,
+                        isTradFiCoin: true,
+                        isCommodity: _bot.IsCommodityTradFiCoin(pair.SecurityName),
+                        nowUtc: DateTime.UtcNow,
+                        bufferAfterOpenMinutes: _bot.TradFiEntryBufferAfterOpenMin.ValueInt,
+                        bufferBeforeCloseMinutes: _bot.TradFiEntryBufferBeforeCloseMin.ValueInt,
+                        openTradFiCount: openTradFiCount,
+                        maxTradFiOpenPositions: _bot.MaxTradFiOpenPositions.ValueInt,
+                        otherOpenPairsCount: otherOpenPairsCount,
+                        blockTradFiWhenAnyOpen: true,
+                        out string tradFiReason))
+                {
+                    _bot.SendBotLog(
+                        $"⛔ {pair.SecurityName}: TradFi gate — {tradFiReason}",
+                        LogMessageType.System);
+                    skipReason = tradFiReason;
+                    return false;
+                }
+
+                if (TradFiTradabilityGate.ShouldBlockByTradFiSpread(
+                        isTradFiCoin: true,
+                        skipTradFiPerps: _bot.SkipTradFiPerps.ValueBool,
+                        tradFiMaxEntryPriceSpreadPct: _bot.TradFiMaxEntryPriceSpreadPct.ValueDecimal,
+                        askLong,
+                        bidShort,
+                        out decimal tradFiSpreadPct,
+                        out string tradFiSpreadReason))
+                {
+                    _bot.SendBotLog(
+                        $"⛔ {pair.SecurityName}: TradFi Max Entry Spread — {tradFiSpreadReason}",
+                        LogMessageType.System);
+                    skipReason = $"TradFi спред {tradFiSpreadPct:F3}% выше лимита";
+                    return false;
+                }
+            }
+
             if (!_bot.TryGetPairVolume(tLong, tShort, out decimal volume, out string volumeReason))
             {
                 LogOpenSkip(

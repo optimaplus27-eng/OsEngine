@@ -95,6 +95,12 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterInt _warmTierMinutes;
         private StrategyParameterInt _maxTabsPerExchange;
         private StrategyParameterBool _skipTradFiPerps;
+        private StrategyParameterInt _tradFiEntryBufferAfterOpenMin;
+        private StrategyParameterInt _tradFiEntryBufferBeforeCloseMin;
+        private StrategyParameterInt _maxTradFiOpenPositions;
+        private StrategyParameterDecimal _tradFiMaxEntryPriceSpreadPct;
+        private StrategyParameterBool _tradFiHaltForceClose;
+        private StrategyParameterInt _tradFiHaltForceCloseMin;
         private StrategyParameterBool _autoUpdateTradFiCoins;
         private StrategyParameterBool _enableMaxEntryPriceSpreadFilter;
         private StrategyParameterDecimal _maxEntryPriceSpreadPct;
@@ -209,6 +215,13 @@ namespace OsEngine.Robots.Arbitrage
         internal StrategyParameterInt MaxWarmCoins => _maxWarmCoins;
         internal StrategyParameterInt WarmTierMinutes => _warmTierMinutes;
         internal StrategyParameterInt MaxTabsPerExchange => _maxTabsPerExchange;
+        internal StrategyParameterBool SkipTradFiPerps => _skipTradFiPerps;
+        internal StrategyParameterInt TradFiEntryBufferAfterOpenMin => _tradFiEntryBufferAfterOpenMin;
+        internal StrategyParameterInt TradFiEntryBufferBeforeCloseMin => _tradFiEntryBufferBeforeCloseMin;
+        internal StrategyParameterInt MaxTradFiOpenPositions => _maxTradFiOpenPositions;
+        internal StrategyParameterDecimal TradFiMaxEntryPriceSpreadPct => _tradFiMaxEntryPriceSpreadPct;
+        internal StrategyParameterBool TradFiHaltForceClose => _tradFiHaltForceClose;
+        internal StrategyParameterInt TradFiHaltForceCloseMin => _tradFiHaltForceCloseMin;
         internal StrategyParameterBool EnableMaxEntryPriceSpreadFilter => _enableMaxEntryPriceSpreadFilter;
         internal StrategyParameterDecimal MaxEntryPriceSpreadPct => _maxEntryPriceSpreadPct;
         internal StrategyParameterBool EnableShortLegSqueezeFilter => _enableShortLegSqueezeFilter;
@@ -501,20 +514,29 @@ namespace OsEngine.Robots.Arbitrage
             // 0 = тиринг выключен (поведение как раньше: только кап по количеству).
             _warmTierMinutes = CreateParameter("Warm Tier Minutes (0=off)", 120, 0, 1440, 1, openFilters);
             _maxTabsPerExchange = CreateParameter("Max Tabs Per Exchange (0=off)", 6, 0, 50, 1, openFilters);
-            // TradFi-перпы Binance (акции/товары/pre-market: TSLA, NVDA, XAU, SKHYNIX…) сканер v1.8.1
-            // экспортирует наравне с криптой. Они торгуются только в часы соответствующего рынка и
-            // встают на halt/выходных — окна торгов и стопы у разных бирж расходятся, риск незакрытой
-            // ноги. По умолчанию executor их НЕ торгует. Список — базовые монеты (как в CSV/Screener).
-            _skipTradFiPerps = CreateParameter("Skip TradFi Perps", true, openFilters);
-            // При плановом refresh с Binance перезаписывает «TradFi Coins (CSV)» union(param, Default, Binance).
-            // Off = динамика только в RAM (параметр вручную). keep-last-good при ошибке REST.
-            _autoUpdateTradFiCoins = CreateParameter("Auto Update TradFi Coins", true, openFilters);
             _enableMaxEntryPriceSpreadFilter = CreateParameter("Max Entry Price Spread Filter", false, openFilters);
             _maxEntryPriceSpreadPct = CreateParameter("Max Entry Price Spread %", 1.5m, 0.1m, 20m, 0.1m, openFilters);
             _enableShortLegSqueezeFilter = CreateParameter("Short Leg Squeeze Filter", true, openFilters);
             _shortLegSqueezeMinLsAccounts = CreateParameter("Short Leg Squeeze Min L/S Accounts", 0.8m, 0.1m, 3m, 0.05m, openFilters);
             _shortLegSqueezeMaxFundingPct = CreateParameter("Short Leg Squeeze Max Funding %", 0.1m, 0.01m, 1m, 0.01m, openFilters);
-            _tradFiCoins = CreateParameter("TradFi Coins (CSV)", TradFiCoinRegistry.DefaultTradFiCoins, openFilters);
+
+            // TradFi: отдельная вкладка (сессия equity/commodity, лимиты, halt, список монет).
+            const string tradFiTab = "TradFi";
+            // On = не грузить/не торговать. Off = торговать с сессионными гейтами (RTH/commodity).
+            _skipTradFiPerps = CreateParameter("Skip TradFi Perps", true, tradFiTab);
+            _tradFiEntryBufferAfterOpenMin = CreateParameter(
+                "TradFi Entry Buffer After Open (min)", 5, 0, 60, 1, tradFiTab);
+            _tradFiEntryBufferBeforeCloseMin = CreateParameter(
+                "TradFi Entry Buffer Before Close (min)", 30, 0, 120, 5, tradFiTab);
+            _maxTradFiOpenPositions = CreateParameter("Max TradFi Open Positions", 1, 0, 10, 1, tradFiTab);
+            _tradFiMaxEntryPriceSpreadPct = CreateParameter(
+                "TradFi Max Entry Price Spread %", 1.0m, 0.1m, 20m, 0.1m, tradFiTab);
+            _tradFiHaltForceClose = CreateParameter("TradFi Halt Force Close", true, tradFiTab);
+            _tradFiHaltForceCloseMin = CreateParameter(
+                "TradFi Halt Force Close (min)", 3, 1, 60, 1, tradFiTab);
+            // При плановом refresh с Binance перезаписывает «TradFi Coins (CSV)» union(param, Default, Binance).
+            _autoUpdateTradFiCoins = CreateParameter("Auto Update TradFi Coins", true, tradFiTab);
+            _tradFiCoins = CreateParameter("TradFi Coins (CSV)", TradFiCoinRegistry.DefaultTradFiCoins, tradFiTab);
 
             const string telegramTab = "Telegram (доп.)";
             _secondTgEnabled = CreateParameter("Доп. Telegram вкл.", false, telegramTab);
@@ -655,6 +677,43 @@ namespace OsEngine.Robots.Arbitrage
         internal bool IsTradFiCoinForHistory(string coin) =>
             TradFiCoinRegistry.IsTradFiCoin(coin, GetTradFiMergedSet());
 
+        internal bool IsCommodityTradFiCoin(string coin) =>
+            TradFiCoinRegistry.IsCommodityTradFi(coin);
+
+        /// <summary>
+        /// Счётчики открытых пар для TradFi entry-гейтов (snapshot active pairs).
+        /// </summary>
+        internal void GetTradFiOpenCounts(
+            CarryTradePair candidate,
+            out int openTradFiCount,
+            out int otherOpenPairsCount)
+        {
+            openTradFiCount = 0;
+            otherOpenPairsCount = 0;
+            IReadOnlyList<CarryTradePair> pairs = Connections?.GetActiveTradePairsSnapshot();
+            if (pairs == null)
+            {
+                return;
+            }
+
+            openTradFiCount = TradFiTradabilityGate.CountOpenTradFiPairs(pairs, IsTradFiCoinForHistory);
+
+            foreach (CarryTradePair p in pairs)
+            {
+                if (p == null || ReferenceEquals(p, candidate))
+                {
+                    continue;
+                }
+
+                if (OpenPositionConnectionPolicy.PairHasOpenLegs(p) ||
+                    CarryTradeOpeningInProgressLogic.IsOpeningInProgress(p) ||
+                    p.TradingExitArmed)
+                {
+                    otherOpenPairsCount++;
+                }
+            }
+        }
+
         internal void RegisterCoinOpenForEntryLimit(string coin, DateTime openUtc)
         {
             lock (_sync)
@@ -757,7 +816,7 @@ namespace OsEngine.Robots.Arbitrage
         /// Подтягивает актуальные базовые монеты TradFi-перпов с Binance и обновляет динамический
         /// блок-лист. Fire-and-forget из планового screener-refresh; не блокирует UI. keep-last-good:
         /// при ошибке прошлый набор сохраняется. При «Auto Update TradFi Coins» также перезаписывает
-        /// параметр Open Filters «TradFi Coins (CSV)» (union param+Default+Binance).
+        /// параметр вкладки TradFi «TradFi Coins (CSV)» (union param+Default+Binance).
         /// </summary>
         internal void RefreshTradFiCoinsFromBinance()
         {

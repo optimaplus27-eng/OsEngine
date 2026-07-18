@@ -18,14 +18,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.106", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.108", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.92", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.94", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -5209,6 +5209,98 @@ public class FundingSignalCarryTradeSupportTests
         Assert.False(CarryTradeCoinCloseReentryLogic.IsBlocked(
             closes, opens, "TLM", t0.AddMinutes(91),
             cooldownMinutes: 90, maxEntriesPer24h: 2, out _));
+    }
+
+    [Fact]
+    public void TradFiSessionClock_EquityRth_AndCommodityWeekday()
+    {
+        // Friday 2026-07-17 14:00 ET = 18:00 UTC — inside RTH with buffers 5/30.
+        DateTime friMid = new DateTime(2026, 7, 17, 18, 0, 0, DateTimeKind.Utc);
+        Assert.True(TradFiSessionClock.IsUsEquityRegularSession(friMid, 5, 30, out _));
+        Assert.True(TradFiSessionClock.IsCommodityWeekdaySession(friMid, out _));
+
+        // Near close: 15:40 ET = 19:40 UTC with buffer 30 → blocked.
+        DateTime nearClose = new DateTime(2026, 7, 17, 19, 40, 0, DateTimeKind.Utc);
+        Assert.False(TradFiSessionClock.IsUsEquityRegularSession(nearClose, 5, 30, out string nearReason));
+        Assert.Contains("close", nearReason, StringComparison.OrdinalIgnoreCase);
+
+        // Saturday — weekend for both.
+        DateTime sat = new DateTime(2026, 7, 18, 18, 0, 0, DateTimeKind.Utc);
+        Assert.False(TradFiSessionClock.IsUsEquityRegularSession(sat, 5, 30, out _));
+        Assert.False(TradFiSessionClock.IsCommodityWeekdaySession(sat, out _));
+
+        // US holiday 2026-07-03.
+        DateTime holiday = new DateTime(2026, 7, 3, 18, 0, 0, DateTimeKind.Utc);
+        Assert.False(TradFiSessionClock.IsUsEquityRegularSession(holiday, 5, 30, out string holReason));
+        Assert.Contains("holiday", holReason, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void TradFiTradabilityGate_CanEnter_AndHalt()
+    {
+        DateTime friMid = new DateTime(2026, 7, 17, 18, 0, 0, DateTimeKind.Utc);
+        Assert.True(TradFiTradabilityGate.CanEnterTradFi(
+            skipTradFiPerps: false,
+            isTradFiCoin: true,
+            isCommodity: false,
+            nowUtc: friMid,
+            bufferAfterOpenMinutes: 5,
+            bufferBeforeCloseMinutes: 30,
+            openTradFiCount: 0,
+            maxTradFiOpenPositions: 1,
+            otherOpenPairsCount: 0,
+            blockTradFiWhenAnyOpen: true,
+            out _));
+
+        Assert.False(TradFiTradabilityGate.CanEnterTradFi(
+            skipTradFiPerps: false,
+            isTradFiCoin: true,
+            isCommodity: false,
+            nowUtc: friMid,
+            bufferAfterOpenMinutes: 5,
+            bufferBeforeCloseMinutes: 30,
+            openTradFiCount: 1,
+            maxTradFiOpenPositions: 1,
+            otherOpenPairsCount: 0,
+            blockTradFiWhenAnyOpen: true,
+            out string maxReason));
+        Assert.Contains("max open", maxReason, StringComparison.OrdinalIgnoreCase);
+
+        Assert.False(TradFiTradabilityGate.CanEnterTradFi(
+            skipTradFiPerps: false,
+            isTradFiCoin: true,
+            isCommodity: false,
+            nowUtc: friMid,
+            bufferAfterOpenMinutes: 5,
+            bufferBeforeCloseMinutes: 30,
+            openTradFiCount: 0,
+            maxTradFiOpenPositions: 1,
+            otherOpenPairsCount: 1,
+            blockTradFiWhenAnyOpen: true,
+            out string otherReason));
+        Assert.Contains("other pairs", otherReason, StringComparison.OrdinalIgnoreCase);
+
+        Assert.True(TradFiCoinRegistry.IsCommodityTradFi("XAU"));
+        Assert.False(TradFiCoinRegistry.IsCommodityTradFi("TSLA"));
+
+        DateTime haltSince = friMid.AddMinutes(-5);
+        Assert.True(TradFiTradabilityGate.ShouldForceCloseOnHalt(
+            isTradFiOpen: true,
+            haltForceCloseEnabled: true,
+            longBookOk: false,
+            shortBookOk: true,
+            haltSinceUtc: haltSince,
+            nowUtc: friMid,
+            haltForceCloseMinutes: 3,
+            out string haltReason));
+        Assert.Contains("tradfi-halt", haltReason, StringComparison.OrdinalIgnoreCase);
+
+        Assert.Equal(
+            CarryTradeTradeHistoryArchiveLogic.ExitKindTradFiHalt,
+            CarryTradeTradeHistoryArchiveLogic.ClassifyExitKind(
+                "tradfi-halt force-close: book/offline ≥3m",
+                tradingExitArmed: false,
+                fundingSettlementCount: 0));
     }
 
     [Fact]

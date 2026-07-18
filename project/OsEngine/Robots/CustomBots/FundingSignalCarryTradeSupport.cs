@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.106";
+        public const string Version = "1.6.108";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -46,7 +46,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.92";
+        public const string Version = "1.3.94";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -89,7 +89,7 @@ namespace OsEngine.Robots.Arbitrage
         }
 
         /// <summary>
-        /// CSV для параметра Open Filters «TradFi Coins (CSV)»: union(param, Default, Binance), sorted.
+        /// CSV для параметра вкладки TradFi «TradFi Coins (CSV)»: union(param, Default, Binance), sorted.
         /// Сохраняет ручные кросс-биржевые тикеры (UNH…) и подтягивает новые с Binance.
         /// </summary>
         public static string BuildAutoUpdateCsv(string parameterCsv, IReadOnlyCollection<string> dynamicCoins) =>
@@ -133,6 +133,25 @@ namespace OsEngine.Robots.Arbitrage
             return mergedSet.Contains(coin.Trim());
         }
 
+        /// <summary>
+        /// Commodity-подобные TradFi (металлы/энергия). Остальные TradFi считаются equity-like (US RTH).
+        /// </summary>
+        public static readonly HashSet<string> DefaultCommodityCoins = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "XAU", "XAG", "XPD", "XPT", "COPPER", "NATGAS", "CL", "BZ", "URNM"
+        };
+
+        public static bool IsCommodityTradFi(string coin, ISet<string> commoditySet = null)
+        {
+            if (string.IsNullOrWhiteSpace(coin))
+            {
+                return false;
+            }
+
+            ISet<string> set = commoditySet ?? DefaultCommodityCoins;
+            return set.Contains(coin.Trim());
+        }
+
         private static void MergeCsv(HashSet<string> set, string csv)
         {
             if (string.IsNullOrWhiteSpace(csv))
@@ -148,6 +167,278 @@ namespace OsEngine.Robots.Arbitrage
                     set.Add(trimmed);
                 }
             }
+        }
+    }
+
+    /// <summary>
+    /// Сессии TradFi: equity = US RTH (09:30–16:00 ET); commodity = будни ET (не выходные).
+    /// Праздники США — общий блок на вход. TimeZone: Eastern Standard Time / America/New_York.
+    /// </summary>
+    public static class TradFiSessionClock
+    {
+        // US federal holidays (observed dates) 2025–2027 — достаточно для v1 без внешнего API.
+        private static readonly HashSet<string> UsHolidaysEt = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "2025-01-01", "2025-01-20", "2025-02-17", "2025-04-18", "2025-05-26", "2025-06-19",
+            "2025-07-04", "2025-09-01", "2025-11-27", "2025-12-25",
+            "2026-01-01", "2026-01-19", "2026-02-16", "2026-04-03", "2026-05-25", "2026-06-19",
+            "2026-07-03", "2026-09-07", "2026-11-26", "2026-12-25",
+            "2027-01-01", "2027-01-18", "2027-02-15", "2027-03-26", "2027-05-31", "2027-06-18",
+            "2027-07-05", "2027-09-06", "2027-11-25", "2027-12-24"
+        };
+
+        public static TimeZoneInfo ResolveEasternTimeZone()
+        {
+            try
+            {
+                return TimeZoneInfo.FindSystemTimeZoneById("Eastern Standard Time");
+            }
+            catch (TimeZoneNotFoundException)
+            {
+                return TimeZoneInfo.FindSystemTimeZoneById("America/New_York");
+            }
+        }
+
+        public static DateTime ToEastern(DateTime utc, TimeZoneInfo et = null)
+        {
+            DateTime u = utc.Kind == DateTimeKind.Unspecified
+                ? DateTime.SpecifyKind(utc, DateTimeKind.Utc)
+                : utc.ToUniversalTime();
+            return TimeZoneInfo.ConvertTimeFromUtc(u, et ?? ResolveEasternTimeZone());
+        }
+
+        public static bool IsUsHoliday(DateTime etDate)
+        {
+            string key = etDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            return UsHolidaysEt.Contains(key);
+        }
+
+        public static bool IsUsEquityRegularSession(
+            DateTime nowUtc,
+            int bufferAfterOpenMinutes,
+            int bufferBeforeCloseMinutes,
+            out string reason)
+        {
+            reason = string.Empty;
+            TimeZoneInfo etz = ResolveEasternTimeZone();
+            DateTime et = ToEastern(nowUtc, etz);
+
+            if (et.DayOfWeek == DayOfWeek.Saturday || et.DayOfWeek == DayOfWeek.Sunday)
+            {
+                reason = "tradfi-session: weekend (equity RTH)";
+                return false;
+            }
+
+            if (IsUsHoliday(et.Date))
+            {
+                reason = "tradfi-holiday: US holiday (equity)";
+                return false;
+            }
+
+            TimeSpan t = et.TimeOfDay;
+            TimeSpan open = new TimeSpan(9, 30, 0);
+            TimeSpan close = new TimeSpan(16, 0, 0);
+            TimeSpan entryStart = open.Add(TimeSpan.FromMinutes(Math.Max(0, bufferAfterOpenMinutes)));
+            TimeSpan entryEnd = close.Add(-TimeSpan.FromMinutes(Math.Max(0, bufferBeforeCloseMinutes)));
+
+            if (entryEnd <= entryStart)
+            {
+                reason = "tradfi-session: buffers collapse RTH window";
+                return false;
+            }
+
+            if (t < entryStart)
+            {
+                reason = "tradfi-session: before equity RTH (+buffer)";
+                return false;
+            }
+
+            if (t >= entryEnd)
+            {
+                reason = "tradfi-session: near/after equity close (−buffer)";
+                return false;
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Commodity crypto-перпы: будни ET, не праздник; без узкого RTH (почти 24/5).
+        /// </summary>
+        public static bool IsCommodityWeekdaySession(DateTime nowUtc, out string reason)
+        {
+            reason = string.Empty;
+            DateTime et = ToEastern(nowUtc);
+
+            if (et.DayOfWeek == DayOfWeek.Saturday || et.DayOfWeek == DayOfWeek.Sunday)
+            {
+                reason = "tradfi-session: weekend (commodity)";
+                return false;
+            }
+
+            if (IsUsHoliday(et.Date))
+            {
+                reason = "tradfi-holiday: US holiday (commodity)";
+                return false;
+            }
+
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Гейты входа/force-close для TradFi (сессия, лимит позиций, спред, halt).
+    /// </summary>
+    public static class TradFiTradabilityGate
+    {
+        public static bool ShouldLoadTradFiPair(bool skipTradFiPerps) => !skipTradFiPerps;
+
+        public static bool CanEnterTradFi(
+            bool skipTradFiPerps,
+            bool isTradFiCoin,
+            bool isCommodity,
+            DateTime nowUtc,
+            int bufferAfterOpenMinutes,
+            int bufferBeforeCloseMinutes,
+            int openTradFiCount,
+            int maxTradFiOpenPositions,
+            int otherOpenPairsCount,
+            bool blockTradFiWhenAnyOpen,
+            out string reason)
+        {
+            reason = string.Empty;
+            if (!isTradFiCoin)
+            {
+                return true;
+            }
+
+            if (skipTradFiPerps)
+            {
+                reason = "tradfi: Skip TradFi Perps On";
+                return false;
+            }
+
+            if (maxTradFiOpenPositions > 0 && openTradFiCount >= maxTradFiOpenPositions)
+            {
+                reason = $"tradfi: max open {openTradFiCount}/{maxTradFiOpenPositions}";
+                return false;
+            }
+
+            if (blockTradFiWhenAnyOpen && otherOpenPairsCount > 0)
+            {
+                reason = "tradfi: blocked while other pairs open (no Best PNL with open)";
+                return false;
+            }
+
+            if (isCommodity)
+            {
+                return TradFiSessionClock.IsCommodityWeekdaySession(nowUtc, out reason);
+            }
+
+            return TradFiSessionClock.IsUsEquityRegularSession(
+                nowUtc,
+                bufferAfterOpenMinutes,
+                bufferBeforeCloseMinutes,
+                out reason);
+        }
+
+        public static bool ShouldBlockByTradFiSpread(
+            bool isTradFiCoin,
+            bool skipTradFiPerps,
+            decimal tradFiMaxEntryPriceSpreadPct,
+            decimal askLong,
+            decimal bidShort,
+            out decimal spreadPct,
+            out string reason)
+        {
+            spreadPct = 0m;
+            reason = string.Empty;
+            if (!isTradFiCoin || skipTradFiPerps || tradFiMaxEntryPriceSpreadPct <= 0m)
+            {
+                return false;
+            }
+
+            return CarryTradeEntrySpreadFilterLogic.ShouldBlockEntry(
+                filterEnabled: true,
+                maxSpreadPct: tradFiMaxEntryPriceSpreadPct,
+                askLong,
+                bidShort,
+                out spreadPct,
+                out reason);
+        }
+
+        /// <summary>
+        /// Force-close: TradFi open + пустой стакан/офлайн ноги дольше порога.
+        /// </summary>
+        public static bool ShouldForceCloseOnHalt(
+            bool isTradFiOpen,
+            bool haltForceCloseEnabled,
+            bool longBookOk,
+            bool shortBookOk,
+            DateTime haltSinceUtc,
+            DateTime nowUtc,
+            int haltForceCloseMinutes,
+            out string reason)
+        {
+            reason = string.Empty;
+            if (!isTradFiOpen || !haltForceCloseEnabled || haltForceCloseMinutes <= 0)
+            {
+                return false;
+            }
+
+            if (longBookOk && shortBookOk)
+            {
+                return false;
+            }
+
+            if (haltSinceUtc.Year <= 1970)
+            {
+                return false;
+            }
+
+            double minutes = (nowUtc.ToUniversalTime() - haltSinceUtc.ToUniversalTime()).TotalMinutes;
+            if (minutes < haltForceCloseMinutes)
+            {
+                return false;
+            }
+
+            reason =
+                $"tradfi-halt force-close: book/offline ≥{haltForceCloseMinutes}m " +
+                $"(longOk={longBookOk}, shortOk={shortBookOk})";
+            return true;
+        }
+
+        public static int CountOpenTradFiPairs(
+            IEnumerable<CarryTradePair> pairs,
+            Func<string, bool> isTradFiCoin)
+        {
+            if (pairs == null || isTradFiCoin == null)
+            {
+                return 0;
+            }
+
+            int n = 0;
+            foreach (CarryTradePair p in pairs)
+            {
+                if (p == null || string.IsNullOrWhiteSpace(p.SecurityName))
+                {
+                    continue;
+                }
+
+                if (!isTradFiCoin(p.SecurityName))
+                {
+                    continue;
+                }
+
+                if (OpenPositionConnectionPolicy.PairHasOpenLegs(p) ||
+                    CarryTradeOpeningInProgressLogic.IsOpeningInProgress(p) ||
+                    p.TradingExitArmed)
+                {
+                    n++;
+                }
+            }
+
+            return n;
         }
     }
 
@@ -7766,6 +8057,8 @@ namespace OsEngine.Robots.Arbitrage
         public decimal EntryLsAccountsShort { get; set; }
         public bool IsTradFiEntry { get; set; }
         public bool IsBestPnlEntry { get; set; }
+        /// <summary>Runtime: с какого момента TradFi-нога без стакана/offline (halt force-close).</summary>
+        public DateTime TradFiHaltSinceUtc { get; set; }
 
         // Runtime-only (PNL OI cascade exit): live ΔOI за lookback-окно.
         public DateTime LastOiCascadeSampleUtc { get; set; }
@@ -7961,6 +8254,7 @@ namespace OsEngine.Robots.Arbitrage
             target.EntryLsAccountsShort = source.EntryLsAccountsShort;
             target.IsTradFiEntry = source.IsTradFiEntry;
             target.IsBestPnlEntry = source.IsBestPnlEntry;
+            target.TradFiHaltSinceUtc = source.TradFiHaltSinceUtc;
             if (source.EstimatedPnl != 0m && target.EstimatedPnl == 0m)
             {
                 target.EstimatedPnl = source.EstimatedPnl;
@@ -8267,6 +8561,7 @@ namespace OsEngine.Robots.Arbitrage
         public const string ExitKindArmedOther = "ArmedOther";
         public const string ExitKindHold = "Hold";
         public const string ExitKindOrphanRecovery = "OrphanRecovery";
+        public const string ExitKindTradFiHalt = "TradFiHalt";
         public const string ExitKindUnknown = "Unknown";
 
         public static string ClassifyExitKind(
@@ -8284,6 +8579,11 @@ namespace OsEngine.Robots.Arbitrage
             if (IsOiCascadeDetail(detail))
             {
                 return ExitKindOiCascade;
+            }
+
+            if (detail.IndexOf("tradfi-halt", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return ExitKindTradFiHalt;
             }
 
             if (detail.IndexOf("recovery", StringComparison.OrdinalIgnoreCase) >= 0 ||

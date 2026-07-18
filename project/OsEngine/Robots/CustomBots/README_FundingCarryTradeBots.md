@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.7`, **Executor PNL `v1.3.92`** (CarryTradeCore `v1.6.106`), FundingSignals `v1.3.1`, **Smart Money Scanner `v1.2.0` / Executor `v1.4.3`**, **ManagerBot `v1.0.7`**. MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.7`, **Executor PNL `v1.3.94`** (CarryTradeCore `v1.6.108`), FundingSignals `v1.3.1`, **Smart Money Scanner `v1.2.0` / Executor `v1.4.3`**, **ManagerBot `v1.0.7`**. MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -797,11 +797,32 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.7** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.106** |
-| FundingSignalCarryTradePNLBot | **1.3.92** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.108** |
+| FundingSignalCarryTradePNLBot | **1.3.94** |
 | FundingSignalsService | **1.3.1** |
 | SmartMoneyDivergenceScannerBot / ExecutorBot | **1.2.0 / 1.4.2** |
 | Microsoft.Playwright | 1.50.0 |
+
+### Carry v1.6.108 / PNL v1.3.94 (2026-07-18) — UI вкладка TradFi
+
+**Core:** все TradFi-параметры перенесены с Open Filters на вкладку **TradFi** (`Skip`, buffers, Max Open, spread, halt, Auto Update, Coins CSV). Логика без изменений.
+
+**Память:** без изменений (только tab string у `CreateParameter`).
+
+### Carry v1.6.107 / PNL v1.3.93 (2026-07-18) — TradFi session trading + halt force-close
+
+**Согласовано:** equity + commodities; halt на открытой позиции → force close; Max TradFi Open=1; буферы 30/5; TradFi spread ≤1.0%.
+
+**Core (v1.6.107):**
+- `TradFiSessionClock` / `TradFiTradabilityGate`: equity US RTH 09:30–16:00 ET (+buffer after open / −buffer before close); commodities (XAU/XAG/…) — будни ET, не праздник.
+- Вкладка **TradFi**: `TradFi Entry Buffer After/Before Close`, `Max TradFi Open Positions`, `TradFi Max Entry Price Spread %`, `TradFi Halt Force Close` + `(min)`.
+- `Skip TradFi Perps=Off` → загрузка TradFi + session/spread/max-1 gates; блок входа если уже есть любая другая open-пара.
+- Runtime `TradFiHaltSinceUtc` на паре (CarryOver).
+
+**PNL (v1.3.93):**
+- `ShouldCloseOpenPair`: empty book / offline ноги ≥ N мин → force close; `exit_kind=TradFiHalt`.
+
+**Память:** 6 StrategyParameter; 1 DateTime на пару; без новых коллекций/таймеров.
 
 ### Carry v1.6.106 / PNL v1.3.92 (2026-07-18) — zero-settlement, coin cooldown, TradeHistory
 
@@ -1381,7 +1402,7 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 
 ### Executor v1.6.104 (2026-07-17) — Auto Update TradFi Coins (core)
 
-- Open Filters `Auto Update TradFi Coins`; пишет CSV при Binance refresh.
+- Вкладка TradFi `Auto Update TradFi Coins`; пишет CSV при Binance refresh.
 - UI Version: `1.3.90 (core 1.6.104)`.
 
 ### Executor PnL v1.3.89 (2026-07-17) — `FundingSignalCarryTradePNLBot` (production)
@@ -2251,7 +2272,7 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 ### Executor v1.6.10 (2026-06-29)
 
 - **Фильтр TradFi-перпов на стороне executor — защита от риска незакрытой ноги вне торговой сессии.** После фикса сканера v1.8.1 в CSV приходят TradFi-перпы Binance (акции/товары/pre-market: TSLA, NVDA, XAU, SKHYNIX, BRKB…). Они торгуются только в часы соответствующего рынка (US/KR equity, товарные сессии), встают на halt и на выходных, и окна торгов/стопы у разных бирж расходятся — открытая carry-пара рискует остаться с одной ногой.
-  - **Параметр `Skip TradFi Perps`** (вкладка Open Filters, по умолчанию **вкл.**) — пары, чья монета в списке TradFi, не загружаются из CSV (фильтр в `LoadPairsFromSignals` до создания пар/подключения).
+  - **Параметр `Skip TradFi Perps`** (вкладка TradFi, по умолчанию **вкл.**) — пары, чья монета в списке TradFi, не загружаются из CSV (фильтр в `LoadPairsFromSignals` до создания пар/подключения).
   - **Параметр `TradFi Coins (CSV)`** — редактируемый список базовых монет (дефолт = TradFi Binance на 2026-07-16 + кросс-биржевые вроде UNH). При Auto Update актуализируется с Binance. Сверяется с базовой монетой сигнала (как в CSV/Screener), регистронезависимо.
   - **Параметр `Auto Update TradFi Coins`** (Open Filters, default On) — писать объединённый список в CSV при refresh.
   - В лог: `🚫 Пропущено TradFi-перпов: N монет (…)`.
