@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.7`, **Executor PNL `v1.3.95`** (CarryTradeCore `v1.6.109`), FundingSignals `v1.3.1`, **Smart Money Scanner `v1.2.0` / Executor `v1.4.3`**, **ManagerBot `v1.0.7`**. MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.7`, **Executor PNL `v1.3.96`** (CarryTradeCore `v1.6.110`), FundingSignals `v1.3.1`, **Smart Money Scanner `v1.2.0` / Executor `v1.4.3`**, **ManagerBot `v1.0.7`**. MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -797,11 +797,20 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.7** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.109** |
-| FundingSignalCarryTradePNLBot | **1.3.95** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.110** |
+| FundingSignalCarryTradePNLBot | **1.3.96** |
 | FundingSignalsService | **1.3.1** |
 | SmartMoneyDivergenceScannerBot / ExecutorBot | **1.2.0 / 1.4.2** |
 | Microsoft.Playwright | 1.50.0 |
+
+### Carry v1.6.110 / PNL v1.3.96 (2026-07-18) — per-exchange TradFi session + Activ/book
+
+**Core:**
+- `TradFiExchangeSessionMap`: binance equity=RTH, bybit=WeekdayEt, okx/bitget=AlwaysOpen; commodity — WeekdayEt / AlwaysOpen; unknown → RTH.
+- Вход = **US clock AND** обе биржи в map-сессии AND `Activ+book` (Unknown+book fail-open; Close блок).
+- Не расширяет US RTH для equity — map только ужесточает.
+
+**Память:** static Dictionary defaults (4 ключа ×2); без instance-коллекций/таймеров.
 
 ### Carry v1.6.109 / PNL v1.3.95 (2026-07-18) — TradFi harden (TRADING / TG halt / Purge preserve)
 

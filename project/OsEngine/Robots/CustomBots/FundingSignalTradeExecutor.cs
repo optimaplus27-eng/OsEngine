@@ -1756,6 +1756,8 @@ namespace OsEngine.Robots.Arbitrage
             if (isTradFi)
             {
                 _bot.GetTradFiOpenCounts(pair, out int openTradFiCount, out int otherOpenPairsCount);
+                string longExId = _bot.ResolveExchangeIdByScreenerIndex(pair.LongExIdx);
+                string shortExId = _bot.ResolveExchangeIdByScreenerIndex(pair.ShortExIdx);
                 if (!TradFiTradabilityGate.CanEnterTradFi(
                         _bot.SkipTradFiPerps.ValueBool,
                         isTradFiCoin: true,
@@ -1767,6 +1769,8 @@ namespace OsEngine.Robots.Arbitrage
                         maxTradFiOpenPositions: _bot.MaxTradFiOpenPositions.ValueInt,
                         otherOpenPairsCount: otherOpenPairsCount,
                         blockTradFiWhenAnyOpen: true,
+                        longExchangeId: longExId,
+                        shortExchangeId: shortExId,
                         out string tradFiReason))
                 {
                     _bot.SendBotLog(
@@ -1804,6 +1808,35 @@ namespace OsEngine.Robots.Arbitrage
                         $"⛔ {pair.SecurityName}: TradFi gate — {notTradingReason}",
                         LogMessageType.System);
                     skipReason = notTradingReason;
+                    return false;
+                }
+
+                bool longActiv = tLong?.Security?.State == SecurityStateType.Activ;
+                bool shortActiv = tShort?.Security?.State == SecurityStateType.Activ;
+                bool longUnknown = tLong?.Security == null
+                    || tLong.Security.State == SecurityStateType.UnKnown;
+                bool shortUnknown = tShort?.Security == null
+                    || tShort.Security.State == SecurityStateType.UnKnown;
+                bool longBookOk = TradFiTradabilityGate.IsTabBookOk(
+                    tLong?.PriceBestBid ?? 0m,
+                    tLong?.PriceBestAsk ?? 0m);
+                bool shortBookOk = TradFiTradabilityGate.IsTabBookOk(
+                    tShort?.PriceBestBid ?? 0m,
+                    tShort?.PriceBestAsk ?? 0m);
+                if (TradFiTradabilityGate.ShouldBlockByLegsNotActivAndBook(
+                        isTradFiCoin: true,
+                        longActiv,
+                        shortActiv,
+                        longUnknown,
+                        shortUnknown,
+                        longBookOk,
+                        shortBookOk,
+                        out string activBookReason))
+                {
+                    _bot.SendBotLog(
+                        $"⛔ {pair.SecurityName}: TradFi gate — {activBookReason}",
+                        LogMessageType.System);
+                    skipReason = activBookReason;
                     return false;
                 }
             }

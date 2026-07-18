@@ -680,6 +680,16 @@ namespace OsEngine.Robots.Arbitrage
         internal bool IsCommodityTradFiCoin(string coin) =>
             TradFiCoinRegistry.IsCommodityTradFi(coin);
 
+        internal string ResolveExchangeIdByScreenerIndex(int screenerIdx)
+        {
+            if (screenerIdx < 0 || screenerIdx >= _exchangeIds.Count)
+            {
+                return string.Empty;
+            }
+
+            return _exchangeIds[screenerIdx]?.ValueString?.Trim() ?? string.Empty;
+        }
+
         /// <summary>
         /// Счётчики открытых пар для TradFi entry-гейтов (snapshot active pairs).
         /// </summary>

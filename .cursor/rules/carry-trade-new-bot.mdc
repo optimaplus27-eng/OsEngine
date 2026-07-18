@@ -69,6 +69,7 @@ alwaysApply: false
 - **TradFi session trading (v1.6.107 / PNL v1.3.93):** `Skip TradFi=Off` → equity RTH (ET 09:30–16:00 + buffers 5/30) / commodities weekday; Max TradFi Open=1; TradFi spread ≤1.0%; блок если другая пара open; halt empty book/offline → force close (`TradFiHalt`). Память: 6 params; `TradFiHaltSinceUtc` на паре.
 - **TradFi UI tab (v1.6.108):** вкладка **TradFi** — все TradFi-параметры (раньше в Open Filters). Память: без изменений.
 - **TradFi harden (v1.6.109 / PNL v1.3.95):** pre-order skip при `Security.State=Close`; TG User-алерт на halt start + force-close; Purge сохраняет open/OpeningInProgress/armed; Purge при Skip On. Память: без новых коллекций (`TradFiPairPurgeLogic` stateless).
+- **TradFi per-exchange session (v1.6.110 / PNL v1.3.96):** `TradFiExchangeSessionMap` поверх US clock; вход требует обе ноги Activ+book. Память: 2 static Dictionary (4 ключа); без instance/таймеров.
 - **Post-fill exposure confirm (v1.6.83):** `OpenedLegExposureMatch` — contract count + notional USDT (2%/min $0.50) + journal vs portfolio board; confirm **только poll** (`MonitorOpeningInProgress`), не sync сразу после `ExecuteOpenPositions`.
 - Poll (v1.6.92): Interlocked `_pollRunning` + `_pollGeneration` (не `Monitor` — hung `ReloadSecurities` иначе держит lock вечно). Stuck ≥3 мин → abandon gen + сброс слота + restart timer; hard-timeout work ~2 мин между checkpoint; stale worker не трогает новый слот.
 - **Close limit+chase (v1.6.93 / A1):** штатные/rollback/hedge/orphan → `CloseAtLimit` + reprice за bid/ask (`Close Slippage %`, interval, chase timeout→market). Flatten без journal и force offline ≥3 мин — market.
@@ -142,6 +143,7 @@ alwaysApply: false
 - `Skip TradFi Perps` default **on**; registry = manual CSV + `DefaultTradFiCoins` + dynamic Binance `TRADIFI_PERPETUAL`.
 - **v1.6.103:** дефолт обновлён (Binance 2026-07-16 + UNH и др. вне Binance); `BuildMergedSet` всегда мержит дефолт.
 - **v1.6.104:** `Auto Update TradFi Coins` (default On) — при screener/Regime refresh перезаписывает параметр CSV union'ом (ручные extras сохраняются); Off — параметр вручную.
+- **v1.6.110:** вход = US clock **AND** `TradFiExchangeSessionMap` (binance RTH / bybit WeekdayEt / okx|bitget AlwaysOpen) **AND** обе ноги Activ+book; map не расширяет RTH.
 - keep-last-good при сбое REST; purge пар после обновления списка.
 - Scanner tradable filter: `PERPETUAL` **и** `TRADIFI_PERPETUAL`.
 
@@ -199,6 +201,7 @@ alwaysApply: false
 - **TradFi session + halt (v1.6.107 / PNL v1.3.93):** `TradFiSessionClock` / `TradFiTradabilityGate` — static helpers + bounded `UsHolidaysEt` / `DefaultCommodityCoins`; 6 StrategyParameter; `TradFiHaltSinceUtc` — один `DateTime` на `CarryTradePair` (CarryOver, сброс при book OK); `GetTradFiOpenCounts` — эфемерный snapshot iterate, без новых коллекций; без таймеров/event-подписок.
 - **TradFi UI tab (v1.6.108):** только tab string у `CreateParameter`; без новых полей/коллекций/таймеров.
 - **TradFi harden (v1.6.109 / PNL v1.3.95):** `ShouldBlockByLegNotTrading` / `TradFiPairPurgeLogic` — stateless; TG через существующий `SendUserLog`; Purge preserve open — без новых коллекций/таймеров/event-подписок.
+- **TradFi per-exchange + Activ/book (v1.6.110 / PNL v1.3.96):** `TradFiExchangeSessionMap` — 2 static Dictionary (bounded 4 keys); `ShouldBlockByLegsNotActivAndBook` / `IsTabBookOk` stateless; без instance/таймеров/event-подписок.
 - **Portfolio board (v1.6.105):** suffix-aware residual + Portfolio fallback; skip audit при unavailable board; эфемерные List; без static/таймеров/event-подписок.
 - **Screener NRE (v1.6.102):** null-guards в `TryCreateTab`/`UpdateTabSettings`/`TabIsAlive`; purge `Connector==null` zombies; без новых коллекций/таймеров/event-подписок.
 - **Wake stale tabs (v1.6.98 / v1.6.99):** `_lastStaleTabWakeUtc` — один `DateTime`; throttle 2 мин / max 25 (UI force max 80) `ReconnectHard` per cycle; `ReconnectHard` отписывает candle events перед recreate series; UI filter=null (все биржи); без новых коллекций/таймеров/event-подписок.

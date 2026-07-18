@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.109";
+        public const string Version = "1.6.110";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -46,7 +46,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.95";
+        public const string Version = "1.3.96";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -287,6 +287,163 @@ namespace OsEngine.Robots.Arbitrage
     }
 
     /// <summary>
+    /// Профиль сессии TradFi на бирже (поверх общего US clock).
+    /// AlwaysOpen / WeekdayEt не расширяют US RTH для equity — только могут ужесточить.
+    /// </summary>
+    public enum TradFiExchangeSessionKind
+    {
+        /// <summary>US RTH 09:30–16:00 ET + holidays + buffers.</summary>
+        UsEquityRth = 0,
+        /// <summary>Будни ET, не праздник (24/5-подобно).</summary>
+        WeekdayEt = 1,
+        /// <summary>Без доп. времени (всё равно нужен US clock + Activ/book).</summary>
+        AlwaysOpen = 2
+    }
+
+    /// <summary>
+    /// Карта сессий по Exchange Id. Неизвестная биржа → UsEquityRth (жёстче).
+    /// </summary>
+    public static class TradFiExchangeSessionMap
+    {
+        private static readonly Dictionary<string, TradFiExchangeSessionKind> EquityDefaults =
+            new Dictionary<string, TradFiExchangeSessionKind>(StringComparer.OrdinalIgnoreCase)
+            {
+                // Консервативно: Binance equity ≈ US RTH.
+                ["binance"] = TradFiExchangeSessionKind.UsEquityRth,
+                // Bybit TradFi часто 24/5 — в RTH не ужесточает; вне RTH всё равно режет US clock.
+                ["bybit"] = TradFiExchangeSessionKind.WeekdayEt,
+                // OKX/Bitget stock perps заявляют широкий график.
+                ["okx"] = TradFiExchangeSessionKind.AlwaysOpen,
+                ["bitget"] = TradFiExchangeSessionKind.AlwaysOpen
+            };
+
+        private static readonly Dictionary<string, TradFiExchangeSessionKind> CommodityDefaults =
+            new Dictionary<string, TradFiExchangeSessionKind>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["binance"] = TradFiExchangeSessionKind.WeekdayEt,
+                ["bybit"] = TradFiExchangeSessionKind.WeekdayEt,
+                ["okx"] = TradFiExchangeSessionKind.AlwaysOpen,
+                ["bitget"] = TradFiExchangeSessionKind.AlwaysOpen
+            };
+
+        public static string NormalizeExchangeKey(string exchangeId)
+        {
+            if (string.IsNullOrWhiteSpace(exchangeId))
+            {
+                return string.Empty;
+            }
+
+            string e = exchangeId.Trim().ToLowerInvariant();
+            if (e.IndexOf("binance", StringComparison.Ordinal) >= 0)
+            {
+                return "binance";
+            }
+
+            if (e.IndexOf("bybit", StringComparison.Ordinal) >= 0)
+            {
+                return "bybit";
+            }
+
+            if (e.IndexOf("okx", StringComparison.Ordinal) >= 0)
+            {
+                return "okx";
+            }
+
+            if (e.IndexOf("bitget", StringComparison.Ordinal) >= 0)
+            {
+                return "bitget";
+            }
+
+            return e;
+        }
+
+        public static TradFiExchangeSessionKind ResolveKind(string exchangeId, bool isCommodity)
+        {
+            string key = NormalizeExchangeKey(exchangeId);
+            Dictionary<string, TradFiExchangeSessionKind> map = isCommodity ? CommodityDefaults : EquityDefaults;
+            if (key.Length > 0 && map.TryGetValue(key, out TradFiExchangeSessionKind kind))
+            {
+                return kind;
+            }
+
+            return TradFiExchangeSessionKind.UsEquityRth;
+        }
+
+        public static bool IsExchangeInSession(
+            string exchangeId,
+            bool isCommodity,
+            DateTime nowUtc,
+            int bufferAfterOpenMinutes,
+            int bufferBeforeCloseMinutes,
+            out string reason)
+        {
+            reason = string.Empty;
+            string key = NormalizeExchangeKey(exchangeId);
+            TradFiExchangeSessionKind kind = ResolveKind(exchangeId, isCommodity);
+            string label = key.Length > 0 ? key : "?";
+
+            switch (kind)
+            {
+                case TradFiExchangeSessionKind.AlwaysOpen:
+                    return true;
+
+                case TradFiExchangeSessionKind.WeekdayEt:
+                    if (!TradFiSessionClock.IsCommodityWeekdaySession(nowUtc, out string weekReason))
+                    {
+                        reason = $"tradfi-ex-session: {label} weekday — {weekReason}";
+                        return false;
+                    }
+
+                    return true;
+
+                case TradFiExchangeSessionKind.UsEquityRth:
+                default:
+                    if (!TradFiSessionClock.IsUsEquityRegularSession(
+                            nowUtc,
+                            bufferAfterOpenMinutes,
+                            bufferBeforeCloseMinutes,
+                            out string rthReason))
+                    {
+                        reason = $"tradfi-ex-session: {label} RTH — {rthReason}";
+                        return false;
+                    }
+
+                    return true;
+            }
+        }
+
+        /// <summary>Обе ноги биржи в своей сессии (AND).</summary>
+        public static bool AreBothExchangesInSession(
+            string longExchangeId,
+            string shortExchangeId,
+            bool isCommodity,
+            DateTime nowUtc,
+            int bufferAfterOpenMinutes,
+            int bufferBeforeCloseMinutes,
+            out string reason)
+        {
+            if (!IsExchangeInSession(
+                    longExchangeId,
+                    isCommodity,
+                    nowUtc,
+                    bufferAfterOpenMinutes,
+                    bufferBeforeCloseMinutes,
+                    out reason))
+            {
+                return false;
+            }
+
+            return IsExchangeInSession(
+                shortExchangeId,
+                isCommodity,
+                nowUtc,
+                bufferAfterOpenMinutes,
+                bufferBeforeCloseMinutes,
+                out reason);
+        }
+    }
+
+    /// <summary>
     /// Гейты входа/force-close для TradFi (сессия, лимит позиций, спред, halt).
     /// </summary>
     public static class TradFiTradabilityGate
@@ -304,6 +461,8 @@ namespace OsEngine.Robots.Arbitrage
             int maxTradFiOpenPositions,
             int otherOpenPairsCount,
             bool blockTradFiWhenAnyOpen,
+            string longExchangeId,
+            string shortExchangeId,
             out string reason)
         {
             reason = string.Empty;
@@ -330,12 +489,24 @@ namespace OsEngine.Robots.Arbitrage
                 return false;
             }
 
-            if (isCommodity)
+            // 1) Общий US clock
+            bool usOk = isCommodity
+                ? TradFiSessionClock.IsCommodityWeekdaySession(nowUtc, out reason)
+                : TradFiSessionClock.IsUsEquityRegularSession(
+                    nowUtc,
+                    bufferAfterOpenMinutes,
+                    bufferBeforeCloseMinutes,
+                    out reason);
+            if (!usOk)
             {
-                return TradFiSessionClock.IsCommodityWeekdaySession(nowUtc, out reason);
+                return false;
             }
 
-            return TradFiSessionClock.IsUsEquityRegularSession(
+            // 2) Per-exchange map поверх US clock (может только ужесточить)
+            return TradFiExchangeSessionMap.AreBothExchangesInSession(
+                longExchangeId,
+                shortExchangeId,
+                isCommodity,
                 nowUtc,
                 bufferAfterOpenMinutes,
                 bufferBeforeCloseMinutes,
@@ -471,6 +642,44 @@ namespace OsEngine.Robots.Arbitrage
 
             return false;
         }
+
+        /// <summary>
+        /// Pre-order поверх US clock: обе ноги Activ (или Unknown) + непустой стакан.
+        /// State=Close → блок. Unknown + book → fail-open (как у многих коннекторов).
+        /// </summary>
+        public static bool ShouldBlockByLegsNotActivAndBook(
+            bool isTradFiCoin,
+            bool longIsActiv,
+            bool shortIsActiv,
+            bool longStateUnknown,
+            bool shortStateUnknown,
+            bool longBookOk,
+            bool shortBookOk,
+            out string reason)
+        {
+            reason = string.Empty;
+            if (!isTradFiCoin)
+            {
+                return false;
+            }
+
+            bool longReady = longBookOk && (longIsActiv || longStateUnknown);
+            bool shortReady = shortBookOk && (shortIsActiv || shortStateUnknown);
+
+            if (longReady && shortReady)
+            {
+                return false;
+            }
+
+            reason =
+                "tradfi: need both legs Activ+book " +
+                $"(long activ={longIsActiv}/unk={longStateUnknown}/book={longBookOk}; " +
+                $"short activ={shortIsActiv}/unk={shortStateUnknown}/book={shortBookOk})";
+            return true;
+        }
+
+        public static bool IsTabBookOk(decimal bestBid, decimal bestAsk) =>
+            bestBid > 0m && bestAsk > 0m;
     }
 
     /// <summary>

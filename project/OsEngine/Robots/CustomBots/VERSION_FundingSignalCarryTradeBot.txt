@@ -1,29 +1,18 @@
 FundingSignalCarryTradeBot (CarryTradeCore)
-Version: 1.6.109
+Version: 1.6.110
 Platform: OsEngine 2.0.1.8
 Date: 2026-07-18
 
 Base bot: FundingSignalCarryTradeBot
+Changes: v1.6.110 — TradFiExchangeSessionMap поверх US clock; pre-order Activ+book обеих ног. Память: 2 static Dictionary (4 ключа); helpers stateless.
 Changes: v1.6.109 — TradFi harden: pre-order skip State=Close; Purge preserve open/armed; Purge on Skip On. Память: TradFiPairPurgeLogic stateless; без новых коллекций/таймеров.
-Changes: v1.6.108 — UI вкладка TradFi: перенесены Skip/buffers/Max Open/spread/halt/Auto Update/Coins CSV из Open Filters. Память: без изменений (только tab string у CreateParameter).
-Changes: v1.6.107 — TradFi session trading: equity RTH (09:30–16:00 ET + buffers 5/30) + commodities weekday; Max TradFi Open=1; TradFi spread ≤1.0%; halt force-close (empty book/offline); Skip TradFi=Off включает гейты. Память: 6 StrategyParameter; TradFiHaltSinceUtc на паре (CarryOver).
-Changes: v1.6.106 — zero-settlement OI fail-safe (EntryTime missing → grace); Coin Reentry Cooldown 90m + Max Coin Entries/24h=2; TradeHistory extended (time_armed, L/S, TradFi, BestPNL, price_spread_close); OrphanRecovery classify; EntryForecast snapshot. Память: 2 Dictionary (close+open times) prune 48h/24h; Clear в DeleteBot.
-Changes: v1.6.105 — portfolio board read: hedge _LONG/_SHORT Abs; fallback Portfolio.GetPositionOnBoard; skip portfolio≠journal если доска недоступна. Память: эфемерные List на audit-tick; без новых коллекций/таймеров.
-Changes: v1.6.104 — Auto Update TradFi Coins: при Binance refresh пишет union в параметр «TradFi Coins (CSV)». Память: bool-параметр; эфемерные string/HashSet; reuse `_tradFiRefreshCts` Cancel+Dispose в DeleteBot.
-Changes: v1.6.103 — TradFi DefaultTradFiCoins refresh (Binance 2026-07-16 + UNH); ParameterTooltipPopup только по колонке «Название» (значение редактируется). Память: без новых коллекций; popup CloseOpen на dispose UI.
-Changes: v1.6.102 — BotTabScreener NRE: null-safe TryCreateTab/TabIsAlive; purge Connector=null zombies. Память: без новых коллекций.
-Changes: v1.6.101 — RU UI hints via SetParameterTooltip + ParameterTooltipPopup (как Smart Money). Память: Dictionary tooltips.
-Changes: v1.6.100 — Exchange Direction Slots (1L+1S). Память: эфемерные HashSet.
-Changes: v1.6.99 — UI Wake Tabs на все биржи. Память: без изменений.
-Changes: v1.6.98 — Wake stale warm tabs. Память: DateTime throttle.
-Changes: v1.6.97 — armed :50 fundLoss=0. Память: без новых коллекций.
-Changes: v1.6.96 — auto-trim screener. Память: bool+string+DateTime.
-Changes: v1.6.95 — Armed :50 close vs funding. Память: 1 DateTime на пару.
-Changes: v1.6.94 — OI cascade after settlement. Память: без новых.
-Changes: v1.6.93 — limit close + chase (A1).
-Changes: v1.6.92 — poll abandon self-heal.
-Changes: v1.6.91 — Best PNL settlement slot on submit.
-Changes: v1.6.90 — residual sweep foreign-comment guard.
-Changes: v1.6.89 — Enable Legacy Debug Logs.
-Changes: v1.6.88 — OI cascade post-open grace 120s.
-Changes: v1.6.87 — warm-state thread safety.
+Changes: v1.6.108 — UI вкладка TradFi. Память: только tab string.
+Changes: v1.6.107 — TradFi session trading equity RTH + commodities weekday; Max Open=1; spread ≤1.0%; halt force-close. Память: 6 StrategyParameter; TradFiHaltSinceUtc на паре.
+Changes: v1.6.106 — coin cooldown/entry cap; TradeHistory extend; OI EntryTime grace. Память: 2 Dictionary prune.
+Changes: v1.6.105 — portfolio board hedge read. Память: эфемерные List.
+Changes: v1.6.104 — Auto Update TradFi Coins. Память: bool + эфемерные HashSet.
+Changes: v1.6.103 — TradFi Default list + tooltip edit fix.
+Changes: v1.6.102 — BotTabScreener NRE.
+Changes: v1.6.101 — RU UI hints.
+Changes: v1.6.100 — Exchange Direction Slots.
+Changes: v1.6.99–v1.6.87 — wake tabs, armed, OI, poll, etc.

@@ -18,14 +18,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.109", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.110", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.95", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.96", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -5250,6 +5250,8 @@ public class FundingSignalCarryTradeSupportTests
             maxTradFiOpenPositions: 1,
             otherOpenPairsCount: 0,
             blockTradFiWhenAnyOpen: true,
+            longExchangeId: "binance",
+            shortExchangeId: "bybit",
             out _));
 
         Assert.False(TradFiTradabilityGate.CanEnterTradFi(
@@ -5263,6 +5265,8 @@ public class FundingSignalCarryTradeSupportTests
             maxTradFiOpenPositions: 1,
             otherOpenPairsCount: 0,
             blockTradFiWhenAnyOpen: true,
+            longExchangeId: "binance",
+            shortExchangeId: "bybit",
             out string maxReason));
         Assert.Contains("max open", maxReason, StringComparison.OrdinalIgnoreCase);
 
@@ -5277,6 +5281,8 @@ public class FundingSignalCarryTradeSupportTests
             maxTradFiOpenPositions: 1,
             otherOpenPairsCount: 1,
             blockTradFiWhenAnyOpen: true,
+            longExchangeId: "binance",
+            shortExchangeId: "bybit",
             out string otherReason));
         Assert.Contains("other pairs", otherReason, StringComparison.OrdinalIgnoreCase);
 
@@ -5301,6 +5307,96 @@ public class FundingSignalCarryTradeSupportTests
                 "tradfi-halt force-close: book/offline ≥3m",
                 tradingExitArmed: false,
                 fundingSettlementCount: 0));
+    }
+
+    [Fact]
+    public void TradFiExchangeSessionMap_AndActivBookGate()
+    {
+        DateTime friMid = new DateTime(2026, 7, 17, 18, 0, 0, DateTimeKind.Utc);
+        DateTime friNight = new DateTime(2026, 7, 18, 2, 0, 0, DateTimeKind.Utc); // Fri 22:00 ET
+
+        Assert.Equal("binance", TradFiExchangeSessionMap.NormalizeExchangeKey("BinanceFutures"));
+        Assert.Equal(
+            TradFiExchangeSessionKind.UsEquityRth,
+            TradFiExchangeSessionMap.ResolveKind("binance", isCommodity: false));
+        Assert.Equal(
+            TradFiExchangeSessionKind.AlwaysOpen,
+            TradFiExchangeSessionMap.ResolveKind("okx", isCommodity: false));
+
+        // Equity Fri mid: US RTH + both exchanges OK.
+        Assert.True(TradFiExchangeSessionMap.AreBothExchangesInSession(
+            "binance", "okx", isCommodity: false, friMid, 5, 30, out _));
+
+        // Commodity Fri night: US weekday OK, but binance commodity is WeekdayEt (OK);
+        // if long is UsEquityRth-only unknown exchange → block.
+        Assert.True(TradFiSessionClock.IsCommodityWeekdaySession(friNight, out _));
+        Assert.False(TradFiExchangeSessionMap.IsExchangeInSession(
+            "unknown-ex", isCommodity: true, friNight, 5, 30, out string unkReason));
+        Assert.Contains("tradfi-ex-session", unkReason, StringComparison.OrdinalIgnoreCase);
+
+        // Commodity Fri night on okx+bitget AlwaysOpen → OK after US weekday.
+        Assert.True(TradFiTradabilityGate.CanEnterTradFi(
+            skipTradFiPerps: false,
+            isTradFiCoin: true,
+            isCommodity: true,
+            nowUtc: friNight,
+            bufferAfterOpenMinutes: 5,
+            bufferBeforeCloseMinutes: 30,
+            openTradFiCount: 0,
+            maxTradFiOpenPositions: 1,
+            otherOpenPairsCount: 0,
+            blockTradFiWhenAnyOpen: true,
+            longExchangeId: "okx",
+            shortExchangeId: "bitget",
+            out _));
+
+        // Equity Fri night: US RTH fails first.
+        Assert.False(TradFiTradabilityGate.CanEnterTradFi(
+            skipTradFiPerps: false,
+            isTradFiCoin: true,
+            isCommodity: false,
+            nowUtc: friNight,
+            bufferAfterOpenMinutes: 5,
+            bufferBeforeCloseMinutes: 30,
+            openTradFiCount: 0,
+            maxTradFiOpenPositions: 1,
+            otherOpenPairsCount: 0,
+            blockTradFiWhenAnyOpen: true,
+            longExchangeId: "okx",
+            shortExchangeId: "bitget",
+            out string equityNightReason));
+        Assert.Contains("tradfi-session", equityNightReason, StringComparison.OrdinalIgnoreCase);
+
+        Assert.False(TradFiTradabilityGate.ShouldBlockByLegsNotActivAndBook(
+            isTradFiCoin: true,
+            longIsActiv: true,
+            shortIsActiv: true,
+            longStateUnknown: false,
+            shortStateUnknown: false,
+            longBookOk: true,
+            shortBookOk: true,
+            out _));
+        Assert.True(TradFiTradabilityGate.ShouldBlockByLegsNotActivAndBook(
+            isTradFiCoin: true,
+            longIsActiv: false,
+            shortIsActiv: true,
+            longStateUnknown: false,
+            shortStateUnknown: false,
+            longBookOk: true,
+            shortBookOk: true,
+            out string activReason));
+        Assert.Contains("Activ+book", activReason, StringComparison.OrdinalIgnoreCase);
+        Assert.False(TradFiTradabilityGate.ShouldBlockByLegsNotActivAndBook(
+            isTradFiCoin: true,
+            longIsActiv: false,
+            shortIsActiv: true,
+            longStateUnknown: true,
+            shortStateUnknown: false,
+            longBookOk: true,
+            shortBookOk: true,
+            out _));
+        Assert.True(TradFiTradabilityGate.IsTabBookOk(1m, 2m));
+        Assert.False(TradFiTradabilityGate.IsTabBookOk(0m, 2m));
     }
 
     [Fact]
