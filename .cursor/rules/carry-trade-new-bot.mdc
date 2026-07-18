@@ -71,6 +71,7 @@ alwaysApply: false
 - **TradFi harden (v1.6.109 / PNL v1.3.95):** pre-order skip при `Security.State=Close`; TG User-алерт на halt start + force-close; Purge сохраняет open/OpeningInProgress/armed; Purge при Skip On. Память: без новых коллекций (`TradFiPairPurgeLogic` stateless).
 - **TradFi per-exchange session (v1.6.110 / PNL v1.3.96):** `TradFiExchangeSessionMap` поверх US clock; вход требует обе ноги Activ+book. Память: 2 static Dictionary (4 ключа); без instance/таймеров.
 - **Skip TradFi UI On/Off (v1.6.111):** параметр string On/Off (+ legacy True/False). Память: без изменений.
+- **TradFi with open crypto (v1.6.112):** `blockTradFiWhenAnyOpen=false` — TradFi не ждёт закрытия crypto; лимит только Max TradFi Open. Память: без изменений.
 - **Post-fill exposure confirm (v1.6.83):** `OpenedLegExposureMatch` — contract count + notional USDT (2%/min $0.50) + journal vs portfolio board; confirm **только poll** (`MonitorOpeningInProgress`), не sync сразу после `ExecuteOpenPositions`.
 - Poll (v1.6.92): Interlocked `_pollRunning` + `_pollGeneration` (не `Monitor` — hung `ReloadSecurities` иначе держит lock вечно). Stuck ≥3 мин → abandon gen + сброс слота + restart timer; hard-timeout work ~2 мин между checkpoint; stale worker не трогает новый слот.
 - **Close limit+chase (v1.6.93 / A1):** штатные/rollback/hedge/orphan → `CloseAtLimit` + reprice за bid/ask (`Close Slippage %`, interval, chase timeout→market). Flatten без journal и force offline ≥3 мин — market.

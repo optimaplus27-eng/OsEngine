@@ -1,11 +1,11 @@
 FundingSignalCarryTradePNLBot (production executor)
-Version: 1.3.97
+Version: 1.3.98
 Platform: OsEngine 2.0.1.8
 Date: 2026-07-18
 
-Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.111
+Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.112
 
-Changes: v1.3.97 — наследует core v1.6.111 (Skip TradFi On/Off UI). Память: без новых коллекций в PNL.
-Changes: v1.3.96 — core v1.6.110 (per-exchange session + Activ/book).
-Changes: v1.3.95 — TradFi halt TG; core v1.6.109.
-Changes: v1.3.94–v1.3.73 — prior inherits.
+Changes: v1.3.98 — наследует core v1.6.112 (TradFi allow with other pairs open). Память: без новых коллекций в PNL.
+Changes: v1.3.97 — core v1.6.111 (Skip On/Off UI).
+Changes: v1.3.96 — core v1.6.110.
+Changes: v1.3.95–v1.3.73 — prior inherits.

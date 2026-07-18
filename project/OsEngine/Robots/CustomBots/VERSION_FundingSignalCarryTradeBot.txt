@@ -1,12 +1,11 @@
 FundingSignalCarryTradeBot (CarryTradeCore)
-Version: 1.6.111
+Version: 1.6.112
 Platform: OsEngine 2.0.1.8
 Date: 2026-07-18
 
 Base bot: FundingSignalCarryTradeBot
+Changes: v1.6.112 — TradFi: снят блок «other pairs open» (live рядом с crypto); Max TradFi Open остаётся. Память: без изменений.
 Changes: v1.6.111 — Skip TradFi Perps UI On/Off (string); legacy True/False via TradFiSkipParamLogic. Память: без новых коллекций.
-Changes: v1.6.110 — TradFiExchangeSessionMap поверх US clock; pre-order Activ+book обеих ног. Память: 2 static Dictionary (4 ключа); helpers stateless.
-Changes: v1.6.109 — TradFi harden: State=Close skip; Purge preserve; Purge on Skip On.
-Changes: v1.6.108 — UI вкладка TradFi.
-Changes: v1.6.107 — TradFi session trading.
-Changes: v1.6.106–v1.6.87 — prior.
+Changes: v1.6.110 — TradFiExchangeSessionMap + Activ+book. Память: 2 static Dictionary.
+Changes: v1.6.109 — TradFi harden Purge/halt/State=Close.
+Changes: v1.6.108–v1.6.87 — prior.

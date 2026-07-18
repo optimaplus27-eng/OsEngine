@@ -1768,7 +1768,7 @@ namespace OsEngine.Robots.Arbitrage
                         openTradFiCount: openTradFiCount,
                         maxTradFiOpenPositions: _bot.MaxTradFiOpenPositions.ValueInt,
                         otherOpenPairsCount: otherOpenPairsCount,
-                        blockTradFiWhenAnyOpen: true,
+                        blockTradFiWhenAnyOpen: false,
                         longExchangeId: longExId,
                         shortExchangeId: shortExId,
                         out string tradFiReason))

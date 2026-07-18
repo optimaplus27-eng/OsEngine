@@ -18,14 +18,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.111", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.112", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.97", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.98", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -5285,6 +5285,22 @@ public class FundingSignalCarryTradeSupportTests
             shortExchangeId: "bybit",
             out string otherReason));
         Assert.Contains("other pairs", otherReason, StringComparison.OrdinalIgnoreCase);
+
+        // Live TradFi: blockTradFiWhenAnyOpen=false — crypto open не блокирует.
+        Assert.True(TradFiTradabilityGate.CanEnterTradFi(
+            skipTradFiPerps: false,
+            isTradFiCoin: true,
+            isCommodity: false,
+            nowUtc: friMid,
+            bufferAfterOpenMinutes: 5,
+            bufferBeforeCloseMinutes: 30,
+            openTradFiCount: 0,
+            maxTradFiOpenPositions: 1,
+            otherOpenPairsCount: 3,
+            blockTradFiWhenAnyOpen: false,
+            longExchangeId: "binance",
+            shortExchangeId: "bybit",
+            out _));
 
         Assert.True(TradFiCoinRegistry.IsCommodityTradFi("XAU"));
         Assert.False(TradFiCoinRegistry.IsCommodityTradFi("TSLA"));
