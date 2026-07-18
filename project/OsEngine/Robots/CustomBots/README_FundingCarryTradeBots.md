@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.7`, **Executor PNL `v1.3.91`** (CarryTradeCore `v1.6.105`), FundingSignals `v1.3.1`, **Smart Money Scanner `v1.2.0` / Executor `v1.4.3`**, **ManagerBot `v1.0.7`**. MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.7`, **Executor PNL `v1.3.92`** (CarryTradeCore `v1.6.106`), FundingSignals `v1.3.1`, **Smart Money Scanner `v1.2.0` / Executor `v1.4.3`**, **ManagerBot `v1.0.7`**. MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -797,11 +797,24 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.7** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.105** |
-| FundingSignalCarryTradePNLBot | **1.3.91** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.106** |
+| FundingSignalCarryTradePNLBot | **1.3.92** |
 | FundingSignalsService | **1.3.1** |
 | SmartMoneyDivergenceScannerBot / ExecutorBot | **1.2.0 / 1.4.2** |
 | Microsoft.Playwright | 1.50.0 |
+
+### Carry v1.6.106 / PNL v1.3.92 (2026-07-18) — zero-settlement, coin cooldown, TradeHistory
+
+**Разбор:** 5 сделок с `funding_settlement_count=0` — 3× OI cascade до 1-го settlement (13–14.07, до/в обход раннего gate), 2× recovery orphan (AEHR, UNH TradFi).
+
+**Core (v1.6.106):**
+- OI grace: `EntryTime` missing → fail-safe in grace (не рубить open в ту же секунду).
+- Gate `FundingSettlementCount ≥ 1` для OI — без изменений (v1.6.94), подтверждён в PNL `ShouldCloseOpenPair`.
+- Open Filters: `Coin Reentry Cooldown (min)` default **90**, `Max Coin Entries / 24h` default **2**; Best PNL with open остаётся **Off** + блок той же монеты.
+- TradeHistory: `time_armed_utc`, `ls_accounts_short`, `is_tradfi`, `is_best_pnl_entry`, `price_spread_close_pct`; snapshot `EntryForecastPnlPct` при open; header auto-upgrade.
+- `ClassifyExitKind` → `OrphanRecovery` для recovery/orphan detail.
+
+**Память:** `_coinLastCloseUtc` + `_coinOpenTimesUtc` (prune 48h/24h); Clear в `DeleteBot`; без новых таймеров/event-подписок.
 
 ### Carry v1.6.105 / PNL v1.3.91 (2026-07-17) — Portfolio board hedge read
 

@@ -57,7 +57,11 @@ namespace OsEngine.Robots.Arbitrage
             Hint("Global Coin Mode",
                 "One coin only — глобально одна лучшая монета. Any coins — несколько монет.");
             Hint("Allow Best PNL With Open Position",
-                "При уже открытых позициях разрешить ещё 1 вход Best PNL на settlement-час (другая монета).");
+                "При уже открытых позициях разрешить ещё 1 вход Best PNL на settlement (другая монета; та же — блок). Default Off.");
+            Hint("Coin Reentry Cooldown (min)",
+                "Пауза после закрытия пары перед новым входом в ту же монету. 0 — выкл. Рекомендуется 60–120.");
+            Hint("Max Coin Entries / 24h",
+                "Макс. число открытий одной монеты за скользящие 24ч UTC. 0 — без лимита. Рекомендуется 1–2.");
             Hint("Exchange Direction Slots (1L+1S)",
                 "На каждой бирже не больше 1 Long и 1 Short. Слот занят — новое открытие пропускается.");
             Hint("Max Warm Coins (0=all)",

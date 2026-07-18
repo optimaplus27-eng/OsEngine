@@ -71,6 +71,17 @@ namespace OsEngine.Robots.Arbitrage
                 pair.TradingExitArmed,
                 pair.FundingSettlementCount);
 
+            decimal entryPnl = pair.EntryForecastPnlPct != 0m ? pair.EntryForecastPnlPct : pair.EstimatedPnl;
+            decimal lsShort = pair.EntryLsAccountsShort != 0m
+                ? pair.EntryLsAccountsShort
+                : pair.LsRatioAccountsShort;
+            decimal priceSpreadClose = 0m;
+            decimal midClose = (exitLong + exitShort) / 2m;
+            if (midClose > 0m && exitLong > 0m && exitShort > 0m)
+            {
+                priceSpreadClose = Math.Abs(exitLong - exitShort) / midClose * 100m;
+            }
+
             List<string> exchangeIds = BuildExchangeIdList(bot);
             var row = new CarryTradeTradeHistoryRow
             {
@@ -84,7 +95,7 @@ namespace OsEngine.Robots.Arbitrage
                 CloseTimeUtc = closeUtc,
                 HoldMinutes = holdMin,
                 Volume = volume,
-                EntryPnlPct = pair.EstimatedPnl,
+                EntryPnlPct = entryPnl,
                 SpreadFund = pair.FundingShort - pair.FundingLong,
                 PriceSpreadPct = pair.PriceLegSpreadPct,
                 PriorityScore = pair.OpenPriorityScore,
@@ -102,7 +113,12 @@ namespace OsEngine.Robots.Arbitrage
                 TradingExitArmed = pair.TradingExitArmed,
                 ExitKind = exitKind,
                 ExitReasonDetail = exitDetail ?? string.Empty,
-                IsPaper = bot.UsePaperTrading.ValueBool
+                IsPaper = bot.UsePaperTrading.ValueBool,
+                TimeArmedUtc = pair.TradingExitArmedUtc,
+                LsAccountsShort = lsShort,
+                IsTradFi = pair.IsTradFiEntry || bot.IsTradFiCoinForHistory(coin),
+                IsBestPnlEntry = pair.IsBestPnlEntry,
+                PriceSpreadClosePct = priceSpreadClose
             };
 
             bool saved = CarryTradeTradeHistoryStore.TryAppend(row);

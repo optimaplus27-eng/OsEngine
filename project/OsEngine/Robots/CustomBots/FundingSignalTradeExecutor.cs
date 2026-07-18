@@ -137,8 +137,24 @@ namespace OsEngine.Robots.Arbitrage
                 if (relaxAgainstOpen &&
                     CarryTradeOpenSelection.CoinAlreadyHasOpenLegs(targetPair, openPairs))
                 {
-                    skipReason = "best-pnl-with-open: монета уже с открытыми ногами";
-                    LogDebug($"🔍 {targetPair.SecurityName}: {skipReason}");
+                    skipReason = "Best PNL with open: повторный вход в монету с open legs запрещён";
+                    LogDebug($"🔍 {targetPair.SecurityName}: отсев {skipReason}");
+                    _bot.SendBotLog(
+                        $"⛔ {targetPair.SecurityName}: открытие пропущено — {skipReason}",
+                        LogMessageType.System);
+                    return false;
+                }
+
+                if (_bot.IsCoinEntryLimitBlocked(
+                        targetPair.SecurityName,
+                        DateTime.UtcNow,
+                        out string coinEntryLimitReason))
+                {
+                    skipReason = coinEntryLimitReason;
+                    LogDebug($"🔍 {targetPair.SecurityName}: отсев {skipReason}");
+                    _bot.SendBotLog(
+                        $"⛔ {targetPair.SecurityName}: открытие пропущено — {skipReason}",
+                        LogMessageType.System);
                     return false;
                 }
 
@@ -547,6 +563,7 @@ namespace OsEngine.Robots.Arbitrage
                 $"✅ {winner.SecurityName} PNL {winnerPnl:F3}% — готова к открытию (batch)",
                 LogMessageType.System);
 
+            winner.IsBestPnlEntry = true;
             ExecuteOpenPositions(selected);
 
             // Слот settlement занимаем сразу при submit ордеров. Раньше live-path при
@@ -1783,6 +1800,13 @@ namespace OsEngine.Robots.Arbitrage
 
             var pnl = CalculatePairPnlWithFees(pair, volume, tLong, tShort);
             pair.EstimatedPnl = pnl;
+            pair.EntryForecastPnlPct = pnl;
+            pair.EntryLsAccountsShort = pair.LsRatioAccountsShort;
+            pair.IsTradFiEntry = _bot.IsTradFiCoinForHistory(pair.SecurityName);
+            if (_bot.PriorityMode.ValueString == CarryTradeOpenPriorityModes.Pnl)
+            {
+                pair.IsBestPnlEntry = true;
+            }
 
             if (_bot.ShouldLogLegacyDebug)
             {
@@ -1957,6 +1981,7 @@ namespace OsEngine.Robots.Arbitrage
                     // Гарантированно уникальный комментарий ставится в момент входа (а не при загрузке CSV),
                     // чтобы повторное открытие той же монеты не коллизировало по SignalTypeOpen при закрытии.
                     pair.UniqueComment = CarryTradeUniqueComment.Build(pair.SecurityName, pair.EntryTime);
+                    _bot.RegisterCoinOpenForEntryLimit(pair.SecurityName, pair.EntryTime);
 
                     LogOpenSnapshot(pair, volume, tLong, tShort, askLong, bidShort);
 

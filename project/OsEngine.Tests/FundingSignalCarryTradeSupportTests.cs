@@ -18,14 +18,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.86", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.106", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.72", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.92", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -5128,6 +5128,11 @@ public class FundingSignalCarryTradeSupportTests
             openingInProgress: true,
             entryTimeUtc: DateTime.MinValue,
             nowUtc: now));
+        // Missing EntryTime → fail-safe grace (иначе OI рубит open в ту же секунду).
+        Assert.True(CarryTradeOiCascadeExitLogic.IsWithinPostOpenGrace(
+            openingInProgress: false,
+            entryTimeUtc: DateTime.MinValue,
+            nowUtc: now));
         Assert.True(CarryTradeOiCascadeExitLogic.IsWithinPostOpenGrace(
             openingInProgress: false,
             entryTimeUtc: now.AddSeconds(-30),
@@ -5169,11 +5174,108 @@ public class FundingSignalCarryTradeSupportTests
                 tradingExitArmed: false,
                 fundingSettlementCount: 1));
         Assert.Equal(
+            CarryTradeTradeHistoryArchiveLogic.ExitKindOrphanRecovery,
+            CarryTradeTradeHistoryArchiveLogic.ClassifyExitKind(
+                "recovery single-leg orphan",
+                tradingExitArmed: false,
+                fundingSettlementCount: 0));
+        Assert.Equal(
             CarryTradeTradeHistoryArchiveLogic.ExitKindArmedProfit,
             CarryTradeTradeHistoryArchiveLogic.ClassifyExitKind(
                 "PNL_trading=0.1450 USDT > 0 (armed, до :50 UTC)",
                 tradingExitArmed: true,
                 fundingSettlementCount: 9));
+    }
+
+    [Fact]
+    public void CarryTradeCoinCloseReentryLogic_CooldownAndMaxEntries()
+    {
+        var closes = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        var opens = new Dictionary<string, List<DateTime>>(StringComparer.OrdinalIgnoreCase);
+        DateTime t0 = new DateTime(2026, 7, 18, 8, 0, 0, DateTimeKind.Utc);
+
+        CarryTradeCoinCloseReentryLogic.RegisterOpen(opens, "VANRY", t0);
+        CarryTradeCoinCloseReentryLogic.RegisterOpen(opens, "VANRY", t0.AddHours(1));
+        Assert.True(CarryTradeCoinCloseReentryLogic.IsBlocked(
+            closes, opens, "VANRY", t0.AddHours(2),
+            cooldownMinutes: 90, maxEntriesPer24h: 2, out string reasonMax));
+        Assert.Contains("лимит", reasonMax, StringComparison.OrdinalIgnoreCase);
+
+        CarryTradeCoinCloseReentryLogic.RegisterClose(closes, "TLM", t0, cooldownMinutes: 90);
+        Assert.True(CarryTradeCoinCloseReentryLogic.IsBlocked(
+            closes, opens, "TLM", t0.AddMinutes(30),
+            cooldownMinutes: 90, maxEntriesPer24h: 2, out string reasonCd));
+        Assert.Contains("cooldown", reasonCd, StringComparison.OrdinalIgnoreCase);
+        Assert.False(CarryTradeCoinCloseReentryLogic.IsBlocked(
+            closes, opens, "TLM", t0.AddMinutes(91),
+            cooldownMinutes: 90, maxEntriesPer24h: 2, out _));
+    }
+
+    [Fact]
+    public void TradeHistoryStore_ParsesExtendedColumns_AndLegacy27()
+    {
+        string legacy =
+            "COIN_20260718_000000000_1,COIN,BINANCE,BYBIT," +
+            "2026-07-18T00:00:00.0000000Z,2026-07-18T01:00:00.0000000Z," +
+            "60,1,0.05,0.001,0.1,0,,1,1,1,1,1,0.1,0.2,0.3,0.4,2,1,ArmedProfit,ok,0";
+        Assert.True(CarryTradeTradeHistoryStore.TryParseRow(legacy, out CarryTradeTradeHistoryRow oldRow));
+        Assert.Equal(0.05m, oldRow.EntryPnlPct);
+        Assert.False(oldRow.IsTradFi);
+        Assert.Equal(DateTime.MinValue, oldRow.TimeArmedUtc);
+
+        var row = new CarryTradeTradeHistoryRow
+        {
+            UniqueComment = "COIN_20260718_000000000_2",
+            Coin = "COIN",
+            LongExchange = "BINANCE",
+            ShortExchange = "BYBIT",
+            OpenTimeUtc = new DateTime(2026, 7, 18, 0, 0, 0, DateTimeKind.Utc),
+            CloseTimeUtc = new DateTime(2026, 7, 18, 2, 0, 0, DateTimeKind.Utc),
+            HoldMinutes = 120,
+            Volume = 1,
+            EntryPnlPct = 0.12m,
+            SpreadFund = 0.001m,
+            PriceSpreadPct = 0.2m,
+            HasBookLiquidity = true,
+            EntryPriceLong = 1,
+            EntryPriceShort = 1,
+            ExitPriceLong = 1.01m,
+            ExitPriceShort = 0.99m,
+            PnlTradingUsdt = 0.01m,
+            PnlFundingUsdt = 0.02m,
+            PnlTotalUsdt = 0.03m,
+            RoiPercent = 0.5m,
+            FundingSettlementCount = 1,
+            TradingExitArmed = true,
+            ExitKind = "ArmedProfit",
+            ExitReasonDetail = "PNL_trading>0",
+            IsPaper = false,
+            TimeArmedUtc = new DateTime(2026, 7, 18, 1, 0, 0, DateTimeKind.Utc),
+            LsAccountsShort = 0.75m,
+            IsTradFi = true,
+            IsBestPnlEntry = true,
+            PriceSpreadClosePct = 1.5m
+        };
+
+        // Format via round-trip: write/parse using private Format through TryAppend in temp dir
+        string dir = Path.Combine(Path.GetTempPath(), "carry_th_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            Assert.True(CarryTradeTradeHistoryStore.TryAppend(row, dir));
+            var all = CarryTradeTradeHistoryStore.ReadAll(dir);
+            Assert.Single(all);
+            Assert.Equal(0.12m, all[0].EntryPnlPct);
+            Assert.Equal(0.75m, all[0].LsAccountsShort);
+            Assert.True(all[0].IsTradFi);
+            Assert.True(all[0].IsBestPnlEntry);
+            Assert.Equal(1.5m, all[0].PriceSpreadClosePct);
+            Assert.Equal(row.TimeArmedUtc, all[0].TimeArmedUtc.ToUniversalTime());
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { /* ignore */ }
+        }
     }
 
     [Fact]

@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.105";
+        public const string Version = "1.6.106";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -46,7 +46,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.91";
+        public const string Version = "1.3.92";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -4436,7 +4436,10 @@ namespace OsEngine.Robots.Arbitrage
             "entry_pnl_pct,spread_fund,price_spread_pct,priority_score,priority_tier,has_book_liquidity," +
             "entry_price_long,entry_price_short,exit_price_long,exit_price_short," +
             "pnl_trading_usdt,pnl_funding_usdt,pnl_total_usdt,roi_pct," +
-            "funding_settlement_count,trading_exit_armed,exit_kind,exit_reason_detail,is_paper";
+            "funding_settlement_count,trading_exit_armed,exit_kind,exit_reason_detail,is_paper," +
+            "time_armed_utc,ls_accounts_short,is_tradfi,is_best_pnl_entry,price_spread_close_pct";
+
+        private const int MinColumnCount = 27;
 
         private static readonly object FileSync = new object();
 
@@ -4459,10 +4462,7 @@ namespace OsEngine.Robots.Arbitrage
 
             lock (FileSync)
             {
-                if (!File.Exists(path))
-                {
-                    File.WriteAllText(path, Header + Environment.NewLine, Encoding.UTF8);
-                }
+                EnsureHeader(path);
 
                 if (ContainsComment(path, row.UniqueComment))
                 {
@@ -4473,6 +4473,33 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return true;
+        }
+
+        /// <summary>
+        /// Создаёт файл с актуальным header или обновляет устаревший header (v1 → extended).
+        /// </summary>
+        private static void EnsureHeader(string path)
+        {
+            if (!File.Exists(path))
+            {
+                File.WriteAllText(path, Header + Environment.NewLine, Encoding.UTF8);
+                return;
+            }
+
+            string[] lines = File.ReadAllLines(path);
+            if (lines.Length == 0)
+            {
+                File.WriteAllText(path, Header + Environment.NewLine, Encoding.UTF8);
+                return;
+            }
+
+            if (lines[0].IndexOf("time_armed_utc", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return;
+            }
+
+            lines[0] = Header;
+            File.WriteAllLines(path, lines, Encoding.UTF8);
         }
 
         public static List<CarryTradeTradeHistoryRow> ReadAll(string directory = null)
@@ -4567,7 +4594,7 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             string[] parts = line.Split(',');
-            if (parts.Length < 27)
+            if (parts.Length < MinColumnCount)
             {
                 return false;
             }
@@ -4580,6 +4607,14 @@ namespace OsEngine.Robots.Arbitrage
             if (!DateTime.TryParse(parts[5], CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out DateTime closeUtc))
             {
                 closeUtc = DateTime.MinValue;
+            }
+
+            DateTime timeArmed = DateTime.MinValue;
+            if (parts.Length > 27 &&
+                !string.IsNullOrWhiteSpace(parts[27]) &&
+                DateTime.TryParse(parts[27], CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out DateTime armedParsed))
+            {
+                timeArmed = armedParsed;
             }
 
             row = new CarryTradeTradeHistoryRow
@@ -4610,7 +4645,12 @@ namespace OsEngine.Robots.Arbitrage
                 TradingExitArmed = parts[23] == "1",
                 ExitKind = parts[24],
                 ExitReasonDetail = parts[25],
-                IsPaper = parts[26] == "1"
+                IsPaper = parts[26] == "1",
+                TimeArmedUtc = timeArmed,
+                LsAccountsShort = parts.Length > 28 ? ParseDecimal(parts[28]) : 0m,
+                IsTradFi = parts.Length > 29 && parts[29] == "1",
+                IsBestPnlEntry = parts.Length > 30 && parts[30] == "1",
+                PriceSpreadClosePct = parts.Length > 31 ? ParseDecimal(parts[31]) : 0m
             };
 
             return true;
@@ -4644,7 +4684,14 @@ namespace OsEngine.Robots.Arbitrage
                 row.TradingExitArmed ? "1" : "0",
                 Escape(row.ExitKind),
                 Escape(row.ExitReasonDetail),
-                row.IsPaper ? "1" : "0");
+                row.IsPaper ? "1" : "0",
+                row.TimeArmedUtc.Year > 1970
+                    ? row.TimeArmedUtc.ToUniversalTime().ToString("o", CultureInfo.InvariantCulture)
+                    : string.Empty,
+                row.LsAccountsShort.ToString(CultureInfo.InvariantCulture),
+                row.IsTradFi ? "1" : "0",
+                row.IsBestPnlEntry ? "1" : "0",
+                row.PriceSpreadClosePct.ToString(CultureInfo.InvariantCulture));
 
         private static string Escape(string value)
         {
@@ -4691,6 +4738,11 @@ namespace OsEngine.Robots.Arbitrage
         public string ExitKind { get; set; } = string.Empty;
         public string ExitReasonDetail { get; set; } = string.Empty;
         public bool IsPaper { get; set; }
+        public DateTime TimeArmedUtc { get; set; }
+        public decimal LsAccountsShort { get; set; }
+        public bool IsTradFi { get; set; }
+        public bool IsBestPnlEntry { get; set; }
+        public decimal PriceSpreadClosePct { get; set; }
     }
 
     /// <summary>
@@ -7100,6 +7152,172 @@ namespace OsEngine.Robots.Arbitrage
     }
 
     /// <summary>
+    /// Лимит повторных входов в монету после успешного/любого закрытия пары:
+    /// cooldown N минут + max K входов за скользящие 24ч UTC.
+    /// Отдельно от <see cref="CarryTradeReentryGuard"/> (тот — только OpeningFail).
+    /// </summary>
+    public static class CarryTradeCoinCloseReentryLogic
+    {
+        public static readonly TimeSpan EntryWindow = TimeSpan.FromHours(24);
+
+        public static string NormalizeCoin(string coin) =>
+            string.IsNullOrWhiteSpace(coin) ? string.Empty : coin.Trim().ToUpperInvariant();
+
+        public static void Prune(
+            IDictionary<string, DateTime> lastCloseUtcByCoin,
+            IDictionary<string, List<DateTime>> openTimesUtcByCoin,
+            DateTime nowUtc)
+        {
+            if (lastCloseUtcByCoin != null)
+            {
+                var staleCloses = new List<string>();
+                foreach (var kv in lastCloseUtcByCoin)
+                {
+                    // ключи старше окна+cooldown не нужны; prune по 48ч чтобы не раздувать map
+                    if ((nowUtc - kv.Value.ToUniversalTime()).TotalHours > 48)
+                    {
+                        staleCloses.Add(kv.Key);
+                    }
+                }
+
+                for (int i = 0; i < staleCloses.Count; i++)
+                {
+                    lastCloseUtcByCoin.Remove(staleCloses[i]);
+                }
+            }
+
+            if (openTimesUtcByCoin == null)
+            {
+                return;
+            }
+
+            DateTime cutoff = nowUtc.ToUniversalTime() - EntryWindow;
+            var emptyCoins = new List<string>();
+            foreach (var kv in openTimesUtcByCoin)
+            {
+                List<DateTime> times = kv.Value;
+                if (times == null)
+                {
+                    emptyCoins.Add(kv.Key);
+                    continue;
+                }
+
+                times.RemoveAll(t => t.ToUniversalTime() < cutoff);
+                if (times.Count == 0)
+                {
+                    emptyCoins.Add(kv.Key);
+                }
+            }
+
+            for (int i = 0; i < emptyCoins.Count; i++)
+            {
+                openTimesUtcByCoin.Remove(emptyCoins[i]);
+            }
+        }
+
+        public static void RegisterClose(
+            IDictionary<string, DateTime> lastCloseUtcByCoin,
+            string coin,
+            DateTime nowUtc,
+            int cooldownMinutes)
+        {
+            if (lastCloseUtcByCoin == null || cooldownMinutes <= 0)
+            {
+                return;
+            }
+
+            string key = NormalizeCoin(coin);
+            if (string.IsNullOrEmpty(key))
+            {
+                return;
+            }
+
+            lastCloseUtcByCoin[key] = nowUtc.ToUniversalTime();
+        }
+
+        public static void RegisterOpen(
+            IDictionary<string, List<DateTime>> openTimesUtcByCoin,
+            string coin,
+            DateTime openUtc)
+        {
+            if (openTimesUtcByCoin == null)
+            {
+                return;
+            }
+
+            string key = NormalizeCoin(coin);
+            if (string.IsNullOrEmpty(key))
+            {
+                return;
+            }
+
+            if (!openTimesUtcByCoin.TryGetValue(key, out List<DateTime> times) || times == null)
+            {
+                times = new List<DateTime>();
+                openTimesUtcByCoin[key] = times;
+            }
+
+            times.Add(openUtc.ToUniversalTime());
+        }
+
+        public static bool IsBlocked(
+            IDictionary<string, DateTime> lastCloseUtcByCoin,
+            IDictionary<string, List<DateTime>> openTimesUtcByCoin,
+            string coin,
+            DateTime nowUtc,
+            int cooldownMinutes,
+            int maxEntriesPer24h,
+            out string reason)
+        {
+            reason = string.Empty;
+            string key = NormalizeCoin(coin);
+            if (string.IsNullOrEmpty(key))
+            {
+                return false;
+            }
+
+            DateTime now = nowUtc.ToUniversalTime();
+
+            if (cooldownMinutes > 0 &&
+                lastCloseUtcByCoin != null &&
+                lastCloseUtcByCoin.TryGetValue(key, out DateTime lastClose))
+            {
+                DateTime until = lastClose.ToUniversalTime().AddMinutes(cooldownMinutes);
+                if (until > now)
+                {
+                    double left = (until - now).TotalMinutes;
+                    reason = $"coin cooldown после close ({left:F0} мин из {cooldownMinutes})";
+                    return true;
+                }
+            }
+
+            if (maxEntriesPer24h > 0 && openTimesUtcByCoin != null)
+            {
+                int count = 0;
+                if (openTimesUtcByCoin.TryGetValue(key, out List<DateTime> times) && times != null)
+                {
+                    DateTime cutoff = now - EntryWindow;
+                    for (int i = 0; i < times.Count; i++)
+                    {
+                        if (times[i].ToUniversalTime() >= cutoff)
+                        {
+                            count++;
+                        }
+                    }
+                }
+
+                if (count >= maxEntriesPer24h)
+                {
+                    reason = $"лимит входов в монету {count}/{maxEntriesPer24h} за 24ч";
+                    return true;
+                }
+            }
+
+            return false;
+        }
+    }
+
+    /// <summary>
     /// Pre-check объёма каждой ноги до выставления ордеров: если объём округляется до 0 или ниже
     /// минимального лота биржи, ордер всё равно будет отвергнут («Максимальный объём: 0») — лучше
     /// не открывать пару вовсе. Логика чистая — тестируется.
@@ -7464,6 +7682,8 @@ namespace OsEngine.Robots.Arbitrage
         public decimal FundingLong { get; set; }
         public decimal FundingShort { get; set; }
         public decimal EstimatedPnl { get; set; }
+        /// <summary>Snapshot forecast PNL% at open (для TradeHistory; не затирать CSV reload).</summary>
+        public decimal EntryForecastPnlPct { get; set; }
         public bool IsActive { get; set; }
         public bool HasOpenPosition { get; set; }
         public decimal EntryPriceLong { get; set; }
@@ -7542,6 +7762,10 @@ namespace OsEngine.Robots.Arbitrage
         public decimal OiChange24hPctShort { get; set; }
         public decimal LsRatioAccountsShort { get; set; }
         public decimal LsRatioTopShort { get; set; }
+        /// <summary>L/S accounts short на момент входа (snapshot для TradeHistory).</summary>
+        public decimal EntryLsAccountsShort { get; set; }
+        public bool IsTradFiEntry { get; set; }
+        public bool IsBestPnlEntry { get; set; }
 
         // Runtime-only (PNL OI cascade exit): live ΔOI за lookback-окно.
         public DateTime LastOiCascadeSampleUtc { get; set; }
@@ -7733,6 +7957,18 @@ namespace OsEngine.Robots.Arbitrage
             target.AccumulatedFundingShortUsdt = source.AccumulatedFundingShortUsdt;
             target.AccumulatedFundingNetUsdt = source.AccumulatedFundingNetUsdt;
             target.FundingSettlementCount = source.FundingSettlementCount;
+            target.EntryForecastPnlPct = source.EntryForecastPnlPct;
+            target.EntryLsAccountsShort = source.EntryLsAccountsShort;
+            target.IsTradFiEntry = source.IsTradFiEntry;
+            target.IsBestPnlEntry = source.IsBestPnlEntry;
+            if (source.EstimatedPnl != 0m && target.EstimatedPnl == 0m)
+            {
+                target.EstimatedPnl = source.EstimatedPnl;
+            }
+            if (source.LsRatioAccountsShort != 0m)
+            {
+                target.LsRatioAccountsShort = source.LsRatioAccountsShort;
+            }
         }
     }
 
@@ -7957,7 +8193,9 @@ namespace OsEngine.Robots.Arbitrage
 
             if (entryTimeUtc.Year <= 1970)
             {
-                return false;
+                // Без EntryTime нельзя оценить возраст — fail-safe: grace активен.
+                // Иначе OI режет пару в ту же секунду, что и open (VANRY/TLM/1000XEC 13–14.07).
+                return true;
             }
 
             TimeSpan window = grace ?? PostOpenGrace;
@@ -8028,6 +8266,7 @@ namespace OsEngine.Robots.Arbitrage
         public const string ExitKindTimeExit = "TimeExit";
         public const string ExitKindArmedOther = "ArmedOther";
         public const string ExitKindHold = "Hold";
+        public const string ExitKindOrphanRecovery = "OrphanRecovery";
         public const string ExitKindUnknown = "Unknown";
 
         public static string ClassifyExitKind(
@@ -8045,6 +8284,12 @@ namespace OsEngine.Robots.Arbitrage
             if (IsOiCascadeDetail(detail))
             {
                 return ExitKindOiCascade;
+            }
+
+            if (detail.IndexOf("recovery", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                detail.IndexOf("orphan", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return ExitKindOrphanRecovery;
             }
 
             if (detail.IndexOf("PNL_trading", StringComparison.OrdinalIgnoreCase) >= 0 &&

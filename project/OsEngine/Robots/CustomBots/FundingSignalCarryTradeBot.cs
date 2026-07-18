@@ -87,6 +87,8 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterString _perExchangeCoinMode;
         private StrategyParameterString _globalCoinMode;
         private StrategyParameterBool _allowBestPnlWithOpenPosition;
+        private StrategyParameterInt _coinReentryCooldownMin;
+        private StrategyParameterInt _maxCoinEntriesPer24h;
         private StrategyParameterBool _limitExchangeDirectionSlots;
         private StrategyParameterString _maxOpenPriorityScore;
         private StrategyParameterInt _maxWarmCoins;
@@ -143,6 +145,11 @@ namespace OsEngine.Robots.Arbitrage
         private readonly Dictionary<string, DateTime> _lastFundingWindowAttemptLog = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<DateTime, HashSet<string>> _bookRejectedBySettlementUtc =
             new Dictionary<DateTime, HashSet<string>>();
+        // Post-close coin cooldown + max entries / 24h (не OpeningFail-reentry).
+        private readonly Dictionary<string, DateTime> _coinLastCloseUtc =
+            new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, List<DateTime>> _coinOpenTimesUtc =
+            new Dictionary<string, List<DateTime>>(StringComparer.OrdinalIgnoreCase);
 
         private System.Threading.Timer _pollTimer;
         private System.Threading.Timer _heartbeatTimer;
@@ -195,6 +202,8 @@ namespace OsEngine.Robots.Arbitrage
         internal StrategyParameterString PerExchangeCoinMode => _perExchangeCoinMode;
         internal StrategyParameterString GlobalCoinMode => _globalCoinMode;
         internal StrategyParameterBool AllowBestPnlWithOpenPosition => _allowBestPnlWithOpenPosition;
+        internal StrategyParameterInt CoinReentryCooldownMin => _coinReentryCooldownMin;
+        internal StrategyParameterInt MaxCoinEntriesPer24h => _maxCoinEntriesPer24h;
         internal StrategyParameterBool LimitExchangeDirectionSlots => _limitExchangeDirectionSlots;
         internal StrategyParameterString MaxOpenPriorityScore => _maxOpenPriorityScore;
         internal StrategyParameterInt MaxWarmCoins => _maxWarmCoins;
@@ -469,6 +478,10 @@ namespace OsEngine.Robots.Arbitrage
                 "Allow Best PNL With Open Position",
                 false,
                 openFilters);
+            // После закрытия пары — пауза перед новым входом в ту же монету (не OpeningFail-cooldown).
+            _coinReentryCooldownMin = CreateParameter("Coin Reentry Cooldown (min)", 90, 0, 720, 15, openFilters);
+            // Скользящее окно 24ч UTC: сколько раз можно открыть одну монету (0 = без лимита).
+            _maxCoinEntriesPer24h = CreateParameter("Max Coin Entries / 24h", 2, 0, 20, 1, openFilters);
             // На каждой бирже (screener) не более 1 Long + 1 Short среди open / OpeningInProgress.
             // Новая пара занимает long-слот на LongEx и short-слот на ShortEx; иначе skip.
             _limitExchangeDirectionSlots = CreateParameter(
@@ -634,6 +647,43 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return TradFiCoinRegistry.IsTradFiCoin(coin, GetTradFiMergedSet());
+        }
+
+        /// <summary>
+        /// Флаг TradFi для TradeHistory: по registry, независимо от Skip TradFi On/Off.
+        /// </summary>
+        internal bool IsTradFiCoinForHistory(string coin) =>
+            TradFiCoinRegistry.IsTradFiCoin(coin, GetTradFiMergedSet());
+
+        internal void RegisterCoinOpenForEntryLimit(string coin, DateTime openUtc)
+        {
+            lock (_sync)
+            {
+                CarryTradeCoinCloseReentryLogic.RegisterOpen(_coinOpenTimesUtc, coin, openUtc);
+            }
+        }
+
+        internal void PruneCoinEntryLimits(DateTime nowUtc)
+        {
+            lock (_sync)
+            {
+                CarryTradeCoinCloseReentryLogic.Prune(_coinLastCloseUtc, _coinOpenTimesUtc, nowUtc);
+            }
+        }
+
+        internal bool IsCoinEntryLimitBlocked(string coin, DateTime nowUtc, out string reason)
+        {
+            lock (_sync)
+            {
+                return CarryTradeCoinCloseReentryLogic.IsBlocked(
+                    _coinLastCloseUtc,
+                    _coinOpenTimesUtc,
+                    coin,
+                    nowUtc,
+                    _coinReentryCooldownMin?.ValueInt ?? 0,
+                    _maxCoinEntriesPer24h?.ValueInt ?? 0,
+                    out reason);
+            }
         }
 
         private HashSet<string> GetTradFiMergedSet()
@@ -1173,6 +1223,12 @@ namespace OsEngine.Robots.Arbitrage
 
         private void RunPollTickWork(int workerGeneration, DateTime workStartedUtc)
         {
+            if (ShouldAbortPollWork(workerGeneration, workStartedUtc))
+            {
+                return;
+            }
+
+            PruneCoinEntryLimits(DateTime.UtcNow);
             if (ShouldAbortPollWork(workerGeneration, workStartedUtc))
             {
                 return;
@@ -2022,6 +2078,17 @@ namespace OsEngine.Robots.Arbitrage
                 return false;
             }
 
+            if (IsCoinEntryLimitBlocked(coin, now, out string coinLimitReason))
+            {
+                skippedReasons[coin] = coinLimitReason;
+                if (ShouldLogDebug && LogThrottlePassed(_lastEntryWaitLog, coin))
+                {
+                    SendBotLog($"⛔ {coin}: вход заблокирован — {coinLimitReason}", LogMessageType.System);
+                }
+
+                return false;
+            }
+
             return true;
         }
 
@@ -2133,6 +2200,18 @@ namespace OsEngine.Robots.Arbitrage
         /// </summary>
         internal virtual void OnPairPositionFullyClosed(CarryTradePair pair)
         {
+            if (pair != null && CarryTradePairCoinGuard.TryGetCoin(pair, out string coin))
+            {
+                lock (_sync)
+                {
+                    CarryTradeCoinCloseReentryLogic.RegisterClose(
+                        _coinLastCloseUtc,
+                        coin,
+                        DateTime.UtcNow,
+                        _coinReentryCooldownMin?.ValueInt ?? 0);
+                }
+            }
+
             Connections?.RequestAutoTrimScreener(
                 pair == null ? "pair fully closed" : $"pair fully closed ({pair.SecurityName})");
         }
@@ -2668,6 +2747,8 @@ namespace OsEngine.Robots.Arbitrage
                 _lastEntryWaitLog.Clear();
             _lastFundingWindowAttemptLog.Clear();
                 _lastCloseIncompleteLog.Clear();
+                _coinLastCloseUtc.Clear();
+                _coinOpenTimesUtc.Clear();
                 _shared.LastHandleCandleCallByTab.Clear();
                 _shared.LastFundingEventByTab.Clear();
                 for (int i = 0; i < _shared.TabCaches.Count; i++)

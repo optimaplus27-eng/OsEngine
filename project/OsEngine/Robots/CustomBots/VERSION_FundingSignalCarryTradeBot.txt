@@ -1,9 +1,10 @@
 FundingSignalCarryTradeBot (CarryTradeCore)
-Version: 1.6.105
+Version: 1.6.106
 Platform: OsEngine 2.0.1.8
-Date: 2026-07-17
+Date: 2026-07-18
 
 Base bot: FundingSignalCarryTradeBot
+Changes: v1.6.106 — zero-settlement OI fail-safe (EntryTime missing → grace); Coin Reentry Cooldown 90m + Max Coin Entries/24h=2; TradeHistory extended (time_armed, L/S, TradFi, BestPNL, price_spread_close); OrphanRecovery classify; EntryForecast snapshot. Память: 2 Dictionary (close+open times) prune 48h/24h; Clear в DeleteBot.
 Changes: v1.6.105 — portfolio board read: hedge _LONG/_SHORT Abs; fallback Portfolio.GetPositionOnBoard; skip portfolio≠journal если доска недоступна. Память: эфемерные List на audit-tick; без новых коллекций/таймеров.
 Changes: v1.6.104 — Auto Update TradFi Coins: при Binance refresh пишет union в параметр Open Filters «TradFi Coins (CSV)». Память: bool-параметр; эфемерные string/HashSet; reuse `_tradFiRefreshCts` Cancel+Dispose в DeleteBot.
 Changes: v1.6.103 — TradFi DefaultTradFiCoins refresh (Binance 2026-07-16 + UNH); ParameterTooltipPopup только по колонке «Название» (значение редактируется). Память: без новых коллекций; popup CloseOpen на dispose UI.
