@@ -79,6 +79,7 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterBool _usePaperTrading;
         private StrategyParameterDecimal _maxPoses;
         private StrategyParameterInt _apiRequestDelayMs;
+        private StrategyParameterBool _exchangeHealthWatchdog;
         private StrategyParameterString _screenerRefreshTimes;
         private StrategyParameterString _suffixesToStrip;
         private StrategyParameterBool _enableDebugLogs;
@@ -193,6 +194,10 @@ namespace OsEngine.Robots.Arbitrage
         internal StrategyParameterBool UsePaperTrading => _usePaperTrading;
         internal StrategyParameterDecimal MaxPoses => _maxPoses;
         internal StrategyParameterInt ApiRequestDelayMs => _apiRequestDelayMs;
+        internal StrategyParameterBool ExchangeHealthWatchdog => _exchangeHealthWatchdog;
+        /// <summary>Exchange Health Watchdog On (default true).</summary>
+        internal bool IsExchangeHealthWatchdogOn =>
+            _exchangeHealthWatchdog == null || _exchangeHealthWatchdog.ValueBool;
         internal StrategyParameterString ScreenerRefreshTimes => _screenerRefreshTimes;
         internal StrategyParameterString SuffixesToStrip => _suffixesToStrip;
         internal StrategyParameterInt MaxMinutesBeforeFunding => _maxMinutesBeforeFunding;
@@ -462,6 +467,8 @@ namespace OsEngine.Robots.Arbitrage
             _usePaperTrading = CreateParameter("Paper Trading", true, tab);
             _maxPoses = CreateParameter("Max Portfolio Exposure %", 70m, 1m, 100m, 0.1m, tab);
             _apiRequestDelayMs = CreateParameter("API Request Delay (ms)", 500, 100, 5000, 100, "Advanced");
+            // Disconnect → StartServer; zombie Connect (пустые warm-стаканы) → soft Wake → hard Stop/Start.
+            _exchangeHealthWatchdog = CreateParameter("Exchange Health Watchdog", true, "Advanced");
             _screenerRefreshTimes = CreateParameter(
                 "Screener Refresh Times (UTC)",
                 "01:45, 09:45, 17:45",
@@ -1324,6 +1331,12 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             Connections.WakeStaleWarmTabs();
+            if (ShouldAbortPollWork(workerGeneration, workStartedUtc))
+            {
+                return;
+            }
+
+            Connections.WatchExchangeHealth();
             if (ShouldAbortPollWork(workerGeneration, workStartedUtc))
             {
                 return;

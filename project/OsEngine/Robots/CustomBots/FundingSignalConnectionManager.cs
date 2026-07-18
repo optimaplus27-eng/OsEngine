@@ -72,6 +72,17 @@ namespace OsEngine.Robots.Arbitrage
         private static readonly TimeSpan AutoTrimThrottle = CarryTradeScreenerTrimLogic.DefaultAutoTrimThrottle;
         private DateTime _lastStaleTabWakeUtc = DateTime.MinValue;
         private static readonly TimeSpan StaleTabWakeThrottle = CarryTradeStaleTabWakeLogic.DefaultWakeThrottle;
+        private DateTime _lastExchangeHealthProbeUtc = DateTime.MinValue;
+        private readonly Dictionary<string, DateTime> _exchangeUnhealthySinceUtc =
+            new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, DateTime> _exchangeLastSoftWakeUtc =
+            new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, DateTime> _exchangeLastHardReconnectUtc =
+            new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, DateTime> _exchangeLastStartServerUtc =
+            new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, DateTime> _exchangeLastHealthAlertUtc =
+            new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<BotTabSimple, string> _tabWarmReasons = new Dictionary<BotTabSimple, string>();
         private DateTime _lastJournalPinAuditUtc = DateTime.MinValue;
         private DateTime _lastJournalMapLogUtc = DateTime.MinValue;
@@ -3692,6 +3703,215 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return woken;
+        }
+
+        /// <summary>
+        /// Сторож: Disconnect → StartServer; zombie Connect (пустые warm-стаканы) → soft Wake → hard Stop/Start.
+        /// Без рестарта процесса OsEngine. Throttle / state — bounded Dictionary по exchangeId.
+        /// </summary>
+        public void WatchExchangeHealth()
+        {
+            if (_shared.IsDisposed || !_bot.IsExchangeHealthWatchdogOn)
+            {
+                return;
+            }
+
+            DateTime now = DateTime.UtcNow;
+            if (!CarryTradeExchangeHealthLogic.ShouldRunProbe(
+                    _lastExchangeHealthProbeUtc,
+                    now,
+                    CarryTradeExchangeHealthLogic.DefaultProbeThrottle))
+            {
+                return;
+            }
+
+            _lastExchangeHealthProbeUtc = now;
+
+            for (int i = 0; i < _screeners.Count; i++)
+            {
+                string exchangeId = GetExchangeId(i);
+                if (string.IsNullOrEmpty(exchangeId))
+                {
+                    continue;
+                }
+
+                BotTabScreener screener = _screeners[i];
+                IServer server = ResolveScreenerServer(screener);
+                if (server == null)
+                {
+                    continue;
+                }
+
+                int eventsOn = 0;
+                int staleWarm = 0;
+                foreach (BotTabSimple tab in SnapshotScreenerTabs(i))
+                {
+                    if (tab == null || !tab.EventsIsOn)
+                    {
+                        continue;
+                    }
+
+                    eventsOn++;
+                    if (CarryTradeExchangeHealthLogic.IsWarmTabStale(
+                            tab.EventsIsOn,
+                            tab.IsConnected,
+                            tab.PriceBestBid,
+                            tab.PriceBestAsk))
+                    {
+                        staleWarm++;
+                    }
+                }
+
+                bool connected = server.ServerStatus == ServerConnectStatus.Connect;
+                bool unhealthy = connected
+                    && CarryTradeExchangeHealthLogic.IsExchangeUnhealthy(eventsOn, staleWarm);
+
+                _exchangeUnhealthySinceUtc.TryGetValue(exchangeId, out DateTime prevSince);
+                DateTime unhealthySince = CarryTradeExchangeHealthLogic.UpdateUnhealthySince(
+                    unhealthy,
+                    prevSince,
+                    now);
+                if (unhealthySince.Year > 1970)
+                {
+                    _exchangeUnhealthySinceUtc[exchangeId] = unhealthySince;
+                }
+                else
+                {
+                    _exchangeUnhealthySinceUtc.Remove(exchangeId);
+                }
+
+                _exchangeLastSoftWakeUtc.TryGetValue(exchangeId, out DateTime lastSoft);
+                _exchangeLastHardReconnectUtc.TryGetValue(exchangeId, out DateTime lastHard);
+                _exchangeLastStartServerUtc.TryGetValue(exchangeId, out DateTime lastStart);
+
+                ExchangeHealthAction action = CarryTradeExchangeHealthLogic.DecideAction(
+                    watchdogEnabled: true,
+                    serverConnected: connected,
+                    isUnhealthy: unhealthy,
+                    unhealthySinceUtc: unhealthySince,
+                    lastSoftWakeUtc: lastSoft,
+                    lastHardReconnectUtc: lastHard,
+                    lastStartServerUtc: lastStart,
+                    nowUtc: now,
+                    unhealthyBeforeSoft: CarryTradeExchangeHealthLogic.UnhealthyBeforeSoft,
+                    softToHardGrace: CarryTradeExchangeHealthLogic.SoftToHardGrace,
+                    hardReconnectThrottle: CarryTradeExchangeHealthLogic.HardReconnectThrottle,
+                    startServerThrottle: CarryTradeExchangeHealthLogic.StartServerThrottle);
+
+                if (action == ExchangeHealthAction.None)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    switch (action)
+                    {
+                        case ExchangeHealthAction.StartServer:
+                            server.StartServer();
+                            _exchangeLastStartServerUtc[exchangeId] = now;
+                            _bot.SendBotLog(
+                                $"🩺 Exchange health [{exchangeId}]: server Disconnect → StartServer",
+                                LogMessageType.System);
+                            MaybeAlertExchangeHealth(
+                                exchangeId,
+                                now,
+                                $"Exchange health [{exchangeId}]: был Disconnect → StartServer");
+                            break;
+
+                        case ExchangeHealthAction.SoftWakeTabs:
+                            // force: не ждать общего Wake throttle — биржа уже unhealthy ≥ UnhealthyBeforeSoft.
+                            int woken = WakeStaleWarmTabs(exchangeFilter: exchangeId, forceWake: true);
+                            _exchangeLastSoftWakeUtc[exchangeId] = now;
+                            _bot.SendBotLog(
+                                $"🩺 Exchange health [{exchangeId}]: soft Wake stale tabs" +
+                                $" (stale={staleWarm}/{eventsOn}, woken={woken})",
+                                LogMessageType.System);
+                            break;
+
+                        case ExchangeHealthAction.HardReconnectServer:
+                            server.StopServer();
+                            server.StartServer();
+                            _exchangeLastHardReconnectUtc[exchangeId] = now;
+                            _exchangeLastStartServerUtc[exchangeId] = now;
+                            // Следующий soft снова возможен после нового unhealthy-цикла.
+                            _exchangeLastSoftWakeUtc.Remove(exchangeId);
+                            _exchangeUnhealthySinceUtc[exchangeId] = now;
+                            _bot.SendBotLog(
+                                $"🩺 Exchange health [{exchangeId}]: HARD StopServer→StartServer" +
+                                $" (zombie Connect, stale={staleWarm}/{eventsOn})",
+                                LogMessageType.System);
+                            MaybeAlertExchangeHealth(
+                                exchangeId,
+                                now,
+                                $"Exchange health [{exchangeId}]: HARD reconnect " +
+                                $"(zombie Connect, stale warm {staleWarm}/{eventsOn})");
+                            break;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    _bot.SendBotLog(
+                        $"⚠️ Exchange health [{exchangeId}] {action}: {ex.Message}",
+                        LogMessageType.Error);
+                }
+            }
+
+            PruneExchangeHealthMaps(now);
+        }
+
+        private void MaybeAlertExchangeHealth(string exchangeId, DateTime nowUtc, string message)
+        {
+            _exchangeLastHealthAlertUtc.TryGetValue(exchangeId, out DateTime lastAlert);
+            if (!CarryTradeExchangeHealthLogic.ShouldSendUserAlert(
+                    lastAlert,
+                    nowUtc,
+                    CarryTradeExchangeHealthLogic.UserAlertThrottle))
+            {
+                return;
+            }
+
+            _exchangeLastHealthAlertUtc[exchangeId] = nowUtc;
+            _bot.SendUserLog($"🩺 {message}");
+        }
+
+        private void PruneExchangeHealthMaps(DateTime nowUtc)
+        {
+            // Ключи = exchangeId (~4). Prune по возрасту > 24h на случай переименования маппинга.
+            static void Prune(Dictionary<string, DateTime> map, DateTime now)
+            {
+                if (map.Count == 0)
+                {
+                    return;
+                }
+
+                List<string> drop = null;
+                foreach (KeyValuePair<string, DateTime> kv in map)
+                {
+                    if (kv.Value.Year > 1970 && (now - kv.Value) > TimeSpan.FromHours(24))
+                    {
+                        drop ??= new List<string>();
+                        drop.Add(kv.Key);
+                    }
+                }
+
+                if (drop == null)
+                {
+                    return;
+                }
+
+                for (int i = 0; i < drop.Count; i++)
+                {
+                    map.Remove(drop[i]);
+                }
+            }
+
+            Prune(_exchangeLastSoftWakeUtc, nowUtc);
+            Prune(_exchangeLastHardReconnectUtc, nowUtc);
+            Prune(_exchangeLastStartServerUtc, nowUtc);
+            Prune(_exchangeLastHealthAlertUtc, nowUtc);
+            // unhealthySince очищается при healthy; prune остаток.
+            Prune(_exchangeUnhealthySinceUtc, nowUtc);
         }
 
         public void RebuildTabCaches()

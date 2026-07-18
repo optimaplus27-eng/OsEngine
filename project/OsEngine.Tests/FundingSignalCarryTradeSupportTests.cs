@@ -18,14 +18,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.112", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.113", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.98", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.99", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -888,6 +888,107 @@ public class FundingSignalCarryTradeSupportTests
         Assert.True(CarryTradeStaleTabWakeLogic.ExchangeMatchesFilter("okx", "okx"));
         Assert.True(CarryTradeStaleTabWakeLogic.ExchangeMatchesFilter("okx", null));
         Assert.False(CarryTradeStaleTabWakeLogic.ExchangeMatchesFilter("binance", "okx"));
+    }
+
+    [Fact]
+    public void ExchangeHealth_UnhealthyThresholdAndEscalation()
+    {
+        Assert.False(CarryTradeExchangeHealthLogic.IsWarmTabStale(
+            eventsIsOn: false, isConnected: true, bestBid: 0m, bestAsk: 0m));
+        Assert.True(CarryTradeExchangeHealthLogic.IsWarmTabStale(
+            eventsIsOn: true, isConnected: true, bestBid: 0m, bestAsk: 0m));
+        Assert.False(CarryTradeExchangeHealthLogic.IsExchangeUnhealthy(0, 0));
+        Assert.False(CarryTradeExchangeHealthLogic.IsExchangeUnhealthy(4, 1)); // < min 2
+        Assert.True(CarryTradeExchangeHealthLogic.IsExchangeUnhealthy(4, 2)); // 50%
+        Assert.False(CarryTradeExchangeHealthLogic.IsExchangeUnhealthy(5, 2)); // 40% < 50%
+
+        DateTime t0 = new DateTime(2026, 7, 18, 16, 0, 0, DateTimeKind.Utc);
+        Assert.Equal(ExchangeHealthAction.None, CarryTradeExchangeHealthLogic.DecideAction(
+            watchdogEnabled: false,
+            serverConnected: false,
+            isUnhealthy: true,
+            unhealthySinceUtc: t0,
+            lastSoftWakeUtc: DateTime.MinValue,
+            lastHardReconnectUtc: DateTime.MinValue,
+            lastStartServerUtc: DateTime.MinValue,
+            nowUtc: t0.AddMinutes(10),
+            unhealthyBeforeSoft: TimeSpan.FromMinutes(2),
+            softToHardGrace: TimeSpan.FromMinutes(3),
+            hardReconnectThrottle: TimeSpan.FromMinutes(10),
+            startServerThrottle: TimeSpan.FromMinutes(2)));
+
+        Assert.Equal(ExchangeHealthAction.StartServer, CarryTradeExchangeHealthLogic.DecideAction(
+            watchdogEnabled: true,
+            serverConnected: false,
+            isUnhealthy: false,
+            unhealthySinceUtc: DateTime.MinValue,
+            lastSoftWakeUtc: DateTime.MinValue,
+            lastHardReconnectUtc: DateTime.MinValue,
+            lastStartServerUtc: DateTime.MinValue,
+            nowUtc: t0,
+            unhealthyBeforeSoft: TimeSpan.FromMinutes(2),
+            softToHardGrace: TimeSpan.FromMinutes(3),
+            hardReconnectThrottle: TimeSpan.FromMinutes(10),
+            startServerThrottle: TimeSpan.FromMinutes(2)));
+
+        Assert.Equal(ExchangeHealthAction.None, CarryTradeExchangeHealthLogic.DecideAction(
+            watchdogEnabled: true,
+            serverConnected: true,
+            isUnhealthy: true,
+            unhealthySinceUtc: t0,
+            lastSoftWakeUtc: DateTime.MinValue,
+            lastHardReconnectUtc: DateTime.MinValue,
+            lastStartServerUtc: DateTime.MinValue,
+            nowUtc: t0.AddMinutes(1),
+            unhealthyBeforeSoft: TimeSpan.FromMinutes(2),
+            softToHardGrace: TimeSpan.FromMinutes(3),
+            hardReconnectThrottle: TimeSpan.FromMinutes(10),
+            startServerThrottle: TimeSpan.FromMinutes(2)));
+
+        Assert.Equal(ExchangeHealthAction.SoftWakeTabs, CarryTradeExchangeHealthLogic.DecideAction(
+            watchdogEnabled: true,
+            serverConnected: true,
+            isUnhealthy: true,
+            unhealthySinceUtc: t0,
+            lastSoftWakeUtc: DateTime.MinValue,
+            lastHardReconnectUtc: DateTime.MinValue,
+            lastStartServerUtc: DateTime.MinValue,
+            nowUtc: t0.AddMinutes(2),
+            unhealthyBeforeSoft: TimeSpan.FromMinutes(2),
+            softToHardGrace: TimeSpan.FromMinutes(3),
+            hardReconnectThrottle: TimeSpan.FromMinutes(10),
+            startServerThrottle: TimeSpan.FromMinutes(2)));
+
+        Assert.Equal(ExchangeHealthAction.HardReconnectServer, CarryTradeExchangeHealthLogic.DecideAction(
+            watchdogEnabled: true,
+            serverConnected: true,
+            isUnhealthy: true,
+            unhealthySinceUtc: t0,
+            lastSoftWakeUtc: t0.AddMinutes(2),
+            lastHardReconnectUtc: DateTime.MinValue,
+            lastStartServerUtc: DateTime.MinValue,
+            nowUtc: t0.AddMinutes(6),
+            unhealthyBeforeSoft: TimeSpan.FromMinutes(2),
+            softToHardGrace: TimeSpan.FromMinutes(3),
+            hardReconnectThrottle: TimeSpan.FromMinutes(10),
+            startServerThrottle: TimeSpan.FromMinutes(2)));
+
+        Assert.Equal(t0, CarryTradeExchangeHealthLogic.UpdateUnhealthySince(true, t0, t0.AddMinutes(5)));
+        Assert.Equal(DateTime.MinValue, CarryTradeExchangeHealthLogic.UpdateUnhealthySince(false, t0, t0.AddMinutes(5)));
+    }
+
+    [Fact]
+    public void ExchangeHealth_ProbeAndAlertThrottle()
+    {
+        DateTime now = new DateTime(2026, 7, 18, 18, 0, 0, DateTimeKind.Utc);
+        Assert.True(CarryTradeExchangeHealthLogic.ShouldRunProbe(
+            DateTime.MinValue, now, TimeSpan.FromMinutes(1)));
+        Assert.False(CarryTradeExchangeHealthLogic.ShouldRunProbe(
+            now.AddSeconds(-30), now, TimeSpan.FromMinutes(1)));
+        Assert.True(CarryTradeExchangeHealthLogic.ShouldSendUserAlert(
+            DateTime.MinValue, now, TimeSpan.FromMinutes(30)));
+        Assert.False(CarryTradeExchangeHealthLogic.ShouldSendUserAlert(
+            now.AddMinutes(-10), now, TimeSpan.FromMinutes(30)));
     }
 
     [Fact]

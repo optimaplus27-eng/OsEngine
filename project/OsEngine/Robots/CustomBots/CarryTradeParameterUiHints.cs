@@ -45,6 +45,9 @@ namespace OsEngine.Robots.Arbitrage
 
             // Advanced
             Hint("API Request Delay (ms)", "Пауза между API-запросами (снижение rate-limit).");
+            Hint(
+                "Exchange Health Watchdog",
+                "Сторож бирж: Disconnect→Start; zombie Connect (пустые warm-стаканы)→Wake tabs→Stop/Start сервера. Без рестарта OsEngine.");
             Hint("Screener Refresh Times (UTC)", "Времена UTC перезагрузки списка бумаг Screener (через запятую).");
 
             // Open Filters

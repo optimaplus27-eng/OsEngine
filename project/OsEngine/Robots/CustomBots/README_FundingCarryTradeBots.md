@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.7`, **Executor PNL `v1.3.98`** (CarryTradeCore `v1.6.112`), FundingSignals `v1.3.1`, **Smart Money Scanner `v1.2.0` / Executor `v1.4.3`**, **ManagerBot `v1.0.7`**. MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.7`, **Executor PNL `v1.3.99`** (CarryTradeCore `v1.6.113`), FundingSignals `v1.3.1`, **Smart Money Scanner `v1.2.0` / Executor `v1.4.3`**, **ManagerBot `v1.0.7`**. MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -797,11 +797,21 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.7** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.112** |
-| FundingSignalCarryTradePNLBot | **1.3.98** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.113** |
+| FundingSignalCarryTradePNLBot | **1.3.99** |
 | FundingSignalsService | **1.3.1** |
 | SmartMoneyDivergenceScannerBot / ExecutorBot | **1.2.0 / 1.4.2** |
 | Microsoft.Playwright | 1.50.0 |
+
+### Carry v1.6.113 / PNL v1.3.99 (2026-07-18) — Exchange Health Watchdog
+
+**Core:** сторож бирж (Advanced `Exchange Health Watchdog`, default On):
+- `Disconnect` → `StartServer` (throttle 2 мин);
+- zombie `Connect` (≥50% warm вкладок пустой стакан/offline, ≥2 мин) → force Wake tabs биржи → через 3 мин `StopServer`→`StartServer` (hard throttle 10 мин);
+- User TG alert на Start/Hard (throttle 30 мин/биржа);
+- без рестарта процесса OsEngine.
+
+**Память:** 5 Dictionary×exchangeId (+ DateTime probe); prune >24h; без таймеров/event-подписок.
 
 ### Carry v1.6.112 / PNL v1.3.98 (2026-07-18) — TradFi allow with other pairs open
 

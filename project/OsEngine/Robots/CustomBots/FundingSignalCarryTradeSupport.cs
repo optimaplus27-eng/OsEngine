@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.112";
+        public const string Version = "1.6.113";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -46,7 +46,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.98";
+        public const string Version = "1.3.99";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -6891,6 +6891,171 @@ namespace OsEngine.Robots.Arbitrage
                 exchangeId.Trim(),
                 exchangeFilter.Trim(),
                 StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    /// <summary>
+    /// Сторож здоровья биржи: zombie Connect (зелёный статус, пустые стаканы warm-вкладок)
+    /// или Disconnect → soft wake tabs → hard StopServer/StartServer. Без рестарта процесса.
+    /// </summary>
+    public enum ExchangeHealthAction
+    {
+        None = 0,
+        SoftWakeTabs = 1,
+        StartServer = 2,
+        HardReconnectServer = 3,
+    }
+
+    public static class CarryTradeExchangeHealthLogic
+    {
+        public static readonly TimeSpan DefaultProbeThrottle = TimeSpan.FromMinutes(1);
+        public static readonly TimeSpan UnhealthyBeforeSoft = TimeSpan.FromMinutes(2);
+        public static readonly TimeSpan SoftToHardGrace = TimeSpan.FromMinutes(3);
+        public static readonly TimeSpan HardReconnectThrottle = TimeSpan.FromMinutes(10);
+        public static readonly TimeSpan StartServerThrottle = TimeSpan.FromMinutes(2);
+        public static readonly TimeSpan UserAlertThrottle = TimeSpan.FromMinutes(30);
+        public const int DefaultMinStaleWarmTabs = 2;
+
+        public static bool IsWarmTabStale(
+            bool eventsIsOn,
+            bool isConnected,
+            decimal bestBid,
+            decimal bestAsk)
+        {
+            if (!eventsIsOn)
+            {
+                return false;
+            }
+
+            return !isConnected || CarryTradeStaleTabWakeLogic.TabBookLooksEmpty(bestBid, bestAsk);
+        }
+
+        /// <summary>
+        /// Биржа «больна», если среди warm (EventsIsOn) достаточно пустых/offline вкладок (>= min и >= 50%).
+        /// eventsOn=0 → не судим (нет данных).
+        /// </summary>
+        public static bool IsExchangeUnhealthy(
+            int eventsOnCount,
+            int staleWarmCount,
+            int minStaleAbsolute = DefaultMinStaleWarmTabs)
+        {
+            if (eventsOnCount <= 0 || staleWarmCount <= 0)
+            {
+                return false;
+            }
+
+            int minAbs = Math.Min(Math.Max(1, minStaleAbsolute), eventsOnCount);
+            if (staleWarmCount < minAbs)
+            {
+                return false;
+            }
+
+            return staleWarmCount * 2 >= eventsOnCount;
+        }
+
+        public static DateTime UpdateUnhealthySince(
+            bool isUnhealthy,
+            DateTime previousUnhealthySinceUtc,
+            DateTime nowUtc)
+        {
+            if (!isUnhealthy)
+            {
+                return DateTime.MinValue;
+            }
+
+            return previousUnhealthySinceUtc.Year > 1970
+                ? previousUnhealthySinceUtc
+                : nowUtc;
+        }
+
+        public static bool ShouldRunProbe(
+            DateTime lastProbeUtc,
+            DateTime nowUtc,
+            TimeSpan throttle)
+        {
+            if (throttle <= TimeSpan.Zero || lastProbeUtc.Year <= 1970)
+            {
+                return true;
+            }
+
+            return (nowUtc - lastProbeUtc) >= throttle;
+        }
+
+        public static ExchangeHealthAction DecideAction(
+            bool watchdogEnabled,
+            bool serverConnected,
+            bool isUnhealthy,
+            DateTime unhealthySinceUtc,
+            DateTime lastSoftWakeUtc,
+            DateTime lastHardReconnectUtc,
+            DateTime lastStartServerUtc,
+            DateTime nowUtc,
+            TimeSpan unhealthyBeforeSoft,
+            TimeSpan softToHardGrace,
+            TimeSpan hardReconnectThrottle,
+            TimeSpan startServerThrottle)
+        {
+            if (!watchdogEnabled)
+            {
+                return ExchangeHealthAction.None;
+            }
+
+            if (!serverConnected)
+            {
+                if (lastStartServerUtc.Year > 1970
+                    && startServerThrottle > TimeSpan.Zero
+                    && (nowUtc - lastStartServerUtc) < startServerThrottle)
+                {
+                    return ExchangeHealthAction.None;
+                }
+
+                return ExchangeHealthAction.StartServer;
+            }
+
+            if (!isUnhealthy || unhealthySinceUtc.Year <= 1970)
+            {
+                return ExchangeHealthAction.None;
+            }
+
+            if ((nowUtc - unhealthySinceUtc) < unhealthyBeforeSoft)
+            {
+                return ExchangeHealthAction.None;
+            }
+
+            bool softDone = lastSoftWakeUtc.Year > 1970
+                && lastSoftWakeUtc >= unhealthySinceUtc;
+
+            if (!softDone)
+            {
+                return ExchangeHealthAction.SoftWakeTabs;
+            }
+
+            if ((nowUtc - lastSoftWakeUtc) < softToHardGrace)
+            {
+                return ExchangeHealthAction.None;
+            }
+
+            if (lastHardReconnectUtc.Year > 1970
+                && hardReconnectThrottle > TimeSpan.Zero
+                && (nowUtc - lastHardReconnectUtc) < hardReconnectThrottle)
+            {
+                return ExchangeHealthAction.None;
+            }
+
+            return ExchangeHealthAction.HardReconnectServer;
+        }
+
+        public static bool ShouldSendUserAlert(
+            DateTime lastAlertUtc,
+            DateTime nowUtc,
+            TimeSpan alertThrottle)
+        {
+            if (lastAlertUtc.Year <= 1970 || alertThrottle <= TimeSpan.Zero)
+            {
+                return true;
+            }
+
+            return (nowUtc - lastAlertUtc) >= alertThrottle;
         }
     }
 
