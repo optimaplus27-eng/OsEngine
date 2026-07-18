@@ -71,7 +71,7 @@ namespace OsEngine.Robots.Arbitrage
             Hint("Max Tabs Per Exchange (0=off)",
                 "Макс. число прогретых вкладок на одну биржу. Открытые ноги не ограничиваются. 0 = выкл.");
             Hint("Skip TradFi Perps",
-                "On = не торговать TradFi (open/armed пары при purge сохраняются). Off = торговать с сессией, Max TradFi Open, спредом и halt force-close.");
+                "On = не торговать TradFi (open/armed пары при purge сохраняются). Off = торговать с сессией, Max TradFi Open, спредом и halt force-close. UI: On/Off.");
             Hint("TradFi Entry Buffer After Open (min)",
                 "Минут после 09:30 ET до первого входа в equity TradFi. Default 5.");
             Hint("TradFi Entry Buffer Before Close (min)",

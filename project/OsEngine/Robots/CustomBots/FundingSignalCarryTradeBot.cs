@@ -94,7 +94,7 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterInt _maxWarmCoins;
         private StrategyParameterInt _warmTierMinutes;
         private StrategyParameterInt _maxTabsPerExchange;
-        private StrategyParameterBool _skipTradFiPerps;
+        private StrategyParameterString _skipTradFiPerps;
         private StrategyParameterInt _tradFiEntryBufferAfterOpenMin;
         private StrategyParameterInt _tradFiEntryBufferBeforeCloseMin;
         private StrategyParameterInt _maxTradFiOpenPositions;
@@ -215,7 +215,10 @@ namespace OsEngine.Robots.Arbitrage
         internal StrategyParameterInt MaxWarmCoins => _maxWarmCoins;
         internal StrategyParameterInt WarmTierMinutes => _warmTierMinutes;
         internal StrategyParameterInt MaxTabsPerExchange => _maxTabsPerExchange;
-        internal StrategyParameterBool SkipTradFiPerps => _skipTradFiPerps;
+        internal StrategyParameterString SkipTradFiPerps => _skipTradFiPerps;
+        /// <summary>Skip TradFi = On (или legacy True). Default On.</summary>
+        internal bool IsSkipTradFiPerpsOn =>
+            TradFiSkipParamLogic.IsSkipOn(_skipTradFiPerps?.ValueString);
         internal StrategyParameterInt TradFiEntryBufferAfterOpenMin => _tradFiEntryBufferAfterOpenMin;
         internal StrategyParameterInt TradFiEntryBufferBeforeCloseMin => _tradFiEntryBufferBeforeCloseMin;
         internal StrategyParameterInt MaxTradFiOpenPositions => _maxTradFiOpenPositions;
@@ -523,7 +526,11 @@ namespace OsEngine.Robots.Arbitrage
             // TradFi: отдельная вкладка (сессия equity/commodity, лимиты, halt, список монет).
             const string tradFiTab = "TradFi";
             // On = не грузить/не торговать. Off = торговать с сессионными гейтами (RTH/commodity).
-            _skipTradFiPerps = CreateParameter("Skip TradFi Perps", true, tradFiTab);
+            _skipTradFiPerps = CreateParameter(
+                "Skip TradFi Perps",
+                "On",
+                new[] { "On", "Off" },
+                tradFiTab);
             _tradFiEntryBufferAfterOpenMin = CreateParameter(
                 "TradFi Entry Buffer After Open (min)", 5, 0, 60, 1, tradFiTab);
             _tradFiEntryBufferBeforeCloseMin = CreateParameter(
@@ -663,7 +670,7 @@ namespace OsEngine.Robots.Arbitrage
 
         private bool IsTradFiCoin(string coin)
         {
-            if (!_skipTradFiPerps.ValueBool)
+            if (!IsSkipTradFiPerpsOn)
             {
                 return false;
             }
@@ -780,7 +787,7 @@ namespace OsEngine.Robots.Arbitrage
         /// </summary>
         internal void PurgeTradFiPairsFromState(string reason)
         {
-            if (!_skipTradFiPerps.ValueBool)
+            if (!IsSkipTradFiPerpsOn)
             {
                 return;
             }
@@ -823,7 +830,7 @@ namespace OsEngine.Robots.Arbitrage
         {
             ApplyRegimeMonitoring();
             ConfigureSecondaryTelegram();
-            if (_skipTradFiPerps != null && _skipTradFiPerps.ValueBool)
+            if (_skipTradFiPerps != null && IsSkipTradFiPerpsOn)
             {
                 PurgeTradFiPairsFromState("Skip TradFi On");
             }

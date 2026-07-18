@@ -1,18 +1,12 @@
 FundingSignalCarryTradeBot (CarryTradeCore)
-Version: 1.6.110
+Version: 1.6.111
 Platform: OsEngine 2.0.1.8
 Date: 2026-07-18
 
 Base bot: FundingSignalCarryTradeBot
+Changes: v1.6.111 — Skip TradFi Perps UI On/Off (string); legacy True/False via TradFiSkipParamLogic. Память: без новых коллекций.
 Changes: v1.6.110 — TradFiExchangeSessionMap поверх US clock; pre-order Activ+book обеих ног. Память: 2 static Dictionary (4 ключа); helpers stateless.
-Changes: v1.6.109 — TradFi harden: pre-order skip State=Close; Purge preserve open/armed; Purge on Skip On. Память: TradFiPairPurgeLogic stateless; без новых коллекций/таймеров.
-Changes: v1.6.108 — UI вкладка TradFi. Память: только tab string.
-Changes: v1.6.107 — TradFi session trading equity RTH + commodities weekday; Max Open=1; spread ≤1.0%; halt force-close. Память: 6 StrategyParameter; TradFiHaltSinceUtc на паре.
-Changes: v1.6.106 — coin cooldown/entry cap; TradeHistory extend; OI EntryTime grace. Память: 2 Dictionary prune.
-Changes: v1.6.105 — portfolio board hedge read. Память: эфемерные List.
-Changes: v1.6.104 — Auto Update TradFi Coins. Память: bool + эфемерные HashSet.
-Changes: v1.6.103 — TradFi Default list + tooltip edit fix.
-Changes: v1.6.102 — BotTabScreener NRE.
-Changes: v1.6.101 — RU UI hints.
-Changes: v1.6.100 — Exchange Direction Slots.
-Changes: v1.6.99–v1.6.87 — wake tabs, armed, OI, poll, etc.
+Changes: v1.6.109 — TradFi harden: State=Close skip; Purge preserve; Purge on Skip On.
+Changes: v1.6.108 — UI вкладка TradFi.
+Changes: v1.6.107 — TradFi session trading.
+Changes: v1.6.106–v1.6.87 — prior.

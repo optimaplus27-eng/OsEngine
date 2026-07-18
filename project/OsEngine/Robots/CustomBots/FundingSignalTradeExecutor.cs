@@ -1759,7 +1759,7 @@ namespace OsEngine.Robots.Arbitrage
                 string longExId = _bot.ResolveExchangeIdByScreenerIndex(pair.LongExIdx);
                 string shortExId = _bot.ResolveExchangeIdByScreenerIndex(pair.ShortExIdx);
                 if (!TradFiTradabilityGate.CanEnterTradFi(
-                        _bot.SkipTradFiPerps.ValueBool,
+                        _bot.IsSkipTradFiPerpsOn,
                         isTradFiCoin: true,
                         isCommodity: _bot.IsCommodityTradFiCoin(pair.SecurityName),
                         nowUtc: DateTime.UtcNow,
@@ -1782,7 +1782,7 @@ namespace OsEngine.Robots.Arbitrage
 
                 if (TradFiTradabilityGate.ShouldBlockByTradFiSpread(
                         isTradFiCoin: true,
-                        skipTradFiPerps: _bot.SkipTradFiPerps.ValueBool,
+                        skipTradFiPerps: _bot.IsSkipTradFiPerpsOn,
                         tradFiMaxEntryPriceSpreadPct: _bot.TradFiMaxEntryPriceSpreadPct.ValueDecimal,
                         askLong,
                         bidShort,

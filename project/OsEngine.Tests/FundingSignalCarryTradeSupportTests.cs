@@ -18,14 +18,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.110", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.111", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.96", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.97", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -5397,6 +5397,17 @@ public class FundingSignalCarryTradeSupportTests
             out _));
         Assert.True(TradFiTradabilityGate.IsTabBookOk(1m, 2m));
         Assert.False(TradFiTradabilityGate.IsTabBookOk(0m, 2m));
+    }
+
+    [Fact]
+    public void TradFiSkipParamLogic_OnOff_AndLegacyTrueFalse()
+    {
+        Assert.True(TradFiSkipParamLogic.IsSkipOn("On"));
+        Assert.False(TradFiSkipParamLogic.IsSkipOn("Off"));
+        Assert.True(TradFiSkipParamLogic.IsSkipOn("True"));
+        Assert.False(TradFiSkipParamLogic.IsSkipOn("False"));
+        Assert.True(TradFiSkipParamLogic.IsSkipOn(null));
+        Assert.True(TradFiSkipParamLogic.IsSkipOn(""));
     }
 
     [Fact]
