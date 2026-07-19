@@ -153,8 +153,9 @@ SM Exit (v1.5.8, фаза A): при `SM Exit Enabled` — периодичес�
 | Exchange Count | 4 (REST, без UI-screener) |
 | Coin Source | **Exchange Catalog** / Manual / CoinGlass (legacy) |
 | Catalog Min Exchanges | 2 |
-| Skip TradFi Perps | true |
-| TradFi Coins (CSV) | как carry |
+| Skip TradFi Perps | **On** (On/Off; legacy True/False) |
+| TradFi Coins (CSV) | Default 2026-07-16 + UNH (как carry LIVE) |
+| Auto Update TradFi Coins | **true** |
 | Catalog Refresh Times (UTC) | 00:30, 12:30 |
 | Min OI USDT (light pass) | 5_000_000 |
 | Min Volume 24h USDT (0=off) | 0 |
@@ -219,6 +220,14 @@ SM Exit (v1.5.8, фаза A): при `SM Exit Enabled` — периодичес�
 | Volume | 1 |
 | Asset in portfolio | Prime |
 | Max Portfolio Exposure % | 70 (live only) |
+| Skip TradFi Perps | **On** (вкладка TradFi) |
+| TradFi Coins (CSV) | Default 2026-07-16 + UNH |
+| Auto Update TradFi Coins | true |
+| TradFi Entry Buffer After Open (min) | 5 |
+| TradFi Entry Buffer Before Close (min) | 30 |
+| Max TradFi Open Positions | 1 (0 = unlimited; crypto+TradFi вместе OK) |
+| TradFi Halt Force Close | **true** |
+| TradFi Halt Force Close (min) | 3 |
 
 ---
 
@@ -290,31 +299,25 @@ SM Exit (v1.5.8, фаза A): при `SM Exit Enabled` — периодичес�
 - Phase 4 runbook: [`RUNBOOK_SmartMoneyDivergence_Phase4.md`](RUNBOOK_SmartMoneyDivergence_Phase4.md)
 - Сборка: `dotnet build OsEngine.sln`
 
-### Память (аудит v1.5.10 executor / v1.3.1 scanner)
+### Память (аудит v1.7.0 executor / v1.4.0 scanner)
 
 | Компонент | Политика |
 |-----------|----------|
 | Scanner | один `_pollTimer`; `_scanCts` + `_catalogRefreshCts` cancel+Dispose; **`DeleteEvent` unsubscribe**; **без screener** |
-| `TradableInstrumentsCache` (v1.3.1) | **общий на процесс** (`SharedTradableInstrumentsRegistry.Global`); **не** чистится при `DeleteBot` (мал, живёт с процессом); keep-last-good на refresh |
-| `MarketMetricsHub` (v1.3.1) | static `ConcurrentDictionary` с TTL; `Prune` по возрасту при `Count > 20000` (защита от роста); значения `decimal` |
-| `ExchangeRestThrottle` (v1.3.1) | static per-host gate (≤5 хостов); `SemaphoreSlim(1,1)` на хост; без роста коллекции |
+| `TradableInstrumentsCache` (v1.3.1) | **общий на процесс** (`SharedTradableInstrumentsRegistry.Global`); **не** чистится при `DeleteBot` |
+| `MarketMetricsHub` / `ExchangeRestThrottle` | static; Hub prune + cap 20000; throttle ≤5 хостов |
 | `_dynamicTradFiBaseCoins` | instance `HashSet`; **null** в `DeleteBot` |
-| Light / pipeline | `SmartMoneyLightMetricsFetcher`, `SmartMoneyScanPipeline` — stateless; эфемерные `Dictionary`/`Task` на цикл скана |
-| Parallel deep fetch | `FetchAllExchangesParallelAsync` — `SemaphoreSlim` + `ParallelSync` на цикл; без static-коллекций |
+| TradFi shared maps | `TradFiSessionClock` holidays + `TradFiExchangeSessionMap` defaults — **fixed-size**, без роста |
+| `SmartMoneyTradFiLogic` | stateless; `BuildMergedSet` — эфемерный HashSet на вызов |
+| Light / pipeline | stateless; эфемерные `Dictionary`/`Task` на цикл скана |
 | Executor | один `_pollTimer`; **`DeleteEvent` + `ParametrsChangeByUser` unsubscribe**; все instance Dictionary/Queue **Clear** в `DeleteBot` |
-| Confirm-log maps | `_lastConfirmLogKeys`, `_lastConfirmReadyLogKeys` — **Clear** в `DeleteBot` (v1.5.2) |
-| Refetch / SM-exit queues | `_refetchQueue`, `_smExitMetricsQueue`/`_smExitMetricsQueued` — Clear в `DeleteBot`; `_isDisposed` guard |
-| `_reentryBlockedUntilByCoin` | instance Dictionary + `Prune` каждый poll |
-| `_loggedMissingTabSymbols` | instance `HashSet`, **Clear** в `DeleteBot`; throttle 1× на symbol/session |
-| `_sessionExcludedCoinKeys` | instance `HashSet` (delist/not-listed); **Clear** в `DeleteBot` (v1.5.4) |
-| `_lastReloadSecuritiesUtc` | scalar `DateTime`; без коллекции |
-| `SmartMoneyOpenPositionStore` | один файл на экземпляр бота; **TryClear** на close; без static-коллекций |
-| Telegram | `SmartMoneyTelegramNotifier` Dispose (worker + HttpClient) |
-| UI | `DisposeUi` закрывает PNL form |
-| Parameter tooltips (v1.5.9) | `ParameterTooltips` на `ParamGuiSettings` (GC с ботом); popup `CloseOpen` при Dispose Parameters |
-| Support | stateless logic; `SmartMoneyOpenPositionStore.FileSync` только на I/O |
+| `_screeners` | List N; **Clear** в `DeleteBot` (v1.6.1) |
+| `_lastReloadSecuritiesUtc` | `Dictionary<int,DateTime>` per screener; **Clear** в `DeleteBot` |
+| Confirm-log / refetch / SM-exit queues | Clear в `DeleteBot`; `_isDisposed` guard |
+| `_openSlots` / `TradFiHaltSinceUtc` | Clear в `DeleteBot` — halt-таймер живёт только на слоте |
+| Telegram / UI / tooltips | Dispose / GC с ботом |
 
-Аудит v1.5.10: утечек не найдено. Общий слой (`MarketDataHub`) — static, но ограничен: Hub-кэш prune по возрасту + hard cap 20000; throttle ≤5 хостов; общий instrument-кэш мал (4 биржи × сотни символов). Scanner-ы больше не чистят общий instrument-кэш в `DeleteBot` (намеренно, чтобы не заставлять другие боты перезапрашивать каталоги).
+Аудит v1.7.0: утечек не найдено (TradFiHalt на слоте; `_dynamicTradFiBaseCoins=null`; shared TradFi maps fixed; `_screeners` Clear).
 
 ---
 
@@ -356,6 +359,7 @@ In-process слой координирует только один `OsEngine.exe
 - Scanner: Skip On/Off, Auto Update TradFi Coins; Manual/CoinGlass фильтруются при Skip On
 - Executor вкладка TradFi: Skip (default On), entry buffers, Max TradFi Open, Halt force-close + TG User
 - Crypto и TradFi могут быть открыты одновременно; лимит только Max TradFi Open
+- **Memory audit:** `TradFiHaltSinceUtc` на слоте; `_dynamicTradFiBaseCoins=null`; TradFi static maps fixed-size
 - Не портировано: pair spread, AreBothExchangesInSession как две ноги, funding settlement
 
 ### Executor v1.6.1 (2026-07-16) — memory + BotTabScreener race

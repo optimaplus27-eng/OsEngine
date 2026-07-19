@@ -3,7 +3,7 @@ Version: Scanner 1.4.0 / Executor 1.7.0
 Platform: OsEngine 2.0.1.8
 Date: 2026-07-19
 
-v1.7.0/1.4.0 TradFi trading (порт PricePNL/LIVE v1.6.107–112, single-leg): Skip On/Off; Auto Update TradFi Coins; executor вкладка TradFi (US RTH + commodity weekday, Max TradFi Open, Halt force-close); Manual/CoinGlass фильтруются при Skip On; shared TradFiSessionClock/Gate/Registry sync с LIVE (Default 2026-07-16 + UNH). Default Skip=On. Анти-паттерн: executor больше не торгует TradFi из CSV без гейтов.
+v1.7.0/1.4.0 TradFi trading (порт PricePNL/LIVE v1.6.107–112, single-leg): Skip On/Off; Auto Update TradFi Coins; executor вкладка TradFi (US RTH + commodity weekday, Max TradFi Open, Halt force-close); Manual/CoinGlass фильтруются при Skip On; shared TradFiSessionClock/Gate/Registry sync с LIVE (Default 2026-07-16 + UNH). Default Skip=On. Анти-паттерн: executor больше не торгует TradFi из CSV без гейтов. Memory audit: `TradFiHaltSinceUtc` на open slot (Clear с `_openSlots`); `_dynamicTradFiBaseCoins=null`; TradFi static maps fixed-size; без новых unbounded коллекций.
 v1.6.1 Executor: memory — `_screeners.Clear()` в DeleteBot; BotTabScreener null-safe (гонка Delete→TryCreateTab
   при provision / TryReLoadTabs allowDeleteOrphanTabs=false): null-safe Find, ранний выход UpdateTabSettings/TabIsAlive,
   всегда purge зомби Connector==null, skip null SecuritiesNames.

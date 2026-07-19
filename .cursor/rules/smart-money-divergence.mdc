@@ -143,6 +143,8 @@ alwaysApply: false
 - Executor вкладка **TradFi**: Skip (default On), buffers, Max TradFi Open (default 1), Halt force-close; crypto+TradFi вместе разрешены.
 - Single-leg: одна биржа в CanEnter; **не** port pair spread / двух ног.
 - Анти-паттерн: не торговать TradFi при Skip=Off без session/halt.
+- Анти-паттерн: Manual/CoinGlass без TradFi-фильтра при Skip On.
+- Memory: `TradFiHaltSinceUtc` только на open slot; `_dynamicTradFiBaseCoins=null` в DeleteBot; shared TradFi maps fixed-size.
 
 ## 11b. Общий слой API (v1.3.1 / v1.5.10) — оптимизация нагрузки
 
@@ -242,6 +244,8 @@ start_test_osengine_robots_light.bat
 - Использовать carry Telegram token для Smart Money TG.
 - `taskkill /F /IM OsEngine.exe` при отладке Smart Money — убьёт live `C:\OsEngine-master`; только `Stop-TestOsEngine.ps1`.
 - Штатный `start_osengine_robots_light.bat` для TEST — глобальный tasklist; использовать `Start-TestOsEngine.ps1` / `start_test_osengine_robots_light.bat`.
+- Торговать TradFi при Skip=Off **без** session/halt гейтов.
+- Manual/CoinGlass universe при Skip On без фильтра TradFi.
 
 ## 15. Фаза 4 paper (24 ч)
 
