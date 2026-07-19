@@ -598,6 +598,54 @@ public class FundingSignalCarryTradeSupportTests
     }
 
     [Fact]
+    public void ShortListScanWatchdog_TouchHeartbeat_ResetsTimer()
+    {
+        var started = new DateTime(2026, 7, 19, 11, 35, 0, DateTimeKind.Utc);
+        var now = started.AddMinutes(10);
+        ShortListScanWatchdogLogic.TouchHeartbeat(ref started, now);
+
+        Assert.Equal(now, started);
+        Assert.False(ShortListScanWatchdogLogic.ShouldAbortHang(started, now.AddMinutes(34), hangTimeoutMinutes: 35));
+        Assert.True(ShortListScanWatchdogLogic.ShouldAbortHang(started, now.AddMinutes(35), hangTimeoutMinutes: 35));
+    }
+
+    [Fact]
+    public void ShortListScanWatchdog_FormatAbortMessage_IncludesProgress()
+    {
+        string message = ShortListScanWatchdogLogic.FormatAbortMessage(
+            "FetchingFundingRest", 35, 35, done: 900, total: 1800);
+
+        Assert.Contains("FetchingFundingRest", message);
+        Assert.Contains("900/1800", message);
+        Assert.Contains("50%", message);
+    }
+
+    [Fact]
+    public void ShortListScanWatchdog_EmergencyFundingOnly_WhenCatchUpTooLate()
+    {
+        // 5 мин до funding < openAt+warm(5+15) → обычный catch-up запрещён, emergency OK
+        Assert.True(ShortListScanWatchdogLogic.ShouldScheduleEmergencyFundingOnly(
+            minutesToNearestFunding: 5,
+            openAtMinutesBeforeFunding: 5,
+            warmLeadMinutes: 15,
+            maxMinutesBeforeFunding: 60));
+
+        // 25 мин ≥ 20 → обычный catch-up ещё возможен → emergency не нужен
+        Assert.False(ShortListScanWatchdogLogic.ShouldScheduleEmergencyFundingOnly(
+            minutesToNearestFunding: 25,
+            openAtMinutesBeforeFunding: 5,
+            warmLeadMinutes: 15,
+            maxMinutesBeforeFunding: 60));
+
+        // после funding
+        Assert.False(ShortListScanWatchdogLogic.ShouldScheduleEmergencyFundingOnly(
+            minutesToNearestFunding: 0,
+            openAtMinutesBeforeFunding: 5,
+            warmLeadMinutes: 15,
+            maxMinutesBeforeFunding: 60));
+    }
+
+    [Fact]
     public void SignalCsvBaselineFallback_OnlyBtcEthSol_ReturnsTrue()
     {
         var records = new List<SignalCsvRecord>

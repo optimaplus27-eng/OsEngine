@@ -230,6 +230,7 @@ alwaysApply: false
 - **Post-fill exposure confirm (v1.6.83):** `OpenedLegExposureMatch` / `OpenedLegNotionalMatch` / `JournalVolumeMatchesPortfolio` — stateless; portfolio probe эфемерный на confirm-tick; убран sync-confirm после ордеров; без static-коллекций/таймеров/event-подписок.
 - **Best PNL with open re-entry guard (v1.6.84):** `CoinAlreadyHasOpenLegs` — relaxed mode: другая монета OK, повтор на coin с `PairHasOpenLegs` — блок; `BlocksNewEntry` через `PairHasOpenLegs`. Память: stateless; без static-коллекций/таймеров.
 - **liquidity_score формула (scanner v1.8.7 / FundingSignals 1.3.1):** `(OI×markPrice)/volume24h` USDT/USDT; `CalculateLiquidityScore` stateless; `EnrichLiquidity` — клоны строк на вызов; без static-коллекций.
+- **Scanner hang/REST (v1.8.8 / FundingSignals 1.3.2):** heartbeat hang watchdog; `FetchAllExchangesParallelAsync`; two-phase funding→CSV затем OI/L/S shortlist; emergency funding-only после hang; `OnProgress` эфемерен; `_emergencyFundingOnlyCoins` Clear в Cancel/DeleteBot; `_scanCts` Dispose; без новых таймеров/static. Memory audit: утечек не найдено.
 - **OI cascade exit PNL (v1.3.67):** `TryRefreshOiCascadeForOpenPairs` в `OnBeforeClosePairsCheck`; `OiSnapshotBatchSession` на close-poll tick (`using`); throttle `LastOiCascadeSampleUtc` + OI runtime-поля на `CarryTradePair` (не SaveStr); без static-коллекций/таймеров/event-подписок.
 - **Smart Money scanner Exchange Catalog (v1.3.0):** `TradableInstrumentsCache` + `SmartMoneyUniverseResolver`; light pass `SmartMoneyLightMetricsFetcher`; deep `SmartMoneyScanPipeline` + `FetchAllExchangesParallelAsync`; CoinGlass → legacy; `_catalogRefreshCts` + `_scanCts` Dispose; `TradableInstrumentsCache.Clear`; `_dynamicTradFiBaseCoins=null`; `_isDisposed` guard в async; `DeleteEvent` unsubscribe; без screener/static Dictionary.
 - **Smart Money scanner REST-only (v1.2.0):** убран `BotTabScreener` / `TabCreate`; `Exchange Count` + REST `FundingRestFetcher`; без screener event-подписок и лишних коннекторов; `_pollTimer` + `_scanCts` Dispose; `DeleteEvent` unsubscribe в `DeleteBot`.
@@ -260,7 +261,7 @@ alwaysApply: false
 
 ## 19. Фаза 4 — paper-валидация (24 ч)
 
-Целевые версии: Scanner **v1.8.7**, PNL **v1.3.75**, Core **v1.6.89**, FundingSignals **v1.3.1**. Полный чеклист: `README_FundingCarryTradeBots.md` → «Фаза 4».
+Целевые версии: Scanner **v1.8.8**, PNL **v1.3.75**, Core **v1.6.89**, FundingSignals **v1.3.2**. Полный чеклист: `README_FundingCarryTradeBots.md` → «Фаза 4».
 
 Скрипты: `Start-Phase4Validation.ps1` → `Run-Phase4HourlyMonitor.ps1` → `Invoke-Phase4FinalSummary.ps1`; чек: `Invoke-Phase4Check.ps1 -WriteReport` (tail **3000**, CSV **1 h**, `Find-LogMatch` init/settlement, heartbeat **<5 m**).
 

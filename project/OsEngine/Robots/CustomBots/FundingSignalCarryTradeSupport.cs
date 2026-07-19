@@ -3678,6 +3678,7 @@ namespace OsEngine.Robots.Arbitrage
 
     /// <summary>
     /// Watchdog зависшего цикла сканера (CoinGlass / REST funding) для FundingShortListSignalCarryTradeBot.
+    /// Таймер — «время с последнего heartbeat», не wall-clock от старта CoinGlass.
     /// </summary>
     public static class ShortListScanWatchdogLogic
     {
@@ -3694,9 +3695,61 @@ namespace OsEngine.Robots.Arbitrage
             return (nowUtc - fetchStartedUtc).TotalMinutes >= hangTimeoutMinutes;
         }
 
+        /// <summary>Сброс таймера hang (phase transition / REST progress heartbeat).</summary>
+        public static void TouchHeartbeat(ref DateTime fetchStartedUtc, DateTime nowUtc)
+        {
+            if (nowUtc.Year > 1970)
+            {
+                fetchStartedUtc = nowUtc;
+            }
+        }
+
         public static string FormatAbortMessage(string phase, double elapsedMinutes, int timeoutMinutes) =>
-            $"⏱️ Scan hang watchdog: {phase} без прогресса {elapsedMinutes:F0} мин " +
-            $"(лимит {timeoutMinutes} мин) — принудительный сброс после 📡 Запрос shortlist";
+            FormatAbortMessage(phase, elapsedMinutes, timeoutMinutes, done: 0, total: 0);
+
+        public static string FormatAbortMessage(
+            string phase,
+            double elapsedMinutes,
+            int timeoutMinutes,
+            int done,
+            int total)
+        {
+            string progress = total > 0
+                ? $", прогресс {done}/{total} ({100.0 * done / total:F0}%)"
+                : string.Empty;
+
+            return $"⏱️ Scan hang watchdog: {phase} без прогресса {elapsedMinutes:F0} мин " +
+                   $"(лимит {timeoutMinutes} мин){progress} — принудительный сброс после 📡 Запрос shortlist";
+        }
+
+        /// <summary>
+        /// После hang abort: обычный catch-up уже не проходит (мало минут до funding),
+        /// но до settlement ещё есть окно — запускаем emergency funding-only (без CoinGlass / без OI).
+        /// </summary>
+        public static bool ShouldScheduleEmergencyFundingOnly(
+            double minutesToNearestFunding,
+            int openAtMinutesBeforeFunding,
+            int warmLeadMinutes,
+            int maxMinutesBeforeFunding)
+        {
+            if (minutesToNearestFunding <= 0 || minutesToNearestFunding > maxMinutesBeforeFunding)
+            {
+                return false;
+            }
+
+            // Обычный catch-up ещё возможен — emergency не нужен.
+            if (FundingTimingLogic.ShouldAllowCatchUpScan(
+                    minutesToNearestFunding,
+                    openAtMinutesBeforeFunding,
+                    maxMinutesBeforeFunding,
+                    warmLeadMinutes))
+            {
+                return false;
+            }
+
+            // Есть хотя бы 1 мин до funding — успеем funding-only CSV.
+            return minutesToNearestFunding >= 1;
+        }
     }
 
     public static class CarryTradePnlLogic

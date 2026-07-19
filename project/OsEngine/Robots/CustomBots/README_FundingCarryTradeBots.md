@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.7`, **Executor PNL `v1.3.103`** (CarryTradeCore `v1.6.117`), FundingSignals `v1.3.1`, **Smart Money Scanner `v1.2.0` / Executor `v1.4.3`**, **ManagerBot `v1.0.7`**. MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.8`, **Executor PNL `v1.3.103`** (CarryTradeCore `v1.6.117`), FundingSignals `v1.3.2`, **Smart Money Scanner `v1.2.0` / Executor `v1.4.3`**, **ManagerBot `v1.0.7`**. MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -113,7 +113,7 @@ CoinGlass (полный список монет со страницы; огра�
 **Зависимости:** только OsEngine + `Microsoft.Playwright` (.NET). **Python не нужен.**  
 Chromium устанавливается **автоматически** при первом запросе CoinGlass.
 
-**Состояния цикла:** `Idle` → `FetchingCoinGlass` → `FetchingFundingRest` → `GeneratingSignals` → `Cooldown`
+**Состояния цикла:** `Idle` → `FetchingCoinGlass` → `FetchingFundingRest` (phase1 funding → CSV, phase2 enrich shortlist) → `GeneratingSignals` (fallback) → `Cooldown`; hang abort → optional emergency funding-only.
 
 **Нагрузка API (пример):** полный список ≈ N монет × 4 биржи REST-запросов за цикл (раньше топ-15; теперь без лимита — нагрузка пропорциональна числу монет на странице CoinGlass).
 
@@ -643,7 +643,7 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 
 **Когда:** реальные ордера на **малых** объёмах; допустим старт с **уже открытыми** carry-парами. Инфраструктурные пункты (scanner, CSV diff, warm, settlement, ledger, память) — те же, что в [Фазе 4](#фаза-4--24ч-paper-валидация-чеклист); ниже — **только отличия live**.
 
-**Версии и скрипты:** Scanner v1.8.7, PNL v1.3.91, Core v1.6.105, FundingSignals v1.3.1. `Invoke-Phase4Check.ps1 -Live` — tail 3000, CSV 1 h, heartbeat <5 m.
+**Версии и скрипты:** Scanner v1.8.8, PNL v1.3.91, Core v1.6.105, FundingSignals v1.3.2. `Invoke-Phase4Check.ps1 -Live` — tail 3000, CSV 1 h, heartbeat <5 m.
 
 ```powershell
 cd C:\OsEngine-master\scripts
@@ -1681,6 +1681,15 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 - `SortByPnl` / `SortByPriority` / `IsBetterPairForCoin` — при равном PNL/spread/score выше `liquidity_score`.
 - Debug-лог: `liq=` в очереди открытия и batch settlement.
 - **Память:** один `decimal` на pair; эфемерные списки кандидатов; без static-коллекций/таймеров/event-подписок.
+
+### Scanner v1.8.8 / FundingSignals v1.3.2 (2026-07-19)
+
+- **Hang watchdog heartbeat:** `_scanFetchStartedUtc` сбрасывается на входе в `FetchingFundingRest` и каждые N символов REST (`OnProgress`); abort показывает фазу + `done/total (%)`.
+- **Parallel REST:** `FetchAllExchangesParallelAsync` (4 биржи) вместо последовательного обхода.
+- **Two-phase scan:** phase1 funding-only → CSV сразу для executor; phase2 OI/L/S enrich только shortlist → CSV update.
+- **Emergency funding-only:** после hang abort, если обычный catch-up уже поздно (`< openAt+warm`), но до funding ≥1 мин — повторный funding-only по сохранённым монетам (без CoinGlass/OI).
+- **Scan Hang Timeout** default **35** (было 20).
+- **Память:** `_emergencyFundingOnlyCoins` Clear в Cancel/DeleteBot (bounded); progress int; `OnProgress`/`FundingRestProgress` эфемерны; `_scanCts` Dispose; SemaphoreSlim using; без новых таймеров/static-коллекций. Утечек не найдено.
 
 ### Scanner v1.8.7 / FundingSignals v1.3.1 (2026-07-11)
 
