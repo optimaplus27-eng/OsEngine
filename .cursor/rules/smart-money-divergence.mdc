@@ -136,6 +136,14 @@ alwaysApply: false
 - `Configure` на старте и при `ParametrsChangeByUser`; `Dispose` в `DeleteBot` (worker join + `HttpClient`).
 - Outbound only — без command poll; не использовать тот же token, что carry «Telegram (доп.)».
 
+## 11c. TradFi (v1.4.0 / v1.7.0) — порт PricePNL single-leg
+
+- Shared: `TradFiCoinRegistry` (Default 2026-07-16 + UNH), `TradFiSkipParamLogic` On/Off, `TradFiSessionClock`, `TradFiExchangeSessionMap`, `TradFiTradabilityGate`.
+- Scanner: Skip On/Off; Auto Update TradFi Coins; Manual/CoinGlass тоже фильтруются при Skip On.
+- Executor вкладка **TradFi**: Skip (default On), buffers, Max TradFi Open (default 1), Halt force-close; crypto+TradFi вместе разрешены.
+- Single-leg: одна биржа в CanEnter; **не** port pair spread / двух ног.
+- Анти-паттерн: не торговать TradFi при Skip=Off без session/halt.
+
 ## 11b. Общий слой API (v1.3.1 / v1.5.10) — оптимизация нагрузки
 
 `FundingSignals/MarketDataHub.cs` координирует REST **всех** ботов одного процесса (общий публичный IP → общий бюджет лимитов):
@@ -146,7 +154,7 @@ alwaysApply: false
 - **Фаза 3 (межпроцессно, TEST↔live, один IP):** разнести расписания сканов (SmartMoney :00/:20/:40, PumpDump :07/:27/:47, carry :35). Без прокси.
 - **«Все монеты» = filtered:** deep-L/S только по прошедшим `Min OI`/`Min Volume`; executor открывает вкладки on-demand под сигналы, не все ~1500 инструментов.
 
-## 12. Память (аудит v1.6.1)
+## 12. Память (аудит v1.7.0)
 
 | Компонент | OK |
 |-----------|-----|
@@ -167,6 +175,7 @@ alwaysApply: false
 | `_lastReloadSecuritiesUtc` | `Dictionary<int,DateTime>` per screener; **Clear** в DeleteBot (v1.6.0+) |
 | `_screeners` | List N; **Clear** в DeleteBot (v1.6.1) |
 | BotTabScreener core (v1.6.1) | null-safe TryCreateTab; purge зомби Connector==null даже в safe mode |
+| `TradFiHaltSinceUtc` (v1.7.0) | на open slot; GC с Clear `_openSlots` |
 | Provision IsOn activate (v1.5.5) | мутация существующего `ActivatedSecurity`; без новых коллекций |
 | `SmartMoneyOpenPositionStore` | 1 файл на экземпляр бота; TryClear на close; FileSync только I/O |
 | `_smartMoneyTelegram` | Dispose (join + HttpClient) |
@@ -176,7 +185,7 @@ alwaysApply: false
 | `ParamGuiSettings.ParameterTooltips` | фиксированный Dictionary на бот (~десятки строк); GC с ботом (v1.5.9) |
 | `ParameterTooltipPopup` | один static Form; `CloseOpen` в `ParamTabPainter.Dispose` при закрытии Parameters |
 
-Без static Dictionary роста; без второго poll timer. Аудит v1.6.1: утечек не найдено (`_screeners`/`_lastReloadSecuritiesUtc` Clear; BotTabScreener зомби purge; общий слой ограничен prune/cap).
+Без static Dictionary роста; без второго poll timer. Аудит v1.7.0: утечек не найдено (TradFiHalt на слоте; `_dynamicTradFiBaseCoins=null`; shared TradFi maps fixed; `_screeners` Clear).
 
 ## 13. Phase 4 ops (v1.4.4)
 

@@ -31,8 +31,9 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterString _coinSource;
         private StrategyParameterString _coinList;
         private StrategyParameterInt _catalogMinExchanges;
-        private StrategyParameterBool _skipTradFiPerps;
+        private StrategyParameterString _skipTradFiPerps;
         private StrategyParameterString _tradFiCoins;
+        private StrategyParameterBool _autoUpdateTradFiCoins;
         private StrategyParameterString _catalogRefreshTimes;
         private StrategyParameterDecimal _minOpenInterestUsdt;
         private StrategyParameterDecimal _minVolume24hUsdt;
@@ -99,8 +100,9 @@ namespace OsEngine.Robots.Arbitrage
                 "Coin Universe");
             _coinList = CreateParameter("Coin List (CSV)", "BTC,ETH,SOL", "Coin Universe");
             _catalogMinExchanges = CreateParameter("Catalog Min Exchanges", 2, 1, MaxExchanges, 1, "Coin Universe");
-            _skipTradFiPerps = CreateParameter("Skip TradFi Perps", true, "Coin Universe");
+            _skipTradFiPerps = CreateParameter("Skip TradFi Perps", "On", new[] { "On", "Off" }, "Coin Universe");
             _tradFiCoins = CreateParameter("TradFi Coins (CSV)", TradFiCoinRegistry.DefaultTradFiCoins, "Coin Universe");
+            _autoUpdateTradFiCoins = CreateParameter("Auto Update TradFi Coins", true, "Coin Universe");
             _catalogRefreshTimes = CreateParameter("Catalog Refresh Times (UTC)", "00:30, 12:30", "Coin Universe");
             _minOpenInterestUsdt = CreateParameter("Min OI USDT", defaults.MinOpenInterestUsdt, 0m, 500_000_000m, 500_000m, "Coin Universe");
             _minVolume24hUsdt = CreateParameter("Min Volume 24h USDT (0=off)", 0m, 0m, 500_000_000m, 1_000_000m, "Coin Universe");
@@ -247,7 +249,9 @@ namespace OsEngine.Robots.Arbitrage
             try
             {
                 int ok = await _tradableCache.RefreshAsync(exchangeIds, restOptions, token).ConfigureAwait(false);
-                if (_skipTradFiPerps.ValueBool && exchangeIds.Any(x => x.Equals("binance", StringComparison.OrdinalIgnoreCase)))
+                bool skipTradFi = TradFiSkipParamLogic.IsSkipOn(_skipTradFiPerps.ValueString);
+                // Binance TradFi list: для Skip On (фильтр) и для Auto Update при Skip Off.
+                if (exchangeIds.Any(x => x.Equals("binance", StringComparison.OrdinalIgnoreCase)))
                 {
                     HashSet<string> dynamic = await FundingRestFetcher.FetchBinanceTradFiBaseCoinsAsync(restOptions, token)
                         .ConfigureAwait(false);
@@ -256,7 +260,24 @@ namespace OsEngine.Robots.Arbitrage
                         _dynamicTradFiBaseCoins = dynamic;
                     }
                 }
-                SendLog($"📋 PumpDump catalog refresh: {ok}/{exchangeIds.Count} бирж", LogMessageType.System);
+
+                if (_autoUpdateTradFiCoins.ValueBool)
+                {
+                    string updated = TradFiCoinRegistry.BuildAutoUpdateCsv(
+                        _tradFiCoins.ValueString,
+                        _dynamicTradFiBaseCoins);
+                    if (!TradFiCoinRegistry.SameCoinSet(updated, _tradFiCoins.ValueString))
+                    {
+                        _tradFiCoins.ValueString = updated;
+                        SendLog(
+                            $"📋 PumpDump TradFi Coins auto-update: {updated.Split(',').Length} тикеров",
+                            LogMessageType.System);
+                    }
+                }
+
+                SendLog(
+                    $"📋 PumpDump catalog refresh: {ok}/{exchangeIds.Count} бирж (Skip TradFi={skipTradFi})",
+                    LogMessageType.System);
             }
             catch (OperationCanceledException)
             {
@@ -374,7 +395,11 @@ namespace OsEngine.Robots.Arbitrage
             if (source == "Manual")
             {
                 _lastUniverseSource = "manual";
-                return ParseManualCoinList();
+                return SmartMoneyTradFiLogic.FilterOutTradFiCoins(
+                    ParseManualCoinList(),
+                    TradFiSkipParamLogic.IsSkipOn(_skipTradFiPerps.ValueString),
+                    _tradFiCoins.ValueString,
+                    _dynamicTradFiBaseCoins);
             }
             return await ResolveExchangeCatalogListAsync(exchangeIds, cancellationToken).ConfigureAwait(false);
         }
@@ -393,12 +418,16 @@ namespace OsEngine.Robots.Arbitrage
             {
                 _lastUniverseSource = "catalog_empty";
                 SendLog("⚠️ PumpDump catalog пуст — fallback на Manual Coin List", LogMessageType.System);
-                return ParseManualCoinList();
+                return SmartMoneyTradFiLogic.FilterOutTradFiCoins(
+                    ParseManualCoinList(),
+                    TradFiSkipParamLogic.IsSkipOn(_skipTradFiPerps.ValueString),
+                    _tradFiCoins.ValueString,
+                    _dynamicTradFiBaseCoins);
             }
             List<string> universe = SmartMoneyUniverseResolver.Resolve(
                 snapshot,
                 _catalogMinExchanges.ValueInt,
-                _skipTradFiPerps.ValueBool,
+                TradFiSkipParamLogic.IsSkipOn(_skipTradFiPerps.ValueString),
                 _tradFiCoins.ValueString,
                 _dynamicTradFiBaseCoins);
             _lastUniverseSource = $"catalog/minEx={_catalogMinExchanges.ValueInt}";

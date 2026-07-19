@@ -4,10 +4,11 @@
 
 | Роль | Бот | Версия | Данные |
 |------|-----|--------|--------|
-| **Scanner (writer)** | `PumpDumpLeadingScannerBot` | **0.3.0** | `pump_dump_signals.csv` |
-| **Executor (reader)** | `PumpDumpLeadingExecutorBot` | **0.4.1** | читает тот же CSV |
+| **Scanner (writer)** | `PumpDumpLeadingScannerBot` | **0.4.0** | `pump_dump_signals.csv` |
+| **Executor (reader)** | `PumpDumpLeadingExecutorBot` | **0.5.0** | читает тот же CSV |
 | **Snapshot collector** | `PumpDumpSnapshotCollectorBot` | **0.1.1** | `snapshots_yyyyMMdd.csv` |
 
+> **v0.5.0 / 0.4.0** — TradFi trading (порт PricePNL / Smart Money single-leg): Skip On/Off, Auto Update, session/halt на executor. Default Skip=On.  
 > **v0.4.1** — memory `_screeners.Clear`; BotTabScreener null-safe (гонка Delete→TryCreateTab).  
 > **v0.4.0** — Executor: **N screener'ов** = `Exchange Count` (1 на биржу, паттерн PricePNL) + on-demand `EnsureCoinProvisioned` монет из CSV на `_screeners[exchangeIndex]`. Select All не нужен.
 
@@ -19,7 +20,7 @@
 
 ```mermaid
 flowchart LR
-  subgraph Scanner["PumpDumpLeadingScannerBot 0.3.0"]
+  subgraph Scanner["PumpDumpLeadingScannerBot 0.4.0"]
     CAT[TradableInstrumentsCache]
     LIGHT[Light OI/volume]
     REST[FundingRestFetcher + metrics]
@@ -30,14 +31,15 @@ flowchart LR
 
   CSV[(pump_dump_signals.csv)]
 
-  subgraph Executor["PumpDumpLeadingExecutorBot 0.4.1"]
+  subgraph Executor["PumpDumpLeadingExecutorBot 0.5.0"]
     SCR[N screeners\n1 per exchange]
     CSVR[CsvParser]
     PROV[EnsureCoinProvisioned]
+    TRADFI[TradFi gates / halt]
     CONF[Confirm]
     OPEN[Paper / live single-leg]
     EXIT[SL TP hold collapse]
-    CSVR --> PROV --> CONF --> OPEN --> EXIT
+    CSVR --> PROV --> TRADFI --> CONF --> OPEN --> EXIT
     SCR --> PROV
   end
 
@@ -142,16 +144,23 @@ dotnet test project/OsEngine.Tests/OsEngine.Tests.csproj --filter "FullyQualifie
 
 ---
 
-## Память (v0.3.0)
+## Память (v0.5.0)
 
 - Scanner/Collector/Executor: один poll timer; CTS cancel+Dispose; maps Clear в `DeleteBot`.
-- Executor: `PumpDumpReentryGuard.Prune`, prune `_confirmStates` по актуальным ключам.
+- Executor: `PumpDumpReentryGuard.Prune`, prune `_confirmStates`; `_openSlots.Clear` (включая `TradFiHaltSinceUtc`).
+- Scanner: `_dynamicTradFiBaseCoins = null`; TradFi static maps — fixed size.
 - Нет static Dictionary метрик; `FileSync` только I/O.
-- Scanner v0.3.0: убрано двойное разбиение строк файла (корректный исходник).
 
 ---
 
 ## Changelog
+
+### 0.5.0 / Scanner 0.4.0 (2026-07-19) — TradFi trading
+- Порт PricePNL / Smart Money single-leg: `TradFiSessionClock`, `TradFiTradabilityGate`, registry Default + UNH.
+- Scanner: Skip On/Off; Auto Update TradFi Coins; Manual и catalog_empty фильтруются при Skip On.
+- Executor вкладка **TradFi**: Skip (default On), entry buffers, Max TradFi Open, Halt force-close.
+- Crypto и TradFi могут быть открыты одновременно; лимит только Max TradFi Open.
+- Анти-паттерн: не торговать TradFi при Skip=Off без session/halt.
 
 ### 0.4.1 (2026-07-16)
 - Executor memory: `_screeners.Clear` в DeleteBot.

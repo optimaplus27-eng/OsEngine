@@ -1,13 +1,19 @@
 PumpDump Leading Signals
 Platform: OsEngine 2.0.1.8
-Date: 2026-07-16
+Date: 2026-07-19
 
-Scanner: PumpDumpLeadingScannerBot 0.3.0
-Executor: PumpDumpLeadingExecutorBot 0.4.1
+Scanner: PumpDumpLeadingScannerBot 0.4.0
+Executor: PumpDumpLeadingExecutorBot 0.5.0
 Support: PumpDumpLeadingSignalSupport / PumpDumpExecutorSupport
 
 CSV: C:\FundingArbitrageSignalsBot\data\signals\pump_dump_signals.csv
 
+v0.5.0/0.4.0 TradFi trading (порт PricePNL/Smart Money single-leg): Skip On/Off; Auto Update TradFi Coins;
+  executor вкладка TradFi (US RTH + commodity weekday, Max TradFi Open, Halt force-close);
+  Manual/catalog_empty фильтруются при Skip On; shared TradFiSessionClock/Gate/Registry.
+  Default Skip=On. Анти-паттерн: executor больше не торгует TradFi из CSV без гейтов.
+  Memory: `TradFiHaltSinceUtc` на `PumpDumpOpenSlot` (GC с `_openSlots.Clear`); scanner `_dynamicTradFiBaseCoins=null`;
+  TradFi static maps (holidays/session kinds) — fixed, без роста.
 v0.4.1 Executor: memory — `_screeners.Clear()` в DeleteBot; зависит от BotTabScreener null-safe
   (TryCreateTab/UpdateTabSettings/TabIsAlive + purge зомби Connector==null даже в safe mode).
 v0.4.0 Executor: multi-screener (N=Exchange Count, 1 screener на биржу) + EnsureCoinProvisioned

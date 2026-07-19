@@ -5697,6 +5697,102 @@ public class FundingSignalCarryTradeSupportTests
     }
 
     [Fact]
+    public void TradFiTradabilityGate_CanEnter_SingleExchange_AndHalt()
+    {
+        DateTime friMid = new DateTime(2026, 7, 17, 18, 0, 0, DateTimeKind.Utc);
+        Assert.True(TradFiTradabilityGate.CanEnterTradFi(
+            skipTradFiPerps: false,
+            isTradFiCoin: true,
+            isCommodity: false,
+            nowUtc: friMid,
+            bufferAfterOpenMinutes: 5,
+            bufferBeforeCloseMinutes: 30,
+            openTradFiCount: 0,
+            maxTradFiOpenPositions: 1,
+            otherOpenPairsCount: 0,
+            blockTradFiWhenAnyOpen: false,
+            longExchangeId: "binance",
+            shortExchangeId: "binance",
+            out _));
+
+        Assert.False(TradFiTradabilityGate.CanEnterTradFi(
+            skipTradFiPerps: true,
+            isTradFiCoin: true,
+            isCommodity: false,
+            nowUtc: friMid,
+            bufferAfterOpenMinutes: 5,
+            bufferBeforeCloseMinutes: 30,
+            openTradFiCount: 0,
+            maxTradFiOpenPositions: 1,
+            otherOpenPairsCount: 0,
+            blockTradFiWhenAnyOpen: false,
+            longExchangeId: "binance",
+            shortExchangeId: "binance",
+            out string skipReason));
+        Assert.Contains("Skip", skipReason, StringComparison.OrdinalIgnoreCase);
+
+        Assert.True(TradFiTradabilityGate.ShouldForceCloseOnHalt(
+            isTradFiOpen: true,
+            haltForceCloseEnabled: true,
+            longBookOk: false,
+            shortBookOk: false,
+            haltSinceUtc: friMid.AddMinutes(-5),
+            nowUtc: friMid,
+            haltForceCloseMinutes: 3,
+            out _));
+    }
+
+    [Fact]
+    public void SmartMoneyTradFiLogic_CanEnter_AndFilterManual()
+    {
+        DateTime friMid = new DateTime(2026, 7, 17, 18, 0, 0, DateTimeKind.Utc);
+        Assert.True(SmartMoneyTradFiLogic.CanEnter(
+            skipTradFi: false,
+            isTradFiCoin: true,
+            baseCoin: "AAPL",
+            exchangeId: "binance",
+            nowUtc: friMid,
+            bufferAfterOpenMinutes: 5,
+            bufferBeforeCloseMinutes: 30,
+            openTradFiCount: 0,
+            maxTradFiOpenPositions: 1,
+            out _));
+
+        Assert.False(SmartMoneyTradFiLogic.CanEnter(
+            skipTradFi: false,
+            isTradFiCoin: true,
+            baseCoin: "AAPL",
+            exchangeId: "binance",
+            nowUtc: friMid,
+            bufferAfterOpenMinutes: 5,
+            bufferBeforeCloseMinutes: 30,
+            openTradFiCount: 1,
+            maxTradFiOpenPositions: 1,
+            out string maxReason));
+        Assert.Contains("max open", maxReason, StringComparison.OrdinalIgnoreCase);
+
+        List<string> filtered = SmartMoneyTradFiLogic.FilterOutTradFiCoins(
+            new[] { "BTC/USDT", "AAPL/USDT", "ETH/USDT" },
+            skipTradFi: true,
+            TradFiCoinRegistry.DefaultTradFiCoins,
+            null);
+        Assert.Contains("BTC/USDT", filtered);
+        Assert.Contains("ETH/USDT", filtered);
+        Assert.DoesNotContain(filtered, s => s.StartsWith("AAPL", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void TradFiCoinRegistry_BuildAutoUpdateCsv_IncludesUnhAndSorted()
+    {
+        string csv = TradFiCoinRegistry.BuildAutoUpdateCsv("UNH", new[] { "APP" });
+        Assert.Contains("UNH", csv, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("APP", csv, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("AAPL", csv, StringComparison.OrdinalIgnoreCase);
+        Assert.True(TradFiCoinRegistry.IsCommodityTradFi("XAU"));
+        Assert.False(TradFiCoinRegistry.IsCommodityTradFi("AAPL"));
+    }
+
+    [Fact]
     public void OiSnapshotStore_TryRecordAndGetChangePct_1h()
     {
         string tmp = Path.Combine(Path.GetTempPath(), "oi_test_" + Guid.NewGuid().ToString("N") + ".csv");

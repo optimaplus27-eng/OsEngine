@@ -245,4 +245,37 @@ public class PumpDumpExecutorSupportTests
         PumpDumpReentryGuard.Prune(map, now.AddMinutes(61));
         Assert.False(PumpDumpReentryGuard.IsBlocked(map, "ETH/USDT", "binance", now.AddMinutes(61), out _));
     }
+
+    [Fact]
+    public void TradFi_FilterManual_AndIsTradFiSymbol()
+    {
+        List<string> filtered = SmartMoneyTradFiLogic.FilterOutTradFiCoins(
+            new[] { "BTC/USDT", "TSLA/USDT", "ETH/USDT" },
+            skipTradFi: true,
+            TradFiCoinRegistry.DefaultTradFiCoins,
+            null);
+        Assert.Contains("BTC/USDT", filtered);
+        Assert.Contains("ETH/USDT", filtered);
+        Assert.DoesNotContain(filtered, s => s.StartsWith("TSLA", StringComparison.OrdinalIgnoreCase));
+
+        Assert.True(SmartMoneyTradFiLogic.IsTradFiSymbol(
+            "TSLA/USDT",
+            TradFiCoinRegistry.DefaultTradFiCoins));
+        Assert.False(SmartMoneyTradFiLogic.IsTradFiSymbol(
+            "BTC/USDT",
+            TradFiCoinRegistry.DefaultTradFiCoins));
+
+        Assert.True(TradFiSkipParamLogic.IsSkipOn("On"));
+        Assert.False(TradFiSkipParamLogic.IsSkipOn("Off"));
+        Assert.True(TradFiSkipParamLogic.IsSkipOn("True")); // legacy bool save
+    }
+
+    [Fact]
+    public void OpenSlot_HasTradFiHaltSinceUtc()
+    {
+        var slot = new PumpDumpOpenSlot();
+        Assert.Equal(DateTime.MinValue, slot.TradFiHaltSinceUtc);
+        slot.TradFiHaltSinceUtc = DateTime.UtcNow;
+        Assert.True(slot.TradFiHaltSinceUtc.Year > 1970);
+    }
 }

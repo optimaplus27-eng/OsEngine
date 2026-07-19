@@ -51,6 +51,14 @@ namespace OsEngine.Robots.Arbitrage
             T("Volume", "Значение объёма в выбранных единицах Volume type.");
             T("Asset in portfolio", "Имя актива портфеля для расчёта Deposit percent (например USDT / Prime).");
             T("Max Portfolio Exposure %", "Лимит суммарной экспозиции портфеля (live). Выше — новые входы блокируются.");
+            T("Skip TradFi Perps", "On — не брать TradFi-сигналы из CSV. Off — торговать TradFi с сессией/halt (default On).");
+            T("TradFi Coins (CSV)", "Список TradFi-тикеров для Skip/сессии (union с Default + Auto Update).");
+            T("Auto Update TradFi Coins", "Обновлять CSV из Default (scanner также тянет Binance).");
+            T("TradFi Entry Buffer After Open (min)", "Минут после открытия US RTH (09:30 ET), пока вход в equity TradFi закрыт.");
+            T("TradFi Entry Buffer Before Close (min)", "Минут до закрытия RTH (16:00 ET), когда вход в equity TradFi уже закрыт.");
+            T("Max TradFi Open Positions", "Лимит одновременных TradFi-позиций. 0 — без лимита. Crypto+TradFi вместе разрешены.");
+            T("TradFi Halt Force Close", "Force-close TradFi при пустом стакане/offline дольше порога.");
+            T("TradFi Halt Force Close (min)", "Минут пустого стакана до force-close TradFi.");
             T("Exchange Count", "Сколько бирж в Exchange Mapping (создаёт пары Id + Symbol Example).");
             T("Suffixes to Strip", "Суффиксы символа для нормализации базовой монеты (.P, -USDT-SWAP и т.п.).");
             T("Smart Money TG вкл.", "Включить отдельный Telegram для Smart Money-событий.");
@@ -88,8 +96,9 @@ namespace OsEngine.Robots.Arbitrage
             T("Coin Source", "Источник вселенной монет: Exchange Catalog / Manual / CoinGlass (legacy).");
             T("Coin List (CSV)", "Ручной список монет через запятую (режим Manual).");
             T("Catalog Min Exchanges", "Минимум бирж, на которых монета должна быть в каталоге.");
-            T("Skip TradFi Perps", "Пропускать TradFi-перпы (золото, индексы и т.п.).");
-            T("TradFi Coins (CSV)", "Список TradFi-монет для фильтра Skip TradFi.");
+            T("Skip TradFi Perps", "On — не сканировать TradFi (акции/металлы). Off — включать в universe (с сессионными гейтами на executor).");
+            T("TradFi Coins (CSV)", "Список TradFi-тикеров (union с Default + Binance при Auto Update).");
+            T("Auto Update TradFi Coins", "При catalog refresh дописать TradFi Coins из Binance TRADIFI_PERPETUAL + Default.");
             T("Catalog Refresh Times (UTC)", "Время UTC обновления exchange-каталога (через запятую).");
             T("Min OI USDT (light pass)", "Минимальный open interest (USDT) на light-pass отборе.");
             T("Min Volume 24h USDT (0=off)", "Минимальный 24h volume (USDT). 0 — фильтр выключен.");

@@ -43,6 +43,8 @@ namespace OsEngine.Robots.Arbitrage
         public int ExchangeIndex { get; set; }
         public decimal PeakPnlPct { get; set; }
         public DateTime EntryUtc { get; set; }
+        /// <summary>UTC начала TradFi halt (пустой стакан/offline). MinValue = нет halt.</summary>
+        public DateTime TradFiHaltSinceUtc { get; set; }
 
         public static string BuildPositionKey(string symbol, string exchangeId) =>
             $"{symbol?.Trim()}@{exchangeId?.Trim().ToLowerInvariant()}";

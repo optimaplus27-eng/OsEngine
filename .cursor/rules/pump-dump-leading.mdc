@@ -74,6 +74,15 @@ Collect: `PriceChangePct=0`, `VolumeSpikeRatio=1.0` (нет short-window volume 
 - Persist paper: `PumpDumpOpenPositionStore` (файл на экземпляр бота).
 - Volume: `PumpDumpVolumeLogic` (Contracts / Contract currency / Deposit percent).
 - Multi-screener: `Exchange Id N` ↔ screener N; `EnsureCoinProvisioned` per index.
+- **TradFi (v0.5.0):** вкладка TradFi — Skip On/Off (default On), buffers, Max TradFi Open, Halt force-close; entry via `SmartMoneyTradFiLogic` / `TradFiTradabilityGate`; `PumpDumpOpenSlot.TradFiHaltSinceUtc`.
+
+## 5b. TradFi
+
+- Shared: `TradFiCoinRegistry`, `TradFiSkipParamLogic`, `TradFiSessionClock`, `TradFiExchangeSessionMap`, `TradFiTradabilityGate`.
+- Scanner: Skip On/Off; Auto Update; Manual/catalog_empty фильтруются при Skip On (`SmartMoneyTradFiLogic.FilterOutTradFiCoins`).
+- Executor: filter CSV при Skip On; session + Activ+book gates при Skip Off; halt force-close.
+- Crypto + TradFi вместе разрешены; лимит только Max TradFi Open.
+- Анти-паттерн: не торговать TradFi при Skip=Off без session/halt.
 
 ## 6. Память (аудит)
 
@@ -90,8 +99,9 @@ Collect: `PriceChangePct=0`, `VolumeSpikeRatio=1.0` (нет short-window volume 
 | `_confirmStates` | prune stale keys + Clear DeleteBot |
 | `_loggedMissingTabSymbols` / `_lastConfirmLogKeys` | Clear DeleteBot |
 | `_sessionExcludedCoinKeys` / `_lastReloadSecuritiesUtc` | Clear DeleteBot |
-| `_openSlots` | bounded Max Open Positions; Clear DeleteBot |
+| `_openSlots` | bounded Max Open Positions; Clear DeleteBot; `TradFiHaltSinceUtc` на слоте |
 | Static `FileSync` | только archive/store I/O |
+| TradFi static (shared) | holidays / session-kind maps — fixed size |
 | `PumpDumpUniqueComment._sequence` | int counter OK |
 | BotTabScreener (core) | null-safe TryCreateTab; purge зомби Connector==null даже в safe mode |
 
@@ -99,7 +109,7 @@ Collect: `PriceChangePct=0`, `VolumeSpikeRatio=1.0` (нет short-window volume 
 
 ## 7. Версии и тесты
 
-- `PumpDumpLeadingSignalVersion` (**Executor 0.4.1**) + `VERSION_PumpDumpLeading.txt`
+- `PumpDumpLeadingSignalVersion` (**Executor 0.5.0 / Scanner 0.4.0**) + `VERSION_PumpDumpLeading.txt`
 - Snapshot: `PumpDumpSnapshotArchiveVersion` + `VERSION_PumpDumpSnapshot.txt`
 - Тесты: `OsEngine.Tests` — `PumpDumpLeadingSignalTests`, `PumpDumpExecutorSupportTests`, `PumpDumpCalibrationTests`
 - После правок: `dotnet test ... --filter FullyQualifiedName~PumpDump` и rebuild TEST OsEngine (`Stop-TestOsEngine.ps1` перед copy exe).
@@ -110,4 +120,5 @@ Collect: `PriceChangePct=0`, `VolumeSpikeRatio=1.0` (нет short-window volume 
 - Два executor на один `pump_dump_signals.csv`.
 - Путать snapshot archive и signals CSV.
 - Static Dictionary метрик/позиций без prune.
+- Торговать TradFi при Skip=Off **без** session buffers / halt force-close.
 - `taskkill /F /IM OsEngine.exe` — убьёт live; только `Stop-TestOsEngine.ps1`.

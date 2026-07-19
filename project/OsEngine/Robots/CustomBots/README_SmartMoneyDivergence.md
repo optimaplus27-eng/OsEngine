@@ -4,8 +4,8 @@
 
 | Роль | Бот | CSV |
 |------|-----|-----|
-| **Scanner (writer)** | `SmartMoneyDivergenceScannerBot` v1.3.2 | `smart_money_signals.csv` |
-| **Executor (reader)** | `SmartMoneyDivergenceExecutorBot` v1.6.1 | читает тот же файл |
+| **Scanner (writer)** | `SmartMoneyDivergenceScannerBot` v1.4.0 | `smart_money_signals.csv` |
+| **Executor (reader)** | `SmartMoneyDivergenceExecutorBot` v1.7.0 | читает тот же файл |
 
 Связь — только через CSV. Не смешивать с `FundingSignalCarryTradeBot` / `current.csv`.
 
@@ -349,6 +349,14 @@ In-process слой координирует только один `OsEngine.exe
 ---
 
 ## Changelog
+
+### Scanner v1.4.0 / Executor v1.7.0 (2026-07-19) — TradFi trading
+
+- Порт PricePNL TradFi (LIVE v1.6.107–112) на **single-leg**: `TradFiSessionClock`, `TradFiTradabilityGate`, registry Default 2026-07-16 + UNH
+- Scanner: Skip On/Off, Auto Update TradFi Coins; Manual/CoinGlass фильтруются при Skip On
+- Executor вкладка TradFi: Skip (default On), entry buffers, Max TradFi Open, Halt force-close + TG User
+- Crypto и TradFi могут быть открыты одновременно; лимит только Max TradFi Open
+- Не портировано: pair spread, AreBothExchangesInSession как две ноги, funding settlement
 
 ### Executor v1.6.1 (2026-07-16) — memory + BotTabScreener race
 

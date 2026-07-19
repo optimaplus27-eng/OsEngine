@@ -17,8 +17,8 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class SmartMoneyDivergenceVersion
     {
-        public const string ScannerVersion = "1.3.2";
-        public const string ExecutorVersion = "1.6.1";
+        public const string ScannerVersion = "1.4.0";
+        public const string ExecutorVersion = "1.7.0";
         public const string ScannerBotName = "SmartMoneyDivergenceScannerBot";
         public const string ExecutorBotName = "SmartMoneyDivergenceExecutorBot";
     }
@@ -1912,11 +1912,169 @@ namespace OsEngine.Robots.Arbitrage
         public decimal LiveLsRatioAccounts { get; set; }
         public decimal LiveDivScore { get; set; }
         public decimal LiveCompositeScore { get; set; }
+        /// <summary>UTC начала TradFi halt (пустой стакан/offline). MinValue = нет halt.</summary>
+        public DateTime TradFiHaltSinceUtc { get; set; }
 
         public static string BuildPositionKey(string symbol, string exchangeId) =>
             $"{symbol?.Trim()}@{exchangeId?.Trim().ToLowerInvariant()}";
 
         public string PositionKey => BuildPositionKey(Signal?.Symbol, Signal?.ExchangeId);
+    }
+
+    /// <summary>
+    /// TradFi для Smart Money (single-leg): обёртка над shared TradFiSessionClock / TradFiTradabilityGate.
+    /// </summary>
+    public static class SmartMoneyTradFiLogic
+    {
+        public static string ResolveBaseCoin(string symbol, string suffixesToStrip = null)
+        {
+            if (string.IsNullOrWhiteSpace(symbol))
+            {
+                return string.Empty;
+            }
+
+            string standard = FundingSymbolNormalizer.ToStandardSymbol(symbol.Trim());
+            string baseCoin = FundingSymbolNormalizer.BaseCoinFromSymbol(standard);
+            if (!string.IsNullOrEmpty(baseCoin))
+            {
+                return baseCoin;
+            }
+
+            // Fallback: strip suffixes как у executor.
+            string s = symbol.Trim().ToUpperInvariant();
+            if (!string.IsNullOrWhiteSpace(suffixesToStrip))
+            {
+                foreach (string part in suffixesToStrip.Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    string suf = part.Trim();
+                    if (suf.Length > 0 && s.EndsWith(suf.ToUpperInvariant(), StringComparison.Ordinal))
+                    {
+                        s = s.Substring(0, s.Length - suf.Length);
+                        break;
+                    }
+                }
+            }
+
+            return s.Trim();
+        }
+
+        public static bool IsTradFiSymbol(
+            string symbol,
+            string tradFiCoinsCsv,
+            IReadOnlyCollection<string> dynamicTradFi = null,
+            string suffixesToStrip = null)
+        {
+            string baseCoin = ResolveBaseCoin(symbol, suffixesToStrip);
+            HashSet<string> set = TradFiCoinRegistry.BuildMergedSet(tradFiCoinsCsv, dynamicTradFi);
+            return TradFiCoinRegistry.IsTradFiCoin(baseCoin, set);
+        }
+
+        public static bool CanEnter(
+            bool skipTradFi,
+            bool isTradFiCoin,
+            string baseCoin,
+            string exchangeId,
+            DateTime nowUtc,
+            int bufferAfterOpenMinutes,
+            int bufferBeforeCloseMinutes,
+            int openTradFiCount,
+            int maxTradFiOpenPositions,
+            out string reason)
+        {
+            bool isCommodity = TradFiCoinRegistry.IsCommodityTradFi(baseCoin);
+            // Single-leg: одна биржа в оба слота; crypto+TradFi вместе разрешены (v1.6.112 semantics).
+            return TradFiTradabilityGate.CanEnterTradFi(
+                skipTradFiPerps: skipTradFi,
+                isTradFiCoin: isTradFiCoin,
+                isCommodity: isCommodity,
+                nowUtc: nowUtc,
+                bufferAfterOpenMinutes: bufferAfterOpenMinutes,
+                bufferBeforeCloseMinutes: bufferBeforeCloseMinutes,
+                openTradFiCount: openTradFiCount,
+                maxTradFiOpenPositions: maxTradFiOpenPositions,
+                otherOpenPairsCount: 0,
+                blockTradFiWhenAnyOpen: false,
+                longExchangeId: exchangeId,
+                shortExchangeId: exchangeId,
+                out reason);
+        }
+
+        public static bool ShouldBlockByTabNotReady(
+            bool isTradFiCoin,
+            bool securityClosed,
+            bool isActiv,
+            bool stateUnknown,
+            bool bookOk,
+            out string reason)
+        {
+            if (TradFiTradabilityGate.ShouldBlockByLegNotTrading(
+                    isTradFiCoin,
+                    longLegClosed: securityClosed,
+                    shortLegClosed: false,
+                    out reason))
+            {
+                return true;
+            }
+
+            return TradFiTradabilityGate.ShouldBlockByLegsNotActivAndBook(
+                isTradFiCoin,
+                longIsActiv: isActiv,
+                shortIsActiv: isActiv,
+                longStateUnknown: stateUnknown,
+                shortStateUnknown: stateUnknown,
+                longBookOk: bookOk,
+                shortBookOk: bookOk,
+                out reason);
+        }
+
+        public static bool ShouldForceCloseOnHalt(
+            bool isTradFiOpen,
+            bool haltForceCloseEnabled,
+            bool bookOk,
+            DateTime haltSinceUtc,
+            DateTime nowUtc,
+            int haltForceCloseMinutes,
+            out string reason)
+        {
+            return TradFiTradabilityGate.ShouldForceCloseOnHalt(
+                isTradFiOpen,
+                haltForceCloseEnabled,
+                longBookOk: bookOk,
+                shortBookOk: bookOk,
+                haltSinceUtc,
+                nowUtc,
+                haltForceCloseMinutes,
+                out reason);
+        }
+
+        public static List<string> FilterOutTradFiCoins(
+            IEnumerable<string> coins,
+            bool skipTradFi,
+            string tradFiCoinsCsv,
+            IReadOnlyCollection<string> dynamicTradFi)
+        {
+            if (coins == null)
+            {
+                return new List<string>();
+            }
+
+            if (!skipTradFi)
+            {
+                return coins.Where(c => !string.IsNullOrWhiteSpace(c)).Select(c => c.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            }
+
+            HashSet<string> set = TradFiCoinRegistry.BuildMergedSet(tradFiCoinsCsv, dynamicTradFi);
+            return coins
+                .Where(c => !string.IsNullOrWhiteSpace(c))
+                .Select(c => c.Trim())
+                .Where(c =>
+                {
+                    string baseCoin = ResolveBaseCoin(c);
+                    return !TradFiCoinRegistry.IsTradFiCoin(baseCoin, set);
+                })
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
     }
 
     public sealed class SmartMoneyOpenCandidate

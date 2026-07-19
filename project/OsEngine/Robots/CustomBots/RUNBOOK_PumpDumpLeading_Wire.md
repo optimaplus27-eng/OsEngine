@@ -47,12 +47,13 @@ TEST OsEngine: `.\scripts\Start-TestOsEngine.ps1` (live из другого ка
 4. `Signals Output Path` — путь выше.
 5. `Scan Interval (min)` = 15.
 6. `Regime = On`.
-7. Логи: init `✅ PumpDumpLeadingScannerBot v0.3.0`, затем циклы скана.  
+7. Логи: init `✅ PumpDumpLeadingScannerBot v0.4.0`, затем циклы скана.  
    CSV может оставаться только с header, пока нет `IsTradeable` сетапов — это нормально.
+   TradFi: `Skip TradFi Perps = On` (default) + Auto Update; Manual list тоже фильтруется.
 
 ---
 
-## D. Executor + screener (paper) — multi-screener v0.4.1
+## D. Executor + screener (paper) — multi-screener v0.5.0
 
 **Важно:** один `BotTabScreener` = **один** Server. В боте создаётся **N screener'ов** = `Exchange Count` (паттерн PricePNL). Смешивать Binance+Bybit в одном screener UI по-прежнему нельзя — поэтому вкладки разные.
 
@@ -73,8 +74,9 @@ TEST OsEngine: `.\scripts\Start-TestOsEngine.ps1` (live из другого ка
 2. **До** первого Accept: `Exchange Count = 2..4` (число screener'ов фиксируется при создании бота).
 3. Exchange Mapping: `Exchange Id 1=binance`, `Id 2=bybit`, … + Symbol Example (`BTCUSDT` / OKX `BTC-USDT-SWAP`).
 4. **Settings:** `Paper Trading = true`, общий Signals Path, `Regime = Off`.
-5. Для **каждого** screener в UI бота: выбрать свой Server → Accept (бумаги Select All **не** обязательны).
-6. `Regime = On`. Монеты из CSV подтянутся on-demand (`📎 Provision: COIN → exchange`).
+5. **TradFi** (вкладка): default `Skip TradFi Perps = On`. Для торговли TradFi — `Off` + buffers / Max TradFi Open / Halt force-close (не отключать halt).
+6. Для **каждого** screener в UI бота: выбрать свой Server → Accept (бумаги Select All **не** обязательны).
+7. `Regime = On`. Монеты из CSV подтянутся on-demand (`📎 Provision: COIN → exchange`).
 
 ### Если в логе `вкладка не найдена`
 

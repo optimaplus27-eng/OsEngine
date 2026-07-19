@@ -64,6 +64,14 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterDecimal _volumeValue;
         private StrategyParameterString _tradeAssetInPortfolio;
         private StrategyParameterDecimal _maxPoses;
+        private StrategyParameterString _skipTradFiPerps;
+        private StrategyParameterString _tradFiCoins;
+        private StrategyParameterBool _autoUpdateTradFiCoins;
+        private StrategyParameterInt _tradFiBufferAfterOpenMin;
+        private StrategyParameterInt _tradFiBufferBeforeCloseMin;
+        private StrategyParameterInt _maxTradFiOpenPositions;
+        private StrategyParameterBool _tradFiHaltForceClose;
+        private StrategyParameterInt _tradFiHaltForceCloseMin;
         private StrategyParameterBool _smTgEnabled;
         private StrategyParameterString _smTgBotToken;
         private StrategyParameterString _smTgChatId;
@@ -192,6 +200,16 @@ namespace OsEngine.Robots.Arbitrage
             _volumeValue = CreateParameter("Volume", 1m, 0.01m, 100m, 0.01m, "Volume");
             _tradeAssetInPortfolio = CreateParameter("Asset in portfolio", "Prime", "Volume");
             _maxPoses = CreateParameter("Max Portfolio Exposure %", 70m, 1m, 100m, 0.1m, "Volume");
+
+            const string tradFiTab = "TradFi";
+            _skipTradFiPerps = CreateParameter("Skip TradFi Perps", "On", new[] { "On", "Off" }, tradFiTab);
+            _tradFiCoins = CreateParameter("TradFi Coins (CSV)", TradFiCoinRegistry.DefaultTradFiCoins, tradFiTab);
+            _autoUpdateTradFiCoins = CreateParameter("Auto Update TradFi Coins", true, tradFiTab);
+            _tradFiBufferAfterOpenMin = CreateParameter("TradFi Entry Buffer After Open (min)", 5, 0, 60, 1, tradFiTab);
+            _tradFiBufferBeforeCloseMin = CreateParameter("TradFi Entry Buffer Before Close (min)", 30, 0, 120, 5, tradFiTab);
+            _maxTradFiOpenPositions = CreateParameter("Max TradFi Open Positions", 1, 0, 32, 1, tradFiTab);
+            _tradFiHaltForceClose = CreateParameter("TradFi Halt Force Close", true, tradFiTab);
+            _tradFiHaltForceCloseMin = CreateParameter("TradFi Halt Force Close (min)", 3, 1, 60, 1, tradFiTab);
 
             // Всегда создаём MaxExchanges слотов: смена Exchange Count в GUI не умеет
             // досоздавать CreateParameter — иначе при Count=4 в окне остаётся только Id 1.
@@ -837,11 +855,13 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             HashSet<string> configuredExchanges = GetConfiguredExchangeSet();
+            bool skipTradFi = TradFiSkipParamLogic.IsSkipOn(_skipTradFiPerps.ValueString);
             var eligible = records
                 .Where(r =>
                     r.ValidUntilUtc.ToUniversalTime() > now &&
                     configuredExchanges.Contains(NormalizeExchangeId(r.ExchangeId)) &&
-                    r.CompositeScore >= _minCompositeScore.ValueDecimal)
+                    r.CompositeScore >= _minCompositeScore.ValueDecimal &&
+                    (!skipTradFi || !IsTradFiSignal(r)))
                 .ToList();
 
             UpdateConfirmStates(eligible, now);
@@ -1309,6 +1329,14 @@ namespace OsEngine.Robots.Arbitrage
                 return;
             }
 
+            if (!TryPassTradFiEntryGates(signal, tab, now, out string tradFiBlockReason))
+            {
+                SendNewLogMessage(
+                    $"⛔ SmartMoney TradFi entry blocked: {signal.Symbol} @ {signal.ExchangeId} — {tradFiBlockReason}",
+                    LogMessageType.System);
+                return;
+            }
+
             decimal volume = ResolveVolume(tab);
             if (volume <= 0m)
             {
@@ -1575,6 +1603,12 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             runtimeSlot.Tab = tab;
+
+            // TradFi halt: пустой стакан/offline → таймер → force-close (до обычного exit evaluate).
+            if (TryTradFiHaltForceClose(runtimeSlot, tab, paper, livePosition, signal, direction, uniqueComment))
+            {
+                return;
+            }
 
             decimal mark = GetMarkPrice(tab, direction);
             if (entryPrice <= 0m || mark <= 0m)
@@ -2904,6 +2938,161 @@ namespace OsEngine.Robots.Arbitrage
         private int GetActiveExchangeSlotCount()
         {
             return Math.Min(Math.Max(_exchangeCount?.ValueInt ?? 1, 1), MaxExchanges);
+        }
+
+        private bool IsTradFiSignal(SmartMoneySignalRecord signal)
+        {
+            if (signal == null)
+            {
+                return false;
+            }
+
+            return SmartMoneyTradFiLogic.IsTradFiSymbol(
+                signal.Symbol,
+                _tradFiCoins.ValueString,
+                dynamicTradFi: null,
+                _suffixesToStrip.ValueString);
+        }
+
+        private int CountOpenTradFiPositions()
+        {
+            lock (_sync)
+            {
+                int n = 0;
+                foreach (RuntimeOpenSlot slot in _openSlots)
+                {
+                    SmartMoneySignalRecord sig = slot?.Slot?.Signal ?? slot?.Slot?.Paper?.EntrySignal;
+                    if (sig != null && IsTradFiSignal(sig))
+                    {
+                        n++;
+                    }
+                }
+
+                return n;
+            }
+        }
+
+        private bool TryPassTradFiEntryGates(
+            SmartMoneySignalRecord signal,
+            BotTabSimple tab,
+            DateTime nowUtc,
+            out string reason)
+        {
+            reason = string.Empty;
+            bool isTradFi = IsTradFiSignal(signal);
+            string baseCoin = SmartMoneyTradFiLogic.ResolveBaseCoin(signal?.Symbol, _suffixesToStrip.ValueString);
+            bool skip = TradFiSkipParamLogic.IsSkipOn(_skipTradFiPerps.ValueString);
+
+            if (!SmartMoneyTradFiLogic.CanEnter(
+                    skip,
+                    isTradFi,
+                    baseCoin,
+                    signal?.ExchangeId,
+                    nowUtc,
+                    _tradFiBufferAfterOpenMin.ValueInt,
+                    _tradFiBufferBeforeCloseMin.ValueInt,
+                    CountOpenTradFiPositions(),
+                    _maxTradFiOpenPositions.ValueInt,
+                    out reason))
+            {
+                return false;
+            }
+
+            if (!isTradFi)
+            {
+                return true;
+            }
+
+            bool closed = tab?.Security?.State == SecurityStateType.Close;
+            bool isActiv = tab?.Security?.State == SecurityStateType.Activ;
+            bool unknown = tab?.Security == null || tab.Security.State == SecurityStateType.UnKnown;
+            bool bookOk = TradFiTradabilityGate.IsTabBookOk(tab?.PriceBestBid ?? 0m, tab?.PriceBestAsk ?? 0m);
+            if (SmartMoneyTradFiLogic.ShouldBlockByTabNotReady(isTradFi, closed, isActiv, unknown, bookOk, out reason))
+            {
+                return false;
+            }
+
+            return true;
+        }
+
+        private bool TryTradFiHaltForceClose(
+            RuntimeOpenSlot runtimeSlot,
+            BotTabSimple tab,
+            SmartMoneyPaperPosition paper,
+            Position livePosition,
+            SmartMoneySignalRecord signal,
+            SmartMoneyDirection direction,
+            string uniqueComment)
+        {
+            if (runtimeSlot?.Slot == null || signal == null || !IsTradFiSignal(signal))
+            {
+                if (runtimeSlot?.Slot != null)
+                {
+                    runtimeSlot.Slot.TradFiHaltSinceUtc = DateTime.MinValue;
+                }
+
+                return false;
+            }
+
+            bool bookOk = TradFiTradabilityGate.IsTabBookOk(tab?.PriceBestBid ?? 0m, tab?.PriceBestAsk ?? 0m);
+            DateTime now = DateTime.UtcNow;
+
+            if (bookOk)
+            {
+                runtimeSlot.Slot.TradFiHaltSinceUtc = DateTime.MinValue;
+                return false;
+            }
+
+            if (runtimeSlot.Slot.TradFiHaltSinceUtc.Year <= 1970)
+            {
+                runtimeSlot.Slot.TradFiHaltSinceUtc = now;
+                SendNewLogMessage(
+                    $"⚠️ TRADFI HALT {signal.Symbol}: пустой стакан/offline — ждём {_tradFiHaltForceCloseMin.ValueInt} мин, затем force-close",
+                    LogMessageType.User);
+                return false;
+            }
+
+            if (!SmartMoneyTradFiLogic.ShouldForceCloseOnHalt(
+                    isTradFiOpen: true,
+                    haltForceCloseEnabled: _tradFiHaltForceClose.ValueBool,
+                    bookOk: false,
+                    haltSinceUtc: runtimeSlot.Slot.TradFiHaltSinceUtc,
+                    nowUtc: now,
+                    haltForceCloseMinutes: _tradFiHaltForceCloseMin.ValueInt,
+                    out string haltReason))
+            {
+                return false;
+            }
+
+            SendNewLogMessage($"🛑 TRADFI HALT FORCE-CLOSE {signal.Symbol}: {haltReason}", LogMessageType.User);
+
+            if (paper != null)
+            {
+                decimal exitPrice = GetMarkPrice(tab, direction);
+                if (exitPrice <= 0m)
+                {
+                    exitPrice = paper.EntryPrice;
+                }
+
+                ClosePaperPosition(tab, paper, exitPrice, haltReason);
+                return true;
+            }
+
+            if (livePosition != null &&
+                !SmartMoneyExitOrderLogic.IsCloseInProgress(runtimeSlot.Slot.CloseInProgressUtc))
+            {
+                decimal mark = GetMarkPrice(tab, direction);
+                if (mark <= 0m)
+                {
+                    mark = livePosition.EntryPrice;
+                }
+
+                BeginLiveLimitClose(runtimeSlot, livePosition, direction, mark, haltReason);
+                // Halt: сразу market fallback (стакан пуст — limit бессмысленен).
+                ContinueLiveLimitClose(runtimeSlot, livePosition, forceMarket: true);
+            }
+
+            return true;
         }
 
         private HashSet<string> GetConfiguredExchangeSet()
