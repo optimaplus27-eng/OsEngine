@@ -99,6 +99,8 @@ namespace OsEngine.Robots.Arbitrage
                 "Минимальный L/S accounts short-ноги. Ниже + высокий funding → блок.");
             Hint("Short Leg Squeeze Max Funding %",
                 "Порог funding short (%) для squeeze-фильтра (OsEngine-шкала).");
+            Hint("Enable OI Cascade Entry Filter",
+                "Не открывать, если rolling ΔOI ≤ порога (OI Cascade Drop % / Lookback на Exit) уже до входа. Fail-open без данных.");
             Hint("TradFi Coins (CSV)",
                 "Список TradFi-монет. При Auto Update — актуализируется с Binance (ручные тикеры сохраняются).");
 
@@ -134,8 +136,6 @@ namespace OsEngine.Robots.Arbitrage
                 "Минута часа UTC дедлайна armed-выхода (по умолчанию :50). После funding-gate.");
             Hint("Enable OI Cascade Exit",
                 "Закрывать пару при резком падении OI после входа (since entry). Без EntryOi — rolling lookback.");
-            Hint("Enable OI Cascade Entry Filter",
-                "Не открывать, если rolling ΔOI ≤ порога уже до входа (тот же Drop %). Fail-open при нет данных.");
             Hint("OI Cascade Drop %",
                 "Порог падения OI (%) для entry-filter (rolling) и exit (since entry).");
             Hint("OI Cascade Lookback (hours)",

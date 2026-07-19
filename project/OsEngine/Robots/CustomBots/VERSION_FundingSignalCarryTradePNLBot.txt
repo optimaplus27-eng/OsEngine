@@ -1,11 +1,11 @@
 FundingSignalCarryTradePNLBot (production executor)
-Version: 1.3.100
+Version: 1.3.101
 Platform: OsEngine 2.0.1.8
 Date: 2026-07-19
 
-Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.114
+Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.115
 
-Changes: v1.3.100 — OI cascade C: entry filter (rolling −15%/1h) + exit since-entry (EntryOi). Память: reuse REST/batch; без новых коллекций.
-Changes: v1.3.99 — core v1.6.113 (Exchange Health Watchdog).
-Changes: v1.3.98 — core v1.6.112.
-Changes: v1.3.97–v1.3.73 — prior inherits.
+Changes: v1.3.101 — UI: Enable OI Cascade Entry Filter на Open Filters. Память: без изменений.
+Changes: v1.3.100 — OI cascade C: entry filter + exit since-entry.
+Changes: v1.3.99 — core v1.6.113.
+Changes: v1.3.98–v1.3.73 — prior inherits.

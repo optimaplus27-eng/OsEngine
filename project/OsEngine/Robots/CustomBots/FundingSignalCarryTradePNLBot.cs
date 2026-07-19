@@ -62,7 +62,8 @@ namespace OsEngine.Robots.Arbitrage
 
             _pnlExitBeforeMinuteOfHour = CreateParameter("PNL Exit Before Minute Of Hour", 50, 1, 59, 1, "Settings");
             _enableOiCascadeExit = CreateParameter("Enable OI Cascade Exit", true, "Exit");
-            _enableOiCascadeEntryFilter = CreateParameter("Enable OI Cascade Entry Filter", true, "Exit");
+            _enableOiCascadeEntryFilter = CreateParameter(
+                "Enable OI Cascade Entry Filter", true, "Open Filters");
             _oiCascadeDropPct = CreateParameter("OI Cascade Drop %", 15m, 5m, 50m, 1m, "Exit");
             _oiCascadeLookbackHours = CreateParameter("OI Cascade Lookback (hours)", 1, 1, 6, 1, "Exit");
             _oiCascadeSampleIntervalMin = CreateParameter("OI Cascade Sample Interval (min)", 5, 1, 60, 1, "Exit");

@@ -1,10 +1,10 @@
 FundingSignalCarryTradeBot (CarryTradeCore)
-Version: 1.6.114
+Version: 1.6.115
 Platform: OsEngine 2.0.1.8
 Date: 2026-07-19
 
 Base bot: FundingSignalCarryTradeBot
-Changes: v1.6.114 — OI cascade C: EntryOi baseline fields + executor hooks (entry filter / capture). Память: 2 decimal + 1 bool на паре; CarryOver.
-Changes: v1.6.113 — Exchange Health Watchdog. Память: 5 Dictionary×exchangeId + prune 24h.
-Changes: v1.6.112 — TradFi: снят блок «other pairs open». Память: без изменений.
-Changes: v1.6.111–v1.6.87 — prior.
+Changes: v1.6.115 — UI: Enable OI Cascade Entry Filter → Open Filters (было Exit). Память: без изменений.
+Changes: v1.6.114 — OI cascade C: EntryOi baseline + executor hooks. Память: 2 decimal + 1 bool на паре.
+Changes: v1.6.113 — Exchange Health Watchdog. Память: 5 Dictionary×exchangeId.
+Changes: v1.6.112–v1.6.87 — prior.
