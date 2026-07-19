@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.116";
+        public const string Version = "1.6.117";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -46,7 +46,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.102";
+        public const string Version = "1.3.103";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -4234,6 +4234,27 @@ namespace OsEngine.Robots.Arbitrage
             decimal closeLossUsdt,
             decimal fundingLossUsdt) =>
             $"достигнута :{exitBeforeMinuteOfHour:D2} UTC — closeLoss={closeLossUsdt:F4} ≤ fundLoss={fundingLossUsdt:F4} (лимит-close)";
+
+        /// <summary>
+        /// Начатый TryClosePair (ClosingSinceUtc) при живых ногах — продолжать close
+        /// независимо от armed PNL_trading / :50. Иначе half-close + PnL≤0 → сирота до дедлайна.
+        /// </summary>
+        public static bool ShouldContinueIncompleteClose(
+            DateTime closingSinceUtc,
+            bool pairHasOpenLegs,
+            out string reason)
+        {
+            reason = string.Empty;
+
+            if (!pairHasOpenLegs || closingSinceUtc.Year <= 1970)
+            {
+                return false;
+            }
+
+            reason =
+                $"close in progress — residual leg (since {closingSinceUtc.ToUniversalTime():HH:mm} UTC)";
+            return true;
+        }
 
         /// <summary>
         /// Закрытие в armed-режиме: PNL_trading &gt; 0 до дедлайна;

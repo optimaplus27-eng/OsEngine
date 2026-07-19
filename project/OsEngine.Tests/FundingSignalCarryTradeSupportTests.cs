@@ -2506,6 +2506,21 @@ public class FundingSignalCarryTradeSupportTests
     }
 
     [Fact]
+    public void ShouldContinueIncompleteClose_WhenClosingSinceAndOpenLegs()
+    {
+        var since = new DateTime(2026, 7, 19, 12, 15, 8, DateTimeKind.Utc);
+        Assert.True(CarryTradeClosePnlLogic.ShouldContinueIncompleteClose(
+            since, pairHasOpenLegs: true, out string reason));
+        Assert.Contains("close in progress", reason, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("12:15", reason);
+
+        Assert.False(CarryTradeClosePnlLogic.ShouldContinueIncompleteClose(
+            DateTime.MinValue, pairHasOpenLegs: true, out _));
+        Assert.False(CarryTradeClosePnlLogic.ShouldContinueIncompleteClose(
+            since, pairHasOpenLegs: false, out _));
+    }
+
+    [Fact]
     public void ShouldCloseWhenArmed_PositiveTradingPnl_Closes()
     {
         var armed = new DateTime(2026, 6, 30, 13, 5, 0, DateTimeKind.Utc);

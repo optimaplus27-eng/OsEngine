@@ -2242,7 +2242,13 @@ namespace OsEngine.Robots.Arbitrage
                         pair.NextFundingTimeShort);
                 }
 
-                if (!ShouldCloseOpenPair(pair, now, out string closeReason))
+                // Half-close / reconnect: ClosingSinceUtc уже засечён — не ждать PNL_trading>0 / :50.
+                string closeReason;
+                if (!CarryTradeClosePnlLogic.ShouldContinueIncompleteClose(
+                        pair.ClosingSinceUtc,
+                        pairHasOpenLegs: true,
+                        out closeReason)
+                    && !ShouldCloseOpenPair(pair, now, out closeReason))
                 {
                     continue;
                 }

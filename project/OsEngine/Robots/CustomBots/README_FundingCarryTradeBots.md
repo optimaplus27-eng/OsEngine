@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.7`, **Executor PNL `v1.3.102`** (CarryTradeCore `v1.6.116`), FundingSignals `v1.3.1`, **Smart Money Scanner `v1.2.0` / Executor `v1.4.3`**, **ManagerBot `v1.0.7`**. MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.7`, **Executor PNL `v1.3.103`** (CarryTradeCore `v1.6.117`), FundingSignals `v1.3.1`, **Smart Money Scanner `v1.2.0` / Executor `v1.4.3`**, **ManagerBot `v1.0.7`**. MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -797,11 +797,19 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.7** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.116** |
-| FundingSignalCarryTradePNLBot | **1.3.102** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.117** |
+| FundingSignalCarryTradePNLBot | **1.3.103** |
 | FundingSignalsService | **1.3.1** |
 | SmartMoneyDivergenceScannerBot / ExecutorBot | **1.2.0 / 1.4.2** |
 | Microsoft.Playwright | 1.50.0 |
+
+### Carry v1.6.117 / PNL v1.3.103 (2026-07-19) — Incomplete close gate (half-close residual)
+
+**Инцидент:** armed close закрыл одну ногу; вторая отложена (reconnect); после online `PNL_trading≤0` → armed-гейт перестал звать `TryClosePair` до `:50` → сирота.
+
+**Fix:** `CarryTradeClosePnlLogic.ShouldContinueIncompleteClose` — если `ClosingSinceUtc` задан и есть open legs, poll продолжает close **без** ожидания `PNL_trading>0` / `:50`. Лог: `close in progress — residual leg`.
+
+**Память:** stateless helper; без новых коллекций/таймеров/полей.
 
 ### Carry v1.6.116 / PNL v1.3.102 (2026-07-19) — Ops harden (rate-limit / orphan / open-gate)
 
