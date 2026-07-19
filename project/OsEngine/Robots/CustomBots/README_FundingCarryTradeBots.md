@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.7`, **Executor PNL `v1.3.101`** (CarryTradeCore `v1.6.115`), FundingSignals `v1.3.1`, **Smart Money Scanner `v1.2.0` / Executor `v1.4.3`**, **ManagerBot `v1.0.7`**. MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.7`, **Executor PNL `v1.3.102`** (CarryTradeCore `v1.6.116`), FundingSignals `v1.3.1`, **Smart Money Scanner `v1.2.0` / Executor `v1.4.3`**, **ManagerBot `v1.0.7`**. MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -797,11 +797,25 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.7** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.115** |
-| FundingSignalCarryTradePNLBot | **1.3.101** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.116** |
+| FundingSignalCarryTradePNLBot | **1.3.102** |
 | FundingSignalsService | **1.3.1** |
 | SmartMoneyDivergenceScannerBot / ExecutorBot | **1.2.0 / 1.4.2** |
 | Microsoft.Playwright | 1.50.0 |
+
+### Carry v1.6.116 / PNL v1.3.102 (2026-07-19) — Ops harden (rate-limit / orphan / open-gate)
+
+**P0:** `scripts/Start-TestOsEngine.ps1` — refuse старт, если уже запущен другой `OsEngine.exe` (другой path); same-dir → idempotent exit 0.
+
+**P1:** orphan/offline close — ждать reconnect **8 мин** перед market; throttle force **2 мин** offline / 30с online.
+
+**P2:** блок open 60с после Exchange Health soft/HARD/StartServer; блок при активном REST 429 backoff на ногах.
+
+**P3:** лог `OI Cascade Entry` — throttle 30 мин / монета.
+
+**P4:** `ExchangeRestThrottle` — default backoff 20с, escalate ×1..4, max 5 мин; `IsInBackoff` для open-gate.
+
+**Память:** +1 Dictionary orphan first-seen (prune 6h); +1 Dictionary OI skip log; HostGate hit counters (static).
 
 ### Carry v1.6.115 / PNL v1.3.101 (2026-07-19) — OI Entry Filter UI → Open Filters
 

@@ -17,6 +17,7 @@
  */
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -35,6 +36,8 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
             public readonly int MinIntervalMs;
             public DateTime NextAllowedUtc = DateTime.MinValue;
             public DateTime BackoffUntilUtc = DateTime.MinValue;
+            public DateTime LastThrottleUtc = DateTime.MinValue;
+            public int ConsecutiveThrottleHits;
 
             public HostGate(int minIntervalMs)
             {
@@ -123,17 +126,28 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
             }
         }
 
+        /// <summary>Дефолтный штраф без Retry-After (Binance/Bitget часто не шлют header).</summary>
+        public static readonly TimeSpan DefaultBackoff = TimeSpan.FromSeconds(20);
+
+        /// <summary>Потолок одного backoff-окна.</summary>
+        public static readonly TimeSpan MaxBackoff = TimeSpan.FromMinutes(5);
+
         /// <summary>Зарегистрировать 429/418: отодвинуть окно запросов к хосту на retryAfter (или дефолт).</summary>
         public static void NotifyThrottled(string url, TimeSpan? retryAfter)
         {
             HostGate gate = GetGate(ResolveHostKey(url));
             TimeSpan penalty = retryAfter.HasValue && retryAfter.Value > TimeSpan.Zero
                 ? retryAfter.Value
-                : TimeSpan.FromSeconds(3);
+                : DefaultBackoff;
 
-            if (penalty > TimeSpan.FromMinutes(2))
+            // Повторные 429 подряд — эскалация ×1..4 (без роста бесконечно).
+            int hits = Interlocked.Increment(ref gate.ConsecutiveThrottleHits);
+            int factor = hits < 1 ? 1 : (hits > 4 ? 4 : hits);
+            penalty = TimeSpan.FromMilliseconds(penalty.TotalMilliseconds * factor);
+
+            if (penalty > MaxBackoff)
             {
-                penalty = TimeSpan.FromMinutes(2);
+                penalty = MaxBackoff;
             }
 
             DateTime until = DateTime.UtcNow.Add(penalty);
@@ -142,6 +156,48 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
             {
                 gate.BackoffUntilUtc = until;
             }
+
+            gate.LastThrottleUtc = DateTime.UtcNow;
+        }
+
+        /// <summary>true, если host/url сейчас в 429-backoff (для open-gate / skip REST).</summary>
+        public static bool IsInBackoff(string hostOrUrl, DateTime nowUtc, out DateTime backoffUntilUtc)
+        {
+            backoffUntilUtc = DateTime.MinValue;
+            if (string.IsNullOrWhiteSpace(hostOrUrl))
+            {
+                return false;
+            }
+
+            string host = hostOrUrl.IndexOf("://", StringComparison.Ordinal) >= 0
+                ? ResolveHostKey(hostOrUrl)
+                : hostOrUrl.Trim().ToLowerInvariant();
+
+            HostGate gate = GetGate(host);
+            backoffUntilUtc = gate.BackoffUntilUtc;
+            if (backoffUntilUtc.Year <= 1970 || nowUtc >= backoffUntilUtc)
+            {
+                // Окно истекло — сбрасываем счётчик эскалации.
+                Interlocked.Exchange(ref gate.ConsecutiveThrottleHits, 0);
+                return false;
+            }
+
+            return true;
+        }
+
+        /// <summary>Самый поздний BackoffUntil среди известных хостов (для batch open-gate).</summary>
+        public static DateTime GetLatestBackoffUntilUtc()
+        {
+            DateTime max = DateTime.MinValue;
+            foreach (KeyValuePair<string, HostGate> kv in Gates)
+            {
+                if (kv.Value.BackoffUntilUtc > max)
+                {
+                    max = kv.Value.BackoffUntilUtc;
+                }
+            }
+
+            return max;
         }
     }
 

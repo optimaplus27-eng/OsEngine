@@ -18,14 +18,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.115", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.116", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.101", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.102", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -975,6 +975,62 @@ public class FundingSignalCarryTradeSupportTests
 
         Assert.Equal(t0, CarryTradeExchangeHealthLogic.UpdateUnhealthySince(true, t0, t0.AddMinutes(5)));
         Assert.Equal(DateTime.MinValue, CarryTradeExchangeHealthLogic.UpdateUnhealthySince(false, t0, t0.AddMinutes(5)));
+
+        Assert.Equal(t0.AddMinutes(3), CarryTradeExchangeHealthLogic.MaxHealthActionUtc(
+            t0, t0.AddMinutes(3), t0.AddMinutes(1)));
+    }
+
+    [Fact]
+    public void OrphanForceClose_WaitsOfflineGrace_BeforeMarket()
+    {
+        DateTime t0 = new DateTime(2026, 7, 19, 8, 0, 0, DateTimeKind.Utc);
+        Assert.False(CarryTradeOrphanForceCloseLogic.ShouldForceMarketWhileOffline(
+            t0, t0.AddMinutes(3), CarryTradeOrphanForceCloseLogic.OfflineReconnectGrace));
+        Assert.True(CarryTradeOrphanForceCloseLogic.ShouldForceMarketWhileOffline(
+            t0, t0.AddMinutes(8), CarryTradeOrphanForceCloseLogic.OfflineReconnectGrace));
+
+        Assert.False(CarryTradeOrphanForceCloseLogic.ShouldForceCloseNow(
+            tabConnected: false,
+            closingSinceUtc: t0,
+            nowUtc: t0.AddMinutes(3),
+            onlineForceAfter: CarryTradeOrphanForceCloseLogic.OnlineForceCloseAfter,
+            offlineGrace: CarryTradeOrphanForceCloseLogic.OfflineReconnectGrace));
+        Assert.True(CarryTradeOrphanForceCloseLogic.ShouldForceCloseNow(
+            tabConnected: true,
+            closingSinceUtc: t0,
+            nowUtc: t0.AddMinutes(3),
+            onlineForceAfter: CarryTradeOrphanForceCloseLogic.OnlineForceCloseAfter,
+            offlineGrace: CarryTradeOrphanForceCloseLogic.OfflineReconnectGrace));
+
+        Assert.Equal(
+            CarryTradeOrphanForceCloseLogic.OfflineForceAttemptThrottle,
+            CarryTradeOrphanForceCloseLogic.ForceAttemptThrottle(tabConnected: false));
+        Assert.Equal(
+            CarryTradeOrphanForceCloseLogic.OnlineForceAttemptThrottle,
+            CarryTradeOrphanForceCloseLogic.ForceAttemptThrottle(tabConnected: true));
+    }
+
+    [Fact]
+    public void OpenHealthGate_BlocksAfterWakeAndWhile429()
+    {
+        DateTime t0 = new DateTime(2026, 7, 19, 9, 0, 0, DateTimeKind.Utc);
+        Assert.True(CarryTradeOpenHealthGateLogic.ShouldBlockAfterHealthAction(
+            t0, t0.AddSeconds(30), CarryTradeOpenHealthGateLogic.CoolDownAfterHealthAction, out string r1));
+        Assert.Contains("health cooldown", r1);
+        Assert.False(CarryTradeOpenHealthGateLogic.ShouldBlockAfterHealthAction(
+            t0, t0.AddSeconds(61), CarryTradeOpenHealthGateLogic.CoolDownAfterHealthAction, out _));
+
+        Assert.True(CarryTradeOpenHealthGateLogic.ShouldBlockWhileRateLimited(
+            hostInBackoff: true,
+            backoffUntilUtc: t0.AddSeconds(20),
+            nowUtc: t0,
+            out string r2));
+        Assert.Contains("429", r2);
+        Assert.False(CarryTradeOpenHealthGateLogic.ShouldBlockWhileRateLimited(
+            hostInBackoff: true,
+            backoffUntilUtc: t0,
+            nowUtc: t0.AddSeconds(1),
+            out _));
     }
 
     [Fact]

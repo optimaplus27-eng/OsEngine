@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.115";
+        public const string Version = "1.6.116";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -46,7 +46,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.101";
+        public const string Version = "1.3.102";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -7056,6 +7056,141 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return (nowUtc - lastAlertUtc) >= alertThrottle;
+        }
+
+        /// <summary>Макс. из меток soft/hard/StartServer для open-gate cooldown.</summary>
+        public static DateTime MaxHealthActionUtc(
+            DateTime lastSoftWakeUtc,
+            DateTime lastHardReconnectUtc,
+            DateTime lastStartServerUtc)
+        {
+            DateTime max = DateTime.MinValue;
+            if (lastSoftWakeUtc > max)
+            {
+                max = lastSoftWakeUtc;
+            }
+
+            if (lastHardReconnectUtc > max)
+            {
+                max = lastHardReconnectUtc;
+            }
+
+            if (lastStartServerUtc > max)
+            {
+                max = lastStartServerUtc;
+            }
+
+            return max;
+        }
+    }
+
+    /// <summary>
+    /// Orphan / offline close: ждать reconnect перед market force; длинный throttle offline.
+    /// </summary>
+    public static class CarryTradeOrphanForceCloseLogic
+    {
+        /// <summary>Онлайн-stuck close → market (как раньше).</summary>
+        public static readonly TimeSpan OnlineForceCloseAfter = TimeSpan.FromMinutes(3);
+
+        /// <summary>Offline: сначала reconnect, market только после этой паузы.</summary>
+        public static readonly TimeSpan OfflineReconnectGrace = TimeSpan.FromMinutes(8);
+
+        public static readonly TimeSpan OnlineForceAttemptThrottle = TimeSpan.FromSeconds(30);
+        public static readonly TimeSpan OfflineForceAttemptThrottle = TimeSpan.FromMinutes(2);
+
+        public static bool ShouldForceMarketWhileOffline(
+            DateTime closingOrFirstSeenUtc,
+            DateTime nowUtc,
+            TimeSpan offlineGrace)
+        {
+            if (closingOrFirstSeenUtc.Year <= 1970 || offlineGrace <= TimeSpan.Zero)
+            {
+                return false;
+            }
+
+            return (nowUtc - closingOrFirstSeenUtc) >= offlineGrace;
+        }
+
+        public static TimeSpan ForceAttemptThrottle(bool tabConnected)
+        {
+            return tabConnected ? OnlineForceAttemptThrottle : OfflineForceAttemptThrottle;
+        }
+
+        /// <summary>
+        /// Online: force после OnlineForceCloseAfter.
+        /// Offline: force только после OfflineReconnectGrace (игнорируем короткий online deadline).
+        /// </summary>
+        public static bool ShouldForceCloseNow(
+            bool tabConnected,
+            DateTime closingSinceUtc,
+            DateTime nowUtc,
+            TimeSpan onlineForceAfter,
+            TimeSpan offlineGrace)
+        {
+            if (closingSinceUtc.Year <= 1970)
+            {
+                return false;
+            }
+
+            if (!tabConnected)
+            {
+                return ShouldForceMarketWhileOffline(closingSinceUtc, nowUtc, offlineGrace);
+            }
+
+            return (nowUtc - closingSinceUtc) >= onlineForceAfter;
+        }
+    }
+
+    /// <summary>
+    /// Не открывать batch сразу после health StartServer/Wake/HARD или при активном REST 429 backoff.
+    /// </summary>
+    public static class CarryTradeOpenHealthGateLogic
+    {
+        public static readonly TimeSpan CoolDownAfterHealthAction = TimeSpan.FromSeconds(60);
+
+        public static bool ShouldBlockAfterHealthAction(
+            DateTime lastHealthActionUtc,
+            DateTime nowUtc,
+            TimeSpan coolDown,
+            out string reason)
+        {
+            reason = string.Empty;
+            if (lastHealthActionUtc.Year <= 1970 || coolDown <= TimeSpan.Zero)
+            {
+                return false;
+            }
+
+            TimeSpan elapsed = nowUtc - lastHealthActionUtc;
+            if (elapsed >= coolDown)
+            {
+                return false;
+            }
+
+            double left = Math.Max(0, (coolDown - elapsed).TotalSeconds);
+            reason = $"exchange health cooldown {left:F0}s";
+            return true;
+        }
+
+        public static bool ShouldBlockWhileRateLimited(
+            bool hostInBackoff,
+            DateTime backoffUntilUtc,
+            DateTime nowUtc,
+            out string reason)
+        {
+            reason = string.Empty;
+            if (!hostInBackoff || backoffUntilUtc.Year <= 1970 || nowUtc >= backoffUntilUtc)
+            {
+                return false;
+            }
+
+            double left = Math.Max(0, (backoffUntilUtc - nowUtc).TotalSeconds);
+            reason = $"REST 429 backoff {left:F0}s";
+            return true;
+        }
+
+        public static DateTime MaxUtc(DateTime a, DateTime b)
+        {
+            return a >= b ? a : b;
         }
     }
 

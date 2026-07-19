@@ -16,15 +16,19 @@ namespace OsEngine.Robots.Arbitrage
         private const int MinConnections = 2;
         private static readonly TimeSpan LegNotReadyLogThrottle = TimeSpan.FromMinutes(1);
         private static readonly TimeSpan PortfolioJournalMismatchLogThrottle = TimeSpan.FromMinutes(5);
+        private static readonly TimeSpan OiEntrySkipLogThrottle = TimeSpan.FromMinutes(30);
         private static readonly TimeSpan ThrottleMapRetention = TimeSpan.FromHours(6);
 
         private readonly FundingSignalCarryTradeBot _bot;
         private readonly FundingSignalBotSharedState _shared;
         private readonly FundingSignalConnectionManager _connections;
         private readonly FundingSignalPositionLifecycle _lifecycle;
+        private readonly object _oiEntrySkipLogSync = new object();
         private readonly Dictionary<string, DateTime> _lastLegNotReadyLog =
             new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, DateTime> _lastPortfolioJournalMismatchLog =
+            new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, DateTime> _lastOiEntrySkipLog =
             new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
 
         public FundingSignalTradeExecutor(
@@ -83,6 +87,19 @@ namespace OsEngine.Robots.Arbitrage
                     skipReason = CarryTradeOpeningInProgressLogic.IsOpeningInProgress(targetPair)
                         ? "открытие в процессе"
                         : "уже открыта";
+                    return false;
+                }
+
+                if (_connections.ShouldBlockOpenAfterHealthOrRateLimit(
+                        targetPair.LongExIdx,
+                        targetPair.ShortExIdx,
+                        now,
+                        out string healthSkip))
+                {
+                    skipReason = healthSkip;
+                    _bot.SendBotLog(
+                        $"⛔ {targetPair.SecurityName}: открытие пропущено — {healthSkip}",
+                        LogMessageType.System);
                     return false;
                 }
 
@@ -287,6 +304,16 @@ namespace OsEngine.Robots.Arbitrage
                         skippedReasons[coin] = CarryTradeOpeningInProgressLogic.IsOpeningInProgress(pair)
                             ? "ожидание подтверждения ног"
                             : "уже открыта";
+                        continue;
+                    }
+
+                    if (_connections.ShouldBlockOpenAfterHealthOrRateLimit(
+                            pair.LongExIdx,
+                            pair.ShortExIdx,
+                            now,
+                            out string healthSkip))
+                    {
+                        skippedReasons[coin] = healthSkip;
                         continue;
                     }
 
@@ -752,6 +779,10 @@ namespace OsEngine.Robots.Arbitrage
         {
             PruneOlderThan(_lastLegNotReadyLog, nowUtc, ThrottleMapRetention);
             PruneOlderThan(_lastPortfolioJournalMismatchLog, nowUtc, ThrottleMapRetention);
+            lock (_oiEntrySkipLogSync)
+            {
+                PruneOlderThan(_lastOiEntrySkipLog, nowUtc, ThrottleMapRetention);
+            }
         }
 
         private static void PruneOlderThan(Dictionary<string, DateTime> map, DateTime nowUtc, TimeSpan retention)
@@ -1739,9 +1770,18 @@ namespace OsEngine.Robots.Arbitrage
 
             if (_bot.ShouldBlockEntryByOiCascade(pair, tLong, tShort, out string oiEntryReason))
             {
-                _bot.SendBotLog(
-                    $"⛔ {pair.SecurityName}: фильтр OI Cascade Entry — {oiEntryReason}",
-                    LogMessageType.System);
+                if (StringLogThrottle.ShouldProcess(
+                        _oiEntrySkipLogSync,
+                        _lastOiEntrySkipLog,
+                        pair.SecurityName,
+                        OiEntrySkipLogThrottle,
+                        DateTime.UtcNow))
+                {
+                    _bot.SendBotLog(
+                        $"⛔ {pair.SecurityName}: фильтр OI Cascade Entry — {oiEntryReason}",
+                        LogMessageType.System);
+                }
+
                 skipReason = oiEntryReason;
                 return false;
             }

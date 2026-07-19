@@ -16,11 +16,8 @@ namespace OsEngine.Robots.Arbitrage
     {
         private static readonly TimeSpan CloseWarnThrottle = TimeSpan.FromMinutes(2);
 
-        // Fix A: после этого времени застрявшего закрытия включается форс-закрытие (CloseAtMarket вне зависимости от IsConnected) + ORPHAN-алерт.
-        private static readonly TimeSpan ForceCloseAfter = TimeSpan.FromMinutes(3);
-
-        // Fix A: троттлинг повторных форс-попыток, чтобы не плодить рыночные ордера каждые 10 сек.
-        private static readonly TimeSpan ForceCloseAttemptThrottle = TimeSpan.FromSeconds(30);
+        // Online-stuck → market; offline → ждём OfflineReconnectGrace (см. CarryTradeOrphanForceCloseLogic).
+        private static readonly TimeSpan ForceCloseAfter = CarryTradeOrphanForceCloseLogic.OnlineForceCloseAfter;
 
         // Fix D: периодичность сканера сирот.
         private static readonly TimeSpan OrphanSweepInterval = TimeSpan.FromSeconds(60);
@@ -39,8 +36,11 @@ namespace OsEngine.Robots.Arbitrage
         private readonly Dictionary<string, DateTime> _lastCloseWarn = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, DateTime> _lastForceCloseAttempt = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, DateTime> _lastOrphanSweepClose = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, DateTime> _orphanSweepFirstSeenUtc =
+            new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, DateTime> _lastCloseRepriceUtc = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, DateTime> _limitCloseSinceUtc = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        private static readonly TimeSpan OrphanFirstSeenRetention = TimeSpan.FromHours(6);
         private DateTime _lastOrphanSweepUtc = DateTime.MinValue;
         private DateTime _lastLegIntegrityUtc = DateTime.MinValue;
         private readonly Dictionary<string, DateTime> _lastLegHedgeAttempt = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
@@ -1069,12 +1069,13 @@ namespace OsEngine.Robots.Arbitrage
                 return true;
             }
 
-            bool forceClose = (nowUtc - pair.ClosingSinceUtc) >= ForceCloseAfter;
+            // Online deadline: общий флаг; offline-ноги пересчитывают force внутри CloseTabPositions.
+            bool forceCloseOnline = (nowUtc - pair.ClosingSinceUtc) >= ForceCloseAfter;
 
             bool allOk = true;
             foreach (var kvp in tabsWithPositions)
             {
-                if (!CloseTabPositions(kvp.Key, pair, kvp.Value, forceClose))
+                if (!CloseTabPositions(kvp.Key, pair, kvp.Value, forceCloseOnline))
                 {
                     allOk = false;
                 }
@@ -1137,24 +1138,35 @@ namespace OsEngine.Robots.Arbitrage
                 return false;
             }
 
+            bool useForceMarket = forceClose;
             if (!tab.IsConnected)
             {
                 // Fix A: инициируем переподключение вкладки ноги (IsConnected=false ← _mySeries не пересоздан).
                 _connections.ForceReconnectTab(tab);
 
-                if (!forceClose)
+                // Offline: ждём OfflineReconnectGrace, не штормим market на 3-мин online deadline.
+                if (!CarryTradeOrphanForceCloseLogic.ShouldForceCloseNow(
+                        tabConnected: false,
+                        closingSinceUtc: pair.ClosingSinceUtc,
+                        nowUtc: DateTime.UtcNow,
+                        onlineForceAfter: ForceCloseAfter,
+                        offlineGrace: CarryTradeOrphanForceCloseLogic.OfflineReconnectGrace))
                 {
                     WarnCloseSkippedThrottled(pair, tab);
                     return false;
                 }
 
-                // Дедлайн истёк: пытаемся закрыть рыночным ордером несмотря на статус, с троттлингом и алертом.
-                if (!ShouldAttemptForceClose(pair, tab))
+                if (!ShouldAttemptForceClose(pair, tab, tabConnected: false))
                 {
                     return false;
                 }
 
                 AlertOrphanOnce(pair, tab, positions);
+                useForceMarket = true;
+            }
+            else if (forceClose && !ShouldAttemptForceClose(pair, tab, tabConnected: true))
+            {
+                return false;
             }
 
             bool allOk = true;
@@ -1167,7 +1179,7 @@ namespace OsEngine.Robots.Arbitrage
                             pos,
                             "CarryTradeClose",
                             pos.OpenVolume,
-                            forceMarket: forceClose,
+                            forceMarket: useForceMarket,
                             closingSinceUtc: pair.ClosingSinceUtc))
                     {
                         allOk = false;
@@ -1186,7 +1198,7 @@ namespace OsEngine.Robots.Arbitrage
         }
 
         /// <summary>
-        /// A1: limit+chase по best bid/ask; market — force (offline ≥3м) или chase-timeout.
+        /// A1: limit+chase по best bid/ask; market — force (offline ≥8м / online stuck ≥3м) или chase-timeout.
         /// Flatten без journal остаётся отдельным market-путём в Executor.
         /// </summary>
         internal bool SubmitCloseOrder(
@@ -1318,13 +1330,14 @@ namespace OsEngine.Robots.Arbitrage
             return null;
         }
 
-        private bool ShouldAttemptForceClose(CarryTradePair pair, BotTabSimple tab)
+        private bool ShouldAttemptForceClose(CarryTradePair pair, BotTabSimple tab, bool tabConnected)
         {
             string security = tab?.Connector?.SecurityName ?? pair.SecurityName;
             string key = $"{pair.SecurityName}|{security}";
             var now = DateTime.UtcNow;
+            TimeSpan throttle = CarryTradeOrphanForceCloseLogic.ForceAttemptThrottle(tabConnected);
 
-            if (_lastForceCloseAttempt.TryGetValue(key, out var last) && (now - last) < ForceCloseAttemptThrottle)
+            if (_lastForceCloseAttempt.TryGetValue(key, out var last) && (now - last) < throttle)
             {
                 return false;
             }
@@ -1343,11 +1356,13 @@ namespace OsEngine.Robots.Arbitrage
             pair.OrphanAlerted = true;
             string security = tab?.Connector?.SecurityName ?? pair.SecurityName;
             string numbers = string.Join(", ", positions.Select(p => "#" + p.Number));
+            double waitMin = CarryTradeOrphanForceCloseLogic.OfflineReconnectGrace.TotalMinutes;
             _bot.SendUserLog(
-                $"🛑 ORPHAN {pair.SecurityName}: нога {security} не закрывается ≥{ForceCloseAfter.TotalMinutes:F0} мин " +
+                $"🛑 ORPHAN {pair.SecurityName}: нога {security} offline ≥{waitMin:F0} мин " +
                 $"({numbers}). Форс-закрытие по рынку; проверьте позицию вручную.");
             _bot.SendBotLog(
-                $"🛑 ORPHAN {pair.SecurityName}: форс-закрытие ноги {security} ({numbers}) — IsConnected=false, дедлайн истёк",
+                $"🛑 ORPHAN {pair.SecurityName}: форс-закрытие ноги {security} ({numbers}) — IsConnected=false, " +
+                $"offline grace {waitMin:F0}м истёк",
                 LogMessageType.Error);
         }
 
@@ -1450,33 +1465,56 @@ namespace OsEngine.Robots.Arbitrage
             string security = tab?.Connector?.SecurityName ?? "?";
             string key = $"{security}|{pos.Number}";
             var now = DateTime.UtcNow;
+            bool connected = tab != null && tab.IsConnected;
+            TimeSpan throttle = CarryTradeOrphanForceCloseLogic.ForceAttemptThrottle(connected);
 
-            if (_lastOrphanSweepClose.TryGetValue(key, out var last) && (now - last) < ForceCloseAttemptThrottle)
+            if (_lastOrphanSweepClose.TryGetValue(key, out var last) && (now - last) < throttle)
             {
                 return;
             }
 
-            _lastOrphanSweepClose[key] = now;
-
-            if (!tab.IsConnected)
+            if (!connected)
             {
                 _connections.ForceReconnectTab(tab);
+                if (!_orphanSweepFirstSeenUtc.ContainsKey(key))
+                {
+                    _orphanSweepFirstSeenUtc[key] = now;
+                }
+
+                // Offline: не шлём market сразу — ждём reconnect grace.
+                if (!CarryTradeOrphanForceCloseLogic.ShouldForceMarketWhileOffline(
+                        _orphanSweepFirstSeenUtc[key],
+                        now,
+                        CarryTradeOrphanForceCloseLogic.OfflineReconnectGrace))
+                {
+                    return;
+                }
             }
+            else
+            {
+                _orphanSweepFirstSeenUtc.Remove(key);
+            }
+
+            _lastOrphanSweepClose[key] = now;
 
             try
             {
+                DateTime since = connected
+                    ? now
+                    : (_orphanSweepFirstSeenUtc.TryGetValue(key, out DateTime first) ? first : now);
                 SubmitCloseOrder(
                     tab,
                     pos,
                     "CarryTradeOrphanSweep",
                     pos.OpenVolume,
-                    forceMarket: !tab.IsConnected,
-                    closingSinceUtc: DateTime.MinValue);
+                    forceMarket: !connected,
+                    closingSinceUtc: since);
                 _bot.SendUserLog(
                     $"🧹 Сирота закрыта: {security} #{pos.Number} ({pos.Direction}) — нет активной пары.");
                 _bot.SendBotLog(
                     $"🧹 Orphan sweep: закрытие {security} #{pos.Number} (comment={pos.SignalTypeOpen})",
                     LogMessageType.System);
+                _orphanSweepFirstSeenUtc.Remove(key);
             }
             catch (Exception ex)
             {
@@ -1494,6 +1532,7 @@ namespace OsEngine.Robots.Arbitrage
         {
             PruneOlderThan(_lastForceCloseAttempt, now, ThrottleMapRetention);
             PruneOlderThan(_lastOrphanSweepClose, now, ThrottleMapRetention);
+            PruneOlderThan(_orphanSweepFirstSeenUtc, now, OrphanFirstSeenRetention);
             PruneOlderThan(_lastCloseWarn, now, ThrottleMapRetention);
             PruneOlderThan(_lastLegHedgeAttempt, now, ThrottleMapRetention);
             PruneOlderThan(_lastCloseRepriceUtc, now, ThrottleMapRetention);

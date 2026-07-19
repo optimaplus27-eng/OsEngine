@@ -113,6 +113,17 @@ public class MarketDataHubTests
     }
 
     [Fact]
+    public void Throttle_NotifyThrottled_SetsBackoff_AndIsInBackoff()
+    {
+        string url = "https://fapi.binance.com/fapi/v1/openInterest?symbol=BTCUSDT";
+        DateTime now = DateTime.UtcNow;
+        ExchangeRestThrottle.NotifyThrottled(url, TimeSpan.FromSeconds(2));
+        Assert.True(ExchangeRestThrottle.IsInBackoff("binance", now, out DateTime until));
+        Assert.True(until > now);
+        Assert.True(ExchangeRestThrottle.GetLatestBackoffUntilUtc() >= until);
+    }
+
+    [Fact]
     public void SharedTradableInstrumentsRegistry_ReturnsSameInstance()
     {
         TradableInstrumentsCache a = SharedTradableInstrumentsRegistry.Global;

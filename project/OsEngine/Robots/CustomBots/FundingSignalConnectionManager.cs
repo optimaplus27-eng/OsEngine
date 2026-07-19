@@ -3875,6 +3875,62 @@ namespace OsEngine.Robots.Arbitrage
             _bot.SendUserLog($"🩺 {message}");
         }
 
+        /// <summary>Последнее soft/HARD/StartServer для биржи (UTC).</summary>
+        public DateTime GetLastHealthActionUtc(string exchangeId)
+        {
+            if (string.IsNullOrWhiteSpace(exchangeId))
+            {
+                return DateTime.MinValue;
+            }
+
+            _exchangeLastSoftWakeUtc.TryGetValue(exchangeId, out DateTime soft);
+            _exchangeLastHardReconnectUtc.TryGetValue(exchangeId, out DateTime hard);
+            _exchangeLastStartServerUtc.TryGetValue(exchangeId, out DateTime start);
+            return CarryTradeExchangeHealthLogic.MaxHealthActionUtc(soft, hard, start);
+        }
+
+        /// <summary>
+        /// P2: блок нового open после health-действия или при активном REST 429 backoff на ногах.
+        /// </summary>
+        public bool ShouldBlockOpenAfterHealthOrRateLimit(
+            int longExIdx,
+            int shortExIdx,
+            DateTime nowUtc,
+            out string reason)
+        {
+            reason = string.Empty;
+            string longEx = GetExchangeId(longExIdx);
+            string shortEx = GetExchangeId(shortExIdx);
+            DateTime lastHealth = CarryTradeOpenHealthGateLogic.MaxUtc(
+                GetLastHealthActionUtc(longEx),
+                GetLastHealthActionUtc(shortEx));
+
+            if (CarryTradeOpenHealthGateLogic.ShouldBlockAfterHealthAction(
+                    lastHealth,
+                    nowUtc,
+                    CarryTradeOpenHealthGateLogic.CoolDownAfterHealthAction,
+                    out reason))
+            {
+                return true;
+            }
+
+            DateTime longUntil = DateTime.MinValue;
+            DateTime shortUntil = DateTime.MinValue;
+            bool longBackoff = !string.IsNullOrEmpty(longEx)
+                && ExchangeRestThrottle.IsInBackoff(longEx, nowUtc, out longUntil);
+            bool shortBackoff = !string.IsNullOrEmpty(shortEx)
+                && ExchangeRestThrottle.IsInBackoff(shortEx, nowUtc, out shortUntil);
+            DateTime until = CarryTradeOpenHealthGateLogic.MaxUtc(
+                longBackoff ? longUntil : DateTime.MinValue,
+                shortBackoff ? shortUntil : DateTime.MinValue);
+
+            return CarryTradeOpenHealthGateLogic.ShouldBlockWhileRateLimited(
+                longBackoff || shortBackoff,
+                until,
+                nowUtc,
+                out reason);
+        }
+
         private void PruneExchangeHealthMaps(DateTime nowUtc)
         {
             // Ключи = exchangeId (~4). Prune по возрасту > 24h на случай переименования маппинга.
