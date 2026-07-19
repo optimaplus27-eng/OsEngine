@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.7`, **Executor PNL `v1.3.99`** (CarryTradeCore `v1.6.113`), FundingSignals `v1.3.1`, **Smart Money Scanner `v1.2.0` / Executor `v1.4.3`**, **ManagerBot `v1.0.7`**. MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.7`, **Executor PNL `v1.3.100`** (CarryTradeCore `v1.6.114`), FundingSignals `v1.3.1`, **Smart Money Scanner `v1.2.0` / Executor `v1.4.3`**, **ManagerBot `v1.0.7`**. MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -797,11 +797,20 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.7** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.113** |
-| FundingSignalCarryTradePNLBot | **1.3.99** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.114** |
+| FundingSignalCarryTradePNLBot | **1.3.100** |
 | FundingSignalsService | **1.3.1** |
 | SmartMoneyDivergenceScannerBot / ExecutorBot | **1.2.0 / 1.4.2** |
 | Microsoft.Playwright | 1.50.0 |
+
+### Carry v1.6.114 / PNL v1.3.100 (2026-07-19) — OI cascade entry filter + since-entry exit
+
+**PNL / Core:**
+- **A Entry filter** (`Enable OI Cascade Entry Filter`, default On): skip вход, если rolling ΔOI ≤ −Drop% за Lookback на long/short (fail-open без данных).
+- **B Exit since-entry:** при open пишется `EntryOiUsdtLong/Short`; cascade exit считает ΔOI от entry (не от rolling 1h до входа). Без baseline — fallback rolling.
+- Порог/lookback те же: Drop % / Lookback hours.
+
+**Память:** 2 decimal + 1 bool на `CarryTradePair` (+ CarryOver); REST/batch эфемерны; без новых коллекций/таймеров.
 
 ### Carry v1.6.113 / PNL v1.3.99 (2026-07-18) — Exchange Health Watchdog
 

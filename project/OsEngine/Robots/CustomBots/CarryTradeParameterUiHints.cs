@@ -133,11 +133,13 @@ namespace OsEngine.Robots.Arbitrage
             Hint("PNL Exit Before Minute Of Hour",
                 "Минута часа UTC дедлайна armed-выхода (по умолчанию :50). После funding-gate.");
             Hint("Enable OI Cascade Exit",
-                "Закрывать пару при резком падении Open Interest (каскад/ликвидации).");
+                "Закрывать пару при резком падении OI после входа (since entry). Без EntryOi — rolling lookback.");
+            Hint("Enable OI Cascade Entry Filter",
+                "Не открывать, если rolling ΔOI ≤ порога уже до входа (тот же Drop %). Fail-open при нет данных.");
             Hint("OI Cascade Drop %",
-                "Порог падения OI (%) за lookback для принудительного выхода.");
+                "Порог падения OI (%) для entry-filter (rolling) и exit (since entry).");
             Hint("OI Cascade Lookback (hours)",
-                "Окно сравнения OI в часах.");
+                "Окно rolling OI для entry-filter и fallback exit без EntryOi.");
             Hint("OI Cascade Sample Interval (min)",
                 "Как часто обновлять снимок OI для cascade-фильтра (мин).");
         }

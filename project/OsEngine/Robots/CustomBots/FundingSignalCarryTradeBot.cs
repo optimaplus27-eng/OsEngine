@@ -2307,6 +2307,29 @@ namespace OsEngine.Robots.Arbitrage
         }
 
         /// <summary>
+        /// PNL override: skip вход при уже активном OI cascade (rolling lookback). Default Off.
+        /// </summary>
+        internal virtual bool ShouldBlockEntryByOiCascade(
+            CarryTradePair pair,
+            BotTabSimple tLong,
+            BotTabSimple tShort,
+            out string reason)
+        {
+            reason = string.Empty;
+            return false;
+        }
+
+        /// <summary>
+        /// PNL override: сохранить EntryOi USDT baseline при open для exit since-entry.
+        /// </summary>
+        internal virtual void CaptureEntryOiBaseline(
+            CarryTradePair pair,
+            BotTabSimple tLong,
+            BotTabSimple tShort)
+        {
+        }
+
+        /// <summary>
         /// Решение о закрытии открытой пары. Базовая реализация — выход по времени:
         /// N минут после фактического funding settlement (Exit After Hour). Боты-наследники
         /// (например FundingSignalCarryTradePNLBot) переопределяют логику выхода.

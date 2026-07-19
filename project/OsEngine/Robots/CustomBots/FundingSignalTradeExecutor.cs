@@ -1737,6 +1737,15 @@ namespace OsEngine.Robots.Arbitrage
                 return false;
             }
 
+            if (_bot.ShouldBlockEntryByOiCascade(pair, tLong, tShort, out string oiEntryReason))
+            {
+                _bot.SendBotLog(
+                    $"⛔ {pair.SecurityName}: фильтр OI Cascade Entry — {oiEntryReason}",
+                    LogMessageType.System);
+                skipReason = oiEntryReason;
+                return false;
+            }
+
             if (CarryTradeEntrySpreadFilterLogic.ShouldBlockEntry(
                     _bot.EnableMaxEntryPriceSpreadFilter.ValueBool,
                     _bot.MaxEntryPriceSpreadPct.ValueDecimal,
@@ -2066,6 +2075,7 @@ namespace OsEngine.Robots.Arbitrage
                     pair.EntryPriceShort = bidShort;
                     pair.OpenVolume = volume;
                     pair.EntryTime = DateTime.UtcNow;
+                    _bot.CaptureEntryOiBaseline(pair, tLong, tShort);
 
                     // Гарантированно уникальный комментарий ставится в момент входа (а не при загрузке CSV),
                     // чтобы повторное открытие той же монеты не коллизировало по SignalTypeOpen при закрытии.

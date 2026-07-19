@@ -33,6 +33,7 @@ namespace OsEngine.Robots.Arbitrage
 
         private StrategyParameterInt _pnlExitBeforeMinuteOfHour;
         private StrategyParameterBool _enableOiCascadeExit;
+        private StrategyParameterBool _enableOiCascadeEntryFilter;
         private StrategyParameterDecimal _oiCascadeDropPct;
         private StrategyParameterInt _oiCascadeLookbackHours;
         private StrategyParameterInt _oiCascadeSampleIntervalMin;
@@ -61,6 +62,7 @@ namespace OsEngine.Robots.Arbitrage
 
             _pnlExitBeforeMinuteOfHour = CreateParameter("PNL Exit Before Minute Of Hour", 50, 1, 59, 1, "Settings");
             _enableOiCascadeExit = CreateParameter("Enable OI Cascade Exit", true, "Exit");
+            _enableOiCascadeEntryFilter = CreateParameter("Enable OI Cascade Entry Filter", true, "Exit");
             _oiCascadeDropPct = CreateParameter("OI Cascade Drop %", 15m, 5m, 50m, 1m, "Exit");
             _oiCascadeLookbackHours = CreateParameter("OI Cascade Lookback (hours)", 1, 1, 6, 1, "Exit");
             _oiCascadeSampleIntervalMin = CreateParameter("OI Cascade Sample Interval (min)", 5, 1, 60, 1, "Exit");
@@ -71,7 +73,8 @@ namespace OsEngine.Robots.Arbitrage
                 $"✅ {FundingSignalPnlBotVersion.BotName} v{FundingSignalPnlBotVersion.Version} инициализирован — " +
                 $"двухфазный выход: PNL_funding gate после settlement, затем PNL_trading>0 " +
                 $"(дедлайн :{_pnlExitBeforeMinuteOfHour.ValueInt:D2} UTC); OI cascade exit " +
-                $"({_oiCascadeDropPct.ValueDecimal:F0}% / {_oiCascadeLookbackHours.ValueInt}h); post-settlement отчёт в Telegram; " +
+                $"({_oiCascadeDropPct.ValueDecimal:F0}% since entry / entry-filter " +
+                $"{(_enableOiCascadeEntryFilter.ValueBool ? "On" : "Off")}); post-settlement отчёт в Telegram; " +
                 $"funding ledger {CarryTradeFundingLedgerStore.DefaultDirectory}; " +
                 $"CSV/connect: {FundingSignalBotVersion.LogName} v{FundingSignalBotVersion.Version} (diff-only warm)",
                 LogMessageType.System);
@@ -195,7 +198,9 @@ namespace OsEngine.Robots.Arbitrage
                     pair.OiChangeLookbackPctLong,
                     pair.OiChangeLookbackShortKnown,
                     pair.OiChangeLookbackPctShort,
-                    _oiCascadeLookbackHours.ValueInt,
+                    CarryTradeOiCascadeExitLogic.FormatLookbackLabel(
+                        pair.OiChangeFromEntryBaseline,
+                        _oiCascadeLookbackHours.ValueInt),
                     out oiReason);
 
             if (CarryTradeOiCascadeExitLogic.ShouldDeferOiExitUntilFirstSettlement(
@@ -1130,6 +1135,8 @@ namespace OsEngine.Robots.Arbitrage
 
                     pair.OiChangeLookbackLongKnown = false;
                     pair.OiChangeLookbackShortKnown = false;
+                    pair.OiChangeFromEntryBaseline = false;
+                    bool usedEntryBaseline = false;
 
                     decimal oiLongContracts = ExchangeMarketMetricsFetcher.TryFetchOpenInterestContracts(
                         longEx,
@@ -1137,16 +1144,28 @@ namespace OsEngine.Robots.Arbitrage
                         fetchOptions);
                     if (oiLongContracts > 0m && markLong > 0m)
                     {
-                        decimal? changeLong = OiSnapshotStore.TryRecordAndGetChangePct(
+                        decimal currentLongUsdt = oiLongContracts * markLong;
+                        // Store rolling sample для истории/entry-filter; exit — от EntryOi если есть.
+                        decimal? rollingLong = OiSnapshotStore.TryRecordAndGetChangePct(
                             batch,
                             longEx,
                             stdSymbol,
-                            oiLongContracts * markLong,
+                            currentLongUsdt,
                             nowUtc,
                             lookbackHours);
-                        if (changeLong.HasValue)
+
+                        decimal? fromEntry = CarryTradeOiCascadeExitLogic.ChangePctFromBaseline(
+                            currentLongUsdt,
+                            pair.EntryOiUsdtLong);
+                        if (fromEntry.HasValue)
                         {
-                            pair.OiChangeLookbackPctLong = changeLong.Value;
+                            pair.OiChangeLookbackPctLong = fromEntry.Value;
+                            pair.OiChangeLookbackLongKnown = true;
+                            usedEntryBaseline = true;
+                        }
+                        else if (rollingLong.HasValue)
+                        {
+                            pair.OiChangeLookbackPctLong = rollingLong.Value;
                             pair.OiChangeLookbackLongKnown = true;
                         }
                     }
@@ -1157,27 +1176,42 @@ namespace OsEngine.Robots.Arbitrage
                         fetchOptions);
                     if (oiShortContracts > 0m && markShort > 0m)
                     {
-                        decimal? changeShort = OiSnapshotStore.TryRecordAndGetChangePct(
+                        decimal currentShortUsdt = oiShortContracts * markShort;
+                        decimal? rollingShort = OiSnapshotStore.TryRecordAndGetChangePct(
                             batch,
                             shortEx,
                             stdSymbol,
-                            oiShortContracts * markShort,
+                            currentShortUsdt,
                             nowUtc,
                             lookbackHours);
-                        if (changeShort.HasValue)
+
+                        decimal? fromEntry = CarryTradeOiCascadeExitLogic.ChangePctFromBaseline(
+                            currentShortUsdt,
+                            pair.EntryOiUsdtShort);
+                        if (fromEntry.HasValue)
                         {
-                            pair.OiChangeLookbackPctShort = changeShort.Value;
+                            pair.OiChangeLookbackPctShort = fromEntry.Value;
+                            pair.OiChangeLookbackShortKnown = true;
+                            usedEntryBaseline = true;
+                        }
+                        else if (rollingShort.HasValue)
+                        {
+                            pair.OiChangeLookbackPctShort = rollingShort.Value;
                             pair.OiChangeLookbackShortKnown = true;
                         }
                     }
 
+                    pair.OiChangeFromEntryBaseline = usedEntryBaseline;
                     pair.LastOiCascadeSampleUtc = nowUtc;
 
                     if (ShouldLogLegacyDebug &&
                         (pair.OiChangeLookbackLongKnown || pair.OiChangeLookbackShortKnown))
                     {
+                        string window = CarryTradeOiCascadeExitLogic.FormatLookbackLabel(
+                            pair.OiChangeFromEntryBaseline,
+                            lookbackHours);
                         SendBotLog(
-                            $"📉 {pair.SecurityName}: OI Δ{lookbackHours}h long=" +
+                            $"📉 {pair.SecurityName}: OI Δ ({window}) long=" +
                             $"{(pair.OiChangeLookbackLongKnown ? $"{pair.OiChangeLookbackPctLong:F1}" : "n/a")}% " +
                             $"short={(pair.OiChangeLookbackShortKnown ? $"{pair.OiChangeLookbackPctShort:F1}" : "n/a")}%",
                             LogMessageType.System);
@@ -1196,6 +1230,194 @@ namespace OsEngine.Robots.Arbitrage
 
             exchangeId = ExchangeIds[screenerIdx].ValueString?.Trim().ToLowerInvariant() ?? string.Empty;
             return !string.IsNullOrEmpty(exchangeId);
+        }
+
+        /// <summary>A: skip вход если rolling ΔOI ≤ −threshold на любой ноге (fail-open).</summary>
+        internal override bool ShouldBlockEntryByOiCascade(
+            CarryTradePair pair,
+            BotTabSimple tLong,
+            BotTabSimple tShort,
+            out string reason)
+        {
+            reason = string.Empty;
+            if (pair == null || !_enableOiCascadeEntryFilter.ValueBool)
+            {
+                return false;
+            }
+
+            if (!TrySamplePairOiRolling(
+                    pair,
+                    tLong,
+                    tShort,
+                    out bool longKnown,
+                    out decimal longPct,
+                    out bool shortKnown,
+                    out decimal shortPct,
+                    out decimal oiLongUsdt,
+                    out decimal oiShortUsdt))
+            {
+                return false;
+            }
+
+            // Заодно запомним baseline на случай, если open пройдёт сразу после фильтра.
+            if (oiLongUsdt > 0m)
+            {
+                pair.EntryOiUsdtLong = oiLongUsdt;
+            }
+
+            if (oiShortUsdt > 0m)
+            {
+                pair.EntryOiUsdtShort = oiShortUsdt;
+            }
+
+            return CarryTradeOiCascadeExitLogic.ShouldBlockEntry(
+                filterEnabled: true,
+                dropThresholdPct: _oiCascadeDropPct.ValueDecimal,
+                longKnown: longKnown,
+                oiChangeLongPct: longPct,
+                shortKnown: shortKnown,
+                oiChangeShortPct: shortPct,
+                lookbackHours: Math.Max(_oiCascadeLookbackHours.ValueInt, 1),
+                out reason);
+        }
+
+        /// <summary>B: якорь EntryOi на open (если фильтр входа не выставил).</summary>
+        internal override void CaptureEntryOiBaseline(
+            CarryTradePair pair,
+            BotTabSimple tLong,
+            BotTabSimple tShort)
+        {
+            if (pair == null)
+            {
+                return;
+            }
+
+            if (pair.EntryOiUsdtLong > 0m && pair.EntryOiUsdtShort > 0m)
+            {
+                return;
+            }
+
+            if (!TrySamplePairOiRolling(
+                    pair,
+                    tLong,
+                    tShort,
+                    out _,
+                    out _,
+                    out _,
+                    out _,
+                    out decimal oiLongUsdt,
+                    out decimal oiShortUsdt))
+            {
+                return;
+            }
+
+            if (pair.EntryOiUsdtLong <= 0m && oiLongUsdt > 0m)
+            {
+                pair.EntryOiUsdtLong = oiLongUsdt;
+            }
+
+            if (pair.EntryOiUsdtShort <= 0m && oiShortUsdt > 0m)
+            {
+                pair.EntryOiUsdtShort = oiShortUsdt;
+            }
+        }
+
+        private bool TrySamplePairOiRolling(
+            CarryTradePair pair,
+            BotTabSimple tLong,
+            BotTabSimple tShort,
+            out bool longKnown,
+            out decimal longPct,
+            out bool shortKnown,
+            out decimal shortPct,
+            out decimal oiLongUsdt,
+            out decimal oiShortUsdt)
+        {
+            longKnown = false;
+            longPct = 0m;
+            shortKnown = false;
+            shortPct = 0m;
+            oiLongUsdt = 0m;
+            oiShortUsdt = 0m;
+
+            if (!TryResolveExchangeId(pair.LongExIdx, out string longEx) ||
+                !TryResolveExchangeId(pair.ShortExIdx, out string shortEx))
+            {
+                return false;
+            }
+
+            if (!TryGetOiMarkPrice(tLong, out decimal markLong) ||
+                !TryGetOiMarkPrice(tShort, out decimal markShort))
+            {
+                return false;
+            }
+
+            string storePath = OiSnapshotStore.ResolveDefaultPath(SignalsPath.ValueString);
+            if (string.IsNullOrWhiteSpace(storePath))
+            {
+                return false;
+            }
+
+            string coin = CoinNameNormalizer.GetBaseCoinFromSignalSymbol(
+                pair.SecurityName,
+                SuffixesToStrip.ValueString);
+            string stdSymbol = FundingSymbolNormalizer.ToStandardSymbol(coin + "/USDT");
+            int lookbackHours = Math.Max(_oiCascadeLookbackHours.ValueInt, 1);
+            DateTime nowUtc = DateTime.UtcNow;
+
+            var fetchOptions = new FundingRestFetchOptions
+            {
+                RequestDelayMs = 200,
+                TimeoutSeconds = 10,
+                FetchMarketMetrics = false
+            };
+
+            using (OiSnapshotBatchSession batch = OiSnapshotStore.BeginBatch(storePath))
+            {
+                decimal oiLongContracts = ExchangeMarketMetricsFetcher.TryFetchOpenInterestContracts(
+                    longEx,
+                    stdSymbol,
+                    fetchOptions);
+                if (oiLongContracts > 0m && markLong > 0m)
+                {
+                    oiLongUsdt = oiLongContracts * markLong;
+                    decimal? change = OiSnapshotStore.TryRecordAndGetChangePct(
+                        batch,
+                        longEx,
+                        stdSymbol,
+                        oiLongUsdt,
+                        nowUtc,
+                        lookbackHours);
+                    if (change.HasValue)
+                    {
+                        longPct = change.Value;
+                        longKnown = true;
+                    }
+                }
+
+                decimal oiShortContracts = ExchangeMarketMetricsFetcher.TryFetchOpenInterestContracts(
+                    shortEx,
+                    stdSymbol,
+                    fetchOptions);
+                if (oiShortContracts > 0m && markShort > 0m)
+                {
+                    oiShortUsdt = oiShortContracts * markShort;
+                    decimal? change = OiSnapshotStore.TryRecordAndGetChangePct(
+                        batch,
+                        shortEx,
+                        stdSymbol,
+                        oiShortUsdt,
+                        nowUtc,
+                        lookbackHours);
+                    if (change.HasValue)
+                    {
+                        shortPct = change.Value;
+                        shortKnown = true;
+                    }
+                }
+            }
+
+            return longKnown || shortKnown || oiLongUsdt > 0m || oiShortUsdt > 0m;
         }
 
         private static bool TryGetOiMarkPrice(BotTabSimple tab, out decimal mark)

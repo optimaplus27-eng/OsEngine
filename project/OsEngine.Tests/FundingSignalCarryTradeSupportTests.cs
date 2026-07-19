@@ -18,14 +18,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.113", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.114", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.99", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.100", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -5168,11 +5168,12 @@ public class FundingSignalCarryTradeSupportTests
             oiChangeLongPct: -20m,
             shortKnown: false,
             oiChangeShortPct: 0m,
-            lookbackHours: 1,
+            lookbackLabel: "за 1h",
             out string reason);
 
         Assert.True(exit);
         Assert.Contains("OI long", reason);
+        Assert.Contains("за 1h", reason);
     }
 
     [Fact]
@@ -5185,11 +5186,12 @@ public class FundingSignalCarryTradeSupportTests
             oiChangeLongPct: 0m,
             shortKnown: true,
             oiChangeShortPct: -18m,
-            lookbackHours: 1,
+            lookbackLabel: "since entry",
             out string reason);
 
         Assert.True(exit);
         Assert.Contains("OI short", reason);
+        Assert.Contains("since entry", reason);
     }
 
     [Fact]
@@ -5202,7 +5204,7 @@ public class FundingSignalCarryTradeSupportTests
             oiChangeLongPct: 0m,
             shortKnown: false,
             oiChangeShortPct: 0m,
-            lookbackHours: 1,
+            lookbackLabel: "за 1h",
             out string reason);
 
         Assert.False(exit);
@@ -5257,6 +5259,38 @@ public class FundingSignalCarryTradeSupportTests
             oiExitTriggered: true, fundingSettlementCount: 1));
         Assert.False(CarryTradeOiCascadeExitLogic.ShouldApplyOiCascadeExit(
             oiExitTriggered: false, fundingSettlementCount: 0));
+    }
+
+    [Fact]
+    public void CarryTradeOiCascade_EntryBaselineAndEntryFilter()
+    {
+        Assert.Null(CarryTradeOiCascadeExitLogic.ChangePctFromBaseline(100m, 0m));
+        Assert.Equal(-20m, CarryTradeOiCascadeExitLogic.ChangePctFromBaseline(80m, 100m));
+        Assert.Equal(0m, CarryTradeOiCascadeExitLogic.ChangePctFromBaseline(100m, 100m));
+
+        Assert.Equal("since entry", CarryTradeOiCascadeExitLogic.FormatLookbackLabel(true, 1));
+        Assert.Equal("за 1h", CarryTradeOiCascadeExitLogic.FormatLookbackLabel(false, 1));
+
+        Assert.True(CarryTradeOiCascadeExitLogic.ShouldBlockEntry(
+            filterEnabled: true,
+            dropThresholdPct: 15m,
+            longKnown: true,
+            oiChangeLongPct: -16.8m,
+            shortKnown: false,
+            oiChangeShortPct: 0m,
+            lookbackHours: 1,
+            out string entryReason));
+        Assert.Contains("OI long", entryReason);
+
+        Assert.False(CarryTradeOiCascadeExitLogic.ShouldForceExit(
+            filterEnabled: true,
+            dropThresholdPct: 15m,
+            longKnown: true,
+            oiChangeLongPct: 0m,
+            shortKnown: false,
+            oiChangeShortPct: 0m,
+            lookbackLabel: "since entry",
+            out _));
     }
 
     [Fact]

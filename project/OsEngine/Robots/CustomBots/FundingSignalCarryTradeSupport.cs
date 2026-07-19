@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.113";
+        public const string Version = "1.6.114";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -46,7 +46,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.99";
+        public const string Version = "1.3.100";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -8541,12 +8541,18 @@ namespace OsEngine.Robots.Arbitrage
         /// <summary>Runtime: с какого момента TradFi-нога без стакана/offline (halt force-close).</summary>
         public DateTime TradFiHaltSinceUtc { get; set; }
 
-        // Runtime-only (PNL OI cascade exit): live ΔOI за lookback-окно.
+        // Runtime-only (PNL OI cascade exit): live ΔOI (entry-anchored если EntryOi задан).
         public DateTime LastOiCascadeSampleUtc { get; set; }
         public bool OiChangeLookbackLongKnown { get; set; }
         public bool OiChangeLookbackShortKnown { get; set; }
         public decimal OiChangeLookbackPctLong { get; set; }
         public decimal OiChangeLookbackPctShort { get; set; }
+        /// <summary>OI USDT long на момент входа (якорь cascade exit). 0 = неизвестно → rolling lookback.</summary>
+        public decimal EntryOiUsdtLong { get; set; }
+        /// <summary>OI USDT short на момент входа. 0 = неизвестно → rolling lookback.</summary>
+        public decimal EntryOiUsdtShort { get; set; }
+        /// <summary>true если OiChangeLookback* посчитаны от EntryOi (не rolling).</summary>
+        public bool OiChangeFromEntryBaseline { get; set; }
 
         public string SaveStr() => string.Join("%",
             SecurityName, LongExIdx, ShortExIdx, LongExName, ShortExName,
@@ -8736,6 +8742,9 @@ namespace OsEngine.Robots.Arbitrage
             target.IsTradFiEntry = source.IsTradFiEntry;
             target.IsBestPnlEntry = source.IsBestPnlEntry;
             target.TradFiHaltSinceUtc = source.TradFiHaltSinceUtc;
+            target.EntryOiUsdtLong = source.EntryOiUsdtLong;
+            target.EntryOiUsdtShort = source.EntryOiUsdtShort;
+            target.OiChangeFromEntryBaseline = source.OiChangeFromEntryBaseline;
             if (source.EstimatedPnl != 0m && target.EstimatedPnl == 0m)
             {
                 target.EstimatedPnl = source.EstimatedPnl;
@@ -8984,7 +8993,7 @@ namespace OsEngine.Robots.Arbitrage
             decimal oiChangeLongPct,
             bool shortKnown,
             decimal oiChangeShortPct,
-            int lookbackHours,
+            string lookbackLabel,
             out string reason)
         {
             reason = string.Empty;
@@ -8995,23 +9004,60 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             decimal threshold = -Math.Abs(dropThresholdPct);
+            string window = string.IsNullOrWhiteSpace(lookbackLabel) ? "lookback" : lookbackLabel.Trim();
 
             if (longKnown && oiChangeLongPct <= threshold)
             {
                 reason =
-                    $"OI long {oiChangeLongPct:F1}% за {lookbackHours}h ≤ {threshold:F1}% (каскад)";
+                    $"OI long {oiChangeLongPct:F1}% {window} ≤ {threshold:F1}% (каскад)";
                 return true;
             }
 
             if (shortKnown && oiChangeShortPct <= threshold)
             {
                 reason =
-                    $"OI short {oiChangeShortPct:F1}% за {lookbackHours}h ≤ {threshold:F1}% (каскад)";
+                    $"OI short {oiChangeShortPct:F1}% {window} ≤ {threshold:F1}% (каскад)";
                 return true;
             }
 
             return false;
         }
+
+        /// <summary>Entry filter: тот же порог, что exit. Fail-open если ΔOI неизвестен.</summary>
+        public static bool ShouldBlockEntry(
+            bool filterEnabled,
+            decimal dropThresholdPct,
+            bool longKnown,
+            decimal oiChangeLongPct,
+            bool shortKnown,
+            decimal oiChangeShortPct,
+            int lookbackHours,
+            out string reason) =>
+            ShouldForceExit(
+                filterEnabled,
+                dropThresholdPct,
+                longKnown,
+                oiChangeLongPct,
+                shortKnown,
+                oiChangeShortPct,
+                lookbackHours > 0 ? $"за {lookbackHours}h" : "lookback",
+                out reason);
+
+        /// <summary>Δ% относительно baseline (entry OI). null если нет данных.</summary>
+        public static decimal? ChangePctFromBaseline(decimal currentOiUsdt, decimal baselineOiUsdt)
+        {
+            if (currentOiUsdt <= 0m || baselineOiUsdt <= 0m)
+            {
+                return null;
+            }
+
+            return (currentOiUsdt - baselineOiUsdt) / baselineOiUsdt * 100m;
+        }
+
+        public static string FormatLookbackLabel(bool usesEntryBaseline, int lookbackHours) =>
+            usesEntryBaseline
+                ? "since entry"
+                : (lookbackHours > 0 ? $"за {lookbackHours}h" : "lookback");
 
         /// <summary>
         /// Не форсить OI-exit до первого funding settlement — иначе режем carry без оплаты.
