@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.8`, **Executor PNL `v1.3.105`** (CarryTradeCore `v1.6.119`), FundingSignals `v1.3.2`, **Smart Money Scanner `v1.2.0` / Executor `v1.4.3`**, **ManagerBot `v1.0.7`**. MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.8`, **Executor PNL `v1.3.106`** (CarryTradeCore `v1.6.120`), FundingSignals `v1.3.2`, **Smart Money Scanner `v1.2.0` / Executor `v1.4.3`**, **ManagerBot `v1.0.7`**. MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -797,11 +797,19 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.7** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.119** |
-| FundingSignalCarryTradePNLBot | **1.3.105** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.120** |
+| FundingSignalCarryTradePNLBot | **1.3.106** |
 | FundingSignalsService | **1.3.1** |
 | SmartMoneyDivergenceScannerBot / ExecutorBot | **1.2.0 / 1.4.2** |
 | Microsoft.Playwright | 1.50.0 |
+
+### Carry v1.6.120 / PNL v1.3.106 (2026-07-20) — portfolio≠journal post-open grace
+
+**Инцидент:** сразу после `ноги подтверждены` — `⛔ HOME/ALICE: portfolio≠journal (long j=…/p=0, short ok)`: journal Open раньше, чем PositionsOnBoard long-биржи.
+
+**Fix:** `AuditOpenPairsPortfolioJournalMatch` пропускает пару при `OpeningInProgress` и **60 с** после `EntryTime` (`ShouldSkipPortfolioJournalAuditPostOpen`). Реальные mismatch после grace по-прежнему Error (throttle 5 мин).
+
+**Память:** без новых коллекций/полей/таймеров.
 
 ### Carry v1.6.119 / PNL v1.3.105 (2026-07-20) — Clear TradingExitArmed on close
 

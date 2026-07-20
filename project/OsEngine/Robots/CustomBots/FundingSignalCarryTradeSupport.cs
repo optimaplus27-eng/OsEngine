@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.119";
+        public const string Version = "1.6.120";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -46,7 +46,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.105";
+        public const string Version = "1.3.106";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -7805,6 +7805,48 @@ namespace OsEngine.Robots.Arbitrage
             bool longBoardAvailable,
             bool shortBoardAvailable) =>
             !longBoardAvailable || !shortBoardAvailable;
+
+        /// <summary>
+        /// Grace после входа: journal (State=Open) обновляется раньше PositionsOnBoard —
+        /// иначе long j&gt;0 / p=0 шумит Error сразу после confirm (HOME/ALICE 20.07.2026).
+        /// </summary>
+        public static readonly TimeSpan PortfolioJournalAuditPostOpenGrace = TimeSpan.FromSeconds(60);
+
+        public static bool ShouldSkipPortfolioJournalAuditPostOpen(
+            DateTime entryTimeUtc,
+            DateTime nowUtc)
+        {
+            return ShouldSkipPortfolioJournalAuditPostOpen(
+                entryTimeUtc,
+                nowUtc,
+                PortfolioJournalAuditPostOpenGrace);
+        }
+
+        public static bool ShouldSkipPortfolioJournalAuditPostOpen(
+            DateTime entryTimeUtc,
+            DateTime nowUtc,
+            TimeSpan grace)
+        {
+            if (grace <= TimeSpan.Zero)
+            {
+                return false;
+            }
+
+            // Нет EntryTime — fail-safe: не аудитить (как OI post-open grace).
+            if (entryTimeUtc.Year <= 1970)
+            {
+                return true;
+            }
+
+            DateTime entry = entryTimeUtc.Kind == DateTimeKind.Utc
+                ? entryTimeUtc
+                : DateTime.SpecifyKind(entryTimeUtc, DateTimeKind.Utc);
+            DateTime now = nowUtc.Kind == DateTimeKind.Utc
+                ? nowUtc
+                : DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc);
+
+            return (now - entry) < grace;
+        }
 
         /// <summary>
         /// Строка PositionsOnBoard относится к инструменту вкладки (bare / _LONG / _SHORT / _BOTH).

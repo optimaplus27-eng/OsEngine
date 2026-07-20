@@ -838,6 +838,15 @@ namespace OsEngine.Robots.Arbitrage
                     continue;
                 }
 
+                // In-flight open + board lag после confirm: journal уже Open, PositionsOnBoard ещё 0.
+                if (CarryTradeOpeningInProgressLogic.IsOpeningInProgress(pair) ||
+                    CarryTradeOpeningRollbackLogic.ShouldSkipPortfolioJournalAuditPostOpen(
+                        pair.EntryTime,
+                        nowUtc))
+                {
+                    continue;
+                }
+
                 Position longPos = pair.PosLong > 0
                     ? ResolvePositionByNumber(pair.LongExIdx, pair.SecurityName, pair.PosLong)
                     : null;

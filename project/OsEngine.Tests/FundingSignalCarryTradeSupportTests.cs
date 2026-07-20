@@ -18,14 +18,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.119", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.120", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.105", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.106", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -3920,6 +3920,31 @@ public class FundingSignalCarryTradeSupportTests
         Assert.True(CarryTradeOpeningRollbackLogic.ShouldSkipPortfolioJournalAudit(true, false));
         Assert.True(CarryTradeOpeningRollbackLogic.ShouldSkipPortfolioJournalAudit(false, true));
         Assert.False(CarryTradeOpeningRollbackLogic.ShouldSkipPortfolioJournalAudit(true, true));
+    }
+
+    [Fact]
+    public void OpeningRollback_ShouldSkipPortfolioJournalAuditPostOpen_WithinGrace()
+    {
+        var entry = new DateTime(2026, 7, 20, 11, 55, 29, DateTimeKind.Utc);
+        Assert.True(CarryTradeOpeningRollbackLogic.ShouldSkipPortfolioJournalAuditPostOpen(
+            entry,
+            entry.AddSeconds(30)));
+        Assert.True(CarryTradeOpeningRollbackLogic.ShouldSkipPortfolioJournalAuditPostOpen(
+            entry,
+            entry.AddSeconds(59)));
+        Assert.False(CarryTradeOpeningRollbackLogic.ShouldSkipPortfolioJournalAuditPostOpen(
+            entry,
+            entry.AddSeconds(60)));
+        Assert.False(CarryTradeOpeningRollbackLogic.ShouldSkipPortfolioJournalAuditPostOpen(
+            entry,
+            entry.AddMinutes(5)));
+        Assert.True(CarryTradeOpeningRollbackLogic.ShouldSkipPortfolioJournalAuditPostOpen(
+            DateTime.MinValue,
+            entry));
+        Assert.False(CarryTradeOpeningRollbackLogic.ShouldSkipPortfolioJournalAuditPostOpen(
+            entry,
+            entry.AddSeconds(10),
+            TimeSpan.Zero));
     }
 
     [Fact]

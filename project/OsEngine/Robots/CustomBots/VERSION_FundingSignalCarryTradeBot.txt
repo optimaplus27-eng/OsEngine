@@ -1,14 +1,12 @@
 FundingSignalCarryTradeBot (CarryTradeCore)
-Version: 1.6.119
+Version: 1.6.120
 Platform: OsEngine 2.0.1.8
 Date: 2026-07-20
 
 Base bot: FundingSignalCarryTradeBot
+Changes: v1.6.120 — portfolio≠journal audit: 60s post-open grace (+ skip while OpeningInProgress). Память: без новых коллекций.
 Changes: v1.6.119 — ClearOpeningState clears TradingExitArmed (+ defer/ClosingSince) so CSV remap does not stick after armed :50 close. Память: без новых коллекций.
 Changes: v1.6.118 — Log order-book depth USDT @slip on open (System + Telegram snapshot). Память: local measure only.
 Changes: v1.6.117 — Incomplete close gate: ClosingSinceUtc + open legs → continue TryClosePair (bypass armed PNL/:50). Память: stateless helper.
 Changes: v1.6.116 — Ops harden: single-instance Start; orphan offline 8m grace; open-gate after health/429; OI Entry log throttle; REST backoff escalate. Память: +2 Dictionary; HostGate counters.
-Changes: v1.6.115 — UI: Enable OI Cascade Entry Filter → Open Filters (было Exit). Память: без изменений.
-Changes: v1.6.114 — OI cascade C: EntryOi baseline + executor hooks. Память: 2 decimal + 1 bool на паре.
-Changes: v1.6.113 — Exchange Health Watchdog. Память: 5 Dictionary×exchangeId.
-Changes: v1.6.112–v1.6.87 — prior.
+Changes: v1.6.115–v1.6.87 — prior.
