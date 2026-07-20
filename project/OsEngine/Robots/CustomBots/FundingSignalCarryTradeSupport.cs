@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.118";
+        public const string Version = "1.6.119";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -46,7 +46,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.104";
+        public const string Version = "1.3.105";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -7373,6 +7373,12 @@ namespace OsEngine.Robots.Arbitrage
             pair.HasOpenPosition = false;
             pair.PosLong = 0;
             pair.PosShort = 0;
+            // Armed/close residual must die with ownership — иначе CSV remap
+            // «с позициями» залипает после :50 close (HOME 20.07.2026).
+            pair.TradingExitArmed = false;
+            pair.TradingExitArmedUtc = DateTime.MinValue;
+            pair.ArmedDeadlineDeferUntilUtc = DateTime.MinValue;
+            pair.ClosingSinceUtc = DateTime.MinValue;
         }
 
         public static void ClearOpeningInProgressFlagsOnly(CarryTradePair pair)

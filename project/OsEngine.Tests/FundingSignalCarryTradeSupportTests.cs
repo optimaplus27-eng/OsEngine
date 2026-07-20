@@ -18,14 +18,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.118", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.119", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.104", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.105", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -4025,6 +4025,37 @@ public class FundingSignalCarryTradeSupportTests
         Assert.Equal(0, pair.PosShort);
         Assert.False(pair.HasOpenPosition);
         Assert.Equal(DateTime.MinValue, pair.OpenInProgressUtc);
+    }
+
+    [Fact]
+    public void ClearOpeningState_ClearsTradingExitArmed_SoRemapDoesNotStick()
+    {
+        var armedUtc = new DateTime(2026, 7, 20, 8, 0, 2, DateTimeKind.Utc);
+        var pair = new CarryTradePair
+        {
+            SecurityName = "HOME",
+            HasOpenPosition = true,
+            PosLong = 653,
+            PosShort = 654,
+            TradingExitArmed = true,
+            TradingExitArmedUtc = armedUtc,
+            ArmedDeadlineDeferUntilUtc = armedUtc.AddMinutes(50),
+            ClosingSinceUtc = armedUtc.AddMinutes(50)
+        };
+
+        Assert.True(OpenPositionConnectionPolicy.RequiresLegPreservationForConnection(pair));
+
+        CarryTradeOpeningInProgressLogic.ClearOpeningState(pair);
+
+        Assert.False(pair.HasOpenPosition);
+        Assert.Equal(0, pair.PosLong);
+        Assert.Equal(0, pair.PosShort);
+        Assert.False(pair.TradingExitArmed);
+        Assert.Equal(DateTime.MinValue, pair.TradingExitArmedUtc);
+        Assert.Equal(DateTime.MinValue, pair.ArmedDeadlineDeferUntilUtc);
+        Assert.Equal(DateTime.MinValue, pair.ClosingSinceUtc);
+        Assert.False(OpenPositionConnectionPolicy.PairHasOpenLegs(pair));
+        Assert.False(OpenPositionConnectionPolicy.RequiresLegPreservationForConnection(pair));
     }
 
     [Fact]
