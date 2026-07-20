@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 
 namespace OsEngine.Robots.Arbitrage
@@ -236,6 +237,32 @@ namespace OsEngine.Robots.Arbitrage
         }
     }
 
+    /// <summary>Доступная глубина стакана в пределах slip-limit (монеты + USDT notional).</summary>
+    public sealed class OrderBookDepthSide
+    {
+        public decimal AvailableVolume { get; set; }
+        public decimal AvailableUsdt { get; set; }
+        public int LevelCount { get; set; }
+        public bool HasDepth => AvailableVolume > 0m || AvailableUsdt > 0m;
+    }
+
+    /// <summary>Глубина обеих ног + notional ордера для оценки размера позиции.</summary>
+    public sealed class OrderBookPairDepth
+    {
+        public OrderBookDepthSide Long { get; set; } = new OrderBookDepthSide();
+        public OrderBookDepthSide Short { get; set; } = new OrderBookDepthSide();
+        public decimal OrderLongUsdt { get; set; }
+        public decimal OrderShortUsdt { get; set; }
+        public decimal SlippagePct { get; set; }
+        public bool HasAnyDepth => Long.HasDepth || Short.HasDepth;
+
+        public decimal LongCoverRatio =>
+            OrderLongUsdt > 0m ? Long.AvailableUsdt / OrderLongUsdt : 0m;
+
+        public decimal ShortCoverRatio =>
+            OrderShortUsdt > 0m ? Short.AvailableUsdt / OrderShortUsdt : 0m;
+    }
+
     public static class OrderBookLiquidityHelper
     {
         public static bool HasLiquidityForBuyLevels(
@@ -294,6 +321,68 @@ namespace OsEngine.Robots.Arbitrage
             return false;
         }
 
+        /// <summary>Сумма asks с Price ≤ limit: объём и USDT (price×vol).</summary>
+        public static OrderBookDepthSide MeasureBuyDepth(
+            IReadOnlyList<(decimal Price, decimal Volume)> levels,
+            decimal limitPrice)
+        {
+            var result = new OrderBookDepthSide();
+            if (levels == null || levels.Count == 0 || limitPrice <= 0)
+            {
+                return result;
+            }
+
+            foreach (var level in levels)
+            {
+                if (level.Price <= 0 || level.Volume <= 0)
+                {
+                    continue;
+                }
+
+                if (level.Price > limitPrice)
+                {
+                    break;
+                }
+
+                result.AvailableVolume += level.Volume;
+                result.AvailableUsdt += level.Price * level.Volume;
+                result.LevelCount++;
+            }
+
+            return result;
+        }
+
+        /// <summary>Сумма bids с Price ≥ limit: объём и USDT (price×vol).</summary>
+        public static OrderBookDepthSide MeasureSellDepth(
+            IReadOnlyList<(decimal Price, decimal Volume)> levels,
+            decimal limitPrice)
+        {
+            var result = new OrderBookDepthSide();
+            if (levels == null || levels.Count == 0 || limitPrice <= 0)
+            {
+                return result;
+            }
+
+            foreach (var level in levels)
+            {
+                if (level.Price <= 0 || level.Volume <= 0)
+                {
+                    continue;
+                }
+
+                if (level.Price < limitPrice)
+                {
+                    break;
+                }
+
+                result.AvailableVolume += level.Volume;
+                result.AvailableUsdt += level.Price * level.Volume;
+                result.LevelCount++;
+            }
+
+            return result;
+        }
+
         public static bool HasPairLiquidity(
             decimal askLong,
             decimal bidShort,
@@ -314,6 +403,73 @@ namespace OsEngine.Robots.Arbitrage
             bool longOk = HasLiquidityForBuyLevels(longAsks, buyLimit, volume);
             bool shortOk = HasLiquidityForSellLevels(shortBids, sellLimit, volume);
             return longOk && shortOk;
+        }
+
+        /// <summary>
+        /// Глубина стакана в пределах slip-adjusted limit (как у HasPairLiquidity) + notional ордера.
+        /// </summary>
+        public static OrderBookPairDepth MeasurePairDepth(
+            decimal askLong,
+            decimal bidShort,
+            decimal slippagePct,
+            decimal volume,
+            IReadOnlyList<(decimal Price, decimal Volume)> longAsks,
+            IReadOnlyList<(decimal Price, decimal Volume)> shortBids)
+        {
+            var result = new OrderBookPairDepth
+            {
+                SlippagePct = slippagePct
+            };
+
+            if (askLong > 0 && volume > 0)
+            {
+                result.OrderLongUsdt = askLong * volume;
+            }
+
+            if (bidShort > 0 && volume > 0)
+            {
+                result.OrderShortUsdt = bidShort * volume;
+            }
+
+            if (askLong <= 0 || bidShort <= 0)
+            {
+                return result;
+            }
+
+            decimal slip = slippagePct / 100m;
+            decimal buyLimit = askLong * (1m + slip);
+            decimal sellLimit = bidShort * (1m - slip);
+
+            result.Long = MeasureBuyDepth(longAsks, buyLimit);
+            result.Short = MeasureSellDepth(shortBids, sellLimit);
+            return result;
+        }
+
+        public static string FormatPairDepthLog(string coin, OrderBookPairDepth depth)
+        {
+            if (string.IsNullOrEmpty(coin) || depth == null)
+            {
+                return string.Empty;
+            }
+
+            var inv = CultureInfo.InvariantCulture;
+            string longUsdt = depth.Long.HasDepth
+                ? depth.Long.AvailableUsdt.ToString("F1", inv)
+                : "n/a";
+            string shortUsdt = depth.Short.HasDepth
+                ? depth.Short.AvailableUsdt.ToString("F1", inv)
+                : "n/a";
+            string longCover = depth.OrderLongUsdt > 0m && depth.Long.HasDepth
+                ? $" ×{depth.LongCoverRatio.ToString("F1", inv)}"
+                : string.Empty;
+            string shortCover = depth.OrderShortUsdt > 0m && depth.Short.HasDepth
+                ? $" ×{depth.ShortCoverRatio.ToString("F1", inv)}"
+                : string.Empty;
+
+            return
+                $"📊 {coin}: book depth @slip {depth.SlippagePct.ToString("F2", inv)}% " +
+                $"long={longUsdt} USDT{longCover} | short={shortUsdt} USDT{shortCover} | " +
+                $"order≈{(depth.OrderLongUsdt + depth.OrderShortUsdt).ToString("F1", inv)} USDT";
         }
     }
 

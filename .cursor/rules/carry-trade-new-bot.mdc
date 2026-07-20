@@ -76,6 +76,7 @@ alwaysApply: false
 - **OI cascade entry+since-entry (v1.6.114 / PNL v1.3.100):** Open Filters `Enable OI Cascade Entry Filter` (default On) — skip вход при rolling ΔOI ≤ −15%/1h; Exit ΔOI от `EntryOiUsdt*` (since entry), fallback rolling без baseline. Память: 2 decimal + bool на паре; CarryOver; без новых коллекций/таймеров.
 - **OI Entry Filter UI tab (v1.6.115 / PNL v1.3.101):** параметр перенесён с Exit → **Open Filters**. Логика без изменений. Память: без изменений.
 - **Ops harden (v1.6.116 / PNL v1.3.102):** single-instance Start script (refuse 2nd OsEngine on IP); orphan offline wait **8 мин** + throttle 2 мин перед market; open-gate 60с после health Wake/Start/HARD + block при REST 429 backoff; OI Entry skip log throttle 30 мин/монета; `ExchangeRestThrottle` default backoff 20с + escalate ×1..4 (max 5 мин). Память: +1 Dictionary orphan first-seen (prune 6h); +1 Dictionary OI skip log; HostGate counters.
+- **Book depth USDT @slip on open (v1.6.118 / PNL v1.3.104):** `MeasurePairDepth` / System `book depth @slip` + Telegram слепок — для подбора размера позиции. Память: только локальный measure + эфемерные списки уровней (как `HasPairLiquidity`); без полей на паре/static/таймеров/event-подписок.
 - **Post-fill exposure confirm (v1.6.83):** `OpenedLegExposureMatch` — contract count + notional USDT (2%/min $0.50) + journal vs portfolio board; confirm **только poll** (`MonitorOpeningInProgress`), не sync сразу после `ExecuteOpenPositions`.
 - Poll (v1.6.92): Interlocked `_pollRunning` + `_pollGeneration` (не `Monitor` — hung `ReloadSecurities` иначе держит lock вечно). Stuck ≥3 мин → abandon gen + сброс слота + restart timer; hard-timeout work ~2 мин между checkpoint; stale worker не трогает новый слот.
 - **Close limit+chase (v1.6.93 / A1 / v1.6.116):** штатные/rollback/hedge/orphan → `CloseAtLimit` + reprice за bid/ask (`Close Slippage %`, interval, chase timeout→market). Flatten без journal; online stuck ≥3 мин — market; **offline ≥8 мин** — market (раньше 3 мин).
@@ -110,6 +111,7 @@ alwaysApply: false
 
 - `Slippage %` default **0.05**; long limit `ask×(1+slip)`, short `bid×(1−slip)`.
 - Ликвидность: depth стакана до slip-adjusted limit ≥ volume (`OrderBookLiquidityHelper`).
+- При открытии: лог глубины в USDT @slip (`MeasurePairDepth` / `book depth @slip`) — для подбора размера позиции.
 - Плохая ликвидность → priority +15 (fail threshold `< 6`). Entry — limit, не market.
 
 ## 8. Логирование

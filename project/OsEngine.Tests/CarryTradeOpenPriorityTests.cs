@@ -82,6 +82,67 @@ public class CarryTradeOpenPriorityTests
     }
 
     [Fact]
+    public void MeasureBuyDepth_SumsUsdtWithinLimit()
+    {
+        var levels = new List<(decimal Price, decimal Volume)>
+        {
+            (100m, 10m),
+            (100.1m, 5m),
+            (100.2m, 100m)
+        };
+
+        var depth = OrderBookLiquidityHelper.MeasureBuyDepth(levels, limitPrice: 100.1m);
+
+        Assert.Equal(15m, depth.AvailableVolume);
+        Assert.Equal(100m * 10m + 100.1m * 5m, depth.AvailableUsdt);
+        Assert.Equal(2, depth.LevelCount);
+    }
+
+    [Fact]
+    public void MeasureSellDepth_SumsUsdtWithinLimit()
+    {
+        var levels = new List<(decimal Price, decimal Volume)>
+        {
+            (99.9m, 10m),
+            (99.8m, 5m),
+            (99.7m, 100m)
+        };
+
+        var depth = OrderBookLiquidityHelper.MeasureSellDepth(levels, limitPrice: 99.8m);
+
+        Assert.Equal(15m, depth.AvailableVolume);
+        Assert.Equal(99.9m * 10m + 99.8m * 5m, depth.AvailableUsdt);
+        Assert.Equal(2, depth.LevelCount);
+    }
+
+    [Fact]
+    public void MeasurePairDepth_ReportsCoverRatioAgainstOrder()
+    {
+        var longAsks = new List<(decimal Price, decimal Volume)> { (100m, 10m) };
+        var shortBids = new List<(decimal Price, decimal Volume)> { (99.9m, 4m) };
+
+        var depth = OrderBookLiquidityHelper.MeasurePairDepth(
+            askLong: 100m,
+            bidShort: 99.9m,
+            slippagePct: 0.05m,
+            volume: 5m,
+            longAsks,
+            shortBids);
+
+        Assert.Equal(1000m, depth.Long.AvailableUsdt);
+        Assert.Equal(99.9m * 4m, depth.Short.AvailableUsdt);
+        Assert.Equal(500m, depth.OrderLongUsdt);
+        Assert.Equal(99.9m * 5m, depth.OrderShortUsdt);
+        Assert.Equal(2m, depth.LongCoverRatio);
+        Assert.True(depth.ShortCoverRatio < 1m);
+
+        string log = OrderBookLiquidityHelper.FormatPairDepthLog("ACE", depth);
+        Assert.Contains("ACE", log);
+        Assert.Contains("long=1000.0 USDT", log);
+        Assert.Contains("order≈", log);
+    }
+
+    [Fact]
     public void HasLiquidityForBuyLevels_RequiresEnoughVolumeWithinLimit()
     {
         var levels = new List<(decimal Price, decimal Volume)>

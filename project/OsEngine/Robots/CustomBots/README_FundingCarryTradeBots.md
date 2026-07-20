@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.8`, **Executor PNL `v1.3.103`** (CarryTradeCore `v1.6.117`), FundingSignals `v1.3.2`, **Smart Money Scanner `v1.2.0` / Executor `v1.4.3`**, **ManagerBot `v1.0.7`**. MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.8`, **Executor PNL `v1.3.104`** (CarryTradeCore `v1.6.118`), FundingSignals `v1.3.2`, **Smart Money Scanner `v1.2.0` / Executor `v1.4.3`**, **ManagerBot `v1.0.7`**. MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -797,11 +797,23 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.7** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.117** |
-| FundingSignalCarryTradePNLBot | **1.3.103** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.118** |
+| FundingSignalCarryTradePNLBot | **1.3.104** |
 | FundingSignalsService | **1.3.1** |
 | SmartMoneyDivergenceScannerBot / ExecutorBot | **1.2.0 / 1.4.2** |
 | Microsoft.Playwright | 1.50.0 |
+
+### Carry v1.6.118 / PNL v1.3.104 (2026-07-20) — Book depth USDT @slip on open
+
+**Цель:** по логам подобрать оптимальный размер позиции по монетам/биржам.
+
+**Что пишется при открытии** (`LogOpenSnapshot` / EXECUTE):
+- System: `📊 COIN: book depth @slip 0.05% long=… USDT ×cover | short=… USDT ×cover | order≈… USDT`
+- User/Telegram слепок: строка `📊 глубина стакана @slip …`
+
+Глубина = сумма `price×volume` уровней стакана **в пределах slip-limit** (те же границы, что у `HasPairLiquidity`): long asks ≤ ask×(1+slip), short bids ≥ bid×(1−slip). `×cover` = depth/order notional по ноге.
+
+**Память:** только локальный measure при open; без новых коллекций/полей на паре.
 
 ### Carry v1.6.117 / PNL v1.3.103 (2026-07-19) — Incomplete close gate (half-close residual)
 

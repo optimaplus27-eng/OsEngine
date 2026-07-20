@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.117";
+        public const string Version = "1.6.118";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -46,7 +46,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.103";
+        public const string Version = "1.3.104";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -4626,6 +4626,9 @@ namespace OsEngine.Robots.Arbitrage
         public decimal CommissionCloseUsdt { get; set; }
         public decimal TradePnlUsdt { get; set; }
         public bool BookCrossed { get; set; }
+
+        /// <summary>Глубина стакана в USDT в пределах slip-limit при открытии (0 = не измеряли / нет стакана).</summary>
+        public decimal BookDepthUsdt { get; set; }
     }
 
     public sealed class CarryTradeOpenSnapshot
@@ -4645,6 +4648,15 @@ namespace OsEngine.Robots.Arbitrage
         public bool PriceDataReliable => !HasCrossedBook;
         public DateTime OpenTimeUtc { get; set; }
         public DateTime? NextFundingUtc { get; set; }
+
+        /// <summary>True, если при открытии измерили глубину стакана @slip.</summary>
+        public bool HasBookDepth { get; set; }
+
+        /// <summary>Slippage % использованный для окна глубины.</summary>
+        public decimal BookDepthSlippagePct { get; set; }
+
+        /// <summary>Notional ордера long+short (USDT) при открытии.</summary>
+        public decimal OrderNotionalUsdt { get; set; }
 
         /// <summary>Заполнено в post-settlement отчёте (PNL-бот).</summary>
         public DateTime? SettlementUtc { get; set; }
@@ -5624,6 +5636,13 @@ namespace OsEngine.Robots.Arbitrage
         public string PriorityText { get; set; } = string.Empty;
         public DateTime OpenTimeUtc { get; set; } = DateTime.UtcNow;
         public DateTime? NextFundingUtc { get; set; }
+
+        /// <summary>Опционально: глубина стакана @slip при открытии (для логов / sizing).</summary>
+        public bool HasBookDepth { get; set; }
+        public decimal BookDepthSlippagePct { get; set; }
+        public decimal LongBookDepthUsdt { get; set; }
+        public decimal ShortBookDepthUsdt { get; set; }
+        public decimal OrderNotionalUsdt { get; set; }
     }
 
     public static class TabEventThrottle
@@ -6017,7 +6036,8 @@ namespace OsEngine.Robots.Arbitrage
                     CommissionOpenUsdt = longCommOpen,
                     CommissionCloseUsdt = longCommClose,
                     TradePnlUsdt = longTradePnl,
-                    BookCrossed = longBookCrossed
+                    BookCrossed = longBookCrossed,
+                    BookDepthUsdt = input.LongBookDepthUsdt
                 },
                 ShortLeg = new CarryTradeOpenSnapshotLeg
                 {
@@ -6029,12 +6049,18 @@ namespace OsEngine.Robots.Arbitrage
                     CommissionOpenUsdt = shortCommOpen,
                     CommissionCloseUsdt = shortCommClose,
                     TradePnlUsdt = shortTradePnl,
-                    BookCrossed = shortBookCrossed
+                    BookCrossed = shortBookCrossed,
+                    BookDepthUsdt = input.ShortBookDepthUsdt
                 },
                 TotalPnlUsdt = totalPnlUsdt,
                 RoiPercent = roiPercent,
                 ExecutorPnlPercent = executorPnlPercent,
                 HasCrossedBook = longBookCrossed || shortBookCrossed,
+                HasBookDepth = input.HasBookDepth,
+                BookDepthSlippagePct = input.BookDepthSlippagePct,
+                OrderNotionalUsdt = input.OrderNotionalUsdt > 0m
+                    ? input.OrderNotionalUsdt
+                    : capital,
                 OpenTimeUtc = CarryTradeSnapshotTime.NormalizeUtc(input.OpenTimeUtc),
                 NextFundingUtc = CarryTradeSnapshotTime.NormalizeUtc(input.NextFundingUtc)
             };
@@ -6085,6 +6111,20 @@ namespace OsEngine.Robots.Arbitrage
 
             sb.AppendLine($"⭐ приоритет: {snapshot.PriorityText}");
             sb.AppendLine($"📦 объём: {FormatQty(snapshot.Volume)}");
+            if (snapshot.HasBookDepth)
+            {
+                string longDepth = snapshot.LongLeg.BookDepthUsdt > 0m
+                    ? $"{FormatUsd(snapshot.LongLeg.BookDepthUsdt)} USDT"
+                    : "n/a";
+                string shortDepth = snapshot.ShortLeg.BookDepthUsdt > 0m
+                    ? $"{FormatUsd(snapshot.ShortLeg.BookDepthUsdt)} USDT"
+                    : "n/a";
+                sb.AppendLine(
+                    $"📊 глубина стакана @slip {FormatPct(snapshot.BookDepthSlippagePct)}%: " +
+                    $"long {longDepth} | short {shortDepth} | " +
+                    $"order≈{FormatUsd(snapshot.OrderNotionalUsdt)} USDT");
+            }
+
             sb.AppendLine($"🕐 время открытия: {CarryTradeSnapshotTime.FormatUtcAndMsk(snapshot.OpenTimeUtc)}");
 
             if (snapshot.SettlementUtc.HasValue)

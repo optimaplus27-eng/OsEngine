@@ -1,9 +1,10 @@
 FundingSignalCarryTradeBot (CarryTradeCore)
-Version: 1.6.117
+Version: 1.6.118
 Platform: OsEngine 2.0.1.8
-Date: 2026-07-19
+Date: 2026-07-20
 
 Base bot: FundingSignalCarryTradeBot
+Changes: v1.6.118 — Log order-book depth USDT @slip on open (System + Telegram snapshot). Память: local measure only.
 Changes: v1.6.117 — Incomplete close gate: ClosingSinceUtc + open legs → continue TryClosePair (bypass armed PNL/:50). Память: stateless helper.
 Changes: v1.6.116 — Ops harden: single-instance Start; orphan offline 8m grace; open-gate after health/429; OI Entry log throttle; REST backoff escalate. Память: +2 Dictionary; HostGate counters.
 Changes: v1.6.115 — UI: Enable OI Cascade Entry Filter → Open Filters (было Exit). Память: без изменений.

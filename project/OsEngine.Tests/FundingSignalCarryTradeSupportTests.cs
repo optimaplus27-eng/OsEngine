@@ -18,14 +18,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.116", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.118", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.102", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.104", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -1593,6 +1593,42 @@ public class FundingSignalCarryTradeSupportTests
         Assert.Contains("⏰ ближайший funding:", message);
         Assert.Contains("Итоговый PNL:", message);
         Assert.Contains("ROI:", message);
+    }
+
+    [Fact]
+    public void FormatTelegramMessage_IncludesBookDepthWhenMeasured()
+    {
+        var snapshot = CarryTradeOpenSnapshotBuilder.Build(new CarryTradeOpenSnapshotInput
+        {
+            Coin = "ACE",
+            LongExchange = "BINANCE",
+            ShortExchange = "BYBIT",
+            Volume = 100m,
+            FundingRateLong = -0.001m,
+            FundingRateShort = 0.0005m,
+            AskLong = 1m,
+            BidLong = 0.999m,
+            AskShort = 1.001m,
+            BidShort = 1m,
+            CommissionLongFraction = 0.0004m,
+            CommissionShortFraction = 0.0004m,
+            IncludeShortLegFunding = true,
+            PriorityText = "best pnl 0.100%",
+            OpenTimeUtc = new DateTime(2026, 7, 20, 0, 0, 0, DateTimeKind.Utc),
+            NextFundingUtc = new DateTime(2026, 7, 20, 0, 0, 0, DateTimeKind.Utc),
+            HasBookDepth = true,
+            BookDepthSlippagePct = 0.05m,
+            LongBookDepthUsdt = 1500m,
+            ShortBookDepthUsdt = 800m,
+            OrderNotionalUsdt = 200m
+        });
+
+        string message = CarryTradeOpenSnapshotBuilder.FormatTelegramMessage(snapshot);
+
+        Assert.Contains("глубина стакана @slip 0.050%", message);
+        Assert.Contains("long 1500.00 USDT", message);
+        Assert.Contains("short 800.00 USDT", message);
+        Assert.Contains("order≈200.00 USDT", message);
     }
 
     [Fact]

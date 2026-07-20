@@ -2427,6 +2427,21 @@ namespace OsEngine.Robots.Arbitrage
             decimal askLong,
             decimal bidShort)
         {
+            decimal slipPct = _bot.SlippagePct.ValueDecimal;
+            OrderBookPairDepth bookDepth = OrderBookLiquidityAdapter.MeasurePairDepth(
+                askLong,
+                bidShort,
+                slipPct,
+                volume,
+                tLong,
+                tShort);
+
+            string depthLog = OrderBookLiquidityHelper.FormatPairDepthLog(pair.SecurityName, bookDepth);
+            if (!string.IsNullOrEmpty(depthLog))
+            {
+                _bot.SendBotLog(depthLog, LogMessageType.System);
+            }
+
             decimal bidLong = tLong?.PriceBestBid ?? 0m;
             decimal askShort = tShort?.PriceBestAsk ?? 0m;
             if (bidLong <= 0m || askShort <= 0m)
@@ -2473,7 +2488,12 @@ namespace OsEngine.Robots.Arbitrage
                 IncludeShortLegFunding = includeShortLegFunding,
                 PriorityText = priorityText,
                 OpenTimeUtc = openUtc,
-                NextFundingUtc = nextFunding
+                NextFundingUtc = nextFunding,
+                HasBookDepth = true,
+                BookDepthSlippagePct = slipPct,
+                LongBookDepthUsdt = bookDepth.Long.AvailableUsdt,
+                ShortBookDepthUsdt = bookDepth.Short.AvailableUsdt,
+                OrderNotionalUsdt = bookDepth.OrderLongUsdt + bookDepth.OrderShortUsdt
             });
 
             _bot.SendUserLog(CarryTradeOpenSnapshotBuilder.FormatTelegramMessage(snapshot));
