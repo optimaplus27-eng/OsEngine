@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.8`, **Executor PNL `v1.3.106`** (CarryTradeCore `v1.6.120`), FundingSignals `v1.3.2`, **Smart Money Scanner `v1.2.0` / Executor `v1.4.3`**, **ManagerBot `v1.0.7`**. MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.8`, **Executor PNL `v1.3.108`** (CarryTradeCore `v1.6.122`), FundingSignals `v1.3.2`, **Smart Money Scanner `v1.2.0` / Executor `v1.4.3`**, **ManagerBot `v1.0.7`**. MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -797,11 +797,35 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.7** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.120** |
-| FundingSignalCarryTradePNLBot | **1.3.106** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.122** |
+| FundingSignalCarryTradePNLBot | **1.3.108** |
 | FundingSignalsService | **1.3.1** |
 | SmartMoneyDivergenceScannerBot / ExecutorBot | **1.2.0 / 1.4.2** |
 | Microsoft.Playwright | 1.50.0 |
+
+### Carry v1.6.122 / PNL v1.3.108 (2026-07-22) — realized close-slippage log
+
+**Задача:** симметрично входу собрать статистику реального проскальзывания **закрытия** для оптимизации стратегии.
+
+**Что добавлено:** на `PositionClosingSuccesEvent` (`OnPositionClosed`) по каждой закрытой ноге carry-пары в System-лог пишется одна строка:
+`📉 {coin}: close slippage реализ {x}% | long/sell (ref→fill) | толеранс UI {CloseSlippagePct}%` (для short — `short/buy`).
+- **Опорный touch** фиксируется в `TryClosePair` при первом входе в закрытие (`ClosingSinceUtc == MinValue`): `CloseRefLong`=best bid (long закрывается продажей), `CloseRefShort`=best ask (short закрывается покупкой).
+- **Реализованный слиппедж** = факт `Position.ClosePrice` vs опорный touch. Знак adverse: `+` = хуже (long продали ниже bid / short купили выше ask).
+- **Толеранс из UI** = параметр `Close Slippage %` рядом.
+- Пишется **один раз на ногу** (флаги `CloseSlippageLoggedLong/Short`, сброс в `ClearOpeningState`). Paper-режим пропускается (нет fill-цен). Логирование по ногам (а не одной строкой на пару), т.к. ноги закрываются асинхронно (chase-reprice).
+- Хелпер `CarryTradeCloseSlippageLog.MeasureLeg/Format` (InvariantCulture) в `CarryTradeOpenPriority.cs`; покрыт unit-тестами.
+
+### Carry v1.6.121 / PNL v1.3.107 (2026-07-22) — realized open-slippage log
+
+**Задача:** собрать статистику реального проскальзывания входа для оптимизации стратегии (слиппедж — главная утечка: ~50% funding по логам 30.06–22.07).
+
+**Что добавлено:** при подтверждении открытия обеих ног (`ConfirmStatus.Confirmed`) в System-лог пишется одна строка на пару:
+`📉 {coin}: slippage реализ {total}% | long {x}% (ask→fill) | short {y}% (bid→fill) | толеранс UI {SlippagePct}%`.
+- **Реализованный слиппедж** = факт `Position.EntryPrice` vs опорная цена решения (`EntryPriceLong`=ask, `EntryPriceShort`=bid). Знак adverse: `+` = хуже (long купили дороже ask / short продали дешевле bid).
+- **Толеранс из UI** = параметр `Slippage %` рядом, для корреляции «настройка → факт».
+- Пишется **один раз на пару** (флаг `SlippageLogged`, сбрасывается в `ClearOpeningState`). Paper-режим пропускается (нет fill-цен).
+- Хелпер `CarryTradeOpenSlippageLog.Measure/Format` (InvariantCulture) в `CarryTradeOpenPriority.cs`; покрыт unit-тестами.
+- **Память:** без новых коллекций — только `bool` на паре.
 
 ### Carry v1.6.120 / PNL v1.3.106 (2026-07-20) — portfolio≠journal post-open grace
 

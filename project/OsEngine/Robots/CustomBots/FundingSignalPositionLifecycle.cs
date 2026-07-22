@@ -110,7 +110,95 @@ namespace OsEngine.Robots.Arbitrage
         private void OnPositionClosed(Position position)
         {
             SendPositionNotice(position, OsLocalization.Trader.Label408);
+            LogRealizedCloseSlippage(position);
             HandleExternalLegClose(position);
+        }
+
+        // Опорный touch на старте закрытия пары: long закрывается продажей → best bid,
+        // short закрывается покупкой → best ask. Фиксируется один раз (первый вход в закрытие).
+        private void CaptureCloseSlippageReference(CarryTradePair pair)
+        {
+            if (pair == null)
+            {
+                return;
+            }
+
+            _connections.ResolvePairTabs(pair, out BotTabSimple tLong, out BotTabSimple tShort);
+
+            if (pair.CloseRefLong <= 0m && tLong != null && tLong.PriceBestBid > 0m)
+            {
+                pair.CloseRefLong = tLong.PriceBestBid;
+            }
+
+            if (pair.CloseRefShort <= 0m && tShort != null && tShort.PriceBestAsk > 0m)
+            {
+                pair.CloseRefShort = tShort.PriceBestAsk;
+            }
+        }
+
+        // Реализованное проскальзывание закрытия ноги (факт ClosePrice vs опорный touch на старте
+        // закрытия) + толеранс Close Slippage % из UI. Пишется один раз на ногу — сбор статистики
+        // для оптимизации стратегии. Paper-режим (нет реальных fill-цен) пропускаем.
+        private void LogRealizedCloseSlippage(Position position)
+        {
+            if (_shared.IsDisposed || position == null)
+            {
+                return;
+            }
+
+            if (!CarryTradeSignalComment.IsCarryTradeOpenSignal(position.SignalTypeOpen))
+            {
+                return;
+            }
+
+            decimal fill = position.ClosePrice;
+            if (fill <= 0m)
+            {
+                return;
+            }
+
+            lock (_bot.Sync)
+            {
+                CarryTradePair pair = FindPairForPosition(position);
+                if (pair == null)
+                {
+                    return;
+                }
+
+                bool isLongLeg = position.Direction == Side.Buy;
+                if (isLongLeg ? pair.CloseSlippageLoggedLong : pair.CloseSlippageLoggedShort)
+                {
+                    return;
+                }
+
+                decimal reference = isLongLeg ? pair.CloseRefLong : pair.CloseRefShort;
+                if (reference <= 0m)
+                {
+                    return;
+                }
+
+                CarryTradeCloseSlippage slippage = CarryTradeCloseSlippageLog.MeasureLeg(
+                    isLongLeg,
+                    reference,
+                    fill,
+                    _bot.CloseSlippagePct.ValueDecimal);
+
+                string line = CarryTradeCloseSlippageLog.Format(pair.SecurityName, slippage);
+                if (string.IsNullOrEmpty(line))
+                {
+                    return;
+                }
+
+                _bot.SendBotLog(line, LogMessageType.System);
+                if (isLongLeg)
+                {
+                    pair.CloseSlippageLoggedLong = true;
+                }
+                else
+                {
+                    pair.CloseSlippageLoggedShort = true;
+                }
+            }
         }
 
         /// <summary>
@@ -1038,6 +1126,7 @@ namespace OsEngine.Robots.Arbitrage
             if (pair.ClosingSinceUtc == DateTime.MinValue)
             {
                 pair.ClosingSinceUtc = DateTime.UtcNow;
+                CaptureCloseSlippageReference(pair);
             }
 
             DateTime nowUtc = DateTime.UtcNow;

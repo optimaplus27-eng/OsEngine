@@ -473,6 +473,154 @@ namespace OsEngine.Robots.Arbitrage
         }
     }
 
+    /// <summary>
+    /// Реализованное проскальзывание входа: факт цены исполнения ноги vs опорная цена
+    /// (best ask для long, best bid для short) на момент решения. Знак «adverse»:
+    /// положительный = исполнились хуже опорной (long купили дороже ask / short продали дешевле bid).
+    /// </summary>
+    public sealed class CarryTradeOpenSlippage
+    {
+        public decimal LongSlippagePct { get; set; }
+        public decimal ShortSlippagePct { get; set; }
+        public decimal TotalSlippagePct { get; set; }
+        public decimal TolerancePct { get; set; }
+        public decimal RefLong { get; set; }
+        public decimal FillLong { get; set; }
+        public decimal RefShort { get; set; }
+        public decimal FillShort { get; set; }
+        public bool HasLong { get; set; }
+        public bool HasShort { get; set; }
+        public bool HasAny => HasLong || HasShort;
+    }
+
+    public static class CarryTradeOpenSlippageLog
+    {
+        public static CarryTradeOpenSlippage Measure(
+            decimal refLong,
+            decimal fillLong,
+            decimal refShort,
+            decimal fillShort,
+            decimal tolerancePct)
+        {
+            var result = new CarryTradeOpenSlippage
+            {
+                RefLong = refLong,
+                FillLong = fillLong,
+                RefShort = refShort,
+                FillShort = fillShort,
+                TolerancePct = tolerancePct
+            };
+
+            if (refLong > 0m && fillLong > 0m)
+            {
+                // Long = buy: платим больше ask → положительный adverse.
+                result.LongSlippagePct = (fillLong - refLong) / refLong * 100m;
+                result.HasLong = true;
+            }
+
+            if (refShort > 0m && fillShort > 0m)
+            {
+                // Short = sell: продаём ниже bid → положительный adverse.
+                result.ShortSlippagePct = (refShort - fillShort) / refShort * 100m;
+                result.HasShort = true;
+            }
+
+            result.TotalSlippagePct = result.LongSlippagePct + result.ShortSlippagePct;
+            return result;
+        }
+
+        public static string Format(string coin, CarryTradeOpenSlippage slippage)
+        {
+            if (string.IsNullOrEmpty(coin) || slippage == null || !slippage.HasAny)
+            {
+                return string.Empty;
+            }
+
+            var inv = CultureInfo.InvariantCulture;
+            const string pctFmt = "+0.000;-0.000;0.000";
+            const string priceFmt = "0.########";
+
+            string longPart = slippage.HasLong
+                ? $"long {slippage.LongSlippagePct.ToString(pctFmt, inv)}% " +
+                  $"({slippage.RefLong.ToString(priceFmt, inv)}→{slippage.FillLong.ToString(priceFmt, inv)})"
+                : "long n/a";
+            string shortPart = slippage.HasShort
+                ? $"short {slippage.ShortSlippagePct.ToString(pctFmt, inv)}% " +
+                  $"({slippage.RefShort.ToString(priceFmt, inv)}→{slippage.FillShort.ToString(priceFmt, inv)})"
+                : "short n/a";
+
+            return
+                $"📉 {coin}: slippage реализ {slippage.TotalSlippagePct.ToString(pctFmt, inv)}% " +
+                $"| {longPart} | {shortPart} " +
+                $"| толеранс UI {slippage.TolerancePct.ToString("F2", inv)}%";
+        }
+    }
+
+    /// <summary>
+    /// Реализованное проскальзывание закрытия одной ноги: факт цены исполнения (ClosePrice)
+    /// vs опорный touch на момент старта закрытия. При закрытии ноги идут в обратную сторону
+    /// относительно входа: long закрывается ПРОДАЖЕЙ (опора — best bid, adverse+ = продали ниже
+    /// bid), short закрывается ПОКУПКОЙ (опора — best ask, adverse+ = купили выше ask).
+    /// </summary>
+    public sealed class CarryTradeCloseSlippage
+    {
+        public bool IsLongLeg { get; set; }
+        public decimal SlippagePct { get; set; }
+        public decimal TolerancePct { get; set; }
+        public decimal Ref { get; set; }
+        public decimal Fill { get; set; }
+        public bool HasData { get; set; }
+    }
+
+    public static class CarryTradeCloseSlippageLog
+    {
+        public static CarryTradeCloseSlippage MeasureLeg(
+            bool isLongLeg,
+            decimal reference,
+            decimal fill,
+            decimal tolerancePct)
+        {
+            var result = new CarryTradeCloseSlippage
+            {
+                IsLongLeg = isLongLeg,
+                Ref = reference,
+                Fill = fill,
+                TolerancePct = tolerancePct
+            };
+
+            if (reference > 0m && fill > 0m)
+            {
+                // Close long = sell: продаём ниже bid → положительный adverse.
+                // Close short = buy: покупаем выше ask → положительный adverse.
+                result.SlippagePct = isLongLeg
+                    ? (reference - fill) / reference * 100m
+                    : (fill - reference) / reference * 100m;
+                result.HasData = true;
+            }
+
+            return result;
+        }
+
+        public static string Format(string coin, CarryTradeCloseSlippage slippage)
+        {
+            if (string.IsNullOrEmpty(coin) || slippage == null || !slippage.HasData)
+            {
+                return string.Empty;
+            }
+
+            var inv = CultureInfo.InvariantCulture;
+            const string pctFmt = "+0.000;-0.000;0.000";
+            const string priceFmt = "0.########";
+
+            string leg = slippage.IsLongLeg ? "long/sell" : "short/buy";
+
+            return
+                $"📉 {coin}: close slippage реализ {slippage.SlippagePct.ToString(pctFmt, inv)}% " +
+                $"| {leg} ({slippage.Ref.ToString(priceFmt, inv)}→{slippage.Fill.ToString(priceFmt, inv)}) " +
+                $"| толеранс UI {slippage.TolerancePct.ToString("F2", inv)}%";
+        }
+    }
+
     public static class CarryTradeOpenSelection
     {
         public static List<CarryTradeOpenCandidate> SortByPriority(IReadOnlyList<CarryTradeOpenCandidate> candidates)

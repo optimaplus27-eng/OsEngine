@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.120";
+        public const string Version = "1.6.122";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -46,7 +46,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.106";
+        public const string Version = "1.3.108";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -7379,6 +7379,12 @@ namespace OsEngine.Robots.Arbitrage
             pair.TradingExitArmedUtc = DateTime.MinValue;
             pair.ArmedDeadlineDeferUntilUtc = DateTime.MinValue;
             pair.ClosingSinceUtc = DateTime.MinValue;
+            // Следующее открытие той же монеты должно снова залогировать slippage.
+            pair.SlippageLogged = false;
+            pair.CloseRefLong = 0m;
+            pair.CloseRefShort = 0m;
+            pair.CloseSlippageLoggedLong = false;
+            pair.CloseSlippageLoggedShort = false;
         }
 
         public static void ClearOpeningInProgressFlagsOnly(CarryTradePair pair)
@@ -8757,6 +8763,19 @@ namespace OsEngine.Robots.Arbitrage
         public bool HasOpenPosition { get; set; }
         public decimal EntryPriceLong { get; set; }
         public decimal EntryPriceShort { get; set; }
+
+        // Realized-slippage лог (факт исполнения vs опорная ask/bid) пишется один раз на пару
+        // при подтверждении открытия обеих ног. Сбрасывается в ClearOpeningState.
+        public bool SlippageLogged { get; set; }
+
+        // Close-slippage: опорный touch, зафиксированный в момент старта закрытия пары
+        // (long закрывается продажей → best bid; short закрывается покупкой → best ask).
+        // Факт исполнения (ClosePrice) сравнивается с ним в OnPositionClosed. Логируется
+        // один раз на ногу; всё сбрасывается в ClearOpeningState перед новым циклом.
+        public decimal CloseRefLong { get; set; }
+        public decimal CloseRefShort { get; set; }
+        public bool CloseSlippageLoggedLong { get; set; }
+        public bool CloseSlippageLoggedShort { get; set; }
 
         // Объём (qty) в монетах, зафиксированный при открытии. Нужен боту-наследнику
         // FundingSignalCarryTradePNLBot для расчёта PNL_trading при закрытии (в т.ч. в paper-режиме,

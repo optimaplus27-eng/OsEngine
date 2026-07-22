@@ -912,6 +912,7 @@ namespace OsEngine.Robots.Arbitrage
             {
                 case CarryTradeOpeningConfirmLogic.ConfirmStatus.Confirmed:
                     CarryTradeOpeningInProgressLogic.ConfirmOpen(pair);
+                    LogRealizedOpenSlippage(pair, longPos, shortPos);
                     return true;
 
                 case CarryTradeOpeningConfirmLogic.ConfirmStatus.VolumeMismatch:
@@ -924,6 +925,39 @@ namespace OsEngine.Robots.Arbitrage
 
                 default:
                     return false;
+            }
+        }
+
+        // Реализованное проскальзывание входа (факт EntryPrice ног vs опорная ask/bid) + толеранс из UI.
+        // Пишется один раз на пару при подтверждении открытия — сбор статистики для оптимизации.
+        private void LogRealizedOpenSlippage(CarryTradePair pair, Position longPos, Position shortPos)
+        {
+            if (pair == null || pair.SlippageLogged)
+            {
+                return;
+            }
+
+            decimal fillLong = longPos?.EntryPrice ?? 0m;
+            decimal fillShort = shortPos?.EntryPrice ?? 0m;
+
+            // В paper-режиме реальных fill-цен нет — статистику собираем только на live-исполнении.
+            if (fillLong <= 0m && fillShort <= 0m)
+            {
+                return;
+            }
+
+            CarryTradeOpenSlippage slippage = CarryTradeOpenSlippageLog.Measure(
+                pair.EntryPriceLong,
+                fillLong,
+                pair.EntryPriceShort,
+                fillShort,
+                _bot.SlippagePct.ValueDecimal);
+
+            string line = CarryTradeOpenSlippageLog.Format(pair.SecurityName, slippage);
+            if (!string.IsNullOrEmpty(line))
+            {
+                _bot.SendBotLog(line, LogMessageType.System);
+                pair.SlippageLogged = true;
             }
         }
 
