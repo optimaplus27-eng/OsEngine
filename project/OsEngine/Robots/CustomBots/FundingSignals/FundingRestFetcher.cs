@@ -1015,19 +1015,25 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
             var fetched = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
             int ok = 0;
 
-            foreach (string exchangeId in exchangeIds.Where(x => !string.IsNullOrWhiteSpace(x)))
+            // Плановое обновление каталогов инструментов — фоновая нагрузка (крупные ответы
+            // exchangeInfo/instruments-info). У funding-границы уступает бюджет хоста сигнальному
+            // сканеру/executor, чтобы не спровоцировать 429 и не «съесть» окно открытия.
+            using (ExchangeRestThrottle.BeginBackgroundScope())
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                string ex = exchangeId.Trim().ToLowerInvariant();
-
-                HashSet<string> set = await FundingRestFetcher
-                    .FetchTradableInstrumentsAsync(ex, options, cancellationToken)
-                    .ConfigureAwait(false);
-
-                if (set != null && set.Count > 0)
+                foreach (string exchangeId in exchangeIds.Where(x => !string.IsNullOrWhiteSpace(x)))
                 {
-                    fetched[ex] = set;
-                    ok++;
+                    cancellationToken.ThrowIfCancellationRequested();
+                    string ex = exchangeId.Trim().ToLowerInvariant();
+
+                    HashSet<string> set = await FundingRestFetcher
+                        .FetchTradableInstrumentsAsync(ex, options, cancellationToken)
+                        .ConfigureAwait(false);
+
+                    if (set != null && set.Count > 0)
+                    {
+                        fetched[ex] = set;
+                        ok++;
+                    }
                 }
             }
 

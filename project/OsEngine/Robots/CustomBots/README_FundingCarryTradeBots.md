@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.8`, **Executor PNL `v1.3.111`** (CarryTradeCore `v1.6.125`), FundingSignals `v1.3.2`, **Smart Money Scanner `v1.2.0` / Executor `v1.4.3`**, **ManagerBot `v1.0.7`**. MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.8`, **Executor PNL `v1.3.112`** (CarryTradeCore `v1.6.126`), FundingSignals `v1.3.2`, **Smart Money Scanner `v1.2.0` / Executor `v1.4.3`**, **ManagerBot `v1.0.7`**. MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -797,11 +797,23 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.7** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.125** |
-| FundingSignalCarryTradePNLBot | **1.3.111** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.126** |
+| FundingSignalCarryTradePNLBot | **1.3.112** |
 | FundingSignalsService | **1.3.1** |
 | SmartMoneyDivergenceScannerBot / ExecutorBot | **1.2.0 / 1.4.2** |
 | Microsoft.Playwright | 1.50.0 |
+
+### Carry v1.6.126 / PNL v1.3.112 (2026-07-23) — сглаживание open-batch (ловим больше окон открытия)
+
+**Проблема:** в момент settlement монеты отсеивались из окна открытия с `REST 429 backoff Ns`. Разбор: в самом пути открытия публичного REST нет (вход идёт по торговому WS-каналу) — это **отсев по host-backoff** (`ShouldBlockOpenAfterHealthOrRateLimit`). Backoff ставит 429, а 429 порождает **фоновый** REST процесса: сигнальный скан v140 + метрики L/S·OI + плановый refresh каталогов + второй процесс (TEST/live) с общим IP. Пик всех запросов сходится к границе funding → 429 → open-gate блокирует часть монет → пропущенные окна.
+
+**Решение (A+B+C в `ExchangeRestThrottle`, единая точка `FundingRestFetcher.GetJsonDocumentAsync`):**
+
+- **(C) Джиттер.** `ComputeJitterMs` добавляет к каждому зарезервированному слоту положительный случайный джиттер (`JitterFraction = 0.25` от min-интервала). Рассинхронизирует параллельные всплески внутри процесса и статистически разводит во времени два процесса на общем IP.
+- **(A) «Тихое окно» у funding-границы.** `IsInOpenWindow` / `MinutesToNearestFundingBoundary` (сетка `FundingIntervalHours = 8` → 0/8/16 UTC, `OpenWindowPre = 7м` до / `OpenWindowPost = 3м` после). `IntervalFactor` в окне растягивает min-интервал **фона ×`BackgroundQuietFactor = 4`** и **сигнального пути ×`NormalQuietFactor = 1.5`**. Так пик у settlement разглаживается, не пробивая лимит /IP. Вне окна множитель = 1.0 (поведение как раньше).
+- **(B) Приоритет через амбиентный scope.** `BeginBackgroundScope()` (AsyncLocal, протекает по await-цепочке и в `Task.Run`) помечает вложенный REST фоновым. `TradableInstrumentsCache.RefreshAsync` (крупные ответы `exchangeInfo`/`instruments-info` всех стратегий) теперь фоновый и у funding-границы уступает бюджет хоста сигнальному сканеру/executor.
+
+**Что НЕ трогали:** funding-скан (phase1/phase2) остаётся `Normal` — он **не паузится** (только мягкий ×1.5), т.к. именно он генерирует сигналы для окна. Вариант **D (смягчение open-gate по свежему кэшу)** сознательно не реализован — защитный тормоз оставлен. Настройки вынесены в статические свойства (`OpenWindowGuardEnabled` и др.) — можно отключить без пересборки. Чистые функции покрыты unit-тестами (`MarketDataHubTests`). Память: без новых коллекций (AsyncLocal bool + статические поля-настройки).
 
 ### Carry v1.6.125 / PNL v1.3.111 (2026-07-23) — offline-leg close hardening (RDDT)
 

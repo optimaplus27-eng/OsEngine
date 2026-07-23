@@ -1,9 +1,10 @@
 FundingSignalCarryTradeBot (CarryTradeCore)
-Version: 1.6.125
+Version: 1.6.126
 Platform: OsEngine 2.0.1.8
 Date: 2026-07-23
 
 Base bot: FundingSignalCarryTradeBot
+Changes: v1.6.126 — Open-batch smoothing (ExchangeRestThrottle A+B+C): (C) положительный джиттер к каждому слоту рассинхронизирует всплески (в т.ч. второй процесс с общим IP); (A) «тихое окно» у funding-границы (0/8/16 UTC, pre 7м / post 3м) растягивает min-интервал фона ×4 и сигнального пути ×1.5, чтобы не ловить 429, из-за которого open-gate отсеивал монеты; (B) амбиентный BeginBackgroundScope() — плановый refresh каталогов инструментов помечен фоном и уступает бюджет хоста сигнальному сканеру/executor. Funding-скан остаётся Normal (не паузится). Память: без новых коллекций (AsyncLocal флаг + статические поля-настройки).
 Changes: v1.6.125 — Offline-leg close hardening (RDDT root-cause): (B) never send CloseAtMarket while a leg tab is offline — it only yields "Подключение к торговой площадке отсутствует" and spams the log; now reconnect + wait, submit once the leg is back online. (A) escalation: a single illiquid leg stuck offline while the exchange looks healthy (exchange-watchdog ignores <50% stale) → server-level StopServer/StartServer for that leg's exchange after 15m grace, throttled 15m/exchange. ORPHAN alert reworded (no false "market close"). Память: +1 Dictionary keyed by exchange (bounded).
 Changes: v1.6.124 — Offline-leg diag throttle: close-deadline "🎯 … закрытие" (1 line / 1 min per pair, reuses LogThrottlePassed) + armed "funding mark fallback" / "armed exit — fallback" (1 line / 5 min per coin, reuses pruned _armedExitDiagnostics). Stops RDDT-style spam while a residual leg connector is offline; close itself still runs every poll. Память: +1 Dictionary (base) / +2 DateTime fields on existing diag.
 Changes: v1.6.123 — Settlement funding-gate: throttle "settled rate не получен" diag (1 line / 5 min per pair, debug-gated) + fallback when a leg never returns settled rate (TradFi/one-sided perp): after 10 min grace accept available leg, zero missing leg, record settlement so gate stops looping (RDDT spam fix). Память: +1 DateTime field on pair.

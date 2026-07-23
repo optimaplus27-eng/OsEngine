@@ -23,6 +23,16 @@ using System.Threading.Tasks;
 
 namespace OsEngine.Robots.Arbitrage.FundingSignals
 {
+    /// <summary>Приоритет REST-запроса для «сглаживания» батча вокруг funding-окна.</summary>
+    public enum RestPriority
+    {
+        /// <summary>Сигнальный/критичный путь (funding-скан, live-оценка) — приоритет у границы.</summary>
+        Normal = 0,
+
+        /// <summary>Фон (каталоги инструментов, чужие сканеры) — уступает бюджет у funding-границы.</summary>
+        Background = 1
+    }
+
     /// <summary>
     /// Глобальный (на процесс) троттл публичного REST по хостам бирж + адаптивный backoff на 429/418.
     /// Ограничивает суммарную частоту запросов ВСЕХ ботов процесса к каждой бирже, чтобы не словить бан
@@ -53,6 +63,124 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
 
         /// <summary>Глобальный выключатель (на случай отладки). По умолчанию троттл включён.</summary>
         public static bool Enabled { get; set; } = true;
+
+        // ── Сглаживание батча вокруг funding-окна (A+B+C) ───────────────────────────────
+        // Цель: не ловить 429 в момент settlement (общий IP двух процессов + чужие сканеры),
+        // из-за которого open-gate отсеивает монеты («REST 429 backoff Ns») и мы пропускаем
+        // окна открытия. Три механизма: (C) джиттер рассинхронизирует всплески, (A) фон
+        // притормаживается у funding-границы, (B) фон уступает приоритетному пути.
+
+        /// <summary>Включить «тихое окно» у funding-границы (A). true — по умолчанию.</summary>
+        public static bool OpenWindowGuardEnabled { get; set; } = true;
+
+        /// <summary>Период funding в часах (сетка границ 00/08/16 UTC при 8h).</summary>
+        public static int FundingIntervalHours { get; set; } = 8;
+
+        /// <summary>За сколько до границы начинается «тихое окно».</summary>
+        public static TimeSpan OpenWindowPre { get; set; } = TimeSpan.FromMinutes(7);
+
+        /// <summary>Сколько после границы длится «тихое окно».</summary>
+        public static TimeSpan OpenWindowPost { get; set; } = TimeSpan.FromMinutes(3);
+
+        /// <summary>Во сколько раз растягивается min-интервал ФОНА в «тихом окне».</summary>
+        public static double BackgroundQuietFactor { get; set; } = 4.0;
+
+        /// <summary>Мягкое растягивание min-интервала ПРИОРИТЕТНОГО пути в «тихом окне».</summary>
+        public static double NormalQuietFactor { get; set; } = 1.5;
+
+        /// <summary>Доля min-интервала, добавляемая как случайный джиттер (рассинхрон всплесков).</summary>
+        public static double JitterFraction { get; set; } = 0.25;
+
+        // Амбиентный приоритет: код внутри BeginBackgroundScope() считается фоновым.
+        // AsyncLocal протекает вниз по await-цепочке и в Task.Run-продолжения.
+        private static readonly AsyncLocal<bool> _backgroundScope = new AsyncLocal<bool>();
+
+        /// <summary>true, если текущий поток исполнения — внутри фонового scope.</summary>
+        public static bool IsBackgroundScope => _backgroundScope.Value;
+
+        /// <summary>
+        /// Пометить всю вложенную REST-активность как фоновую (каталоги инструментов, чужие
+        /// сканеры). У funding-границы такие запросы уступают бюджет хоста сигнальному пути.
+        /// </summary>
+        public static IDisposable BeginBackgroundScope()
+        {
+            bool prev = _backgroundScope.Value;
+            _backgroundScope.Value = true;
+            return new BackgroundScopeToken(prev);
+        }
+
+        private sealed class BackgroundScopeToken : IDisposable
+        {
+            private readonly bool _previous;
+            private bool _disposed;
+
+            public BackgroundScopeToken(bool previous)
+            {
+                _previous = previous;
+            }
+
+            public void Dispose()
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+
+                _disposed = true;
+                _backgroundScope.Value = _previous;
+            }
+        }
+
+        /// <summary>Минуты до/от ближайшей funding-границы (0/8/16 UTC при 8h), &gt;= 0.</summary>
+        public static double MinutesToNearestFundingBoundary(DateTime nowUtc, int intervalHours)
+        {
+            if (intervalHours <= 0)
+            {
+                intervalHours = 8;
+            }
+
+            double periodMin = intervalHours * 60.0;
+            double mod = nowUtc.TimeOfDay.TotalMinutes % periodMin;
+            return Math.Min(mod, periodMin - mod);
+        }
+
+        /// <summary>true, если now в «тихом окне» [граница-pre, граница+post].</summary>
+        public static bool IsInOpenWindow(DateTime nowUtc, int intervalHours, TimeSpan pre, TimeSpan post)
+        {
+            if (intervalHours <= 0)
+            {
+                return false;
+            }
+
+            double periodMin = intervalHours * 60.0;
+            double mod = nowUtc.TimeOfDay.TotalMinutes % periodMin;
+            double afterBoundary = mod;              // прошло после прошлой границы
+            double beforeBoundary = periodMin - mod; // осталось до следующей границы
+            return beforeBoundary <= pre.TotalMinutes || afterBoundary <= post.TotalMinutes;
+        }
+
+        /// <summary>Множитель min-интервала с учётом приоритета и «тихого» окна (&gt;= 1.0).</summary>
+        public static double IntervalFactor(bool background, bool inOpenWindow, double bgQuiet, double normalQuiet)
+        {
+            if (!inOpenWindow)
+            {
+                return 1.0;
+            }
+
+            return background ? Math.Max(1.0, bgQuiet) : Math.Max(1.0, normalQuiet);
+        }
+
+        /// <summary>Случайный джиттер (0..intervalMs*fraction) мс — только положительная добавка.</summary>
+        public static int ComputeJitterMs(int intervalMs, double fraction)
+        {
+            if (intervalMs <= 0 || fraction <= 0)
+            {
+                return 0;
+            }
+
+            int max = (int)Math.Round(intervalMs * fraction);
+            return max <= 0 ? 0 : Random.Shared.Next(0, max + 1);
+        }
 
         private static int MinIntervalForHost(string host)
         {
@@ -87,7 +215,17 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
         }
 
         /// <summary>Дождаться разрешённого «слота» для запроса к хосту URL (учитывает min-интервал и backoff).</summary>
-        public static async Task WaitAsync(string url, CancellationToken cancellationToken)
+        public static Task WaitAsync(string url, CancellationToken cancellationToken)
+        {
+            return WaitAsync(url, RestPriority.Normal, cancellationToken);
+        }
+
+        /// <summary>
+        /// То же, но с явным приоритетом. У funding-границы фон растягивается сильнее (A),
+        /// а каждый слот получает положительный джиттер (C) для рассинхронизации всплесков.
+        /// Явный Background либо амбиентный BeginBackgroundScope() → фоновый путь.
+        /// </summary>
+        public static async Task WaitAsync(string url, RestPriority priority, CancellationToken cancellationToken)
         {
             if (!Enabled)
             {
@@ -95,6 +233,13 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
             }
 
             HostGate gate = GetGate(ResolveHostKey(url));
+
+            bool background = priority == RestPriority.Background || _backgroundScope.Value;
+            bool inWindow = OpenWindowGuardEnabled &&
+                IsInOpenWindow(DateTime.UtcNow, FundingIntervalHours, OpenWindowPre, OpenWindowPost);
+            double factor = IntervalFactor(background, inWindow, BackgroundQuietFactor, NormalQuietFactor);
+            int effectiveInterval = (int)Math.Round(gate.MinIntervalMs * factor);
+            int jitter = ComputeJitterMs(effectiveInterval, JitterFraction);
 
             TimeSpan wait;
             await gate.Sync.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -113,7 +258,7 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
                 }
 
                 wait = earliest - now;
-                gate.NextAllowedUtc = earliest.AddMilliseconds(gate.MinIntervalMs);
+                gate.NextAllowedUtc = earliest.AddMilliseconds(effectiveInterval + jitter);
             }
             finally
             {
