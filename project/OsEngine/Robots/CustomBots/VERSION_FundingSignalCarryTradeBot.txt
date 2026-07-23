@@ -1,9 +1,10 @@
 FundingSignalCarryTradeBot (CarryTradeCore)
-Version: 1.6.122
+Version: 1.6.123
 Platform: OsEngine 2.0.1.8
-Date: 2026-07-22
+Date: 2026-07-23
 
 Base bot: FundingSignalCarryTradeBot
+Changes: v1.6.123 — Settlement funding-gate: throttle "settled rate не получен" diag (1 line / 5 min per pair, debug-gated) + fallback when a leg never returns settled rate (TradFi/one-sided perp): after 10 min grace accept available leg, zero missing leg, record settlement so gate stops looping (RDDT spam fix). Память: +1 DateTime field on pair.
 Changes: v1.6.122 — Realized close-slippage log per leg: fill ClosePrice vs reference touch captured at close start (long/sell→bid, short/buy→ask) + UI Close Slippage% tolerance (System log, once per leg). Cбор статистики для оптимизации. Память: без новых коллекций (CloseRef/флаги на паре).
 Changes: v1.6.121 — Realized open-slippage log on confirm: fill EntryPrice vs reference ask/bid per leg + total, alongside UI Slippage% tolerance (System log, once per pair). Cбор статистики для оптимизации. Память: без новых коллекций (флаг SlippageLogged на паре).
 Changes: v1.6.120 — portfolio≠journal audit: 60s post-open grace (+ skip while OpeningInProgress). Память: без новых коллекций.

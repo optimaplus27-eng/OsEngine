@@ -1,10 +1,11 @@
 FundingSignalCarryTradePNLBot (production executor)
-Version: 1.3.108
+Version: 1.3.109
 Platform: OsEngine 2.0.1.8
-Date: 2026-07-22
+Date: 2026-07-23
 
-Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.122
+Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.123
 
+Changes: v1.3.109 — settlement gate throttle + fallback: stop RDDT-style "settled rate не получен" spam (throttle 5 min/pair) and unstick funding-gate when one leg never settles (10 min grace → available-leg rate, missing=0, record settlement).
 Changes: v1.3.108 — core v1.6.122 realized close slippage log per leg (ClosePrice vs close-start touch + UI Close Slippage% tolerance) on PositionClosingSuccesEvent.
 Changes: v1.3.107 — core v1.6.121 realized open slippage log (fill vs ask/bid + UI tolerance) on confirm.
 Changes: v1.3.106 — core v1.6.120 portfolio≠journal post-open grace 60s.

@@ -18,14 +18,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.122", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.123", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.108", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.109", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -2587,6 +2587,32 @@ public class FundingSignalCarryTradeSupportTests
         Assert.False(CarryTradeClosePnlLogic.IsSettlementReadyForFundingGate(before, target, DateTime.MinValue));
         Assert.True(CarryTradeClosePnlLogic.IsSettlementReadyForFundingGate(after, target, DateTime.MinValue));
         Assert.False(CarryTradeClosePnlLogic.IsSettlementReadyForFundingGate(after, target, target));
+    }
+
+    [Fact]
+    public void ShouldFallbackSettlementRates_OnlyAfterGrace()
+    {
+        var settled = new DateTime(2026, 7, 23, 16, 0, 0, DateTimeKind.Utc);
+
+        // До истечения grace — ждём (ещё может прийти settled rate).
+        Assert.False(CarryTradeClosePnlLogic.ShouldFallbackSettlementRates(
+            settled.AddMinutes(9), settled, 10));
+        // Ровно на grace и после — fallback.
+        Assert.True(CarryTradeClosePnlLogic.ShouldFallbackSettlementRates(
+            settled.AddMinutes(10), settled, 10));
+        Assert.True(CarryTradeClosePnlLogic.ShouldFallbackSettlementRates(
+            settled.AddHours(2), settled, 10));
+    }
+
+    [Fact]
+    public void ShouldFallbackSettlementRates_GuardsInvalidInput()
+    {
+        var settled = new DateTime(2026, 7, 23, 16, 0, 0, DateTimeKind.Utc);
+
+        Assert.False(CarryTradeClosePnlLogic.ShouldFallbackSettlementRates(
+            settled.AddHours(1), DateTime.MinValue, 10));
+        Assert.False(CarryTradeClosePnlLogic.ShouldFallbackSettlementRates(
+            settled.AddHours(1), settled, 0));
     }
 
     [Fact]

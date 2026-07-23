@@ -28,6 +28,12 @@ namespace OsEngine.Robots.Arbitrage
         private const string PnlBotName = "FundingSignalCarryTradePNLBot";
         private const int ArmedStuckAfterMinutes = 5;
 
+        // Settled rate по ноге стабильно не приходит (TradFi/односторонний перп):
+        // после grace принимаем частичные ставки (missing leg = 0), чтобы gate не залипал.
+        private const int SettlementRateFallbackGraceMinutes = 10;
+        // Троттлинг диагностики ожидания settled rate (до fallback) — 1 строка / N мин на пару.
+        private static readonly TimeSpan SettlementRateWaitLogThrottle = TimeSpan.FromMinutes(5);
+
         internal override string ExecutorDisplayVersion =>
             $"{FundingSignalPnlBotVersion.Version} ({FundingSignalBotVersion.LogName} {FundingSignalBotVersion.Version})";
 
@@ -419,17 +425,59 @@ namespace OsEngine.Robots.Arbitrage
 
             DateTime settledUtc = pair.TargetFundingUtc.ToUniversalTime();
 
-            if (!TryResolveSettlementRates(pair, settledUtc, out decimal rateLong, out decimal rateShort, out string rateReason))
+            if (!TryResolveSettlementRates(
+                    pair,
+                    settledUtc,
+                    out decimal rateLong,
+                    out decimal rateShort,
+                    out string rateReason,
+                    out bool longRateOk,
+                    out bool shortRateOk))
             {
-                if (ShouldLogDebug)
+                // Fallback: одна нога стабильно не отдаёт settled rate (TradFi/односторонний перп).
+                // После grace принимаем доступную ногу, отсутствующую обнуляем — иначе gate висит
+                // вечно (RDDT: short=False каждый poll), позиция не арм-ится и спамит лог.
+                bool canFallback =
+                    (longRateOk || shortRateOk) &&
+                    CarryTradeClosePnlLogic.ShouldFallbackSettlementRates(
+                        now,
+                        settledUtc,
+                        SettlementRateFallbackGraceMinutes);
+
+                if (!canFallback)
                 {
-                    SendBotLog(
-                        $"🔍 {pair.SecurityName}: settled rate не получен после settlement " +
-                        $"{settledUtc:HH:mm} UTC — {rateReason}",
-                        LogMessageType.System);
+                    if (ShouldLogDebug && ShouldLogSettlementRateWait(pair, now))
+                    {
+                        SendBotLog(
+                            $"🔍 {pair.SecurityName}: settled rate не получен после settlement " +
+                            $"{settledUtc:HH:mm} UTC — {rateReason} (ждём до fallback +{SettlementRateFallbackGraceMinutes}м)",
+                            LogMessageType.System);
+                    }
+
+                    return;
                 }
 
-                return;
+                if (!longRateOk)
+                {
+                    rateLong = 0m;
+                }
+
+                if (!shortRateOk)
+                {
+                    rateShort = 0m;
+                }
+
+                pair.FundingLong = rateLong;
+                pair.FundingShort = rateShort;
+
+                // Видимое (не debug) предупреждение — один раз на settlement (после записи gate не
+                // перезаходит), чтобы факт fallback был в истории для оптимизации.
+                SendBotLog(
+                    $"⚠️ {pair.SecurityName}: settled rate по " +
+                    $"{(longRateOk ? "short" : "long")} не пришёл +{SettlementRateFallbackGraceMinutes}м после " +
+                    $"{settledUtc:HH:mm} UTC → fallback rate=0 (TradFi/односторонний перп); " +
+                    $"funding по доступной ноге (long={rateLong:F6}, short={rateShort:F6})",
+                    LogMessageType.System);
             }
 
             if (!TryCalculateFundingPnl(pair, rateLong, rateShort, out decimal fundingPnl, out string calcReason))
@@ -492,6 +540,19 @@ namespace OsEngine.Robots.Arbitrage
                 $"📊 {pair.SecurityName}: settlement {settledUtc:HH:mm} UTC — " +
                 $"PNL_funding={fundingPnl:F4} USDT ≥ 0 → держим, след. funding {nextFunding:HH:mm} UTC",
                 LogMessageType.System);
+        }
+
+        // Троттлинг диагностики ожидания settled rate: не чаще 1 строки / SettlementRateWaitLogThrottle на пару.
+        private bool ShouldLogSettlementRateWait(CarryTradePair pair, DateTime now)
+        {
+            if (pair.LastSettlementRateWaitLogUtc != DateTime.MinValue &&
+                (now - pair.LastSettlementRateWaitLogUtc) < SettlementRateWaitLogThrottle)
+            {
+                return false;
+            }
+
+            pair.LastSettlementRateWaitLogUtc = now;
+            return true;
         }
 
         private void TryResyncStuckTargetFundingIfNeeded(CarryTradePair pair, DateTime now)
@@ -720,11 +781,15 @@ namespace OsEngine.Robots.Arbitrage
             DateTime settledUtc,
             out decimal rateLong,
             out decimal rateShort,
-            out string reason)
+            out string reason,
+            out bool longOk,
+            out bool shortOk)
         {
             rateLong = 0m;
             rateShort = 0m;
             reason = string.Empty;
+            longOk = false;
+            shortOk = false;
 
             if (!CarryTradePairCoinGuard.TryGetCoin(pair, out string coin))
             {
@@ -744,7 +809,7 @@ namespace OsEngine.Robots.Arbitrage
             Connections.UpdateFundingFromOsEngine(tLong, coin, pair.LongExIdx, now);
             Connections.UpdateFundingFromOsEngine(tShort, coin, pair.ShortExIdx, now);
 
-            bool longOk = CarryTradeSettledFundingRateResolver.TryResolveRateFraction(
+            longOk = CarryTradeSettledFundingRateResolver.TryResolveRateFraction(
                 tLong.Funding?.CurrentValue ?? 0m,
                 tLong.Funding?.PreviousValue ?? 0m,
                 tLong.Funding?.PreviousFundingTime ?? DateTime.MinValue,
@@ -754,7 +819,7 @@ namespace OsEngine.Robots.Arbitrage
                 settledUtc,
                 out rateLong);
 
-            bool shortOk = CarryTradeSettledFundingRateResolver.TryResolveRateFraction(
+            shortOk = CarryTradeSettledFundingRateResolver.TryResolveRateFraction(
                 tShort.Funding?.CurrentValue ?? 0m,
                 tShort.Funding?.PreviousValue ?? 0m,
                 tShort.Funding?.PreviousFundingTime ?? DateTime.MinValue,

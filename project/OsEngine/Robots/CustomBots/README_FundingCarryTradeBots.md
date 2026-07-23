@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.8`, **Executor PNL `v1.3.108`** (CarryTradeCore `v1.6.122`), FundingSignals `v1.3.2`, **Smart Money Scanner `v1.2.0` / Executor `v1.4.3`**, **ManagerBot `v1.0.7`**. MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.8`, **Executor PNL `v1.3.109`** (CarryTradeCore `v1.6.123`), FundingSignals `v1.3.2`, **Smart Money Scanner `v1.2.0` / Executor `v1.4.3`**, **ManagerBot `v1.0.7`**. MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -797,11 +797,22 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.7** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.122** |
-| FundingSignalCarryTradePNLBot | **1.3.108** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.123** |
+| FundingSignalCarryTradePNLBot | **1.3.109** |
 | FundingSignalsService | **1.3.1** |
 | SmartMoneyDivergenceScannerBot / ExecutorBot | **1.2.0 / 1.4.2** |
 | Microsoft.Playwright | 1.50.0 |
+
+### Carry v1.6.123 / PNL v1.3.109 (2026-07-23) — settlement gate throttle + fallback
+
+**Инцидент (23.07):** открытая пара RDDT (TradFi-перп, short-нога без settled funding rate) → `TryResolveSettlementRates` каждый poll возвращал `short=False`, `LastProcessedSettlementUtc` не двигался, funding-gate залипал: **2268 строк** `🔍 RDDT: settled rate не получен` за день + позиция не арм-илась.
+
+**Что сделано:**
+- **Throttle** диагностики ожидания: `ShouldLogSettlementRateWait` пишет `🔍 … settled rate не получен` не чаще **1 раз / 5 мин** на пару (поле `CarryTradePair.LastSettlementRateWaitLogUtc`, по-прежнему под `ShouldLogDebug`).
+- **Fallback** для gate: если хотя бы одна нога отдала settled rate и прошло **≥10 мин** от settlement (`CarryTradeClosePnlLogic.ShouldFallbackSettlementRates`) — принимаем доступную ногу, отсутствующую обнуляем (`rate=0`), пишем **видимое** `⚠️ … fallback rate=0 (TradFi/односторонний перп)` один раз на settlement, записываем settlement и двигаем `LastProcessedSettlementUtc` → gate перестаёт крутиться, позиция обрабатывается (hold/arm) по доступной ноге.
+- Порог `SettlementRateFallbackGraceMinutes=10`, троттл `SettlementRateWaitLogThrottle=5м` — константы PNL-бота; `ShouldFallbackSettlementRates` покрыт unit-тестами.
+
+**Память:** +1 `DateTime` на паре; без новых коллекций/таймеров/подписок.
 
 ### Carry v1.6.122 / PNL v1.3.108 (2026-07-22) — realized close-slippage log
 

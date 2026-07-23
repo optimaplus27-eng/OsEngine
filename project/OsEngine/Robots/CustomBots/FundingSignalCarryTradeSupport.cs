@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.122";
+        public const string Version = "1.6.123";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -46,7 +46,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.108";
+        public const string Version = "1.3.109";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -4085,6 +4085,24 @@ namespace OsEngine.Robots.Arbitrage
         }
 
         /// <summary>
+        /// Settled rate по ноге стабильно не приходит (TradFi/односторонний перп): по истечении
+        /// grace-периода от settlement переходим на fallback (missing leg = 0), чтобы funding-gate
+        /// не залипал вечно и позиция обрабатывалась по доступной ноге.
+        /// </summary>
+        public static bool ShouldFallbackSettlementRates(
+            DateTime nowUtc,
+            DateTime settledUtc,
+            int graceMinutes)
+        {
+            if (settledUtc.Year <= 1970 || graceMinutes <= 0)
+            {
+                return false;
+            }
+
+            return nowUtc.ToUniversalTime() >= settledUtc.ToUniversalTime().AddMinutes(graceMinutes);
+        }
+
+        /// <summary>
         /// Следующий funding после только что прошедшего settlement.
         /// </summary>
         public static DateTime GetNextFundingUtcAfterSettlement(
@@ -7385,6 +7403,7 @@ namespace OsEngine.Robots.Arbitrage
             pair.CloseRefShort = 0m;
             pair.CloseSlippageLoggedLong = false;
             pair.CloseSlippageLoggedShort = false;
+            pair.LastSettlementRateWaitLogUtc = DateTime.MinValue;
         }
 
         public static void ClearOpeningInProgressFlagsOnly(CarryTradePair pair)
@@ -8776,6 +8795,10 @@ namespace OsEngine.Robots.Arbitrage
         public decimal CloseRefShort { get; set; }
         public bool CloseSlippageLoggedLong { get; set; }
         public bool CloseSlippageLoggedShort { get; set; }
+
+        // Троттлинг диагностики «settled rate не получен»: не спамить каждый poll,
+        // пока ждём settled rate ноги (или до fallback). Runtime-only.
+        public DateTime LastSettlementRateWaitLogUtc { get; set; }
 
         // Объём (qty) в монетах, зафиксированный при открытии. Нужен боту-наследнику
         // FundingSignalCarryTradePNLBot для расчёта PNL_trading при закрытии (в т.ч. в paper-режиме,
