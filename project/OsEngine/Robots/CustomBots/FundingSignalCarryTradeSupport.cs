@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.124";
+        public const string Version = "1.6.125";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -46,7 +46,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.110";
+        public const string Version = "1.3.111";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -7229,6 +7229,50 @@ namespace OsEngine.Robots.Arbitrage
 
         public static readonly TimeSpan OnlineForceAttemptThrottle = TimeSpan.FromSeconds(30);
         public static readonly TimeSpan OfflineForceAttemptThrottle = TimeSpan.FromMinutes(2);
+
+        /// <summary>
+        /// Одиночная неликвидная нога (напр. tokenized-stock перп) может залипнуть offline, пока
+        /// биржа в целом «здорова» → exchange-level watchdog её не трогает. После длинной паузы —
+        /// server-level reconnect биржи этой ноги (крайняя мера, сильно throttled).
+        /// </summary>
+        public static readonly TimeSpan OfflineLegServerReconnectAfter = TimeSpan.FromMinutes(15);
+        public static readonly TimeSpan OfflineLegServerReconnectThrottle = TimeSpan.FromMinutes(15);
+
+        /// <summary>
+        /// Отправлять close-ордер можно только по подключённой ноге: на offline-вкладке
+        /// CloseAtMarket лишь даёт «Подключение к торговой площадке отсутствует» и спамит лог.
+        /// </summary>
+        public static bool CanSubmitCloseOrder(bool tabConnected)
+        {
+            return tabConnected;
+        }
+
+        public static bool ShouldEscalateOfflineLegServerReconnect(
+            DateTime offlineSinceUtc,
+            DateTime nowUtc,
+            DateTime lastEscalationUtc,
+            TimeSpan escalateAfter,
+            TimeSpan throttle)
+        {
+            if (offlineSinceUtc.Year <= 1970 || escalateAfter <= TimeSpan.Zero)
+            {
+                return false;
+            }
+
+            if ((nowUtc - offlineSinceUtc) < escalateAfter)
+            {
+                return false;
+            }
+
+            if (lastEscalationUtc.Year > 1970
+                && throttle > TimeSpan.Zero
+                && (nowUtc - lastEscalationUtc) < throttle)
+            {
+                return false;
+            }
+
+            return true;
+        }
 
         public static bool ShouldForceMarketWhileOffline(
             DateTime closingOrFirstSeenUtc,

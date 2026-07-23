@@ -3583,6 +3583,92 @@ namespace OsEngine.Robots.Arbitrage
             }
         }
 
+        // Fix A (offline-leg escalation): последний server-level reconnect на биржу застрявшей ноги.
+        private readonly Dictionary<string, DateTime> _offlineLegServerReconnectUtc =
+            new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+
+        private static IServer ResolveTabServer(BotTabSimple tab)
+        {
+            if (tab?.Connector == null)
+            {
+                return null;
+            }
+
+            List<IServer> servers = ServerMaster.GetServers();
+            if (servers == null)
+            {
+                return null;
+            }
+
+            for (int i = 0; i < servers.Count; i++)
+            {
+                IServer server = servers[i];
+                if (server.ServerType == tab.Connector.ServerType &&
+                    string.Equals(server.ServerNameAndPrefix, tab.Connector.ServerFullName, StringComparison.Ordinal))
+                {
+                    return server;
+                }
+            }
+
+            return null;
+        }
+
+        /// <summary>
+        /// Fix A: если нога с открытой позицией залипла offline дольше грейса, а exchange-level
+        /// watchdog её не поднял (одиночный неликвид &lt; 50% вкладок) — StopServer/StartServer
+        /// биржи этой ноги. Крайняя мера, throttle на биржу. Возвращает true, если reconnect запущен.
+        /// </summary>
+        public bool MaybeEscalateOfflineLegServerReconnect(BotTabSimple tab, DateTime offlineSinceUtc)
+        {
+            if (_shared.IsDisposed || tab == null)
+            {
+                return false;
+            }
+
+            IServer server = ResolveTabServer(tab);
+            if (server == null)
+            {
+                return false;
+            }
+
+            string key = !string.IsNullOrWhiteSpace(server.ServerNameAndPrefix)
+                ? server.ServerNameAndPrefix
+                : server.ServerType.ToString();
+
+            DateTime now = DateTime.UtcNow;
+            _offlineLegServerReconnectUtc.TryGetValue(key, out DateTime last);
+            if (!CarryTradeOrphanForceCloseLogic.ShouldEscalateOfflineLegServerReconnect(
+                    offlineSinceUtc,
+                    now,
+                    last,
+                    CarryTradeOrphanForceCloseLogic.OfflineLegServerReconnectAfter,
+                    CarryTradeOrphanForceCloseLogic.OfflineLegServerReconnectThrottle))
+            {
+                return false;
+            }
+
+            _offlineLegServerReconnectUtc[key] = now;
+            try
+            {
+                server.StopServer();
+                server.StartServer();
+                _bot.SendBotLog(
+                    $"🩺 Offline-leg escalation [{key}]: StopServer→StartServer " +
+                    $"(нога {tab.Connector?.SecurityName ?? tab.TabName} offline ≥" +
+                    $"{CarryTradeOrphanForceCloseLogic.OfflineLegServerReconnectAfter.TotalMinutes:F0}м, " +
+                    $"exchange-watchdog не поднял)",
+                    LogMessageType.System);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                _bot.SendBotLog(
+                    $"⚠️ Offline-leg escalation [{key}]: {ex.Message}",
+                    LogMessageType.Error);
+                return false;
+            }
+        }
+
         /// <summary>
         /// Форсированное переподключение вкладки: EventsIsOn + Connector.ReconnectHard
         /// (пересоздаёт candle series / market depth после reconnect биржи).

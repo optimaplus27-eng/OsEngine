@@ -1233,27 +1233,26 @@ namespace OsEngine.Robots.Arbitrage
                 // Fix A: инициируем переподключение вкладки ноги (IsConnected=false ← _mySeries не пересоздан).
                 _connections.ForceReconnectTab(tab);
 
-                // Offline: ждём OfflineReconnectGrace, не штормим market на 3-мин online deadline.
-                if (!CarryTradeOrphanForceCloseLogic.ShouldForceCloseNow(
-                        tabConnected: false,
-                        closingSinceUtc: pair.ClosingSinceUtc,
-                        nowUtc: DateTime.UtcNow,
-                        onlineForceAfter: ForceCloseAfter,
-                        offlineGrace: CarryTradeOrphanForceCloseLogic.OfflineReconnectGrace))
+                // Fix A (эскалация): одиночный неликвид (напр. tokenized-stock перп) может залипнуть
+                // offline, пока биржа в целом «здорова» — поднимаем server-level reconnect как крайнюю меру.
+                _connections.MaybeEscalateOfflineLegServerReconnect(tab, pair.ClosingSinceUtc);
+
+                // Fix B: order-канал недоступен, пока вкладка ноги offline — CloseAtMarket только даст
+                // «Подключение к торговой площадке отсутствует» и засорит лог каждый poll. НЕ отправляем
+                // ордер, ждём reconnect; пользователю — один ORPHAN-алерт для ручной проверки.
+                if (CarryTradeOrphanForceCloseLogic.ShouldForceMarketWhileOffline(
+                        pair.ClosingSinceUtc,
+                        DateTime.UtcNow,
+                        CarryTradeOrphanForceCloseLogic.OfflineReconnectGrace))
                 {
-                    WarnCloseSkippedThrottled(pair, tab);
-                    return false;
+                    AlertOrphanOnce(pair, tab, positions);
                 }
 
-                if (!ShouldAttemptForceClose(pair, tab, tabConnected: false))
-                {
-                    return false;
-                }
-
-                AlertOrphanOnce(pair, tab, positions);
-                useForceMarket = true;
+                WarnCloseSkippedThrottled(pair, tab);
+                return false;
             }
-            else if (forceClose && !ShouldAttemptForceClose(pair, tab, tabConnected: true))
+
+            if (forceClose && !ShouldAttemptForceClose(pair, tab, tabConnected: true))
             {
                 return false;
             }
@@ -1448,10 +1447,11 @@ namespace OsEngine.Robots.Arbitrage
             double waitMin = CarryTradeOrphanForceCloseLogic.OfflineReconnectGrace.TotalMinutes;
             _bot.SendUserLog(
                 $"🛑 ORPHAN {pair.SecurityName}: нога {security} offline ≥{waitMin:F0} мин " +
-                $"({numbers}). Форс-закрытие по рынку; проверьте позицию вручную.");
+                $"({numbers}). Order-канал недоступен — бот переподключает и закроет автоматически " +
+                $"после reconnect; проверьте позицию вручную.");
             _bot.SendBotLog(
-                $"🛑 ORPHAN {pair.SecurityName}: форс-закрытие ноги {security} ({numbers}) — IsConnected=false, " +
-                $"offline grace {waitMin:F0}м истёк",
+                $"🛑 ORPHAN {pair.SecurityName}: нога {security} ({numbers}) offline ≥{waitMin:F0}м — " +
+                $"close отложен до reconnect (order-канал недоступен, market не отправляем)",
                 LogMessageType.Error);
         }
 

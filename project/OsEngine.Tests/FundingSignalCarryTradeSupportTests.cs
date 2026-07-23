@@ -18,14 +18,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.124", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.125", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.110", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.111", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -1056,6 +1056,43 @@ public class FundingSignalCarryTradeSupportTests
         Assert.Equal(
             CarryTradeOrphanForceCloseLogic.OnlineForceAttemptThrottle,
             CarryTradeOrphanForceCloseLogic.ForceAttemptThrottle(tabConnected: true));
+    }
+
+    [Fact]
+    public void CloseOrder_NotSubmittedWhileLegOffline()
+    {
+        // Fix B: на offline-вкладке ордер не отправляем (CloseAtMarket дал бы только Error).
+        Assert.False(CarryTradeOrphanForceCloseLogic.CanSubmitCloseOrder(tabConnected: false));
+        Assert.True(CarryTradeOrphanForceCloseLogic.CanSubmitCloseOrder(tabConnected: true));
+    }
+
+    [Fact]
+    public void OfflineLegServerReconnect_EscalatesAfterGrace_AndThrottles()
+    {
+        DateTime offlineSince = new DateTime(2026, 7, 23, 14, 45, 0, DateTimeKind.Utc);
+        TimeSpan after = CarryTradeOrphanForceCloseLogic.OfflineLegServerReconnectAfter;
+        TimeSpan throttle = CarryTradeOrphanForceCloseLogic.OfflineLegServerReconnectThrottle;
+
+        // До грейса — не эскалируем.
+        Assert.False(CarryTradeOrphanForceCloseLogic.ShouldEscalateOfflineLegServerReconnect(
+            offlineSince, offlineSince.AddMinutes(10), DateTime.MinValue, after, throttle));
+
+        // После грейса, первый раз — эскалируем.
+        Assert.True(CarryTradeOrphanForceCloseLogic.ShouldEscalateOfflineLegServerReconnect(
+            offlineSince, offlineSince.Add(after), DateTime.MinValue, after, throttle));
+
+        // Внутри throttle после предыдущей эскалации — нет.
+        DateTime lastEsc = offlineSince.Add(after);
+        Assert.False(CarryTradeOrphanForceCloseLogic.ShouldEscalateOfflineLegServerReconnect(
+            offlineSince, lastEsc.AddMinutes(5), lastEsc, after, throttle));
+
+        // После throttle — снова можно.
+        Assert.True(CarryTradeOrphanForceCloseLogic.ShouldEscalateOfflineLegServerReconnect(
+            offlineSince, lastEsc.Add(throttle), lastEsc, after, throttle));
+
+        // Невалидный offlineSince — нет.
+        Assert.False(CarryTradeOrphanForceCloseLogic.ShouldEscalateOfflineLegServerReconnect(
+            default, offlineSince.Add(after), DateTime.MinValue, after, throttle));
     }
 
     [Fact]

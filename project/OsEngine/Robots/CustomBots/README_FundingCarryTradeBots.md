@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.8`, **Executor PNL `v1.3.110`** (CarryTradeCore `v1.6.124`), FundingSignals `v1.3.2`, **Smart Money Scanner `v1.2.0` / Executor `v1.4.3`**, **ManagerBot `v1.0.7`**. MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.8`, **Executor PNL `v1.3.111`** (CarryTradeCore `v1.6.125`), FundingSignals `v1.3.2`, **Smart Money Scanner `v1.2.0` / Executor `v1.4.3`**, **ManagerBot `v1.0.7`**. MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -797,11 +797,22 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.7** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.124** |
-| FundingSignalCarryTradePNLBot | **1.3.110** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.125** |
+| FundingSignalCarryTradePNLBot | **1.3.111** |
 | FundingSignalsService | **1.3.1** |
 | SmartMoneyDivergenceScannerBot / ExecutorBot | **1.2.0 / 1.4.2** |
 | Microsoft.Playwright | 1.50.0 |
+
+### Carry v1.6.125 / PNL v1.3.111 (2026-07-23) — offline-leg close hardening (RDDT)
+
+**Первопричина (23.07, разбор логов):** пара RDDT = long `RDDT-USDT-SWAP` (OKX) + short `RDDTUSDT` (**BitGet**). BitGet перестал отдавать market-data (~13:00; последняя строка server-лога 13:00:24), в `14:53` health-чек показал **bitget 7/7 stale**. RDDTUSDT (tokenized-stock перп, тонкая ликвидность, 5 переподписок за час) в `14:45` ушёл offline. Через 8 мин orphan-grace бот слал market force-close **на offline-вкладку** → OsEngine отбивал `Операция не возможна. Подключение к торговой площадке отсутствует` каждые 2 мин, а сама пара висела в `close in progress` (спам трёх диагностик — троттлится с v1.6.124).
+
+**Что сделано (полный фикс):**
+- **(B) Не отправляем ордер по offline-ноге.** В `FundingSignalPositionLifecycle.CloseTabPositions` при `!tab.IsConnected` `CloseAtMarket` больше **не вызывается** (он лишь плодил `Error`): бот переподключает вкладку и ждёт reconnect; ордер уходит, как только нога снова online. Пользователю — один `🛑 ORPHAN`-алерт для ручной проверки (переформулирован: без ложного «форс-закрытие по рынку»). Хелпер `CarryTradeOrphanForceCloseLogic.CanSubmitCloseOrder(tabConnected)`.
+- **(A) Эскалация залипшей одиночной ноги.** Exchange-level watchdog поднимает биржу только при ≥50% stale-вкладок — один неликвид (RDDT) под порог не попадает и висит бесконечно. Новый `ConnectionManager.MaybeEscalateOfflineLegServerReconnect(tab, offlineSince)`: если нога с открытой позицией offline ≥**15 мин**, делает `StopServer→StartServer` биржи этой ноги (крайняя мера, throttle **15 мин/биржа**, ключ = имя сервера — bounded). Решение чистое: `CarryTradeOrphanForceCloseLogic.ShouldEscalateOfflineLegServerReconnect(...)` (unit-тесты).
+- **(C) Детектор staleness не трогали** намеренно — правка порога маскировала бы реальные обрывы; проблему одиночного неликвида решает таргет-эскалация (A).
+
+**Память:** +1 `Dictionary<string,DateTime>` в ConnectionManager (ключ = биржа, ~4-5 записей, как соседние health-словари) — без таймеров/подписок.
 
 ### Carry v1.6.124 / PNL v1.3.110 (2026-07-23) — offline-leg diag throttle
 
