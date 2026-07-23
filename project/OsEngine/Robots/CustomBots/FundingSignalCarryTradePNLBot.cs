@@ -56,6 +56,38 @@ namespace OsEngine.Robots.Arbitrage
             public DateTime PriceUnknownSinceUtc = DateTime.MinValue;
             public DateTime LastStuckLogUtc = DateTime.MinValue;
             public DateTime LastBookReconnectUtc = DateTime.MinValue;
+            // Троттлинг повторяющихся armed-диагностик при пустом стакане/offline-ноге.
+            public DateTime LastFundingMarkFallbackLogUtc = DateTime.MinValue;
+            public DateTime LastArmedExitFallbackLogUtc = DateTime.MinValue;
+        }
+
+        // Armed-диагностики (пустой стакан / mark=entry) повторяются каждый poll — троттлим на монету.
+        private static readonly TimeSpan ArmedFallbackLogThrottle = TimeSpan.FromMinutes(5);
+
+        private ArmedExitDiagnostics GetArmedDiag(CarryTradePair pair)
+        {
+            string key = pair?.SecurityName ?? string.Empty;
+            if (!_armedExitDiagnostics.TryGetValue(key, out ArmedExitDiagnostics diag))
+            {
+                diag = new ArmedExitDiagnostics();
+                if (!string.IsNullOrWhiteSpace(key))
+                {
+                    _armedExitDiagnostics[key] = diag;
+                }
+            }
+
+            return diag;
+        }
+
+        private static bool ThrottlePassed(ref DateTime lastUtc, DateTime now, TimeSpan interval)
+        {
+            if (lastUtc != DateTime.MinValue && (now - lastUtc) < interval)
+            {
+                return false;
+            }
+
+            lastUtc = now;
+            return true;
         }
 
         public FundingSignalCarryTradePNLBot(string name, StartProgram startProgram)
@@ -384,9 +416,13 @@ namespace OsEngine.Robots.Arbitrage
 
             if (!string.IsNullOrEmpty(priceFallback) && ShouldLogDebug)
             {
-                SendBotLog(
-                    $"ℹ️ {pair.SecurityName}: funding mark fallback ({priceFallback})",
-                    LogMessageType.System);
+                ArmedExitDiagnostics diag = GetArmedDiag(pair);
+                if (ThrottlePassed(ref diag.LastFundingMarkFallbackLogUtc, DateTime.UtcNow, ArmedFallbackLogThrottle))
+                {
+                    SendBotLog(
+                        $"ℹ️ {pair.SecurityName}: funding mark fallback ({priceFallback})",
+                        LogMessageType.System);
+                }
             }
 
             bool includeShort = CarryTradePnlLogic.ShouldSubtractShortLegFunding(
@@ -935,12 +971,16 @@ namespace OsEngine.Robots.Arbitrage
 
             if ((!string.IsNullOrEmpty(fallbackKind) || usedShortAskFallback) && ShouldLogDebug)
             {
-                string detail = string.IsNullOrEmpty(fallbackKind)
-                    ? "askShort=0→bidShort"
-                    : fallbackKind;
-                SendBotLog(
-                    $"ℹ️ {pair.SecurityName}: armed exit — fallback ({detail})",
-                    LogMessageType.System);
+                ArmedExitDiagnostics diag = GetArmedDiag(pair);
+                if (ThrottlePassed(ref diag.LastArmedExitFallbackLogUtc, DateTime.UtcNow, ArmedFallbackLogThrottle))
+                {
+                    string detail = string.IsNullOrEmpty(fallbackKind)
+                        ? "askShort=0→bidShort"
+                        : fallbackKind;
+                    SendBotLog(
+                        $"ℹ️ {pair.SecurityName}: armed exit — fallback ({detail})",
+                        LogMessageType.System);
+                }
             }
 
             decimal feeLong = CommissionPercents[pair.LongExIdx].ValueDecimal / 100m;

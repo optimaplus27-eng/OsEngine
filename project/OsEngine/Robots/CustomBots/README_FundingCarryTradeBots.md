@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.8`, **Executor PNL `v1.3.109`** (CarryTradeCore `v1.6.123`), FundingSignals `v1.3.2`, **Smart Money Scanner `v1.2.0` / Executor `v1.4.3`**, **ManagerBot `v1.0.7`**. MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.8`, **Executor PNL `v1.3.110`** (CarryTradeCore `v1.6.124`), FundingSignals `v1.3.2`, **Smart Money Scanner `v1.2.0` / Executor `v1.4.3`**, **ManagerBot `v1.0.7`**. MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -797,11 +797,21 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.7** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.123** |
-| FundingSignalCarryTradePNLBot | **1.3.109** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.124** |
+| FundingSignalCarryTradePNLBot | **1.3.110** |
 | FundingSignalsService | **1.3.1** |
 | SmartMoneyDivergenceScannerBot / ExecutorBot | **1.2.0 / 1.4.2** |
 | Microsoft.Playwright | 1.50.0 |
+
+### Carry v1.6.124 / PNL v1.3.110 (2026-07-23) — offline-leg diag throttle
+
+**Инцидент (23.07):** после fix settlement-gate у RDDT рынок-дата коннектор residual-ноги ушёл в offline. Пара застряла в закрытии, и три диагностики повторялись каждый poll (~10с): `🎯 … закрытие RDDT (close in progress — residual leg)` (79+ строк), `ℹ️ ERA: funding mark fallback` (585), `ℹ️ ERA: armed exit — fallback` (584), `ℹ️ RDDT: funding mark fallback` (232) — журнал забивался.
+
+**Что сделано (только логи, поведение close/PNL не тронуто):**
+- **Close-deadline** `🎯 {HH:mm} UTC — закрытие {coin} ({reason})` — троттл **1 раз / 1 мин** на пару через существующий `LogThrottlePassed` + новый словарь `_lastCloseDeadlineLog` (base-бот). Сам `TryCloseSinglePair` вызывается **каждый** poll — троттлится только строка лога.
+- **Armed** `ℹ️ … funding mark fallback` и `ℹ️ … armed exit — fallback` — троттл **1 раз / 5 мин** на монету через существующий pruned-словарь `_armedExitDiagnostics` (+2 поля `LastFundingMarkFallbackLogUtc` / `LastArmedExitFallbackLogUtc`, helper `GetArmedDiag` + `ThrottlePassed`). Обе строки по-прежнему под `ShouldLogDebug`.
+
+**Память:** +1 `Dictionary<string,DateTime>` в base-боте (чистится в reset, как соседние) + 2 `DateTime`-поля на уже существующем pruned-diag; новых таймеров/подписок нет.
 
 ### Carry v1.6.123 / PNL v1.3.109 (2026-07-23) — settlement gate throttle + fallback
 

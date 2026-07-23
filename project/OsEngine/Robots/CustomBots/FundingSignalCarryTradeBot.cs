@@ -149,6 +149,7 @@ namespace OsEngine.Robots.Arbitrage
         private static readonly TimeSpan RepeatLogThrottle = TimeSpan.FromMinutes(1);
         private readonly Dictionary<string, DateTime> _lastEntryWaitLog = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, DateTime> _lastCloseIncompleteLog = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, DateTime> _lastCloseDeadlineLog = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, DateTime> _lastFundingWindowAttemptLog = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<DateTime, HashSet<string>> _bookRejectedBySettlementUtc =
             new Dictionary<DateTime, HashSet<string>>();
@@ -2255,9 +2256,15 @@ namespace OsEngine.Robots.Arbitrage
 
                 pair.LastCloseReason = closeReason;
 
-                SendBotLog(
-                    $"🎯 {now:HH:mm} UTC — закрытие {pair.SecurityName} ({closeReason})",
-                    LogMessageType.System);
+                // Троттлинг: при застрявшей residual-ноге (offline) close повторяется каждый poll —
+                // не спамить «🎯 … закрытие» (сам close вызывается безусловно ниже).
+                if (LogThrottlePassed(_lastCloseDeadlineLog, pair.SecurityName))
+                {
+                    SendBotLog(
+                        $"🎯 {now:HH:mm} UTC — закрытие {pair.SecurityName} ({closeReason})",
+                        LogMessageType.System);
+                }
+
                 _shared.State = SignalBotState.Closing;
 
                 if (!Trade.TryCloseSinglePair(pair))
@@ -2388,6 +2395,7 @@ namespace OsEngine.Robots.Arbitrage
             _lastEntryWaitLog.Clear();
             _lastFundingWindowAttemptLog.Clear();
             _lastCloseIncompleteLog.Clear();
+            _lastCloseDeadlineLog.Clear();
             Connections.ClearFundingCaches();
 
             _shared.State = SignalBotState.Cooldown;
@@ -2866,6 +2874,7 @@ namespace OsEngine.Robots.Arbitrage
                 _lastEntryWaitLog.Clear();
             _lastFundingWindowAttemptLog.Clear();
                 _lastCloseIncompleteLog.Clear();
+                _lastCloseDeadlineLog.Clear();
                 _coinLastCloseUtc.Clear();
                 _coinOpenTimesUtc.Clear();
                 _shared.LastHandleCandleCallByTab.Clear();
