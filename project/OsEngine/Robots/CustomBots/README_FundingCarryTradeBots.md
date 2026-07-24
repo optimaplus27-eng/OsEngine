@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.8`, **Executor PNL `v1.3.113`** (CarryTradeCore `v1.6.127`), FundingSignals `v1.3.2`, **Smart Money Scanner `v1.2.0` / Executor `v1.4.3`**, **ManagerBot `v1.0.7`**. MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.8`, **Executor PNL `v1.3.114`** (CarryTradeCore `v1.6.128`), FundingSignals `v1.3.2`, **Smart Money Scanner `v1.2.0` / Executor `v1.4.3`**, **ManagerBot `v1.0.7`**. MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -797,11 +797,34 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.7** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.127** |
-| FundingSignalCarryTradePNLBot | **1.3.113** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.128** |
+| FundingSignalCarryTradePNLBot | **1.3.114** |
 | FundingSignalsService | **1.3.1** |
 | SmartMoneyDivergenceScannerBot / ExecutorBot | **1.2.0 / 1.4.2** |
 | Microsoft.Playwright | 1.50.0 |
+
+### Carry v1.6.128 / PNL v1.3.114 (2026-07-24) — multi-entry per settlement (ловим больше окон)
+
+**Разбор 25 дней логов** (474 settlement-окна, скрипт `.cursor/log_extract/analyze_windows.py`):
+
+| Метрика | Значение |
+|---|---|
+| Открытий | 178 (0.38/окно, 31% окон с открытием) |
+| PNL открытых сделок | медиана 0.109%, среднее 0.190%, max 1.147% |
+| Отсев `PNL ниже минимума` | **58.4%** — из них **98% реально убыточны** (медиана −0.085%) |
+| Отсев `REST 429 backoff` | 10.1% (маргинально: дубли убыточных + один BitGet L/S endpoint) |
+| Отсев `1 вход в settlement` | 0.8% (37 случаев за 25 дней) |
+
+**Выводы:**
+- **`Min PNL %` снижать нельзя** — 98% отсеянных порогом убыточны; даже обнуление порога добавит кандидата лишь в ~30 из 326 пустых окон, и все с PNL ≈ 0 (после проскальзывания — минус).
+- **429 — косметика** по деньгам.
+- **Единственный резерв окон** — правило «1 вход в settlement» при открытых позициях (37 прошедших порог кандидатов заблокированы). Упирается в **капитал** (баланс ≈ $390 на 4 биржи).
+
+**Сделано (опт-ин, торговочувствительно):** параметр **`Max Best-PNL Entries With Open`** (Open Filters, default **1** = прежнее поведение, диапазон 1..10). Булев «слот занят» заменён счётчиком:
+- `_shared.BestPnlOpenCountInSettlement` + `IsBestPnlSettlementSlotFull(last, count, settlement, maxEntries)`;
+- `RegisterBestPnlOpen(settlementUtc)` — сброс счётчика на новом settlement / инкремент.
+
+До N разных монет за settlement открываются на последующих поллингах (~9с): уже открытые монеты исключаются из `passed/ranked` ещё до relaxed-пути, поэтому каждый следующий poll берёт следующего лучшего кандидата со свежими guard'ами. Реальный потолок ограничен свободным капиталом — `ExecuteOpenPositions` → `TryGetBalanceFilterReason` безопасно скипает входы без баланса (не падают). **При default=1 поведение не меняется** — чтобы ловить больше окон, поднимите параметр (напр. 2–3) с учётом капитала.
 
 ### Carry v1.6.127 / PNL v1.3.113 (2026-07-24) — инструментирование источников 429
 

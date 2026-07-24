@@ -88,6 +88,7 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterString _perExchangeCoinMode;
         private StrategyParameterString _globalCoinMode;
         private StrategyParameterBool _allowBestPnlWithOpenPosition;
+        private StrategyParameterInt _maxBestPnlEntriesWithOpen;
         private StrategyParameterInt _coinReentryCooldownMin;
         private StrategyParameterInt _maxCoinEntriesPer24h;
         private StrategyParameterBool _limitExchangeDirectionSlots;
@@ -214,6 +215,7 @@ namespace OsEngine.Robots.Arbitrage
         internal StrategyParameterString PerExchangeCoinMode => _perExchangeCoinMode;
         internal StrategyParameterString GlobalCoinMode => _globalCoinMode;
         internal StrategyParameterBool AllowBestPnlWithOpenPosition => _allowBestPnlWithOpenPosition;
+        internal StrategyParameterInt MaxBestPnlEntriesWithOpen => _maxBestPnlEntriesWithOpen;
         internal StrategyParameterInt CoinReentryCooldownMin => _coinReentryCooldownMin;
         internal StrategyParameterInt MaxCoinEntriesPer24h => _maxCoinEntriesPer24h;
         internal StrategyParameterBool LimitExchangeDirectionSlots => _limitExchangeDirectionSlots;
@@ -502,6 +504,12 @@ namespace OsEngine.Robots.Arbitrage
                 "Allow Best PNL With Open Position",
                 false,
                 openFilters);
+            // Сколько Best-PNL-входов разрешено за один settlement при уже открытых позициях.
+            // 1 = прежнее поведение («1 вход в settlement»). >1 — ловим больше окон: бот через
+            // последующие поллинги открывает до N разных монет за settlement, каждую со свежими
+            // guard'ами (баланс/направление-слоты/лимиты монеты). Реальный потолок всё равно
+            // ограничен свободным капиталом (balance-filter в ExecuteOpenPositions).
+            _maxBestPnlEntriesWithOpen = CreateParameter("Max Best-PNL Entries With Open", 1, 1, 10, 1, openFilters);
             // После закрытия пары — пауза перед новым входом в ту же монету (не OpeningFail-cooldown).
             _coinReentryCooldownMin = CreateParameter("Coin Reentry Cooldown (min)", 90, 0, 720, 15, openFilters);
             // Скользящее окно 24ч UTC: сколько раз можно открыть одну монету (0 = без лимита).

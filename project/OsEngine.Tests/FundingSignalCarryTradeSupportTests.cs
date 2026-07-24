@@ -18,14 +18,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.127", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.128", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.113", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.114", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -3763,6 +3763,28 @@ public class FundingSignalCarryTradeSupportTests
         Assert.False(CarryTradeOpeningRollbackLogic.IsBestPnlSettlementSlotTaken(
             settlement,
             settlement.AddHours(1)));
+    }
+
+    [Fact]
+    public void BestPnlSettlementSlotFull_RespectsMaxEntries()
+    {
+        var settlement = new DateTime(2026, 7, 15, 4, 0, 0, DateTimeKind.Utc);
+
+        // maxEntries = 1 → как прежде: после 1 входа слот заполнен.
+        Assert.False(CarryTradeOpeningRollbackLogic.IsBestPnlSettlementSlotFull(DateTime.MinValue, 0, settlement, 1));
+        Assert.True(CarryTradeOpeningRollbackLogic.IsBestPnlSettlementSlotFull(settlement, 1, settlement, 1));
+
+        // maxEntries = 3 → заполнен только при count >= 3.
+        Assert.False(CarryTradeOpeningRollbackLogic.IsBestPnlSettlementSlotFull(settlement, 1, settlement, 3));
+        Assert.False(CarryTradeOpeningRollbackLogic.IsBestPnlSettlementSlotFull(settlement, 2, settlement, 3));
+        Assert.True(CarryTradeOpeningRollbackLogic.IsBestPnlSettlementSlotFull(settlement, 3, settlement, 3));
+
+        // Другой settlement → счётчик неактуален, слот свободен независимо от count.
+        Assert.False(CarryTradeOpeningRollbackLogic.IsBestPnlSettlementSlotFull(
+            settlement, 5, settlement.AddHours(1), 3));
+
+        // maxEntries <= 0 нормализуется к 1.
+        Assert.True(CarryTradeOpeningRollbackLogic.IsBestPnlSettlementSlotFull(settlement, 1, settlement, 0));
     }
 
     [Fact]

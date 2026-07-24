@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.127";
+        public const string Version = "1.6.128";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -46,7 +46,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.113";
+        public const string Version = "1.3.114";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -7717,6 +7717,30 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return lastOpenSettlementUtc.ToUniversalTime() == settlementUtc.ToUniversalTime();
+        }
+
+        /// <summary>
+        /// True если для данного settlement уже открыто >= maxEntries relaxed Best-PNL-with-open входов.
+        /// maxEntries&lt;=1 — прежнее поведение (ровно 1 вход в settlement). Если settlement другой/новый —
+        /// счётчик неактуален (false), новый settlement стартует с чистого лимита.
+        /// </summary>
+        public static bool IsBestPnlSettlementSlotFull(
+            DateTime lastOpenSettlementUtc,
+            int openCountInSettlement,
+            DateTime settlementUtc,
+            int maxEntries)
+        {
+            if (maxEntries < 1)
+            {
+                maxEntries = 1;
+            }
+
+            if (!IsBestPnlSettlementSlotTaken(lastOpenSettlementUtc, settlementUtc))
+            {
+                return false;
+            }
+
+            return openCountInSettlement >= maxEntries;
         }
 
         /// <param name="protectForeignPortfolioResidual">

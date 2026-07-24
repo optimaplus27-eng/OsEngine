@@ -177,11 +177,13 @@ namespace OsEngine.Robots.Arbitrage
 
                 if (relaxAgainstOpen &&
                     TryResolveSettlementUtcForOpenGuard(targetPair, now, out DateTime settlementUtc) &&
-                    CarryTradeOpeningRollbackLogic.IsBestPnlSettlementSlotTaken(
+                    CarryTradeOpeningRollbackLogic.IsBestPnlSettlementSlotFull(
                         _shared.LastBestPnlBatchOpenSettlementUtc,
-                        settlementUtc))
+                        _shared.BestPnlOpenCountInSettlement,
+                        settlementUtc,
+                        _bot.MaxBestPnlEntriesWithOpen.ValueInt))
                 {
-                    skipReason = "best-pnl-with-open: уже 1 вход в settlement";
+                    skipReason = $"best-pnl-with-open: достигнут лимит {_bot.MaxBestPnlEntriesWithOpen.ValueInt} вход(ов) в settlement";
                     LogDebug($"🔍 {targetPair.SecurityName}: {skipReason}");
                     return false;
                 }
@@ -215,7 +217,7 @@ namespace OsEngine.Robots.Arbitrage
                 if (relaxAgainstOpen &&
                     TryResolveSettlementUtcForOpenGuard(targetPair, now, out DateTime firedSettlementUtc))
                 {
-                    _shared.LastBestPnlBatchOpenSettlementUtc = firedSettlementUtc;
+                    RegisterBestPnlOpen(firedSettlementUtc);
                 }
 
                 if (_bot.UsePaperTrading.ValueBool)
@@ -522,16 +524,19 @@ namespace OsEngine.Robots.Arbitrage
             Dictionary<string, string> skippedReasons)
         {
             DateTime settlementUtc = targetFundingUtc.ToUniversalTime();
-            if (CarryTradeOpeningRollbackLogic.IsBestPnlSettlementSlotTaken(
+            if (CarryTradeOpeningRollbackLogic.IsBestPnlSettlementSlotFull(
                     _shared.LastBestPnlBatchOpenSettlementUtc,
-                    settlementUtc))
+                    _shared.BestPnlOpenCountInSettlement,
+                    settlementUtc,
+                    _bot.MaxBestPnlEntriesWithOpen.ValueInt))
             {
                 foreach (CarryTradeOpenCandidate candidate in passed)
                 {
                     if (CarryTradePairCoinGuard.TryGetCoin(candidate.Pair, out string coin) &&
                         !openedCoins.Contains(coin))
                     {
-                        skippedReasons[coin] = "best-pnl-with-open: уже 1 вход в settlement";
+                        skippedReasons[coin] =
+                            $"best-pnl-with-open: достигнут лимит {_bot.MaxBestPnlEntriesWithOpen.ValueInt} вход(ов) в settlement";
                     }
                 }
 
@@ -579,12 +584,17 @@ namespace OsEngine.Robots.Arbitrage
                      string.Equals(c.Pair.SecurityName, winner.SecurityName, StringComparison.OrdinalIgnoreCase));
             decimal winnerPnl = winnerCandidate?.Pnl ?? winner.EstimatedPnl;
 
+            int maxEntries = Math.Max(1, _bot.MaxBestPnlEntriesWithOpen.ValueInt);
+            int entryNoInSettlement = CarryTradeOpeningRollbackLogic.IsBestPnlSettlementSlotTaken(
+                _shared.LastBestPnlBatchOpenSettlementUtc, settlementUtc)
+                ? _shared.BestPnlOpenCountInSettlement + 1
+                : 1;
             _bot.SendBotLog(
                 $"⭐ Settlement {settlementUtc:HH:mm} UTC — batch {passed.Count}/{pairsInSettlementCount} " +
-                $"прошли фильтры; relaxed Best PNL with open → 1 вход: {winner.SecurityName} pnl={winnerPnl:F3}%",
+                $"прошли фильтры; relaxed Best PNL with open → вход {entryNoInSettlement}/{maxEntries}: {winner.SecurityName} pnl={winnerPnl:F3}%",
                 LogMessageType.System);
             _bot.SendBotLog(
-                $"🔓 Best PNL with open: разрешён 1 вход — {winner.SecurityName} pnl={winnerPnl:F3}%",
+                $"🔓 Best PNL with open: разрешён вход {entryNoInSettlement}/{maxEntries} — {winner.SecurityName} pnl={winnerPnl:F3}%",
                 LogMessageType.System);
             _bot.SendBotLog(
                 $"✅ {winner.SecurityName} PNL {winnerPnl:F3}% — готова к открытию (batch)",
@@ -594,8 +604,10 @@ namespace OsEngine.Robots.Arbitrage
             ExecuteOpenPositions(selected);
 
             // Слот settlement занимаем сразу при submit ордеров. Раньше live-path при
-            // OpeningInProgress выходил без метки → следующий poll (~9с) пускал второй вход.
-            _shared.LastBestPnlBatchOpenSettlementUtc = settlementUtc;
+            // OpeningInProgress выходил без метки → следующий poll (~9с) пускал лишний вход.
+            // Счётчик: до maxEntries входов за settlement (следующие монеты — на последующих поллингах,
+            // т.к. уже открытые исключаются из passed/ranked ещё до этого метода).
+            RegisterBestPnlOpen(settlementUtc);
             openedCoins.Add(winnerCoin);
 
             if (_bot.UsePaperTrading.ValueBool)
@@ -2074,6 +2086,22 @@ namespace OsEngine.Robots.Arbitrage
             pair.PnlPriorityScore = priority.PnlScore;
             pair.SpreadPriorityScore = priority.SpreadScore;
             pair.LiquidityPriorityScore = priority.LiquidityScore;
+        }
+
+        /// <summary>
+        /// Зафиксировать relaxed Best-PNL вход в текущем settlement: при смене settlement счётчик
+        /// сбрасывается, иначе инкрементируется (лимит Max Best-PNL Entries With Open).
+        /// </summary>
+        private void RegisterBestPnlOpen(DateTime settlementUtc)
+        {
+            if (!CarryTradeOpeningRollbackLogic.IsBestPnlSettlementSlotTaken(
+                    _shared.LastBestPnlBatchOpenSettlementUtc, settlementUtc))
+            {
+                _shared.BestPnlOpenCountInSettlement = 0;
+            }
+
+            _shared.LastBestPnlBatchOpenSettlementUtc = settlementUtc;
+            _shared.BestPnlOpenCountInSettlement++;
         }
 
         private void ExecuteOpenPositions(List<CarryTradePair> pairs)
