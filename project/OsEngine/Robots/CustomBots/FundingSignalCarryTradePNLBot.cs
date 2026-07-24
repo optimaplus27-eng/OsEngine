@@ -491,11 +491,13 @@ namespace OsEngine.Robots.Arbitrage
                     out bool longRateOk,
                     out bool shortRateOk))
             {
-                // Fallback: одна нога стабильно не отдаёт settled rate (TradFi/односторонний перп).
-                // После grace принимаем доступную ногу, отсутствующую обнуляем — иначе gate висит
-                // вечно (RDDT: short=False каждый poll), позиция не арм-ится и спамит лог.
+                // Fallback: нога(и) стабильно не отдаёт settled rate (TradFi/односторонний перп).
+                // После grace принимаем доступные ноги, отсутствующие обнуляем — иначе gate висит
+                // вечно и спамит лог. Покрывает и случай, когда обе ноги нулевые (RDDT:
+                // long=False+short=False каждый poll — токенизированная акция, funding=0 на обеих
+                // биржах): без этого (longRateOk || shortRateOk) требование одной валидной ноги
+                // блокировало fallback навсегда, settlement не записывался и позиция не арм-илась.
                 bool canFallback =
-                    (longRateOk || shortRateOk) &&
                     CarryTradeClosePnlLogic.ShouldFallbackSettlementRates(
                         now,
                         settledUtc,
@@ -529,11 +531,15 @@ namespace OsEngine.Robots.Arbitrage
 
                 // Видимое (не debug) предупреждение — один раз на settlement (после записи gate не
                 // перезаходит), чтобы факт fallback был в истории для оптимизации.
+                string missingLegs =
+                    !longRateOk && !shortRateOk ? "long+short (обе ноги)"
+                    : !longRateOk ? "long"
+                    : "short";
                 SendBotLog(
                     $"⚠️ {pair.SecurityName}: settled rate по " +
-                    $"{(longRateOk ? "short" : "long")} не пришёл +{SettlementRateFallbackGraceMinutes}м после " +
+                    $"{missingLegs} не пришёл +{SettlementRateFallbackGraceMinutes}м после " +
                     $"{settledUtc:HH:mm} UTC → fallback rate=0 (TradFi/односторонний перп); " +
-                    $"funding по доступной ноге (long={rateLong:F6}, short={rateShort:F6})",
+                    $"funding по доступным ногам (long={rateLong:F6}, short={rateShort:F6})",
                     LogMessageType.System);
             }
 

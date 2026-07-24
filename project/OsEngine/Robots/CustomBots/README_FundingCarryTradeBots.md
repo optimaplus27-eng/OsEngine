@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.8`, **Executor PNL `v1.3.114`** (CarryTradeCore `v1.6.128`), FundingSignals `v1.3.2`, **Smart Money Scanner `v1.2.0` / Executor `v1.4.3`**, **ManagerBot `v1.0.7`**. MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.8`, **Executor PNL `v1.3.115`** (CarryTradeCore `v1.6.128`), FundingSignals `v1.3.2`, **Smart Money Scanner `v1.2.0` / Executor `v1.4.3`**, **ManagerBot `v1.0.7`**. MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -803,6 +803,23 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | SmartMoneyDivergenceScannerBot / ExecutorBot | **1.2.0 / 1.4.2** |
 | Microsoft.Playwright | 1.50.0 |
 
+### PNL v1.3.115 (2026-07-24) — settlement gate fallback при обеих нулевых ногах (RDDT unstuck)
+
+**Инцидент:** позиция RDDT (pos#711/712, открыта 22.07) висела бесконечно. Пара — OKX `RDDT-USDT-SWAP` + Binance `RDDTUSDT` (токенизированная акция, funding = 0 на **обеих** биржах). `CarryTradeSettledFundingRateResolver.TryResolveRateFraction` трактует нулевую ставку как «данных нет» → каждый poll `long=False, short=False`.
+
+Fallback из v1.3.109 требовал `(longRateOk || shortRateOk)` — хотя бы одну валидную ногу. При двух нулях условие `canFallback` было навсегда `false`, поэтому `LastProcessedSettlementUtc` не двигался, settlement не записывался, а лог спамил `🔍 RDDT: … (ждём до fallback +10м)` бесконечно. Подтверждено циклами settlement 08:00 и 16:00 UTC 24.07 (на 16:25 всё ещё «ждём»).
+
+**Сделано** (`TryProcessFundingSettlementGate`):
+- Из `canFallback` убрано требование `(longRateOk || shortRateOk)` — теперь это только `ShouldFallbackSettlementRates(now, settledUtc, 10м)`. После grace обе отсутствующие ноги обнуляются (`rate=0`), settlement записывается, gate двигается, позиция обрабатывается штатно (hold/arm).
+- Текст `⚠️`-предупреждения теперь корректно указывает пропавшие ноги: `long+short (обе ноги)` / `long` / `short`.
+
+Ожидаемый лог после перезапуска (вместо бесконечного `🔍 …`):
+```
+⚠️ RDDT: settled rate по long+short (обе ноги) не пришёл +10м после HH:00 UTC → fallback rate=0 (TradFi/односторонний перп); funding по доступным ногам (long=0.000000, short=0.000000)
+```
+
+> **Проверка памяти (v1.3.115):** чисто. Изменение не вводит новых коллекций / event-подписок / таймеров; `_armedExitDiagnostics` чистится `PruneArmedExitDiagnostics`, `_pendingSettlementSnapshots` очищается на flush. Фикс, наоборот, устраняет бесконечное переоткрытие gate по RDDT.
+
 ### Carry v1.6.128 / PNL v1.3.114 (2026-07-24) — multi-entry per settlement (ловим больше окон)
 
 **Разбор 25 дней логов** (474 settlement-окна, скрипт `.cursor/log_extract/analyze_windows.py`):
@@ -887,7 +904,7 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 
 **Что сделано:**
 - **Throttle** диагностики ожидания: `ShouldLogSettlementRateWait` пишет `🔍 … settled rate не получен` не чаще **1 раз / 5 мин** на пару (поле `CarryTradePair.LastSettlementRateWaitLogUtc`, по-прежнему под `ShouldLogDebug`).
-- **Fallback** для gate: если хотя бы одна нога отдала settled rate и прошло **≥10 мин** от settlement (`CarryTradeClosePnlLogic.ShouldFallbackSettlementRates`) — принимаем доступную ногу, отсутствующую обнуляем (`rate=0`), пишем **видимое** `⚠️ … fallback rate=0 (TradFi/односторонний перп)` один раз на settlement, записываем settlement и двигаем `LastProcessedSettlementUtc` → gate перестаёт крутиться, позиция обрабатывается (hold/arm) по доступной ноге.
+- **Fallback** для gate: как только прошло **≥10 мин** от settlement (`CarryTradeClosePnlLogic.ShouldFallbackSettlementRates`) — принимаем доступные ноги, отсутствующие обнуляем (`rate=0`), пишем **видимое** `⚠️ … fallback rate=0 (TradFi/односторонний перп)` один раз на settlement, записываем settlement и двигаем `LastProcessedSettlementUtc` → gate перестаёт крутиться, позиция обрабатывается (hold/arm). Покрывает и случай, когда **обе** ноги нулевые (напр. RDDT — токенизированная акция с funding=0 на обеих биржах: `long=False+short=False` каждый poll); ранее требование `(longRateOk || shortRateOk)` блокировало fallback навсегда и gate висел бесконечно.
 - Порог `SettlementRateFallbackGraceMinutes=10`, троттл `SettlementRateWaitLogThrottle=5м` — константы PNL-бота; `ShouldFallbackSettlementRates` покрыт unit-тестами.
 
 **Память:** +1 `DateTime` на паре; без новых коллекций/таймеров/подписок.
