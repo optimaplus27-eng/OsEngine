@@ -2567,10 +2567,14 @@ namespace OsEngine.Robots.Arbitrage
                 FetchMarketMetrics = false
             };
 
-            decimal liveLs = ExchangeMarketMetricsFetcher.TryFetchLsRatioAccounts(
-                exchangeId,
-                stdSymbol,
-                fetchOptions);
+            decimal liveLs;
+            using (ExchangeRestThrottle.BeginSource("entry-squeeze-ls"))
+            {
+                liveLs = ExchangeMarketMetricsFetcher.TryFetchLsRatioAccounts(
+                    exchangeId,
+                    stdSymbol,
+                    fetchOptions);
+            }
 
             decimal resolved = CarryTradeLegMetricsLogic.ResolveShortLegLsAccountsForEntry(pair, liveLs);
 

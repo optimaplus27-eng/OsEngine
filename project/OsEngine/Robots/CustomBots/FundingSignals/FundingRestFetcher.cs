@@ -1019,6 +1019,7 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
             // exchangeInfo/instruments-info). У funding-границы уступает бюджет хоста сигнальному
             // сканеру/executor, чтобы не спровоцировать 429 и не «съесть» окно открытия.
             using (ExchangeRestThrottle.BeginBackgroundScope())
+            using (ExchangeRestThrottle.BeginSource("catalog"))
             {
                 foreach (string exchangeId in exchangeIds.Where(x => !string.IsNullOrWhiteSpace(x)))
                 {

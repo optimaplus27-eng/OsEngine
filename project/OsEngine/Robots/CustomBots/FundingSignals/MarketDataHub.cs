@@ -182,6 +182,115 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
             return max <= 0 ? 0 : Random.Shared.Next(0, max + 1);
         }
 
+        // ── Инструментирование источников 429 ───────────────────────────────────────────
+        // Цель: точно понять, КТО ловит 429 в окне открытия (scan / entry-squeeze L/S /
+        // oi-exit refresh / catalog), чтобы чинить прицельно. Тег операции протекает через
+        // AsyncLocal; при 429 агрегируем хиты по «tag|host|endpoint». Бот периодически
+        // сбрасывает отчёт в лог через DrainThrottleReport().
+
+        private static readonly AsyncLocal<string> _sourceTag = new AsyncLocal<string>();
+
+        private static readonly ConcurrentDictionary<string, int> _throttleHits =
+            new ConcurrentDictionary<string, int>(StringComparer.Ordinal);
+
+        /// <summary>Текущий тег источника REST (для диагностики 429). Пусто → "untagged".</summary>
+        public static string CurrentSourceTag => _sourceTag.Value;
+
+        /// <summary>
+        /// Пометить вложенную REST-активность тегом источника (scan / entry-squeeze / oi-exit …)
+        /// для диагностики 429. Не влияет на приоритет (см. BeginBackgroundScope).
+        /// </summary>
+        public static IDisposable BeginSource(string tag)
+        {
+            string prev = _sourceTag.Value;
+            _sourceTag.Value = tag;
+            return new SourceTagToken(prev);
+        }
+
+        private sealed class SourceTagToken : IDisposable
+        {
+            private readonly string _previous;
+            private bool _disposed;
+
+            public SourceTagToken(string previous)
+            {
+                _previous = previous;
+            }
+
+            public void Dispose()
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+
+                _disposed = true;
+                _sourceTag.Value = _previous;
+            }
+        }
+
+        /// <summary>Путь URL без query/хоста (для группировки 429 по типу эндпоинта).</summary>
+        public static string ExtractEndpoint(string url)
+        {
+            if (string.IsNullOrWhiteSpace(url))
+            {
+                return "?";
+            }
+
+            string s = url;
+            int scheme = s.IndexOf("://", StringComparison.Ordinal);
+            if (scheme >= 0)
+            {
+                int pathStart = s.IndexOf('/', scheme + 3);
+                s = pathStart >= 0 ? s.Substring(pathStart) : "/";
+            }
+
+            int q = s.IndexOf('?');
+            if (q >= 0)
+            {
+                s = s.Substring(0, q);
+            }
+
+            return string.IsNullOrEmpty(s) ? "/" : s;
+        }
+
+        /// <summary>Зафиксировать 429-хит по (tag|host|endpoint) для отчёта.</summary>
+        private static void RecordThrottleHit(string url)
+        {
+            string tag = string.IsNullOrEmpty(_sourceTag.Value) ? "untagged" : _sourceTag.Value;
+            string key = string.Concat(tag, "|", ResolveHostKey(url), "|", ExtractEndpoint(url));
+            _throttleHits.AddOrUpdate(key, 1, (_, v) => v + 1);
+        }
+
+        /// <summary>
+        /// Забрать и очистить агрегат 429 (топ источников по числу хитов, одной строкой).
+        /// Пусто — если 429 не было. Бот вызывает периодически и пишет в лог.
+        /// </summary>
+        public static string DrainThrottleReport(int topN = 12)
+        {
+            if (_throttleHits.IsEmpty)
+            {
+                return string.Empty;
+            }
+
+            KeyValuePair<string, int>[] items = _throttleHits.ToArray();
+            _throttleHits.Clear();
+            Array.Sort(items, (a, b) => b.Value.CompareTo(a.Value));
+
+            var parts = new List<string>();
+            int total = 0;
+            for (int i = 0; i < items.Length; i++)
+            {
+                total += items[i].Value;
+                if (i < topN)
+                {
+                    parts.Add($"{items[i].Key}={items[i].Value}");
+                }
+            }
+
+            return $"всего {total} за период; " + string.Join("; ", parts);
+        }
+
         private static int MinIntervalForHost(string host)
         {
             switch (host)
@@ -280,6 +389,9 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
         /// <summary>Зарегистрировать 429/418: отодвинуть окно запросов к хосту на retryAfter (или дефолт).</summary>
         public static void NotifyThrottled(string url, TimeSpan? retryAfter)
         {
+            // Диагностика: зафиксировать источник 429 (tag|host|endpoint) для отчёта.
+            RecordThrottleHit(url);
+
             HostGate gate = GetGate(ResolveHostKey(url));
             TimeSpan penalty = retryAfter.HasValue && retryAfter.Value > TimeSpan.Zero
                 ? retryAfter.Value

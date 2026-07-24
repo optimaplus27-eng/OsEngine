@@ -1046,14 +1046,18 @@ namespace OsEngine.Robots.Arbitrage
                     LogMessageType.System);
                 ShortListScanWatchdogLogic.TouchHeartbeat(ref _scanFetchStartedUtc, DateTime.UtcNow);
 
-                var restResult = await FundingRestFetcher.FetchAllExchangesParallelAsync(
-                    activeExchangeIds,
-                    commissions,
-                    standardSymbols,
-                    phase1Options,
-                    cancellationToken,
-                    tradableSnapshot,
-                    maxParallelExchanges: 4).ConfigureAwait(false);
+                FundingRestFetchResult restResult;
+                using (ExchangeRestThrottle.BeginSource("scan-p1"))
+                {
+                    restResult = await FundingRestFetcher.FetchAllExchangesParallelAsync(
+                        activeExchangeIds,
+                        commissions,
+                        standardSymbols,
+                        phase1Options,
+                        cancellationToken,
+                        tradableSnapshot,
+                        maxParallelExchanges: 4).ConfigureAwait(false);
+                }
 
                 cancellationToken.ThrowIfCancellationRequested();
 
@@ -1129,14 +1133,18 @@ namespace OsEngine.Robots.Arbitrage
                     ProgressEveryN = 10
                 };
 
-                var enrichResult = await FundingRestFetcher.FetchAllExchangesParallelAsync(
-                    activeExchangeIds,
-                    commissions,
-                    shortlistSymbols,
-                    phase2Options,
-                    cancellationToken,
-                    tradableSnapshot,
-                    maxParallelExchanges: 4).ConfigureAwait(false);
+                FundingRestFetchResult enrichResult;
+                using (ExchangeRestThrottle.BeginSource("scan-p2-enrich"))
+                {
+                    enrichResult = await FundingRestFetcher.FetchAllExchangesParallelAsync(
+                        activeExchangeIds,
+                        commissions,
+                        shortlistSymbols,
+                        phase2Options,
+                        cancellationToken,
+                        tradableSnapshot,
+                        maxParallelExchanges: 4).ConfigureAwait(false);
+                }
 
                 cancellationToken.ThrowIfCancellationRequested();
 

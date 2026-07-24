@@ -136,7 +136,28 @@ namespace OsEngine.Robots.Arbitrage
             EnsureFundingLedgersRestoredForOpenPairs();
             PruneArmedExitDiagnostics();
             TryRefreshOiCascadeForOpenPairs(nowUtc);
+            ReportThrottle429Sources(nowUtc);
             base.OnBeforeClosePairsCheck(nowUtc);
+        }
+
+        // Диагностика (инструментирование): раз в 60с сбрасываем агрегат источников 429 в лог,
+        // чтобы точно видеть, КТО ловит rate-limit в окне открытия (scan / entry-squeeze / oi-exit).
+        private DateTime _lastThrottle429ReportUtc = DateTime.MinValue;
+
+        private void ReportThrottle429Sources(DateTime nowUtc)
+        {
+            if (_lastThrottle429ReportUtc != DateTime.MinValue &&
+                (nowUtc - _lastThrottle429ReportUtc) < TimeSpan.FromSeconds(60))
+            {
+                return;
+            }
+
+            _lastThrottle429ReportUtc = nowUtc;
+            string report = ExchangeRestThrottle.DrainThrottleReport();
+            if (!string.IsNullOrEmpty(report))
+            {
+                SendBotLog($"🔬 429 sources: {report}", LogMessageType.System);
+            }
         }
 
         internal static void DeleteFundingLedgerForPair(CarryTradePair pair)
@@ -1205,6 +1226,7 @@ namespace OsEngine.Robots.Arbitrage
             int lookbackHours = Math.Max(_oiCascadeLookbackHours.ValueInt, 1);
 
             using (OiSnapshotBatchSession batch = OiSnapshotStore.BeginBatch(storePath))
+            using (ExchangeRestThrottle.BeginSource("oi-exit"))
             {
                 foreach (CarryTradePair pair in Connections.GetActiveTradePairsSnapshot())
                 {

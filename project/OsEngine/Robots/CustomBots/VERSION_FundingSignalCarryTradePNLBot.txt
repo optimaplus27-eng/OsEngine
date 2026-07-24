@@ -1,10 +1,11 @@
 FundingSignalCarryTradePNLBot (production executor)
-Version: 1.3.112
+Version: 1.3.113
 Platform: OsEngine 2.0.1.8
-Date: 2026-07-23
+Date: 2026-07-24
 
-Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.126
+Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.127
 
+Changes: v1.3.113 — core v1.6.127 429-source instrumentation: PNL-бот раз в 60с сбрасывает агрегат источников 429 в лог («🔬 429 sources: tag|host|endpoint=N»). Теги: scan-p1/scan-p2-enrich, catalog, entry-squeeze-ls, oi-exit. Цель — точно локализовать live-REST в окне открытия (v1.6.126 не сработал: 429 не от скана/фона), затем чинить прицельно.
 Changes: v1.3.112 — core v1.6.126 open-batch smoothing (ExchangeRestThrottle A+B+C): джиттер слотов + «тихое окно» у funding-границы (фон ×4 / сигнал ×1.5) + фоновый scope для планового refresh каталогов. Меньше 429 в момент settlement → open-gate реже отсеивает монеты, ловим больше окон открытия. Funding-скан не паузится.
 Changes: v1.3.111 — core v1.6.125 offline-leg close hardening: don't submit market close on an offline leg (kills "Подключение отсутствует" Error spam), wait for reconnect; escalate stuck single illiquid leg to server-level reconnect (15m grace, throttled).
 Changes: v1.3.110 — core v1.6.124 offline-leg diag throttle: close-deadline "🎯 … закрытие" 1/min per pair + armed "funding mark fallback" / "armed exit — fallback" 1/5min per coin. Stops RDDT-offline spam; close still runs each poll.

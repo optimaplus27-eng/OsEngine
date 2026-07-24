@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.8`, **Executor PNL `v1.3.112`** (CarryTradeCore `v1.6.126`), FundingSignals `v1.3.2`, **Smart Money Scanner `v1.2.0` / Executor `v1.4.3`**, **ManagerBot `v1.0.7`**. MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.8`, **Executor PNL `v1.3.113`** (CarryTradeCore `v1.6.127`), FundingSignals `v1.3.2`, **Smart Money Scanner `v1.2.0` / Executor `v1.4.3`**, **ManagerBot `v1.0.7`**. MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -797,11 +797,31 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.7** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.126** |
-| FundingSignalCarryTradePNLBot | **1.3.112** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.127** |
+| FundingSignalCarryTradePNLBot | **1.3.113** |
 | FundingSignalsService | **1.3.1** |
 | SmartMoneyDivergenceScannerBot / ExecutorBot | **1.2.0 / 1.4.2** |
 | Microsoft.Playwright | 1.50.0 |
+
+### Carry v1.6.127 / PNL v1.3.113 (2026-07-24) — инструментирование источников 429
+
+**Зачем:** проверка окна 08:00 UTC на v1.6.126 показала, что сглаживание (A+B+C) **не снизило 429** — в окне 07:59 из 50 монет 29 отсеяно по `REST 429 backoff`. Разбор логов:
+
+- Скан v140 идёт по расписанию **:35**, phase2 enrich завершается к **:42** — в окне 07:55–08:00 сканер **не работает** (следующий :36 след. часа), catch-up-скана нет.
+- Плановый refresh каталогов (Background) в окно **не попадает**.
+- **Второго процесса нет** (OsEngine один) → 429 генерирует **сам процесс**.
+
+Значит `A/B/C` целили в скан/фон, а реальный источник — **live-REST executor'а во время оценки кандидатов в самом окне**: `ResolveShortLegLsAccountsForSqueeze` → `TryFetchLsRatioAccounts` (L/S squeeze) и `TryRefreshOiCascadeForOpenPairs` → `TryFetchOpenInterestContracts` (OI cascade exit). Entry OI-cascade читает OI **из CSV** (`oi_24h_change_long`), не live.
+
+**Сделано — диагностический слой в `ExchangeRestThrottle`** (чинить прицельно по факту):
+
+- `BeginSource(tag)` — AsyncLocal тег операции (протекает по await/Task.Run).
+- `RecordThrottleHit` в `NotifyThrottled` агрегирует 429 по `tag|host|ExtractEndpoint(url)`.
+- `DrainThrottleReport()` — топ источников одной строкой + очистка.
+- Теги расставлены: `scan-p1` / `scan-p2-enrich` (сканер), `catalog` (refresh каталогов), `entry-squeeze-ls` (executor L/S), `oi-exit` (executor OI refresh).
+- PNL-бот в `OnBeforeClosePairsCheck` → `ReportThrottle429Sources` раз в 60с пишет `🔬 429 sources: …`.
+
+После следующего окна в логе будет видно точное распределение 429 по источникам → тогда точечный фикс (кэш вместо live / throttle / Background для конкретного пути). Примечание: большинство 429-монет в 08:00 UTC — TradFi (акции), которые всё равно отсеяны по `tradfi-session` (рынок США закрыт); реальные потери — несколько крипто-альтов. Чистые функции (`ExtractEndpoint`, `DrainThrottleReport`) покрыты unit-тестами. Память: +1 `ConcurrentDictionary` (очищается при Drain) + AsyncLocal `string`.
 
 ### Carry v1.6.126 / PNL v1.3.112 (2026-07-23) — сглаживание open-batch (ловим больше окон открытия)
 

@@ -191,6 +191,55 @@ public class MarketDataHubTests
         Assert.Equal(0, ExchangeRestThrottle.ComputeJitterMs(100, 0));
     }
 
+    [Theory]
+    [InlineData("https://fapi.binance.com/futures/data/globalLongShortAccountRatio?symbol=BTCUSDT&period=5m", "/futures/data/globalLongShortAccountRatio")]
+    [InlineData("https://www.okx.com/api/v5/public/open-interest?instId=BTC-USDT-SWAP", "/api/v5/public/open-interest")]
+    [InlineData("https://api.bitget.com/api/v2/mix/market/ticker", "/api/v2/mix/market/ticker")]
+    [InlineData("", "?")]
+    public void Throttle_ExtractEndpoint_StripsHostAndQuery(string url, string expected)
+    {
+        Assert.Equal(expected, ExchangeRestThrottle.ExtractEndpoint(url));
+    }
+
+    [Fact]
+    public void Throttle_SourceTag_SetsAndRestores()
+    {
+        ExchangeRestThrottle.DrainThrottleReport(); // очистить возможный хвост
+        Assert.True(string.IsNullOrEmpty(ExchangeRestThrottle.CurrentSourceTag));
+
+        using (ExchangeRestThrottle.BeginSource("scan-p1"))
+        {
+            Assert.Equal("scan-p1", ExchangeRestThrottle.CurrentSourceTag);
+
+            using (ExchangeRestThrottle.BeginSource("oi-exit"))
+            {
+                Assert.Equal("oi-exit", ExchangeRestThrottle.CurrentSourceTag);
+            }
+
+            Assert.Equal("scan-p1", ExchangeRestThrottle.CurrentSourceTag);
+        }
+
+        Assert.True(string.IsNullOrEmpty(ExchangeRestThrottle.CurrentSourceTag));
+    }
+
+    [Fact]
+    public void Throttle_DrainReport_AggregatesByTagHostEndpoint_ThenClears()
+    {
+        ExchangeRestThrottle.DrainThrottleReport(); // сброс
+
+        using (ExchangeRestThrottle.BeginSource("entry-squeeze-ls"))
+        {
+            ExchangeRestThrottle.NotifyThrottled("https://api.bitget.com/api/v2/mix/market/ticker?x=1", null);
+            ExchangeRestThrottle.NotifyThrottled("https://api.bitget.com/api/v2/mix/market/ticker?x=2", null);
+        }
+
+        string report = ExchangeRestThrottle.DrainThrottleReport();
+        Assert.Contains("entry-squeeze-ls|bitget|/api/v2/mix/market/ticker=2", report);
+
+        // После слива счётчик очищен.
+        Assert.Equal(string.Empty, ExchangeRestThrottle.DrainThrottleReport());
+    }
+
     [Fact]
     public void Throttle_BackgroundScope_SetsAndRestoresAmbientFlag()
     {
