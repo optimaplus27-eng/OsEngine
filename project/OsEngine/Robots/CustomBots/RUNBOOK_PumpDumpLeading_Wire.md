@@ -1,7 +1,7 @@
 # Pump/Dump Leading — подключение бирж / screener / калибровка
 
 Версии: Scanner/Executor **0.3.0**, Collector **0.1.1**.  
-TEST OsEngine: `.\scripts\Start-TestOsEngine.ps1` (live из другого каталога не трогать).
+Старт OsEngine: `.\scripts\Start-TestOsEngine.ps1` (single-instance guard — откажет, если уже запущен другой `OsEngine.exe`).
 
 ---
 
@@ -109,7 +109,7 @@ TEST OsEngine: `.\scripts\Start-TestOsEngine.ps1` (live из другого ка
 Когда есть ≥1–2 суток снапшотов (лучше 7–14):
 
 ```powershell
-cd "C:\OsEngine-master — TEST"
+cd "C:\OsEngine-master"
 .\scripts\Invoke-PumpDumpCalibration.ps1
 # опции:
 .\scripts\Invoke-PumpDumpCalibration.ps1 -LookbackDays 14 -HorizonMinutes 60 -MinMovePct 1.5

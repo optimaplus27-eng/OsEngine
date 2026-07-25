@@ -1,4 +1,5 @@
-# Repo: OsEngine-master — TEST only. Do not kill OsEngine.exe from C:\OsEngine-master (live pricePNL).
+# Single-instance topology: one OsEngine tree. Stop/Start scripts target this tree's OsEngine.exe by path
+# (not a global taskkill).
 param(
     [switch]$SkipBuild,
     [switch]$SkipLaunch,
@@ -19,7 +20,7 @@ $endUtc = $startUtc.AddHours(24)
 $manifest = Join-Path $ReportDir "smart_money_phase4_manifest.txt"
 
 if (-not $SkipBuild) {
-    Write-Host "Stopping TEST OsEngine only (TEST repo)..."
+    Write-Host "Stopping OsEngine from this tree (matched by path)..."
     & (Join-Path $PSScriptRoot "Stop-TestOsEngine.ps1") -WaitSeconds 15
     Start-Sleep -Seconds 1
     Write-Host "Building OsEngine (Debug)..."

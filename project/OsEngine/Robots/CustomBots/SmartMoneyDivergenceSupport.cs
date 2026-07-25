@@ -18,7 +18,7 @@ namespace OsEngine.Robots.Arbitrage
     public static class SmartMoneyDivergenceVersion
     {
         public const string ScannerVersion = "1.4.0";
-        public const string ExecutorVersion = "1.7.1";
+        public const string ExecutorVersion = "1.7.2";
         public const string ScannerBotName = "SmartMoneyDivergenceScannerBot";
         public const string ExecutorBotName = "SmartMoneyDivergenceExecutorBot";
     }

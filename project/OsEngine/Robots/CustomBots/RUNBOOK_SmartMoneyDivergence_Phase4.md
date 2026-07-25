@@ -39,7 +39,7 @@ dotnet build project\OsEngine\OsEngine.csproj -c Debug
 Или bat: `project\OsEngine\bin\Debug\start_test_osengine_robots_light.bat`  
 Или: `.\scripts\Start-SmartMoneyPhase4.ps1` (build + Start-TestOsEngine).
 
-**Не использовать** `taskkill /F /IM OsEngine.exe` — убьёт и live pricePNL.
+**Не использовать** `taskkill /F /IM OsEngine.exe` — грубое снятие процесса; используйте `Stop-TestOsEngine.ps1` (по пути дерева).
 
 Создать каталоги (если нет):
 

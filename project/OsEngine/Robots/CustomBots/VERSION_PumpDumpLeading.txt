@@ -3,11 +3,12 @@ Platform: OsEngine 2.0.1.8
 Date: 2026-07-25
 
 Scanner: PumpDumpLeadingScannerBot 0.4.0
-Executor: PumpDumpLeadingExecutorBot 0.5.1
+Executor: PumpDumpLeadingExecutorBot 0.5.2
 Support: PumpDumpLeadingSignalSupport / PumpDumpExecutorSupport
 
 CSV: C:\FundingArbitrageSignalsBot\data\signals\pump_dump_signals.csv
 
+v0.5.2 Executor: общий слой `MarketDataHub` — single-instance актуализация (`BackgroundQuietFactor` 4.0→2.0; убрана модель TEST↔live из шапки/доков). Память: без новых коллекций.
 v0.5.1 Executor: offline-connector close hardening (перенос из FundingSignal v1.6.125 / Fix B).
   Перед `CloseAtMarket` во всех путях закрытия (обычный exit, TradFi halt force-close, paper-sync close
   чужих PD_-позиций) — проверка `tab.IsConnected`: на офлайн-вкладке ордер лишь порождает

@@ -5,10 +5,11 @@
 | Роль | Бот | CSV |
 |------|-----|-----|
 | **Scanner (writer)** | `SmartMoneyDivergenceScannerBot` v1.4.0 | `smart_money_signals.csv` |
-| **Executor (reader)** | `SmartMoneyDivergenceExecutorBot` v1.7.1 | читает тот же файл |
+| **Executor (reader)** | `SmartMoneyDivergenceExecutorBot` v1.7.2 | читает тот же файл |
 
 Связь — только через CSV. Не смешивать с `FundingSignalCarryTradeBot` / `current.csv`.
 
+> **v1.7.2** — `MarketDataHub` single-instance: `BackgroundQuietFactor` 4.0→2.0; доки без TEST↔live. Память: без новых коллекций.  
 > **v1.7.1** — Offline-connector close hardening (порт FundingSignal v1.6.125 / Fix B): `SubmitCloseOrder` не шлёт `CloseAtMarket`/`CloseAtLimit` на офлайн-вкладку (`tab.IsConnected==false`), ждёт reconnect, лог 1/мин. Плюс обновлён общий REST-слой (`MarketDataHub`/`FundingRestFetcher`: open-batch smoothing 429 + инструментирование) и фреймворк `BotTabSimple.Delete()` (anti-race, фикс NRE).  
 > **v1.6.1** — `_screeners.Clear` + BotTabScreener null-safe (гонка Delete→TryCreateTab при provision).  
 > **v1.6.0** — Executor создаёт **один `BotTabScreener` на биржу** (N = `Exchange Count`, паттерн PricePNL / FundingSignalCarryTradeBot). Нельзя смешивать Binance+Bybit в одном screener. On-demand provision монет из CSV идёт на `_screeners[exchangeIndex]`.
@@ -302,7 +303,7 @@ Offline-connector close hardening (v1.7.1): если вкладка биржи o
 - Phase 4 runbook: [`RUNBOOK_SmartMoneyDivergence_Phase4.md`](RUNBOOK_SmartMoneyDivergence_Phase4.md)
 - Сборка: `dotnet build OsEngine.sln`
 
-### Память (аудит v1.7.1 executor / v1.4.0 scanner)
+### Память (аудит v1.7.2 executor / v1.4.0 scanner)
 
 | Компонент | Политика |
 |-----------|----------|
@@ -321,7 +322,7 @@ Offline-connector close hardening (v1.7.1): если вкладка биржи o
 | `_openSlots` / `TradFiHaltSinceUtc` | Clear в `DeleteBot` — halt-таймер живёт только на слоте |
 | Telegram / UI / tooltips | Dispose / GC с ботом |
 
-Аудит v1.7.1: утечек не найдено (`_lastOfflineCloseWarnUtc` bounded числом вкладок + Clear; TradFiHalt на слоте; `_dynamicTradFiBaseCoins=null`; shared TradFi maps fixed; `_screeners` Clear). Общий throttle-агрегат `_throttleHits` в `MarketDataHub` ограничен конечным набором ключей `tag|host|endpoint` (даже без `DrainThrottleReport`). Верифицировано в main 2026-07-25: сборка Debug + OsEngine.Tests (423) зелёные.
+Аудит v1.7.2: утечек не найдено (v1.7.1 bounds сохранены; v1.7.2 — только статический `BackgroundQuietFactor`, без новых коллекций). Общий throttle-агрегат `_throttleHits` в `MarketDataHub` ограничен конечным набором ключей `tag|host|endpoint` (даже без `DrainThrottleReport`).
 
 ---
 
@@ -335,17 +336,17 @@ Offline-connector close hardening (v1.7.1): если вкладка биржи o
 | `MarketMetricsHub` | Общий кэш L/S / OI / volume с TTL = гранулярности данных биржи (L/S 300с = период 5m, OI/vol 120с). Read-through/write-through в `EnrichRowAsync` и `TryFetchLsRatioAccounts`/`TryFetchOpenInterestContracts`. Убирает дубли live-запросов executor↔scanner. |
 | `SharedTradableInstrumentsRegistry` | Один общий `TradableInstrumentsCache` на процесс — каталоги инструментов тянутся 1×, а не по разу на каждого сканера. |
 
-### Межпроцессность (TEST ↔ live, один IP)
+### Разнесение расписаний сканов (single-instance)
 
-In-process слой координирует только один `OsEngine.exe`. Второй инстанс — отдельный процесс с тем же IP. Согласованное решение (без прокси): **разнести расписания сканов**, чтобы окна не совпадали, и полагаться на per-host троттл в каждом процессе.
+Штатная топология — **один** `OsEngine.exe`; слой координирует REST только внутри этого процесса. Чтобы deep-L/S окна разных сканеров ЭТОГО процесса не совпадали и не давали всплеск 429 у общего IP, разносим их по времени, а суммарный бюджет держит per-host троттл `ExchangeRestThrottle`.
 
-Рекомендуемые смещения (UTC), чтобы deep-L/S окна не пересекались:
+Рекомендуемые смещения (UTC), чтобы deep-L/S окна сканеров не пересекались:
 
-| Бот / инстанс | Scan Interval | Смещение окна скана |
+| Бот / сканер | Scan Interval | Смещение окна скана |
 |---------------|---------------|----------------------|
-| SmartMoney Scanner (TEST) | 15–20 мин | :00 / :20 / :40 |
-| PumpDump Scanner (TEST) | 15–20 мин | :07 / :27 / :47 |
-| Carry Scanner (live) | 1 час | :35 (как сейчас) |
+| SmartMoney Scanner | 15–20 мин | :00 / :20 / :40 |
+| PumpDump Scanner | 15–20 мин | :07 / :27 / :47 |
+| Carry Scanner | 1 час | :35 |
 | Catalog refresh (все) | 3×/день | разные минуты (00:45 / 08:45 / 16:45) |
 
 ### «Все монеты на 4 биржах» — согласованный режим (filtered)
@@ -356,6 +357,11 @@ In-process слой координирует только один `OsEngine.exe
 ---
 
 ## Changelog
+
+### Executor v1.7.2 (2026-07-25) — MarketDataHub single-instance
+
+- `BackgroundQuietFactor` 4.0→2.0; шапка/доки без TEST↔live
+- Память: без новых коллекций
 
 ### Scanner v1.4.0 / Executor v1.7.0 (2026-07-19) — TradFi trading
 
@@ -379,7 +385,7 @@ In-process слой координирует только один `OsEngine.exe
 
 - `MarketDataHub.cs`: `ExchangeRestThrottle` (per-host троттл + 429 backoff в единой точке REST), `MarketMetricsHub` (общий кэш L/S/OI/volume с TTL), `SharedTradableInstrumentsRegistry` (общий instrument-кэш на процесс)
 - Wire: throttle в `FundingRestFetcher.GetJsonDocumentAsync`; read/write-through в `ExchangeMarketMetricsFetcher.EnrichRowAsync` + `TryFetch*`; 3 сканера → общий instrument-кэш (без `Clear` в `DeleteBot`)
-- Фаза 3 (межпроцессно): разнесение расписаний сканов (док), один IP, без прокси
+- Разнесение расписаний сканов внутри процесса (док): окна сканеров не пересекаются, единый per-host троттл
 - Unit-тесты: `MarketDataHubTests` (13) — TTL/промах/кейс-инсенситив/host-resolve/throttle-spacing/shared-instance
 
 ### Scanner v1.3.0 (2026-07-12)

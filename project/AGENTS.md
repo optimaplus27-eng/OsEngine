@@ -20,21 +20,21 @@
 
 ## Сборка и тесты
 
-Репозиторий: **`C:\OsEngine-master — TEST`**. Live pricePNL — отдельно в `C:\OsEngine-master` (его `OsEngine.exe` **не останавливать**).
+Репозиторий: **`C:\OsEngine-master`** — единственное дерево OsEngine (single-instance; отдельного TEST-дерева больше нет). Скрипты Stop/Start работают с `OsEngine.exe` этого дерева по пути (не глобальный taskkill).
 
 ```powershell
-# Перед rebuild — только TEST-инстанс:
+# Перед rebuild — остановить OsEngine этого дерева (по пути):
 .\scripts\Stop-TestOsEngine.ps1
 
 # Сборка
 dotnet build OsEngine.sln
 
-# Старт TEST OsEngine (-robotslight); live из другого каталога не блокирует:
+# Старт OsEngine (-robotslight); single-instance guard откажет, если уже запущен другой OsEngine.exe:
 .\scripts\Start-TestOsEngine.ps1
 # или: project\OsEngine\bin\Debug\start_test_osengine_robots_light.bat
 ```
 
-Exe: `project\OsEngine\bin\Debug\OsEngine.exe` (TEST).  
+Exe: `project\OsEngine\bin\Debug\OsEngine.exe`.  
 **Не** штатный `start_osengine_robots_light.bat` (глобальный tasklist). **Не** `taskkill /F /IM OsEngine.exe`.
 
 ```bash

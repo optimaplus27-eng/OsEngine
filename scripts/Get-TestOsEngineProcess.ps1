@@ -1,4 +1,4 @@
-# Returns OsEngine.exe process from TEST build only (null if not running).
+# Returns OsEngine.exe process from THIS tree's build only (null if not running).
 $Root = Split-Path $PSScriptRoot -Parent
 $TestExeDir = (Join-Path $Root "project\OsEngine\bin\Debug")
 $normalizedDir = [System.IO.Path]::GetFullPath($TestExeDir).TrimEnd('\')

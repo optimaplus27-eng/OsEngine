@@ -1,4 +1,5 @@
-# Stop only OsEngine.exe from OsEngine-master — TEST (never touch C:\OsEngine-master).
+# Stop OsEngine.exe that belongs to THIS tree's bin\Debug (matched by path, not a global taskkill).
+# Single-instance topology: there is only one OsEngine tree now.
 param(
     [int]$WaitSeconds = 15
 )
@@ -43,5 +44,5 @@ while ([DateTime]::UtcNow -lt $deadline) {
 $remaining = Get-TestOsEngineProcesses
 if ($remaining.Count -gt 0) {
     $ids = ($remaining | ForEach-Object { $_.Id }) -join ", "
-    throw "TEST OsEngine still running (PIDs: $ids). Live instance at C:\OsEngine-master is left untouched."
+    throw "OsEngine still running (PIDs: $ids). Only the process from this tree's bin\Debug is targeted (matched by path)."
 }

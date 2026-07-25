@@ -1,19 +1,19 @@
 /*
  * Общий слой рыночных данных для всех Smart Money / Carry / PumpDump ботов ОДНОГО процесса OsEngine.
  *
- * Три статических компонента (см. согласованные Фазы 1–3 оптимизации API):
+ * Три статических компонента (оптимизация нагрузки на API, Фазы 1–2):
  *   1. ExchangeRestThrottle        — глобальный per-host троттл + backoff на 429/418.
  *                                    Единая точка: FundingRestFetcher.GetJsonDocumentAsync проходит здесь,
  *                                    поэтому все боты процесса автоматически делят бюджет лимитов биржи.
- *   2. MarketMetricsHub            — общий кэш метрик (L/S, OI, funding) с TTL по типу метрики.
+ *   2. MarketMetricsHub            — общий кэш метрик (L/S, OI, volume) с TTL по типу метрики.
  *                                    Убирает дубли live-запросов executor-ов к данным, которые сканер
  *                                    уже получил (данные L/S на биржах обновляются раз в ~5 мин).
  *   3. SharedTradableInstrumentsRegistry — один общий TradableInstrumentsCache на процесс
  *                                    (каталоги инструментов тянутся 1×, а не 3× по числу сканеров).
  *
- * ВАЖНО про межпроцессность: этот слой координирует только боты ВНУТРИ одного OsEngine.exe.
- * Второй инстанс (TEST/live) — отдельный процесс с тем же публичным IP; для него согласовано
- * разнесение расписаний сканов (staggering) + этот же троттл в каждом процессе, без прокси.
+ * Топология: single-instance — координируются только боты ВНУТРИ одного процесса OsEngine.exe.
+ * Троттл + backoff рассчитаны на общий бюджет лимитов /IP всех ботов процесса и на всплески
+ * вокруг funding-границы (settlement) от одновременных сканеров/executor-ов ЭТОГО процесса.
  */
 using System;
 using System.Collections.Concurrent;
@@ -65,10 +65,11 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
         public static bool Enabled { get; set; } = true;
 
         // ── Сглаживание батча вокруг funding-окна (A+B+C) ───────────────────────────────
-        // Цель: не ловить 429 в момент settlement (общий IP двух процессов + чужие сканеры),
-        // из-за которого open-gate отсеивает монеты («REST 429 backoff Ns») и мы пропускаем
-        // окна открытия. Три механизма: (C) джиттер рассинхронизирует всплески, (A) фон
-        // притормаживается у funding-границы, (B) фон уступает приоритетному пути.
+        // Цель: не ловить 429 в момент settlement (общий бюджет лимитов /IP одновременных
+        // сканеров и executor-ов ЭТОГО процесса), из-за которого open-gate отсеивает монеты
+        // («REST 429 backoff Ns») и мы пропускаем окна открытия. Три механизма: (C) джиттер
+        // рассинхронизирует всплески, (A) фон притормаживается у funding-границы, (B) фон
+        // уступает приоритетному пути. Калибровка — под single-instance (второго процесса нет).
 
         /// <summary>Включить «тихое окно» у funding-границы (A). true — по умолчанию.</summary>
         public static bool OpenWindowGuardEnabled { get; set; } = true;
@@ -82,8 +83,12 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
         /// <summary>Сколько после границы длится «тихое окно».</summary>
         public static TimeSpan OpenWindowPost { get; set; } = TimeSpan.FromMinutes(3);
 
-        /// <summary>Во сколько раз растягивается min-интервал ФОНА в «тихом окне».</summary>
-        public static double BackgroundQuietFactor { get; set; } = 4.0;
+        /// <summary>
+        /// Во сколько раз растягивается min-интервал ФОНА в «тихом окне».
+        /// Калибровка single-instance: 2.0 (при удалённом втором процессе всплеск у границы
+        /// вдвое меньше, чем при двух процессах на одном IP, — фон тормозим мягче).
+        /// </summary>
+        public static double BackgroundQuietFactor { get; set; } = 2.0;
 
         /// <summary>Мягкое растягивание min-интервала ПРИОРИТЕТНОГО пути в «тихом окне».</summary>
         public static double NormalQuietFactor { get; set; } = 1.5;

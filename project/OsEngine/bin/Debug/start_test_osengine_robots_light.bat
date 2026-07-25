@@ -1,6 +1,6 @@
 @echo off
-:: TEST repo only: start OsEngine/Robots light if not already running from THIS bin\Debug folder.
-:: Live instance (C:\OsEngine-master\...\bin\Debug) is not blocked.
+:: Start OsEngine/Robots light if not already running from THIS bin\Debug folder.
+:: Single-instance guard (Start-TestOsEngine.ps1) refuses if another OsEngine.exe runs (shared IP -> 429).
 setlocal
 set "PS1=%~dp0..\..\..\..\scripts\Start-TestOsEngine.ps1"
 powershell -NoProfile -ExecutionPolicy Bypass -File "%PS1%"

@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.8`, **Executor PNL `v1.3.115`** (CarryTradeCore `v1.6.128`), FundingSignals `v1.3.2`, **Smart Money Scanner `v1.2.0` / Executor `v1.4.3`**, **ManagerBot `v1.0.7`**. MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.8`, **Executor PNL `v1.3.116`** (CarryTradeCore `v1.6.129`), FundingSignals `v1.3.2`, **Smart Money Scanner `v1.4.0` / Executor `v1.7.2`**, **ManagerBot `v1.0.7`**. MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -797,11 +797,20 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.7** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.128** |
-| FundingSignalCarryTradePNLBot | **1.3.114** |
-| FundingSignalsService | **1.3.1** |
-| SmartMoneyDivergenceScannerBot / ExecutorBot | **1.2.0 / 1.4.2** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.129** |
+| FundingSignalCarryTradePNLBot | **1.3.116** |
+| FundingSignalsService | **1.3.2** |
+| SmartMoneyDivergenceScannerBot / ExecutorBot | **1.4.0 / 1.7.2** |
 | Microsoft.Playwright | 1.50.0 |
+
+### Carry v1.6.129 / PNL v1.3.116 (2026-07-25) — MarketDataHub single-instance
+
+После удаления TEST-дерева топология — один `OsEngine.exe`. Актуализация общего слоя:
+
+- `ExchangeRestThrottle.BackgroundQuietFactor` **4.0 → 2.0** (тихое окно у funding-границы мягче: всплеска второго процесса на том же IP больше нет).
+- Шапка `MarketDataHub.cs` и ops-доки: убрана модель TEST↔live / Phase-3 межпроцессный staggering; оставлено in-process разнесение сканов + single-instance guard скриптов `*-TestOsEngine.ps1`.
+
+> **Проверка памяти (v1.6.129):** чисто. Только смена статического `double` и комментарии; новых коллекций / таймеров / event-подписок нет. Bounds без изменений: `Gates` ≤ 5 хостов, `MarketMetricsHub` cap 20000 + prune, `_throttleHits` Drain 1/60с.
 
 ### Framework (2026-07-25) — `BotTabSimple.Delete()` anti-race teardown (NRE fix)
 

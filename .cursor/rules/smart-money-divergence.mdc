@@ -70,6 +70,7 @@ alwaysApply: false
 - **Funding Flip Exit**: sign flip vs entry funding, live `tab.Funding.CurrentValue`.
 - Divergence collapse (legacy entry L/S): только если SM Exit выключен.
 - PNL%: `SmartMoneyPnlLogic.CalculatePnlPct`.
+- **MarketDataHub single-instance (v1.7.2):** `BackgroundQuietFactor` 4.0→2.0; доки/шапка без TEST↔live. Память: без новых коллекций.
 - **Offline-connector close hardening (v1.7.1, порт FundingSignal v1.6.125 / Fix B):** `SubmitCloseOrder` перед отправкой ордера проверяет `tab.IsConnected`; на офлайн-вкладке `CloseAtMarket`/`CloseAtLimit` не вызываем (даёт лишь «Подключение к торговой площадке отсутствует» + спам), возвращаем `false` (retry на следующем poll), ждём reconnect. Лог троттлится 1/мин на вкладку (`MaybeLogOfflineCloseSkip`, `_lastOfflineCloseWarnUtc`). **Анти-паттерн:** слать close/market на вкладку с `IsConnected==false`.
 
 ## 5. Paper mode (v1.1.0+)
@@ -154,10 +155,10 @@ alwaysApply: false
 - **`ExchangeRestThrottle`** — глобальный per-host троттл в единой точке `FundingRestFetcher.GetJsonDocumentAsync` + backoff на 429/418. Интервалы: binance 40мс / bybit 50мс / **okx 130мс (узкое место, лимит 10/s IP)** / bitget 60мс. Не менять на более агрессивные без проверки лимитов.
 - **`MarketMetricsHub`** — общий кэш L/S/OI/volume с TTL = гранулярности биржи (L/S 300с, OI/vol 120с). Read/write-through в `EnrichRowAsync` + `TryFetchLsRatioAccounts`/`TryFetchOpenInterestContracts`. Кэшировать метрику **нельзя дольше** её биржевой гранулярности.
 - **`SharedTradableInstrumentsRegistry.Global`** — один общий `TradableInstrumentsCache`; сканеры **не** чистят его в `DeleteBot`.
-- **Фаза 3 (межпроцессно, TEST↔live, один IP):** разнести расписания сканов (SmartMoney :00/:20/:40, PumpDump :07/:27/:47, carry :35). Без прокси.
+- **Разнесение расписаний сканов (single-instance):** окна сканеров одного процесса не пересекаются (SmartMoney :00/:20/:40, PumpDump :07/:27/:47, carry :35); суммарный бюджет держит per-host троттл.
 - **«Все монеты» = filtered:** deep-L/S только по прошедшим `Min OI`/`Min Volume`; executor открывает вкладки on-demand под сигналы, не все ~1500 инструментов.
 
-## 12. Память (аудит v1.7.1)
+## 12. Память (аудит v1.7.2)
 
 | Компонент | OK |
 |-----------|-----|
@@ -197,14 +198,11 @@ alwaysApply: false
 - Paper restart: `SmartMoneyOpenPositionStore` → `♻️ SmartMoney paper restored`; не открывать дубль при restart.
 - Throttle: `вкладка не найдена` — 1 раз на symbol за сессию.
 
-### Два репозитория / два OsEngine.exe
+### Один OsEngine.exe (single-instance)
 
-| Репо | Назначение | Exe / старт |
-|------|------------|-------------|
-| `C:\OsEngine-master — TEST` | Smart Money, Phase 4 | `...\TEST\project\OsEngine\bin\Debug\OsEngine.exe` |
-| `C:\OsEngine-master` | Live pricePNL | `...\OsEngine-master\project\OsEngine\bin\Debug\OsEngine.exe` |
+Штатная топология — **один** процесс `C:\OsEngine-master\project\OsEngine\bin\Debug\OsEngine.exe` (Smart Money / carry / PumpDump в одном процессе). Отдельного TEST-дерева больше нет.
 
-**Старт TEST (правильно):** второй экземпляр разрешён, если каталог другой (live не трогаем).
+**Старт (single-instance guard):** `Start-TestOsEngine.ps1` откажется стартовать, если уже запущен другой `OsEngine.exe` (общий публичный IP → 429).
 
 ```powershell
 .\scripts\Start-TestOsEngine.ps1
@@ -216,15 +214,12 @@ alwaysApply: false
 start_test_osengine_robots_light.bat
 ```
 
-Полный путь: `C:\OsEngine-master — TEST\project\OsEngine\bin\Debug\start_test_osengine_robots_light.bat`
-
-Скрипт проверяет **только** `OsEngine.exe` из TEST `bin\Debug` (`Get-TestOsEngineProcess`).  
-Стартует с cwd=`bin\Debug` и `-robotslight`.  
-**Не** использовать штатный `start_osengine_robots_light.bat` (глобальный `tasklist` блокирует при live).  
+Скрипт проверяет `OsEngine.exe` из `bin\Debug` этого дерева (`Get-TestOsEngineProcess`), стартует с cwd=`bin\Debug` и `-robotslight`.  
+**Не** использовать штатный `start_osengine_robots_light.bat` (глобальный `tasklist`).  
 **Не** `Start-Process` exe из другого cwd.
 
-Перед rebuild: `.\scripts\Stop-TestOsEngine.ps1` (только TEST по пути).  
-**Не использовать** `taskkill /F /IM OsEngine.exe` — убьёт live-инстанс.
+Перед rebuild: `.\scripts\Stop-TestOsEngine.ps1` (останавливает `OsEngine.exe` этого дерева по пути).  
+**Не использовать** `taskkill /F /IM OsEngine.exe` — грубое снятие процесса; используйте скрипт по пути.
 
 ## 14. Roadmap (не ломать границы)
 
@@ -244,8 +239,8 @@ start_test_osengine_robots_light.bat
 - Static-коллекции позиций без prune.
 - Второй poll timer или забытый `Dispose` таймера.
 - Использовать carry Telegram token для Smart Money TG.
-- `taskkill /F /IM OsEngine.exe` при отладке Smart Money — убьёт live `C:\OsEngine-master`; только `Stop-TestOsEngine.ps1`.
-- Штатный `start_osengine_robots_light.bat` для TEST — глобальный tasklist; использовать `Start-TestOsEngine.ps1` / `start_test_osengine_robots_light.bat`.
+- `taskkill /F /IM OsEngine.exe` при отладке — грубое снятие процесса; используйте `Stop-TestOsEngine.ps1` (по пути дерева).
+- Штатный `start_osengine_robots_light.bat` (глобальный tasklist) — использовать `Start-TestOsEngine.ps1` / `start_test_osengine_robots_light.bat`.
 - Торговать TradFi при Skip=Off **без** session/halt гейтов.
 - Manual/CoinGlass universe при Skip On без фильтра TradFi.
 

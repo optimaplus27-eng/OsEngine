@@ -32,7 +32,7 @@ function Get-OsEngineProcessInfos {
 }
 
 if (-not (Test-Path $TestExePath)) {
-    throw "TEST OsEngine.exe not found. Build: dotnet build project\OsEngine\OsEngine.csproj -c Debug"
+    throw "OsEngine.exe not found. Build: dotnet build project\OsEngine\OsEngine.csproj -c Debug"
 }
 
 $normalizedTestDir = [System.IO.Path]::GetFullPath($TestExeDir).TrimEnd('\')

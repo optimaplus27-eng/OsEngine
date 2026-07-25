@@ -5,9 +5,10 @@
 | Роль | Бот | Версия | Данные |
 |------|-----|--------|--------|
 | **Scanner (writer)** | `PumpDumpLeadingScannerBot` | **0.4.0** | `pump_dump_signals.csv` |
-| **Executor (reader)** | `PumpDumpLeadingExecutorBot` | **0.5.1** | читает тот же CSV |
+| **Executor (reader)** | `PumpDumpLeadingExecutorBot` | **0.5.2** | читает тот же CSV |
 | **Snapshot collector** | `PumpDumpSnapshotCollectorBot` | **0.1.1** | `snapshots_yyyyMMdd.csv` |
 
+> **v0.5.2** — `MarketDataHub` single-instance: `BackgroundQuietFactor` 4.0→2.0; доки без TEST↔live. Память: без новых коллекций.  
 > **v0.5.1** — Offline-connector close hardening (порт FundingSignal v1.6.125 / Fix B): перед `CloseAtMarket` во всех путях (exit, TradFi halt, paper-sync) проверка `tab.IsConnected`; на офлайн-вкладке ордер не шлём (пропускаем close+`ClearOpenState`), ждём reconnect, лог 1/мин. Плюс обновлён общий REST-слой (`MarketDataHub`/`FundingRestFetcher`) и фреймворк `BotTabSimple.Delete()` (anti-race, фикс NRE).  
 > **v0.5.0 / 0.4.0** — TradFi trading (порт PricePNL / Smart Money single-leg): Skip On/Off, Auto Update, session/halt на executor. Default Skip=On.  
 > **v0.4.1** — memory `_screeners.Clear`; BotTabScreener null-safe (гонка Delete→TryCreateTab).  
@@ -32,7 +33,7 @@ flowchart LR
 
   CSV[(pump_dump_signals.csv)]
 
-  subgraph Executor["PumpDumpLeadingExecutorBot 0.5.1"]
+  subgraph Executor["PumpDumpLeadingExecutorBot 0.5.2"]
     SCR[N screeners\n1 per exchange]
     CSVR[CsvParser]
     PROV[EnsureCoinProvisioned]
@@ -127,7 +128,7 @@ flowchart LR
 
 ---
 
-## Paper runbook (TEST)
+## Paper runbook
 
 1. `.\scripts\Stop-TestOsEngine.ps1` → `dotnet build` → `.\scripts\Start-TestOsEngine.ps1`
 2. Добавить **PumpDumpLeadingScannerBot** — биржи, Regime On, путь CSV.
@@ -145,18 +146,23 @@ dotnet test project/OsEngine.Tests/OsEngine.Tests.csproj --filter "FullyQualifie
 
 ---
 
-## Память (v0.5.1)
+## Память (v0.5.2)
 
 - Scanner/Collector/Executor: один poll timer; CTS cancel+Dispose; maps Clear в `DeleteBot`.
 - Executor: `PumpDumpReentryGuard.Prune`, prune `_confirmStates`; `_openSlots.Clear` (включая `TradFiHaltSinceUtc`).
 - Executor: `_lastOfflineCloseWarnUtc` (v0.5.1) — `Dictionary<tabName,DateTime>`, bounded числом вкладок, Clear в `DeleteBot`.
 - Scanner: `_dynamicTradFiBaseCoins = null`; TradFi static maps — fixed size.
 - Нет static Dictionary метрик; `FileSync` только I/O. Общий `_throttleHits` в `MarketDataHub` ограничен конечным набором ключей `tag|host|endpoint`.
-- Аудит v0.5.1 (main, 2026-07-25): утечек не найдено — `_lastOfflineCloseWarnUtc` bounded + Clear в `DeleteBot`, без новых таймеров/подписок/IDisposable.
+- Аудит v0.5.2: утечек не найдено — bounds v0.5.1 сохранены; v0.5.2 только статический `BackgroundQuietFactor`, без новых коллекций.
 
 ---
 
 ## Changelog
+
+### 0.5.2 (2026-07-25) — MarketDataHub single-instance
+
+- `BackgroundQuietFactor` 4.0→2.0; доки без TEST↔live
+- Память: без новых коллекций
 
 ### 0.5.1 (2026-07-25) — offline-connector close hardening
 - Порт FundingSignal v1.6.125 / Fix B: перед `CloseAtMarket` во всех путях закрытия (обычный exit, TradFi halt force-close, paper-sync чужих `PD_`-позиций) — проверка `tab.IsConnected`. На офлайн-вкладке ордер лишь давал «Подключение к торговой площадке отсутствует» + спам; теперь close (и связанный `ClearOpenState`) пропускается, ждём reconnect, повтор на следующем poll. Лог троттлится 1/мин на вкладку (`MaybeLogOfflineCloseSkip`, `_lastOfflineCloseWarnUtc`, Clear в `DeleteBot`).
