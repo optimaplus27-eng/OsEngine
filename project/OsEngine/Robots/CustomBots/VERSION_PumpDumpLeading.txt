@@ -16,6 +16,8 @@ v0.5.1 Executor: offline-connector close hardening (перенос из FundingS
   (`MaybeLogOfflineCloseSkip`, `_lastOfflineCloseWarnUtc` — Clear в DeleteBot). Плюс обновлён общий слой:
   `MarketDataHub.cs`/`FundingRestFetcher.cs` (open-batch smoothing 429 + инструментирование источников) и
   фреймворк `BotTabSimple.Delete()` (anti-race teardown, фикс NRE) — перенос из FundingSignal (все боты процесса).
+  Memory audit (main, 2026-07-25): `_lastOfflineCloseWarnUtc` bounded (ключи вкладок/символов) + Clear в DeleteBot;
+  без новых таймеров/подписок/IDisposable — утечек не найдено. Верифицировано: сборка Debug + OsEngine.Tests зелёные.
 v0.5.0/0.4.0 TradFi trading (порт PricePNL/Smart Money single-leg): Skip On/Off; Auto Update TradFi Coins;
   executor вкладка TradFi (US RTH + commodity weekday, Max TradFi Open, Halt force-close);
   Manual/catalog_empty фильтруются при Skip On; shared TradFiSessionClock/Gate/Registry.

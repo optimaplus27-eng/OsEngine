@@ -321,7 +321,7 @@ Offline-connector close hardening (v1.7.1): если вкладка биржи o
 | `_openSlots` / `TradFiHaltSinceUtc` | Clear в `DeleteBot` — halt-таймер живёт только на слоте |
 | Telegram / UI / tooltips | Dispose / GC с ботом |
 
-Аудит v1.7.1: утечек не найдено (`_lastOfflineCloseWarnUtc` bounded числом вкладок + Clear; TradFiHalt на слоте; `_dynamicTradFiBaseCoins=null`; shared TradFi maps fixed; `_screeners` Clear). Общий throttle-агрегат `_throttleHits` в `MarketDataHub` ограничен конечным набором ключей `tag|host|endpoint` (даже без `DrainThrottleReport`).
+Аудит v1.7.1: утечек не найдено (`_lastOfflineCloseWarnUtc` bounded числом вкладок + Clear; TradFiHalt на слоте; `_dynamicTradFiBaseCoins=null`; shared TradFi maps fixed; `_screeners` Clear). Общий throttle-агрегат `_throttleHits` в `MarketDataHub` ограничен конечным набором ключей `tag|host|endpoint` (даже без `DrainThrottleReport`). Верифицировано в main 2026-07-25: сборка Debug + OsEngine.Tests (423) зелёные.
 
 ---
 

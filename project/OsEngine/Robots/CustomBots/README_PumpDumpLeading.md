@@ -152,6 +152,7 @@ dotnet test project/OsEngine.Tests/OsEngine.Tests.csproj --filter "FullyQualifie
 - Executor: `_lastOfflineCloseWarnUtc` (v0.5.1) — `Dictionary<tabName,DateTime>`, bounded числом вкладок, Clear в `DeleteBot`.
 - Scanner: `_dynamicTradFiBaseCoins = null`; TradFi static maps — fixed size.
 - Нет static Dictionary метрик; `FileSync` только I/O. Общий `_throttleHits` в `MarketDataHub` ограничен конечным набором ключей `tag|host|endpoint`.
+- Аудит v0.5.1 (main, 2026-07-25): утечек не найдено — `_lastOfflineCloseWarnUtc` bounded + Clear в `DeleteBot`, без новых таймеров/подписок/IDisposable.
 
 ---
 
