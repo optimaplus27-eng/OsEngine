@@ -113,6 +113,17 @@ public class MarketDataHubTests
     }
 
     [Fact]
+    public void Throttle_NotifyThrottled_SetsBackoff_AndIsInBackoff()
+    {
+        string url = "https://fapi.binance.com/fapi/v1/openInterest?symbol=BTCUSDT";
+        DateTime now = DateTime.UtcNow;
+        ExchangeRestThrottle.NotifyThrottled(url, TimeSpan.FromSeconds(2));
+        Assert.True(ExchangeRestThrottle.IsInBackoff("binance", now, out DateTime until));
+        Assert.True(until > now);
+        Assert.True(ExchangeRestThrottle.GetLatestBackoffUntilUtc() >= until);
+    }
+
+    [Fact]
     public void SharedTradableInstrumentsRegistry_ReturnsSameInstance()
     {
         TradableInstrumentsCache a = SharedTradableInstrumentsRegistry.Global;
@@ -120,5 +131,133 @@ public class MarketDataHubTests
 
         Assert.NotNull(a);
         Assert.Same(a, b);
+    }
+
+    // ── Сглаживание батча вокруг funding-окна (A+B+C) ───────────────────────────────
+
+    [Theory]
+    // 5 мин до границы 08:00 → внутри pre(7).
+    [InlineData(7, 55, true)]
+    // 2 мин после границы 08:00 → внутри post(3).
+    [InlineData(8, 2, true)]
+    // 5 мин после границы → за пределами post(3) и далеко до следующей.
+    [InlineData(8, 5, false)]
+    // Середина периода — далеко от любой границы.
+    [InlineData(12, 0, false)]
+    // Ровно на границе 16:00.
+    [InlineData(16, 0, true)]
+    public void Throttle_IsInOpenWindow_MatchesFundingBoundaries(int hour, int minute, bool expected)
+    {
+        var now = new DateTime(2026, 7, 23, hour, minute, 0, DateTimeKind.Utc);
+        bool actual = ExchangeRestThrottle.IsInOpenWindow(
+            now, 8, TimeSpan.FromMinutes(7), TimeSpan.FromMinutes(3));
+        Assert.Equal(expected, actual);
+    }
+
+    [Theory]
+    [InlineData(7, 55, 5.0)]
+    [InlineData(8, 2, 2.0)]
+    [InlineData(12, 0, 240.0)]
+    [InlineData(16, 0, 0.0)]
+    public void Throttle_MinutesToNearestFundingBoundary_IsSymmetric(int hour, int minute, double expected)
+    {
+        var now = new DateTime(2026, 7, 23, hour, minute, 0, DateTimeKind.Utc);
+        Assert.Equal(expected, ExchangeRestThrottle.MinutesToNearestFundingBoundary(now, 8), 3);
+    }
+
+    [Theory]
+    // Вне окна — множитель всегда 1.0.
+    [InlineData(true, false, 1.0)]
+    [InlineData(false, false, 1.0)]
+    // В окне: фон растягивается сильно, приоритетный путь — мягко.
+    [InlineData(true, true, 4.0)]
+    [InlineData(false, true, 1.5)]
+    public void Throttle_IntervalFactor_AppliesQuietWindowByPriority(bool background, bool inWindow, double expected)
+    {
+        double factor = ExchangeRestThrottle.IntervalFactor(background, inWindow, 4.0, 1.5);
+        Assert.Equal(expected, factor, 3);
+    }
+
+    [Fact]
+    public void Throttle_ComputeJitter_StaysWithinPositiveBounds()
+    {
+        for (int i = 0; i < 200; i++)
+        {
+            int j = ExchangeRestThrottle.ComputeJitterMs(100, 0.25);
+            Assert.InRange(j, 0, 25);
+        }
+
+        Assert.Equal(0, ExchangeRestThrottle.ComputeJitterMs(0, 0.25));
+        Assert.Equal(0, ExchangeRestThrottle.ComputeJitterMs(100, 0));
+    }
+
+    [Theory]
+    [InlineData("https://fapi.binance.com/futures/data/globalLongShortAccountRatio?symbol=BTCUSDT&period=5m", "/futures/data/globalLongShortAccountRatio")]
+    [InlineData("https://www.okx.com/api/v5/public/open-interest?instId=BTC-USDT-SWAP", "/api/v5/public/open-interest")]
+    [InlineData("https://api.bitget.com/api/v2/mix/market/ticker", "/api/v2/mix/market/ticker")]
+    [InlineData("", "?")]
+    public void Throttle_ExtractEndpoint_StripsHostAndQuery(string url, string expected)
+    {
+        Assert.Equal(expected, ExchangeRestThrottle.ExtractEndpoint(url));
+    }
+
+    [Fact]
+    public void Throttle_SourceTag_SetsAndRestores()
+    {
+        ExchangeRestThrottle.DrainThrottleReport(); // очистить возможный хвост
+        Assert.True(string.IsNullOrEmpty(ExchangeRestThrottle.CurrentSourceTag));
+
+        using (ExchangeRestThrottle.BeginSource("scan-p1"))
+        {
+            Assert.Equal("scan-p1", ExchangeRestThrottle.CurrentSourceTag);
+
+            using (ExchangeRestThrottle.BeginSource("oi-exit"))
+            {
+                Assert.Equal("oi-exit", ExchangeRestThrottle.CurrentSourceTag);
+            }
+
+            Assert.Equal("scan-p1", ExchangeRestThrottle.CurrentSourceTag);
+        }
+
+        Assert.True(string.IsNullOrEmpty(ExchangeRestThrottle.CurrentSourceTag));
+    }
+
+    [Fact]
+    public void Throttle_DrainReport_AggregatesByTagHostEndpoint_ThenClears()
+    {
+        ExchangeRestThrottle.DrainThrottleReport(); // сброс
+
+        using (ExchangeRestThrottle.BeginSource("entry-squeeze-ls"))
+        {
+            ExchangeRestThrottle.NotifyThrottled("https://api.bitget.com/api/v2/mix/market/ticker?x=1", null);
+            ExchangeRestThrottle.NotifyThrottled("https://api.bitget.com/api/v2/mix/market/ticker?x=2", null);
+        }
+
+        string report = ExchangeRestThrottle.DrainThrottleReport();
+        Assert.Contains("entry-squeeze-ls|bitget|/api/v2/mix/market/ticker=2", report);
+
+        // После слива счётчик очищен.
+        Assert.Equal(string.Empty, ExchangeRestThrottle.DrainThrottleReport());
+    }
+
+    [Fact]
+    public void Throttle_BackgroundScope_SetsAndRestoresAmbientFlag()
+    {
+        Assert.False(ExchangeRestThrottle.IsBackgroundScope);
+
+        using (ExchangeRestThrottle.BeginBackgroundScope())
+        {
+            Assert.True(ExchangeRestThrottle.IsBackgroundScope);
+
+            using (ExchangeRestThrottle.BeginBackgroundScope())
+            {
+                Assert.True(ExchangeRestThrottle.IsBackgroundScope);
+            }
+
+            // Вложенный scope восстановил предыдущее значение (true), а не сбросил в false.
+            Assert.True(ExchangeRestThrottle.IsBackgroundScope);
+        }
+
+        Assert.False(ExchangeRestThrottle.IsBackgroundScope);
     }
 }

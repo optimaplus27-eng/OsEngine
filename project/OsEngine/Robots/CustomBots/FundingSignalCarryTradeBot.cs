@@ -88,6 +88,7 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterString _perExchangeCoinMode;
         private StrategyParameterString _globalCoinMode;
         private StrategyParameterBool _allowBestPnlWithOpenPosition;
+        private StrategyParameterInt _maxBestPnlEntriesWithOpen;
         private StrategyParameterInt _coinReentryCooldownMin;
         private StrategyParameterInt _maxCoinEntriesPer24h;
         private StrategyParameterBool _limitExchangeDirectionSlots;
@@ -149,6 +150,7 @@ namespace OsEngine.Robots.Arbitrage
         private static readonly TimeSpan RepeatLogThrottle = TimeSpan.FromMinutes(1);
         private readonly Dictionary<string, DateTime> _lastEntryWaitLog = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, DateTime> _lastCloseIncompleteLog = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, DateTime> _lastCloseDeadlineLog = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, DateTime> _lastFundingWindowAttemptLog = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<DateTime, HashSet<string>> _bookRejectedBySettlementUtc =
             new Dictionary<DateTime, HashSet<string>>();
@@ -213,6 +215,7 @@ namespace OsEngine.Robots.Arbitrage
         internal StrategyParameterString PerExchangeCoinMode => _perExchangeCoinMode;
         internal StrategyParameterString GlobalCoinMode => _globalCoinMode;
         internal StrategyParameterBool AllowBestPnlWithOpenPosition => _allowBestPnlWithOpenPosition;
+        internal StrategyParameterInt MaxBestPnlEntriesWithOpen => _maxBestPnlEntriesWithOpen;
         internal StrategyParameterInt CoinReentryCooldownMin => _coinReentryCooldownMin;
         internal StrategyParameterInt MaxCoinEntriesPer24h => _maxCoinEntriesPer24h;
         internal StrategyParameterBool LimitExchangeDirectionSlots => _limitExchangeDirectionSlots;
@@ -501,6 +504,12 @@ namespace OsEngine.Robots.Arbitrage
                 "Allow Best PNL With Open Position",
                 false,
                 openFilters);
+            // Сколько Best-PNL-входов разрешено за один settlement при уже открытых позициях.
+            // 1 = прежнее поведение («1 вход в settlement»). >1 — ловим больше окон: бот через
+            // последующие поллинги открывает до N разных монет за settlement, каждую со свежими
+            // guard'ами (баланс/направление-слоты/лимиты монеты). Реальный потолок всё равно
+            // ограничен свободным капиталом (balance-filter в ExecuteOpenPositions).
+            _maxBestPnlEntriesWithOpen = CreateParameter("Max Best-PNL Entries With Open", 1, 1, 10, 1, openFilters);
             // После закрытия пары — пауза перед новым входом в ту же монету (не OpeningFail-cooldown).
             _coinReentryCooldownMin = CreateParameter("Coin Reentry Cooldown (min)", 90, 0, 720, 15, openFilters);
             // Скользящее окно 24ч UTC: сколько раз можно открыть одну монету (0 = без лимита).
@@ -2242,16 +2251,28 @@ namespace OsEngine.Robots.Arbitrage
                         pair.NextFundingTimeShort);
                 }
 
-                if (!ShouldCloseOpenPair(pair, now, out string closeReason))
+                // Half-close / reconnect: ClosingSinceUtc уже засечён — не ждать PNL_trading>0 / :50.
+                string closeReason;
+                if (!CarryTradeClosePnlLogic.ShouldContinueIncompleteClose(
+                        pair.ClosingSinceUtc,
+                        pairHasOpenLegs: true,
+                        out closeReason)
+                    && !ShouldCloseOpenPair(pair, now, out closeReason))
                 {
                     continue;
                 }
 
                 pair.LastCloseReason = closeReason;
 
-                SendBotLog(
-                    $"🎯 {now:HH:mm} UTC — закрытие {pair.SecurityName} ({closeReason})",
-                    LogMessageType.System);
+                // Троттлинг: при застрявшей residual-ноге (offline) close повторяется каждый poll —
+                // не спамить «🎯 … закрытие» (сам close вызывается безусловно ниже).
+                if (LogThrottlePassed(_lastCloseDeadlineLog, pair.SecurityName))
+                {
+                    SendBotLog(
+                        $"🎯 {now:HH:mm} UTC — закрытие {pair.SecurityName} ({closeReason})",
+                        LogMessageType.System);
+                }
+
                 _shared.State = SignalBotState.Closing;
 
                 if (!Trade.TryCloseSinglePair(pair))
@@ -2382,6 +2403,7 @@ namespace OsEngine.Robots.Arbitrage
             _lastEntryWaitLog.Clear();
             _lastFundingWindowAttemptLog.Clear();
             _lastCloseIncompleteLog.Clear();
+            _lastCloseDeadlineLog.Clear();
             Connections.ClearFundingCaches();
 
             _shared.State = SignalBotState.Cooldown;
@@ -2860,6 +2882,7 @@ namespace OsEngine.Robots.Arbitrage
                 _lastEntryWaitLog.Clear();
             _lastFundingWindowAttemptLog.Clear();
                 _lastCloseIncompleteLog.Clear();
+                _lastCloseDeadlineLog.Clear();
                 _coinLastCloseUtc.Clear();
                 _coinOpenTimesUtc.Clear();
                 _shared.LastHandleCandleCallByTab.Clear();

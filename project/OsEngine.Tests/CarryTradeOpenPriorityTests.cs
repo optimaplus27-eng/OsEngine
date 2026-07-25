@@ -82,6 +82,67 @@ public class CarryTradeOpenPriorityTests
     }
 
     [Fact]
+    public void MeasureBuyDepth_SumsUsdtWithinLimit()
+    {
+        var levels = new List<(decimal Price, decimal Volume)>
+        {
+            (100m, 10m),
+            (100.1m, 5m),
+            (100.2m, 100m)
+        };
+
+        var depth = OrderBookLiquidityHelper.MeasureBuyDepth(levels, limitPrice: 100.1m);
+
+        Assert.Equal(15m, depth.AvailableVolume);
+        Assert.Equal(100m * 10m + 100.1m * 5m, depth.AvailableUsdt);
+        Assert.Equal(2, depth.LevelCount);
+    }
+
+    [Fact]
+    public void MeasureSellDepth_SumsUsdtWithinLimit()
+    {
+        var levels = new List<(decimal Price, decimal Volume)>
+        {
+            (99.9m, 10m),
+            (99.8m, 5m),
+            (99.7m, 100m)
+        };
+
+        var depth = OrderBookLiquidityHelper.MeasureSellDepth(levels, limitPrice: 99.8m);
+
+        Assert.Equal(15m, depth.AvailableVolume);
+        Assert.Equal(99.9m * 10m + 99.8m * 5m, depth.AvailableUsdt);
+        Assert.Equal(2, depth.LevelCount);
+    }
+
+    [Fact]
+    public void MeasurePairDepth_ReportsCoverRatioAgainstOrder()
+    {
+        var longAsks = new List<(decimal Price, decimal Volume)> { (100m, 10m) };
+        var shortBids = new List<(decimal Price, decimal Volume)> { (99.9m, 4m) };
+
+        var depth = OrderBookLiquidityHelper.MeasurePairDepth(
+            askLong: 100m,
+            bidShort: 99.9m,
+            slippagePct: 0.05m,
+            volume: 5m,
+            longAsks,
+            shortBids);
+
+        Assert.Equal(1000m, depth.Long.AvailableUsdt);
+        Assert.Equal(99.9m * 4m, depth.Short.AvailableUsdt);
+        Assert.Equal(500m, depth.OrderLongUsdt);
+        Assert.Equal(99.9m * 5m, depth.OrderShortUsdt);
+        Assert.Equal(2m, depth.LongCoverRatio);
+        Assert.True(depth.ShortCoverRatio < 1m);
+
+        string log = OrderBookLiquidityHelper.FormatPairDepthLog("ACE", depth);
+        Assert.Contains("ACE", log);
+        Assert.Contains("long=1000.0 USDT", log);
+        Assert.Contains("order≈", log);
+    }
+
+    [Fact]
     public void HasLiquidityForBuyLevels_RequiresEnoughVolumeWithinLimit()
     {
         var levels = new List<(decimal Price, decimal Volume)>
@@ -672,5 +733,162 @@ public class CarryTradeOpenPriorityTests
                 HasBookLiquidity = hasBookLiquidity
             }
         };
+    }
+
+    [Fact]
+    public void OpenSlippage_Measure_AdverseFillsArePositive()
+    {
+        // long купили дороже ask (100 → 100.1 = +0.1%), short продали дешевле bid (200 → 199.8 = +0.1%).
+        CarryTradeOpenSlippage s = CarryTradeOpenSlippageLog.Measure(
+            refLong: 100m,
+            fillLong: 100.1m,
+            refShort: 200m,
+            fillShort: 199.8m,
+            tolerancePct: 0.05m);
+
+        Assert.True(s.HasLong);
+        Assert.True(s.HasShort);
+        Assert.Equal(0.100m, Math.Round(s.LongSlippagePct, 3));
+        Assert.Equal(0.100m, Math.Round(s.ShortSlippagePct, 3));
+        Assert.Equal(0.200m, Math.Round(s.TotalSlippagePct, 3));
+        Assert.Equal(0.05m, s.TolerancePct);
+    }
+
+    [Fact]
+    public void OpenSlippage_Measure_FavorableFillsAreNegative()
+    {
+        // long купили дешевле ask, short продали дороже bid → отрицательный (в нашу пользу).
+        CarryTradeOpenSlippage s = CarryTradeOpenSlippageLog.Measure(
+            refLong: 100m,
+            fillLong: 99.95m,
+            refShort: 200m,
+            fillShort: 200.2m,
+            tolerancePct: 0.05m);
+
+        Assert.True(s.TotalSlippagePct < 0m);
+    }
+
+    [Fact]
+    public void OpenSlippage_Measure_MissingLegNotCounted()
+    {
+        CarryTradeOpenSlippage s = CarryTradeOpenSlippageLog.Measure(
+            refLong: 100m,
+            fillLong: 100.1m,
+            refShort: 0m,
+            fillShort: 0m,
+            tolerancePct: 0.05m);
+
+        Assert.True(s.HasLong);
+        Assert.False(s.HasShort);
+        Assert.Equal(s.LongSlippagePct, s.TotalSlippagePct);
+    }
+
+    [Fact]
+    public void OpenSlippage_Format_UsesInvariantCultureAndTolerance()
+    {
+        CarryTradeOpenSlippage s = CarryTradeOpenSlippageLog.Measure(
+            refLong: 100m,
+            fillLong: 100.1m,
+            refShort: 200m,
+            fillShort: 199.8m,
+            tolerancePct: 0.05m);
+
+        string line = CarryTradeOpenSlippageLog.Format("ERA", s);
+
+        Assert.Contains("ERA", line);
+        Assert.Contains("slippage реализ +0.200%", line);
+        Assert.Contains("long +0.100%", line);
+        Assert.Contains("short +0.100%", line);
+        Assert.Contains("толеранс UI 0.05%", line);
+        // Инвариантная культура: точка-разделитель, без запятых в числах.
+        Assert.DoesNotContain("0,", line);
+    }
+
+    [Fact]
+    public void OpenSlippage_Format_EmptyWhenNoData()
+    {
+        CarryTradeOpenSlippage s = CarryTradeOpenSlippageLog.Measure(0m, 0m, 0m, 0m, 0.05m);
+        Assert.Equal(string.Empty, CarryTradeOpenSlippageLog.Format("ERA", s));
+    }
+
+    [Fact]
+    public void CloseSlippage_LongLeg_SoldBelowBidIsPositive()
+    {
+        // Close long = sell: продали ниже bid (100 → 99.9 = +0.1% adverse).
+        CarryTradeCloseSlippage s = CarryTradeCloseSlippageLog.MeasureLeg(
+            isLongLeg: true,
+            reference: 100m,
+            fill: 99.9m,
+            tolerancePct: 0.05m);
+
+        Assert.True(s.HasData);
+        Assert.True(s.IsLongLeg);
+        Assert.Equal(0.100m, Math.Round(s.SlippagePct, 3));
+    }
+
+    [Fact]
+    public void CloseSlippage_ShortLeg_BoughtAboveAskIsPositive()
+    {
+        // Close short = buy: купили выше ask (200 → 200.2 = +0.1% adverse).
+        CarryTradeCloseSlippage s = CarryTradeCloseSlippageLog.MeasureLeg(
+            isLongLeg: false,
+            reference: 200m,
+            fill: 200.2m,
+            tolerancePct: 0.05m);
+
+        Assert.True(s.HasData);
+        Assert.False(s.IsLongLeg);
+        Assert.Equal(0.100m, Math.Round(s.SlippagePct, 3));
+    }
+
+    [Fact]
+    public void CloseSlippage_FavorableFillIsNegative()
+    {
+        // Close long = sell выше bid → в нашу пользу (отрицательный adverse).
+        CarryTradeCloseSlippage s = CarryTradeCloseSlippageLog.MeasureLeg(
+            isLongLeg: true,
+            reference: 100m,
+            fill: 100.05m,
+            tolerancePct: 0.05m);
+
+        Assert.True(s.SlippagePct < 0m);
+    }
+
+    [Fact]
+    public void CloseSlippage_Format_UsesInvariantCultureAndTolerance()
+    {
+        CarryTradeCloseSlippage s = CarryTradeCloseSlippageLog.MeasureLeg(
+            isLongLeg: true,
+            reference: 100m,
+            fill: 99.9m,
+            tolerancePct: 0.05m);
+
+        string line = CarryTradeCloseSlippageLog.Format("ERA", s);
+
+        Assert.Contains("ERA", line);
+        Assert.Contains("close slippage реализ +0.100%", line);
+        Assert.Contains("long/sell", line);
+        Assert.Contains("толеранс UI 0.05%", line);
+        Assert.DoesNotContain("0,", line);
+    }
+
+    [Fact]
+    public void CloseSlippage_Format_ShortLegLabel()
+    {
+        CarryTradeCloseSlippage s = CarryTradeCloseSlippageLog.MeasureLeg(
+            isLongLeg: false,
+            reference: 200m,
+            fill: 200.2m,
+            tolerancePct: 0.05m);
+
+        Assert.Contains("short/buy", CarryTradeCloseSlippageLog.Format("ERA", s));
+    }
+
+    [Fact]
+    public void CloseSlippage_Format_EmptyWhenNoData()
+    {
+        CarryTradeCloseSlippage s = CarryTradeCloseSlippageLog.MeasureLeg(true, 0m, 0m, 0.05m);
+        Assert.False(s.HasData);
+        Assert.Equal(string.Empty, CarryTradeCloseSlippageLog.Format("ERA", s));
     }
 }

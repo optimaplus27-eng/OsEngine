@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.7`, **Executor PNL `v1.3.100`** (CarryTradeCore `v1.6.114`), FundingSignals `v1.3.1`, **Smart Money Scanner `v1.2.0` / Executor `v1.4.3`**, **ManagerBot `v1.0.7`**. MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.8`, **Executor PNL `v1.3.115`** (CarryTradeCore `v1.6.128`), FundingSignals `v1.3.2`, **Smart Money Scanner `v1.2.0` / Executor `v1.4.3`**, **ManagerBot `v1.0.7`**. MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -113,7 +113,7 @@ CoinGlass (полный список монет со страницы; огра�
 **Зависимости:** только OsEngine + `Microsoft.Playwright` (.NET). **Python не нужен.**  
 Chromium устанавливается **автоматически** при первом запросе CoinGlass.
 
-**Состояния цикла:** `Idle` → `FetchingCoinGlass` → `FetchingFundingRest` → `GeneratingSignals` → `Cooldown`
+**Состояния цикла:** `Idle` → `FetchingCoinGlass` → `FetchingFundingRest` (phase1 funding → CSV, phase2 enrich shortlist) → `GeneratingSignals` (fallback) → `Cooldown`; hang abort → optional emergency funding-only.
 
 **Нагрузка API (пример):** полный список ≈ N монет × 4 биржи REST-запросов за цикл (раньше топ-15; теперь без лимита — нагрузка пропорциональна числу монет на странице CoinGlass).
 
@@ -643,7 +643,7 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 
 **Когда:** реальные ордера на **малых** объёмах; допустим старт с **уже открытыми** carry-парами. Инфраструктурные пункты (scanner, CSV diff, warm, settlement, ledger, память) — те же, что в [Фазе 4](#фаза-4--24ч-paper-валидация-чеклист); ниже — **только отличия live**.
 
-**Версии и скрипты:** Scanner v1.8.7, PNL v1.3.91, Core v1.6.105, FundingSignals v1.3.1. `Invoke-Phase4Check.ps1 -Live` — tail 3000, CSV 1 h, heartbeat <5 m.
+**Версии и скрипты:** Scanner v1.8.8, PNL v1.3.91, Core v1.6.105, FundingSignals v1.3.2. `Invoke-Phase4Check.ps1 -Live` — tail 3000, CSV 1 h, heartbeat <5 m.
 
 ```powershell
 cd C:\OsEngine-master\scripts
@@ -797,16 +797,208 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.7** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.114** |
-| FundingSignalCarryTradePNLBot | **1.3.100** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.128** |
+| FundingSignalCarryTradePNLBot | **1.3.114** |
 | FundingSignalsService | **1.3.1** |
 | SmartMoneyDivergenceScannerBot / ExecutorBot | **1.2.0 / 1.4.2** |
 | Microsoft.Playwright | 1.50.0 |
 
+### Framework (2026-07-25) — `BotTabSimple.Delete()` anti-race teardown (NRE fix)
+
+**Инцидент:** при массовом auto-trim скринера (`🧹 Auto-trim queued (pair fully closed (ORDER))`, `tabs 1045→173`) в лог падал `System.NullReferenceException` из `BotTabSimple.Delete()` (стр. 433, `ManualPositionSupport.LogMessageEvent -=`). Не фатальна (весь метод в `try/catch` → лог `Error`), но замусоривала лог и указывала на гонку.
+
+**Первопричина:** `Delete()` выполняется на **UI-потоке** (`TrimScreenerToActiveCoins` → `Dispatcher.BeginInvoke` → `tab.Delete()`), а poll-циклы ботов читают те же поля вкладки (`_connector`, `_journal`, `ManualPositionSupport` и т.д.) на **фоновых потоках**. Исходный check-then-act (`if (field != null) { field.X(); field = null; }`) — TOCTOU: повторный/гоночный `Delete()` или реентранси из вложенного `field.Delete()` обнуляли поле между null-check и разыменованием → NRE.
+
+**Сделано** (`OsTrader/Panels/Tab/BotTabSimple.cs`): единый anti-race паттерн для **всех** дочерних структур в `Delete()` — читаем поле один раз в локальную ссылку, **сразу** гасим поле (параллельные читатели видят null и не трогают удаляемый объект), далее работаем только с локальной копией. Применено к `_connector`, `_journal`, `_alerts`, `_icebergMaker`, `ManualPositionSupport`, `_chartMaster`, `GridsMaster`, `_marketDepthPainter`, `PositionOpenerToStop`. Память: без новых аллокаций (локальные ссылки на стеке).
+
+### PNL v1.3.115 (2026-07-24) — settlement gate fallback при обеих нулевых ногах (RDDT unstuck)
+
+**Инцидент:** позиция RDDT (pos#711/712, открыта 22.07) висела бесконечно. Пара — OKX `RDDT-USDT-SWAP` + BitGet `RDDTUSDT` (токенизированная акция, funding = 0 на **обеих** биржах). `CarryTradeSettledFundingRateResolver.TryResolveRateFraction` трактует нулевую ставку как «данных нет» → каждый poll `long=False, short=False`.
+
+Fallback из v1.3.109 требовал `(longRateOk || shortRateOk)` — хотя бы одну валидную ногу. При двух нулях условие `canFallback` было навсегда `false`, поэтому `LastProcessedSettlementUtc` не двигался, settlement не записывался, а лог спамил `🔍 RDDT: … (ждём до fallback +10м)` бесконечно. Подтверждено циклами settlement 08:00 и 16:00 UTC 24.07 (на 16:25 всё ещё «ждём»).
+
+**Сделано** (`TryProcessFundingSettlementGate`):
+- Из `canFallback` убрано требование `(longRateOk || shortRateOk)` — теперь это только `ShouldFallbackSettlementRates(now, settledUtc, 10м)`. После grace обе отсутствующие ноги обнуляются (`rate=0`), settlement записывается, gate двигается, позиция обрабатывается штатно (hold/arm).
+- Текст `⚠️`-предупреждения теперь корректно указывает пропавшие ноги: `long+short (обе ноги)` / `long` / `short`.
+
+Ожидаемый лог после перезапуска (вместо бесконечного `🔍 …`):
+```
+⚠️ RDDT: settled rate по long+short (обе ноги) не пришёл +10м после HH:00 UTC → fallback rate=0 (TradFi/односторонний перп); funding по доступным ногам (long=0.000000, short=0.000000)
+```
+
+> **Проверка памяти (v1.3.115):** чисто. Изменение не вводит новых коллекций / event-подписок / таймеров; `_armedExitDiagnostics` чистится `PruneArmedExitDiagnostics`, `_pendingSettlementSnapshots` очищается на flush. Фикс, наоборот, устраняет бесконечное переоткрытие gate по RDDT.
+
+### Carry v1.6.128 / PNL v1.3.114 (2026-07-24) — multi-entry per settlement (ловим больше окон)
+
+**Разбор 25 дней логов** (474 settlement-окна, скрипт `.cursor/log_extract/analyze_windows.py`):
+
+| Метрика | Значение |
+|---|---|
+| Открытий | 178 (0.38/окно, 31% окон с открытием) |
+| PNL открытых сделок | медиана 0.109%, среднее 0.190%, max 1.147% |
+| Отсев `PNL ниже минимума` | **58.4%** — из них **98% реально убыточны** (медиана −0.085%) |
+| Отсев `REST 429 backoff` | 10.1% (маргинально: дубли убыточных + один BitGet L/S endpoint) |
+| Отсев `1 вход в settlement` | 0.8% (37 случаев за 25 дней) |
+
+**Выводы:**
+- **`Min PNL %` снижать нельзя** — 98% отсеянных порогом убыточны; даже обнуление порога добавит кандидата лишь в ~30 из 326 пустых окон, и все с PNL ≈ 0 (после проскальзывания — минус).
+- **429 — косметика** по деньгам.
+- **Единственный резерв окон** — правило «1 вход в settlement» при открытых позициях (37 прошедших порог кандидатов заблокированы). Упирается в **капитал** (баланс ≈ $390 на 4 биржи).
+
+**Сделано (опт-ин, торговочувствительно):** параметр **`Max Best-PNL Entries With Open`** (Open Filters, default **1** = прежнее поведение, диапазон 1..10). Булев «слот занят» заменён счётчиком:
+- `_shared.BestPnlOpenCountInSettlement` + `IsBestPnlSettlementSlotFull(last, count, settlement, maxEntries)`;
+- `RegisterBestPnlOpen(settlementUtc)` — сброс счётчика на новом settlement / инкремент.
+
+До N разных монет за settlement открываются на последующих поллингах (~9с): уже открытые монеты исключаются из `passed/ranked` ещё до relaxed-пути, поэтому каждый следующий poll берёт следующего лучшего кандидата со свежими guard'ами. Реальный потолок ограничен свободным капиталом — `ExecuteOpenPositions` → `TryGetBalanceFilterReason` безопасно скипает входы без баланса (не падают). **При default=1 поведение не меняется** — чтобы ловить больше окон, поднимите параметр (напр. 2–3) с учётом капитала.
+
+> **Проверка памяти (v1.6.128):** чисто. Правки сессии (429-инструментирование + multi-entry) не вводят неограниченно растущих структур: `_throttleHits` ограничен ключами `tag|host|endpoint` (≤ пары сотен) и очищается каждые 60с; `Gates` ≤ 5 хостов; multi-entry — только скаляры. Рантайм-снимок RAM не снят (бот был остановлен для пересборки).
+
+### Carry v1.6.127 / PNL v1.3.113 (2026-07-24) — инструментирование источников 429
+
+**Зачем:** проверка окна 08:00 UTC на v1.6.126 показала, что сглаживание (A+B+C) **не снизило 429** — в окне 07:59 из 50 монет 29 отсеяно по `REST 429 backoff`. Разбор логов:
+
+- Скан v140 идёт по расписанию **:35**, phase2 enrich завершается к **:42** — в окне 07:55–08:00 сканер **не работает** (следующий :36 след. часа), catch-up-скана нет.
+- Плановый refresh каталогов (Background) в окно **не попадает**.
+- **Второго процесса нет** (OsEngine один) → 429 генерирует **сам процесс**.
+
+Значит `A/B/C` целили в скан/фон, а реальный источник — **live-REST executor'а во время оценки кандидатов в самом окне**: `ResolveShortLegLsAccountsForSqueeze` → `TryFetchLsRatioAccounts` (L/S squeeze) и `TryRefreshOiCascadeForOpenPairs` → `TryFetchOpenInterestContracts` (OI cascade exit). Entry OI-cascade читает OI **из CSV** (`oi_24h_change_long`), не live.
+
+**Сделано — диагностический слой в `ExchangeRestThrottle`** (чинить прицельно по факту):
+
+- `BeginSource(tag)` — AsyncLocal тег операции (протекает по await/Task.Run).
+- `RecordThrottleHit` в `NotifyThrottled` агрегирует 429 по `tag|host|ExtractEndpoint(url)`.
+- `DrainThrottleReport()` — топ источников одной строкой + очистка.
+- Теги расставлены: `scan-p1` / `scan-p2-enrich` (сканер), `catalog` (refresh каталогов), `entry-squeeze-ls` (executor L/S), `oi-exit` (executor OI refresh).
+- PNL-бот в `OnBeforeClosePairsCheck` → `ReportThrottle429Sources` раз в 60с пишет `🔬 429 sources: …`.
+
+После следующего окна в логе будет видно точное распределение 429 по источникам → тогда точечный фикс (кэш вместо live / throttle / Background для конкретного пути). Примечание: большинство 429-монет в 08:00 UTC — TradFi (акции), которые всё равно отсеяны по `tradfi-session` (рынок США закрыт); реальные потери — несколько крипто-альтов. Чистые функции (`ExtractEndpoint`, `DrainThrottleReport`) покрыты unit-тестами. Память: +1 `ConcurrentDictionary` (очищается при Drain) + AsyncLocal `string`.
+
+### Carry v1.6.126 / PNL v1.3.112 (2026-07-23) — сглаживание open-batch (ловим больше окон открытия)
+
+**Проблема:** в момент settlement монеты отсеивались из окна открытия с `REST 429 backoff Ns`. Разбор: в самом пути открытия публичного REST нет (вход идёт по торговому WS-каналу) — это **отсев по host-backoff** (`ShouldBlockOpenAfterHealthOrRateLimit`). Backoff ставит 429, а 429 порождает **фоновый** REST процесса: сигнальный скан v140 + метрики L/S·OI + плановый refresh каталогов + второй процесс (TEST/live) с общим IP. Пик всех запросов сходится к границе funding → 429 → open-gate блокирует часть монет → пропущенные окна.
+
+**Решение (A+B+C в `ExchangeRestThrottle`, единая точка `FundingRestFetcher.GetJsonDocumentAsync`):**
+
+- **(C) Джиттер.** `ComputeJitterMs` добавляет к каждому зарезервированному слоту положительный случайный джиттер (`JitterFraction = 0.25` от min-интервала). Рассинхронизирует параллельные всплески внутри процесса и статистически разводит во времени два процесса на общем IP.
+- **(A) «Тихое окно» у funding-границы.** `IsInOpenWindow` / `MinutesToNearestFundingBoundary` (сетка `FundingIntervalHours = 8` → 0/8/16 UTC, `OpenWindowPre = 7м` до / `OpenWindowPost = 3м` после). `IntervalFactor` в окне растягивает min-интервал **фона ×`BackgroundQuietFactor = 4`** и **сигнального пути ×`NormalQuietFactor = 1.5`**. Так пик у settlement разглаживается, не пробивая лимит /IP. Вне окна множитель = 1.0 (поведение как раньше).
+- **(B) Приоритет через амбиентный scope.** `BeginBackgroundScope()` (AsyncLocal, протекает по await-цепочке и в `Task.Run`) помечает вложенный REST фоновым. `TradableInstrumentsCache.RefreshAsync` (крупные ответы `exchangeInfo`/`instruments-info` всех стратегий) теперь фоновый и у funding-границы уступает бюджет хоста сигнальному сканеру/executor.
+
+**Что НЕ трогали:** funding-скан (phase1/phase2) остаётся `Normal` — он **не паузится** (только мягкий ×1.5), т.к. именно он генерирует сигналы для окна. Вариант **D (смягчение open-gate по свежему кэшу)** сознательно не реализован — защитный тормоз оставлен. Настройки вынесены в статические свойства (`OpenWindowGuardEnabled` и др.) — можно отключить без пересборки. Чистые функции покрыты unit-тестами (`MarketDataHubTests`). Память: без новых коллекций (AsyncLocal bool + статические поля-настройки).
+
+### Carry v1.6.125 / PNL v1.3.111 (2026-07-23) — offline-leg close hardening (RDDT)
+
+**Первопричина (23.07, разбор логов):** пара RDDT = long `RDDT-USDT-SWAP` (OKX) + short `RDDTUSDT` (**BitGet**). BitGet перестал отдавать market-data (~13:00; последняя строка server-лога 13:00:24), в `14:53` health-чек показал **bitget 7/7 stale**. RDDTUSDT (tokenized-stock перп, тонкая ликвидность, 5 переподписок за час) в `14:45` ушёл offline. Через 8 мин orphan-grace бот слал market force-close **на offline-вкладку** → OsEngine отбивал `Операция не возможна. Подключение к торговой площадке отсутствует` каждые 2 мин, а сама пара висела в `close in progress` (спам трёх диагностик — троттлится с v1.6.124).
+
+**Что сделано (полный фикс):**
+- **(B) Не отправляем ордер по offline-ноге.** В `FundingSignalPositionLifecycle.CloseTabPositions` при `!tab.IsConnected` `CloseAtMarket` больше **не вызывается** (он лишь плодил `Error`): бот переподключает вкладку и ждёт reconnect; ордер уходит, как только нога снова online. Пользователю — один `🛑 ORPHAN`-алерт для ручной проверки (переформулирован: без ложного «форс-закрытие по рынку»). Хелпер `CarryTradeOrphanForceCloseLogic.CanSubmitCloseOrder(tabConnected)`.
+- **(A) Эскалация залипшей одиночной ноги.** Exchange-level watchdog поднимает биржу только при ≥50% stale-вкладок — один неликвид (RDDT) под порог не попадает и висит бесконечно. Новый `ConnectionManager.MaybeEscalateOfflineLegServerReconnect(tab, offlineSince)`: если нога с открытой позицией offline ≥**15 мин**, делает `StopServer→StartServer` биржи этой ноги (крайняя мера, throttle **15 мин/биржа**, ключ = имя сервера — bounded). Решение чистое: `CarryTradeOrphanForceCloseLogic.ShouldEscalateOfflineLegServerReconnect(...)` (unit-тесты).
+- **(C) Детектор staleness не трогали** намеренно — правка порога маскировала бы реальные обрывы; проблему одиночного неликвида решает таргет-эскалация (A).
+
+**Память:** +1 `Dictionary<string,DateTime>` в ConnectionManager (ключ = биржа, ~4-5 записей, как соседние health-словари) — без таймеров/подписок.
+
+### Carry v1.6.124 / PNL v1.3.110 (2026-07-23) — offline-leg diag throttle
+
+**Инцидент (23.07):** после fix settlement-gate у RDDT рынок-дата коннектор residual-ноги ушёл в offline. Пара застряла в закрытии, и три диагностики повторялись каждый poll (~10с): `🎯 … закрытие RDDT (close in progress — residual leg)` (79+ строк), `ℹ️ ERA: funding mark fallback` (585), `ℹ️ ERA: armed exit — fallback` (584), `ℹ️ RDDT: funding mark fallback` (232) — журнал забивался.
+
+**Что сделано (только логи, поведение close/PNL не тронуто):**
+- **Close-deadline** `🎯 {HH:mm} UTC — закрытие {coin} ({reason})` — троттл **1 раз / 1 мин** на пару через существующий `LogThrottlePassed` + новый словарь `_lastCloseDeadlineLog` (base-бот). Сам `TryCloseSinglePair` вызывается **каждый** poll — троттлится только строка лога.
+- **Armed** `ℹ️ … funding mark fallback` и `ℹ️ … armed exit — fallback` — троттл **1 раз / 5 мин** на монету через существующий pruned-словарь `_armedExitDiagnostics` (+2 поля `LastFundingMarkFallbackLogUtc` / `LastArmedExitFallbackLogUtc`, helper `GetArmedDiag` + `ThrottlePassed`). Обе строки по-прежнему под `ShouldLogDebug`.
+
+**Память:** +1 `Dictionary<string,DateTime>` в base-боте (чистится в reset, как соседние) + 2 `DateTime`-поля на уже существующем pruned-diag; новых таймеров/подписок нет.
+
+### Carry v1.6.123 / PNL v1.3.109 (2026-07-23) — settlement gate throttle + fallback
+
+**Инцидент (23.07):** открытая пара RDDT (TradFi-перп, short-нога без settled funding rate) → `TryResolveSettlementRates` каждый poll возвращал `short=False`, `LastProcessedSettlementUtc` не двигался, funding-gate залипал: **2268 строк** `🔍 RDDT: settled rate не получен` за день + позиция не арм-илась.
+
+**Что сделано:**
+- **Throttle** диагностики ожидания: `ShouldLogSettlementRateWait` пишет `🔍 … settled rate не получен` не чаще **1 раз / 5 мин** на пару (поле `CarryTradePair.LastSettlementRateWaitLogUtc`, по-прежнему под `ShouldLogDebug`).
+- **Fallback** для gate: как только прошло **≥10 мин** от settlement (`CarryTradeClosePnlLogic.ShouldFallbackSettlementRates`) — принимаем доступные ноги, отсутствующие обнуляем (`rate=0`), пишем **видимое** `⚠️ … fallback rate=0 (TradFi/односторонний перп)` один раз на settlement, записываем settlement и двигаем `LastProcessedSettlementUtc` → gate перестаёт крутиться, позиция обрабатывается (hold/arm). Покрывает и случай, когда **обе** ноги нулевые (напр. RDDT — токенизированная акция с funding=0 на обеих биржах: `long=False+short=False` каждый poll); ранее требование `(longRateOk || shortRateOk)` блокировало fallback навсегда и gate висел бесконечно.
+- Порог `SettlementRateFallbackGraceMinutes=10`, троттл `SettlementRateWaitLogThrottle=5м` — константы PNL-бота; `ShouldFallbackSettlementRates` покрыт unit-тестами.
+
+**Память:** +1 `DateTime` на паре; без новых коллекций/таймеров/подписок.
+
+### Carry v1.6.122 / PNL v1.3.108 (2026-07-22) — realized close-slippage log
+
+**Задача:** симметрично входу собрать статистику реального проскальзывания **закрытия** для оптимизации стратегии.
+
+**Что добавлено:** на `PositionClosingSuccesEvent` (`OnPositionClosed`) по каждой закрытой ноге carry-пары в System-лог пишется одна строка:
+`📉 {coin}: close slippage реализ {x}% | long/sell (ref→fill) | толеранс UI {CloseSlippagePct}%` (для short — `short/buy`).
+- **Опорный touch** фиксируется в `TryClosePair` при первом входе в закрытие (`ClosingSinceUtc == MinValue`): `CloseRefLong`=best bid (long закрывается продажей), `CloseRefShort`=best ask (short закрывается покупкой).
+- **Реализованный слиппедж** = факт `Position.ClosePrice` vs опорный touch. Знак adverse: `+` = хуже (long продали ниже bid / short купили выше ask).
+- **Толеранс из UI** = параметр `Close Slippage %` рядом.
+- Пишется **один раз на ногу** (флаги `CloseSlippageLoggedLong/Short`, сброс в `ClearOpeningState`). Paper-режим пропускается (нет fill-цен). Логирование по ногам (а не одной строкой на пару), т.к. ноги закрываются асинхронно (chase-reprice).
+- Хелпер `CarryTradeCloseSlippageLog.MeasureLeg/Format` (InvariantCulture) в `CarryTradeOpenPriority.cs`; покрыт unit-тестами.
+
+### Carry v1.6.121 / PNL v1.3.107 (2026-07-22) — realized open-slippage log
+
+**Задача:** собрать статистику реального проскальзывания входа для оптимизации стратегии (слиппедж — главная утечка: ~50% funding по логам 30.06–22.07).
+
+**Что добавлено:** при подтверждении открытия обеих ног (`ConfirmStatus.Confirmed`) в System-лог пишется одна строка на пару:
+`📉 {coin}: slippage реализ {total}% | long {x}% (ask→fill) | short {y}% (bid→fill) | толеранс UI {SlippagePct}%`.
+- **Реализованный слиппедж** = факт `Position.EntryPrice` vs опорная цена решения (`EntryPriceLong`=ask, `EntryPriceShort`=bid). Знак adverse: `+` = хуже (long купили дороже ask / short продали дешевле bid).
+- **Толеранс из UI** = параметр `Slippage %` рядом, для корреляции «настройка → факт».
+- Пишется **один раз на пару** (флаг `SlippageLogged`, сбрасывается в `ClearOpeningState`). Paper-режим пропускается (нет fill-цен).
+- Хелпер `CarryTradeOpenSlippageLog.Measure/Format` (InvariantCulture) в `CarryTradeOpenPriority.cs`; покрыт unit-тестами.
+- **Память:** без новых коллекций — только `bool` на паре.
+
+### Carry v1.6.120 / PNL v1.3.106 (2026-07-20) — portfolio≠journal post-open grace
+
+**Инцидент:** сразу после `ноги подтверждены` — `⛔ HOME/ALICE: portfolio≠journal (long j=…/p=0, short ok)`: journal Open раньше, чем PositionsOnBoard long-биржи.
+
+**Fix:** `AuditOpenPairsPortfolioJournalMatch` пропускает пару при `OpeningInProgress` и **60 с** после `EntryTime` (`ShouldSkipPortfolioJournalAuditPostOpen`). Реальные mismatch после grace по-прежнему Error (throttle 5 мин).
+
+**Память:** без новых коллекций/полей/таймеров.
+
+### Carry v1.6.119 / PNL v1.3.105 (2026-07-20) — Clear TradingExitArmed on close
+
+**Инцидент:** после armed `:50` close HOME ноги сброшены (`ClearOpeningState`), watchdog «с позициями 0», но CSV remap часами писал `remap заблокирован … HOME` — `TradingExitArmed` оставался `true`, а remap смотрит `PairHasOpenLegs || TradingExitArmed`.
+
+**Fix:** `ClearOpeningState` сбрасывает `TradingExitArmed`, `TradingExitArmedUtc`, `ArmedDeadlineDeferUntilUtc`, `ClosingSinceUtc` вместе с Pos/HasOpenPosition.
+
+**Память:** без новых коллекций/полей/таймеров.
+
+### Carry v1.6.118 / PNL v1.3.104 (2026-07-20) — Book depth USDT @slip on open
+
+**Цель:** по логам подобрать оптимальный размер позиции по монетам/биржам.
+
+**Что пишется при открытии** (`LogOpenSnapshot` / EXECUTE):
+- System: `📊 COIN: book depth @slip 0.05% long=… USDT ×cover | short=… USDT ×cover | order≈… USDT`
+- User/Telegram слепок: строка `📊 глубина стакана @slip …`
+
+Глубина = сумма `price×volume` уровней стакана **в пределах slip-limit** (те же границы, что у `HasPairLiquidity`): long asks ≤ ask×(1+slip), short bids ≥ bid×(1−slip). `×cover` = depth/order notional по ноге.
+
+**Память:** только локальный measure при open; без новых коллекций/полей на паре.
+
+### Carry v1.6.117 / PNL v1.3.103 (2026-07-19) — Incomplete close gate (half-close residual)
+
+**Инцидент:** armed close закрыл одну ногу; вторая отложена (reconnect); после online `PNL_trading≤0` → armed-гейт перестал звать `TryClosePair` до `:50` → сирота.
+
+**Fix:** `CarryTradeClosePnlLogic.ShouldContinueIncompleteClose` — если `ClosingSinceUtc` задан и есть open legs, poll продолжает close **без** ожидания `PNL_trading>0` / `:50`. Лог: `close in progress — residual leg`.
+
+**Память:** stateless helper; без новых коллекций/таймеров/полей.
+
+### Carry v1.6.116 / PNL v1.3.102 (2026-07-19) — Ops harden (rate-limit / orphan / open-gate)
+
+**P0:** `scripts/Start-TestOsEngine.ps1` — refuse старт, если уже запущен другой `OsEngine.exe` (другой path); same-dir → idempotent exit 0.
+
+**P1:** orphan/offline close — ждать reconnect **8 мин** перед market; throttle force **2 мин** offline / 30с online.
+
+**P2:** блок open 60с после Exchange Health soft/HARD/StartServer; блок при активном REST 429 backoff на ногах.
+
+**P3:** лог `OI Cascade Entry` — throttle 30 мин / монета.
+
+**P4:** `ExchangeRestThrottle` — default backoff 20с, escalate ×1..4, max 5 мин; `IsInBackoff` для open-gate.
+
+**Память:** +1 Dictionary orphan first-seen (prune 6h); +1 Dictionary OI skip log; HostGate hit counters (static).
+
+### Carry v1.6.115 / PNL v1.3.101 (2026-07-19) — OI Entry Filter UI → Open Filters
+
+**PNL:** `Enable OI Cascade Entry Filter` перенесён с вкладки Exit на **Open Filters**. Логика и пороги без изменений. Память: без изменений.
+
 ### Carry v1.6.114 / PNL v1.3.100 (2026-07-19) — OI cascade entry filter + since-entry exit
 
 **PNL / Core:**
-- **A Entry filter** (`Enable OI Cascade Entry Filter`, default On): skip вход, если rolling ΔOI ≤ −Drop% за Lookback на long/short (fail-open без данных).
+- **A Entry filter** (Open Filters `Enable OI Cascade Entry Filter`, default On): skip вход, если rolling ΔOI ≤ −Drop% за Lookback на long/short (fail-open без данных).
 - **B Exit since-entry:** при open пишется `EntryOiUsdtLong/Short`; cascade exit считает ΔOI от entry (не от rolling 1h до входа). Без baseline — fallback rolling.
 - Порог/lookback те же: Drop % / Lookback hours.
 
@@ -1655,6 +1847,15 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 - `SortByPnl` / `SortByPriority` / `IsBetterPairForCoin` — при равном PNL/spread/score выше `liquidity_score`.
 - Debug-лог: `liq=` в очереди открытия и batch settlement.
 - **Память:** один `decimal` на pair; эфемерные списки кандидатов; без static-коллекций/таймеров/event-подписок.
+
+### Scanner v1.8.8 / FundingSignals v1.3.2 (2026-07-19)
+
+- **Hang watchdog heartbeat:** `_scanFetchStartedUtc` сбрасывается на входе в `FetchingFundingRest` и каждые N символов REST (`OnProgress`); abort показывает фазу + `done/total (%)`.
+- **Parallel REST:** `FetchAllExchangesParallelAsync` (4 биржи) вместо последовательного обхода.
+- **Two-phase scan:** phase1 funding-only → CSV сразу для executor; phase2 OI/L/S enrich только shortlist → CSV update.
+- **Emergency funding-only:** после hang abort, если обычный catch-up уже поздно (`< openAt+warm`), но до funding ≥1 мин — повторный funding-only по сохранённым монетам (без CoinGlass/OI).
+- **Scan Hang Timeout** default **35** (было 20).
+- **Память:** `_emergencyFundingOnlyCoins` Clear в Cancel/DeleteBot (bounded); progress int; `OnProgress`/`FundingRestProgress` эфемерны; `_scanCts` Dispose; SemaphoreSlim using; без новых таймеров/static-коллекций. Утечек не найдено.
 
 ### Scanner v1.8.7 / FundingSignals v1.3.1 (2026-07-11)
 

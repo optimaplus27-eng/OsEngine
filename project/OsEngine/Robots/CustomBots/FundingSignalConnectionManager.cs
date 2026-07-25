@@ -3583,6 +3583,92 @@ namespace OsEngine.Robots.Arbitrage
             }
         }
 
+        // Fix A (offline-leg escalation): последний server-level reconnect на биржу застрявшей ноги.
+        private readonly Dictionary<string, DateTime> _offlineLegServerReconnectUtc =
+            new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+
+        private static IServer ResolveTabServer(BotTabSimple tab)
+        {
+            if (tab?.Connector == null)
+            {
+                return null;
+            }
+
+            List<IServer> servers = ServerMaster.GetServers();
+            if (servers == null)
+            {
+                return null;
+            }
+
+            for (int i = 0; i < servers.Count; i++)
+            {
+                IServer server = servers[i];
+                if (server.ServerType == tab.Connector.ServerType &&
+                    string.Equals(server.ServerNameAndPrefix, tab.Connector.ServerFullName, StringComparison.Ordinal))
+                {
+                    return server;
+                }
+            }
+
+            return null;
+        }
+
+        /// <summary>
+        /// Fix A: если нога с открытой позицией залипла offline дольше грейса, а exchange-level
+        /// watchdog её не поднял (одиночный неликвид &lt; 50% вкладок) — StopServer/StartServer
+        /// биржи этой ноги. Крайняя мера, throttle на биржу. Возвращает true, если reconnect запущен.
+        /// </summary>
+        public bool MaybeEscalateOfflineLegServerReconnect(BotTabSimple tab, DateTime offlineSinceUtc)
+        {
+            if (_shared.IsDisposed || tab == null)
+            {
+                return false;
+            }
+
+            IServer server = ResolveTabServer(tab);
+            if (server == null)
+            {
+                return false;
+            }
+
+            string key = !string.IsNullOrWhiteSpace(server.ServerNameAndPrefix)
+                ? server.ServerNameAndPrefix
+                : server.ServerType.ToString();
+
+            DateTime now = DateTime.UtcNow;
+            _offlineLegServerReconnectUtc.TryGetValue(key, out DateTime last);
+            if (!CarryTradeOrphanForceCloseLogic.ShouldEscalateOfflineLegServerReconnect(
+                    offlineSinceUtc,
+                    now,
+                    last,
+                    CarryTradeOrphanForceCloseLogic.OfflineLegServerReconnectAfter,
+                    CarryTradeOrphanForceCloseLogic.OfflineLegServerReconnectThrottle))
+            {
+                return false;
+            }
+
+            _offlineLegServerReconnectUtc[key] = now;
+            try
+            {
+                server.StopServer();
+                server.StartServer();
+                _bot.SendBotLog(
+                    $"🩺 Offline-leg escalation [{key}]: StopServer→StartServer " +
+                    $"(нога {tab.Connector?.SecurityName ?? tab.TabName} offline ≥" +
+                    $"{CarryTradeOrphanForceCloseLogic.OfflineLegServerReconnectAfter.TotalMinutes:F0}м, " +
+                    $"exchange-watchdog не поднял)",
+                    LogMessageType.System);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                _bot.SendBotLog(
+                    $"⚠️ Offline-leg escalation [{key}]: {ex.Message}",
+                    LogMessageType.Error);
+                return false;
+            }
+        }
+
         /// <summary>
         /// Форсированное переподключение вкладки: EventsIsOn + Connector.ReconnectHard
         /// (пересоздаёт candle series / market depth после reconnect биржи).
@@ -3873,6 +3959,62 @@ namespace OsEngine.Robots.Arbitrage
 
             _exchangeLastHealthAlertUtc[exchangeId] = nowUtc;
             _bot.SendUserLog($"🩺 {message}");
+        }
+
+        /// <summary>Последнее soft/HARD/StartServer для биржи (UTC).</summary>
+        public DateTime GetLastHealthActionUtc(string exchangeId)
+        {
+            if (string.IsNullOrWhiteSpace(exchangeId))
+            {
+                return DateTime.MinValue;
+            }
+
+            _exchangeLastSoftWakeUtc.TryGetValue(exchangeId, out DateTime soft);
+            _exchangeLastHardReconnectUtc.TryGetValue(exchangeId, out DateTime hard);
+            _exchangeLastStartServerUtc.TryGetValue(exchangeId, out DateTime start);
+            return CarryTradeExchangeHealthLogic.MaxHealthActionUtc(soft, hard, start);
+        }
+
+        /// <summary>
+        /// P2: блок нового open после health-действия или при активном REST 429 backoff на ногах.
+        /// </summary>
+        public bool ShouldBlockOpenAfterHealthOrRateLimit(
+            int longExIdx,
+            int shortExIdx,
+            DateTime nowUtc,
+            out string reason)
+        {
+            reason = string.Empty;
+            string longEx = GetExchangeId(longExIdx);
+            string shortEx = GetExchangeId(shortExIdx);
+            DateTime lastHealth = CarryTradeOpenHealthGateLogic.MaxUtc(
+                GetLastHealthActionUtc(longEx),
+                GetLastHealthActionUtc(shortEx));
+
+            if (CarryTradeOpenHealthGateLogic.ShouldBlockAfterHealthAction(
+                    lastHealth,
+                    nowUtc,
+                    CarryTradeOpenHealthGateLogic.CoolDownAfterHealthAction,
+                    out reason))
+            {
+                return true;
+            }
+
+            DateTime longUntil = DateTime.MinValue;
+            DateTime shortUntil = DateTime.MinValue;
+            bool longBackoff = !string.IsNullOrEmpty(longEx)
+                && ExchangeRestThrottle.IsInBackoff(longEx, nowUtc, out longUntil);
+            bool shortBackoff = !string.IsNullOrEmpty(shortEx)
+                && ExchangeRestThrottle.IsInBackoff(shortEx, nowUtc, out shortUntil);
+            DateTime until = CarryTradeOpenHealthGateLogic.MaxUtc(
+                longBackoff ? longUntil : DateTime.MinValue,
+                shortBackoff ? shortUntil : DateTime.MinValue);
+
+            return CarryTradeOpenHealthGateLogic.ShouldBlockWhileRateLimited(
+                longBackoff || shortBackoff,
+                until,
+                nowUtc,
+                out reason);
         }
 
         private void PruneExchangeHealthMaps(DateTime nowUtc)

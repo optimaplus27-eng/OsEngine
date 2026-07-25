@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.114";
+        public const string Version = "1.6.128";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -46,7 +46,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.100";
+        public const string Version = "1.3.115";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -3678,6 +3678,7 @@ namespace OsEngine.Robots.Arbitrage
 
     /// <summary>
     /// Watchdog зависшего цикла сканера (CoinGlass / REST funding) для FundingShortListSignalCarryTradeBot.
+    /// Таймер — «время с последнего heartbeat», не wall-clock от старта CoinGlass.
     /// </summary>
     public static class ShortListScanWatchdogLogic
     {
@@ -3694,9 +3695,61 @@ namespace OsEngine.Robots.Arbitrage
             return (nowUtc - fetchStartedUtc).TotalMinutes >= hangTimeoutMinutes;
         }
 
+        /// <summary>Сброс таймера hang (phase transition / REST progress heartbeat).</summary>
+        public static void TouchHeartbeat(ref DateTime fetchStartedUtc, DateTime nowUtc)
+        {
+            if (nowUtc.Year > 1970)
+            {
+                fetchStartedUtc = nowUtc;
+            }
+        }
+
         public static string FormatAbortMessage(string phase, double elapsedMinutes, int timeoutMinutes) =>
-            $"⏱️ Scan hang watchdog: {phase} без прогресса {elapsedMinutes:F0} мин " +
-            $"(лимит {timeoutMinutes} мин) — принудительный сброс после 📡 Запрос shortlist";
+            FormatAbortMessage(phase, elapsedMinutes, timeoutMinutes, done: 0, total: 0);
+
+        public static string FormatAbortMessage(
+            string phase,
+            double elapsedMinutes,
+            int timeoutMinutes,
+            int done,
+            int total)
+        {
+            string progress = total > 0
+                ? $", прогресс {done}/{total} ({100.0 * done / total:F0}%)"
+                : string.Empty;
+
+            return $"⏱️ Scan hang watchdog: {phase} без прогресса {elapsedMinutes:F0} мин " +
+                   $"(лимит {timeoutMinutes} мин){progress} — принудительный сброс после 📡 Запрос shortlist";
+        }
+
+        /// <summary>
+        /// После hang abort: обычный catch-up уже не проходит (мало минут до funding),
+        /// но до settlement ещё есть окно — запускаем emergency funding-only (без CoinGlass / без OI).
+        /// </summary>
+        public static bool ShouldScheduleEmergencyFundingOnly(
+            double minutesToNearestFunding,
+            int openAtMinutesBeforeFunding,
+            int warmLeadMinutes,
+            int maxMinutesBeforeFunding)
+        {
+            if (minutesToNearestFunding <= 0 || minutesToNearestFunding > maxMinutesBeforeFunding)
+            {
+                return false;
+            }
+
+            // Обычный catch-up ещё возможен — emergency не нужен.
+            if (FundingTimingLogic.ShouldAllowCatchUpScan(
+                    minutesToNearestFunding,
+                    openAtMinutesBeforeFunding,
+                    maxMinutesBeforeFunding,
+                    warmLeadMinutes))
+            {
+                return false;
+            }
+
+            // Есть хотя бы 1 мин до funding — успеем funding-only CSV.
+            return minutesToNearestFunding >= 1;
+        }
     }
 
     public static class CarryTradePnlLogic
@@ -4032,6 +4085,24 @@ namespace OsEngine.Robots.Arbitrage
         }
 
         /// <summary>
+        /// Settled rate по ноге стабильно не приходит (TradFi/односторонний перп): по истечении
+        /// grace-периода от settlement переходим на fallback (missing leg = 0), чтобы funding-gate
+        /// не залипал вечно и позиция обрабатывалась по доступной ноге.
+        /// </summary>
+        public static bool ShouldFallbackSettlementRates(
+            DateTime nowUtc,
+            DateTime settledUtc,
+            int graceMinutes)
+        {
+            if (settledUtc.Year <= 1970 || graceMinutes <= 0)
+            {
+                return false;
+            }
+
+            return nowUtc.ToUniversalTime() >= settledUtc.ToUniversalTime().AddMinutes(graceMinutes);
+        }
+
+        /// <summary>
         /// Следующий funding после только что прошедшего settlement.
         /// </summary>
         public static DateTime GetNextFundingUtcAfterSettlement(
@@ -4234,6 +4305,27 @@ namespace OsEngine.Robots.Arbitrage
             decimal closeLossUsdt,
             decimal fundingLossUsdt) =>
             $"достигнута :{exitBeforeMinuteOfHour:D2} UTC — closeLoss={closeLossUsdt:F4} ≤ fundLoss={fundingLossUsdt:F4} (лимит-close)";
+
+        /// <summary>
+        /// Начатый TryClosePair (ClosingSinceUtc) при живых ногах — продолжать close
+        /// независимо от armed PNL_trading / :50. Иначе half-close + PnL≤0 → сирота до дедлайна.
+        /// </summary>
+        public static bool ShouldContinueIncompleteClose(
+            DateTime closingSinceUtc,
+            bool pairHasOpenLegs,
+            out string reason)
+        {
+            reason = string.Empty;
+
+            if (!pairHasOpenLegs || closingSinceUtc.Year <= 1970)
+            {
+                return false;
+            }
+
+            reason =
+                $"close in progress — residual leg (since {closingSinceUtc.ToUniversalTime():HH:mm} UTC)";
+            return true;
+        }
 
         /// <summary>
         /// Закрытие в armed-режиме: PNL_trading &gt; 0 до дедлайна;
@@ -4552,6 +4644,9 @@ namespace OsEngine.Robots.Arbitrage
         public decimal CommissionCloseUsdt { get; set; }
         public decimal TradePnlUsdt { get; set; }
         public bool BookCrossed { get; set; }
+
+        /// <summary>Глубина стакана в USDT в пределах slip-limit при открытии (0 = не измеряли / нет стакана).</summary>
+        public decimal BookDepthUsdt { get; set; }
     }
 
     public sealed class CarryTradeOpenSnapshot
@@ -4571,6 +4666,15 @@ namespace OsEngine.Robots.Arbitrage
         public bool PriceDataReliable => !HasCrossedBook;
         public DateTime OpenTimeUtc { get; set; }
         public DateTime? NextFundingUtc { get; set; }
+
+        /// <summary>True, если при открытии измерили глубину стакана @slip.</summary>
+        public bool HasBookDepth { get; set; }
+
+        /// <summary>Slippage % использованный для окна глубины.</summary>
+        public decimal BookDepthSlippagePct { get; set; }
+
+        /// <summary>Notional ордера long+short (USDT) при открытии.</summary>
+        public decimal OrderNotionalUsdt { get; set; }
 
         /// <summary>Заполнено в post-settlement отчёте (PNL-бот).</summary>
         public DateTime? SettlementUtc { get; set; }
@@ -5550,6 +5654,13 @@ namespace OsEngine.Robots.Arbitrage
         public string PriorityText { get; set; } = string.Empty;
         public DateTime OpenTimeUtc { get; set; } = DateTime.UtcNow;
         public DateTime? NextFundingUtc { get; set; }
+
+        /// <summary>Опционально: глубина стакана @slip при открытии (для логов / sizing).</summary>
+        public bool HasBookDepth { get; set; }
+        public decimal BookDepthSlippagePct { get; set; }
+        public decimal LongBookDepthUsdt { get; set; }
+        public decimal ShortBookDepthUsdt { get; set; }
+        public decimal OrderNotionalUsdt { get; set; }
     }
 
     public static class TabEventThrottle
@@ -5943,7 +6054,8 @@ namespace OsEngine.Robots.Arbitrage
                     CommissionOpenUsdt = longCommOpen,
                     CommissionCloseUsdt = longCommClose,
                     TradePnlUsdt = longTradePnl,
-                    BookCrossed = longBookCrossed
+                    BookCrossed = longBookCrossed,
+                    BookDepthUsdt = input.LongBookDepthUsdt
                 },
                 ShortLeg = new CarryTradeOpenSnapshotLeg
                 {
@@ -5955,12 +6067,18 @@ namespace OsEngine.Robots.Arbitrage
                     CommissionOpenUsdt = shortCommOpen,
                     CommissionCloseUsdt = shortCommClose,
                     TradePnlUsdt = shortTradePnl,
-                    BookCrossed = shortBookCrossed
+                    BookCrossed = shortBookCrossed,
+                    BookDepthUsdt = input.ShortBookDepthUsdt
                 },
                 TotalPnlUsdt = totalPnlUsdt,
                 RoiPercent = roiPercent,
                 ExecutorPnlPercent = executorPnlPercent,
                 HasCrossedBook = longBookCrossed || shortBookCrossed,
+                HasBookDepth = input.HasBookDepth,
+                BookDepthSlippagePct = input.BookDepthSlippagePct,
+                OrderNotionalUsdt = input.OrderNotionalUsdt > 0m
+                    ? input.OrderNotionalUsdt
+                    : capital,
                 OpenTimeUtc = CarryTradeSnapshotTime.NormalizeUtc(input.OpenTimeUtc),
                 NextFundingUtc = CarryTradeSnapshotTime.NormalizeUtc(input.NextFundingUtc)
             };
@@ -6011,6 +6129,20 @@ namespace OsEngine.Robots.Arbitrage
 
             sb.AppendLine($"⭐ приоритет: {snapshot.PriorityText}");
             sb.AppendLine($"📦 объём: {FormatQty(snapshot.Volume)}");
+            if (snapshot.HasBookDepth)
+            {
+                string longDepth = snapshot.LongLeg.BookDepthUsdt > 0m
+                    ? $"{FormatUsd(snapshot.LongLeg.BookDepthUsdt)} USDT"
+                    : "n/a";
+                string shortDepth = snapshot.ShortLeg.BookDepthUsdt > 0m
+                    ? $"{FormatUsd(snapshot.ShortLeg.BookDepthUsdt)} USDT"
+                    : "n/a";
+                sb.AppendLine(
+                    $"📊 глубина стакана @slip {FormatPct(snapshot.BookDepthSlippagePct)}%: " +
+                    $"long {longDepth} | short {shortDepth} | " +
+                    $"order≈{FormatUsd(snapshot.OrderNotionalUsdt)} USDT");
+            }
+
             sb.AppendLine($"🕐 время открытия: {CarryTradeSnapshotTime.FormatUtcAndMsk(snapshot.OpenTimeUtc)}");
 
             if (snapshot.SettlementUtc.HasValue)
@@ -7057,6 +7189,185 @@ namespace OsEngine.Robots.Arbitrage
 
             return (nowUtc - lastAlertUtc) >= alertThrottle;
         }
+
+        /// <summary>Макс. из меток soft/hard/StartServer для open-gate cooldown.</summary>
+        public static DateTime MaxHealthActionUtc(
+            DateTime lastSoftWakeUtc,
+            DateTime lastHardReconnectUtc,
+            DateTime lastStartServerUtc)
+        {
+            DateTime max = DateTime.MinValue;
+            if (lastSoftWakeUtc > max)
+            {
+                max = lastSoftWakeUtc;
+            }
+
+            if (lastHardReconnectUtc > max)
+            {
+                max = lastHardReconnectUtc;
+            }
+
+            if (lastStartServerUtc > max)
+            {
+                max = lastStartServerUtc;
+            }
+
+            return max;
+        }
+    }
+
+    /// <summary>
+    /// Orphan / offline close: ждать reconnect перед market force; длинный throttle offline.
+    /// </summary>
+    public static class CarryTradeOrphanForceCloseLogic
+    {
+        /// <summary>Онлайн-stuck close → market (как раньше).</summary>
+        public static readonly TimeSpan OnlineForceCloseAfter = TimeSpan.FromMinutes(3);
+
+        /// <summary>Offline: сначала reconnect, market только после этой паузы.</summary>
+        public static readonly TimeSpan OfflineReconnectGrace = TimeSpan.FromMinutes(8);
+
+        public static readonly TimeSpan OnlineForceAttemptThrottle = TimeSpan.FromSeconds(30);
+        public static readonly TimeSpan OfflineForceAttemptThrottle = TimeSpan.FromMinutes(2);
+
+        /// <summary>
+        /// Одиночная неликвидная нога (напр. tokenized-stock перп) может залипнуть offline, пока
+        /// биржа в целом «здорова» → exchange-level watchdog её не трогает. После длинной паузы —
+        /// server-level reconnect биржи этой ноги (крайняя мера, сильно throttled).
+        /// </summary>
+        public static readonly TimeSpan OfflineLegServerReconnectAfter = TimeSpan.FromMinutes(15);
+        public static readonly TimeSpan OfflineLegServerReconnectThrottle = TimeSpan.FromMinutes(15);
+
+        /// <summary>
+        /// Отправлять close-ордер можно только по подключённой ноге: на offline-вкладке
+        /// CloseAtMarket лишь даёт «Подключение к торговой площадке отсутствует» и спамит лог.
+        /// </summary>
+        public static bool CanSubmitCloseOrder(bool tabConnected)
+        {
+            return tabConnected;
+        }
+
+        public static bool ShouldEscalateOfflineLegServerReconnect(
+            DateTime offlineSinceUtc,
+            DateTime nowUtc,
+            DateTime lastEscalationUtc,
+            TimeSpan escalateAfter,
+            TimeSpan throttle)
+        {
+            if (offlineSinceUtc.Year <= 1970 || escalateAfter <= TimeSpan.Zero)
+            {
+                return false;
+            }
+
+            if ((nowUtc - offlineSinceUtc) < escalateAfter)
+            {
+                return false;
+            }
+
+            if (lastEscalationUtc.Year > 1970
+                && throttle > TimeSpan.Zero
+                && (nowUtc - lastEscalationUtc) < throttle)
+            {
+                return false;
+            }
+
+            return true;
+        }
+
+        public static bool ShouldForceMarketWhileOffline(
+            DateTime closingOrFirstSeenUtc,
+            DateTime nowUtc,
+            TimeSpan offlineGrace)
+        {
+            if (closingOrFirstSeenUtc.Year <= 1970 || offlineGrace <= TimeSpan.Zero)
+            {
+                return false;
+            }
+
+            return (nowUtc - closingOrFirstSeenUtc) >= offlineGrace;
+        }
+
+        public static TimeSpan ForceAttemptThrottle(bool tabConnected)
+        {
+            return tabConnected ? OnlineForceAttemptThrottle : OfflineForceAttemptThrottle;
+        }
+
+        /// <summary>
+        /// Online: force после OnlineForceCloseAfter.
+        /// Offline: force только после OfflineReconnectGrace (игнорируем короткий online deadline).
+        /// </summary>
+        public static bool ShouldForceCloseNow(
+            bool tabConnected,
+            DateTime closingSinceUtc,
+            DateTime nowUtc,
+            TimeSpan onlineForceAfter,
+            TimeSpan offlineGrace)
+        {
+            if (closingSinceUtc.Year <= 1970)
+            {
+                return false;
+            }
+
+            if (!tabConnected)
+            {
+                return ShouldForceMarketWhileOffline(closingSinceUtc, nowUtc, offlineGrace);
+            }
+
+            return (nowUtc - closingSinceUtc) >= onlineForceAfter;
+        }
+    }
+
+    /// <summary>
+    /// Не открывать batch сразу после health StartServer/Wake/HARD или при активном REST 429 backoff.
+    /// </summary>
+    public static class CarryTradeOpenHealthGateLogic
+    {
+        public static readonly TimeSpan CoolDownAfterHealthAction = TimeSpan.FromSeconds(60);
+
+        public static bool ShouldBlockAfterHealthAction(
+            DateTime lastHealthActionUtc,
+            DateTime nowUtc,
+            TimeSpan coolDown,
+            out string reason)
+        {
+            reason = string.Empty;
+            if (lastHealthActionUtc.Year <= 1970 || coolDown <= TimeSpan.Zero)
+            {
+                return false;
+            }
+
+            TimeSpan elapsed = nowUtc - lastHealthActionUtc;
+            if (elapsed >= coolDown)
+            {
+                return false;
+            }
+
+            double left = Math.Max(0, (coolDown - elapsed).TotalSeconds);
+            reason = $"exchange health cooldown {left:F0}s";
+            return true;
+        }
+
+        public static bool ShouldBlockWhileRateLimited(
+            bool hostInBackoff,
+            DateTime backoffUntilUtc,
+            DateTime nowUtc,
+            out string reason)
+        {
+            reason = string.Empty;
+            if (!hostInBackoff || backoffUntilUtc.Year <= 1970 || nowUtc >= backoffUntilUtc)
+            {
+                return false;
+            }
+
+            double left = Math.Max(0, (backoffUntilUtc - nowUtc).TotalSeconds);
+            reason = $"REST 429 backoff {left:F0}s";
+            return true;
+        }
+
+        public static DateTime MaxUtc(DateTime a, DateTime b)
+        {
+            return a >= b ? a : b;
+        }
     }
 
     /// <summary>
@@ -7124,6 +7435,19 @@ namespace OsEngine.Robots.Arbitrage
             pair.HasOpenPosition = false;
             pair.PosLong = 0;
             pair.PosShort = 0;
+            // Armed/close residual must die with ownership — иначе CSV remap
+            // «с позициями» залипает после :50 close (HOME 20.07.2026).
+            pair.TradingExitArmed = false;
+            pair.TradingExitArmedUtc = DateTime.MinValue;
+            pair.ArmedDeadlineDeferUntilUtc = DateTime.MinValue;
+            pair.ClosingSinceUtc = DateTime.MinValue;
+            // Следующее открытие той же монеты должно снова залогировать slippage.
+            pair.SlippageLogged = false;
+            pair.CloseRefLong = 0m;
+            pair.CloseRefShort = 0m;
+            pair.CloseSlippageLoggedLong = false;
+            pair.CloseSlippageLoggedShort = false;
+            pair.LastSettlementRateWaitLogUtc = DateTime.MinValue;
         }
 
         public static void ClearOpeningInProgressFlagsOnly(CarryTradePair pair)
@@ -7395,6 +7719,30 @@ namespace OsEngine.Robots.Arbitrage
             return lastOpenSettlementUtc.ToUniversalTime() == settlementUtc.ToUniversalTime();
         }
 
+        /// <summary>
+        /// True если для данного settlement уже открыто >= maxEntries relaxed Best-PNL-with-open входов.
+        /// maxEntries&lt;=1 — прежнее поведение (ровно 1 вход в settlement). Если settlement другой/новый —
+        /// счётчик неактуален (false), новый settlement стартует с чистого лимита.
+        /// </summary>
+        public static bool IsBestPnlSettlementSlotFull(
+            DateTime lastOpenSettlementUtc,
+            int openCountInSettlement,
+            DateTime settlementUtc,
+            int maxEntries)
+        {
+            if (maxEntries < 1)
+            {
+                maxEntries = 1;
+            }
+
+            if (!IsBestPnlSettlementSlotTaken(lastOpenSettlementUtc, settlementUtc))
+            {
+                return false;
+            }
+
+            return openCountInSettlement >= maxEntries;
+        }
+
         /// <param name="protectForeignPortfolioResidual">
         /// true — на монете есть другой open comment: закрываем только journal-ногу,
         /// не max(journal, portfolio) (иначе можно срезать чужой stacked объём и перевернуть сторону).
@@ -7550,6 +7898,48 @@ namespace OsEngine.Robots.Arbitrage
             bool longBoardAvailable,
             bool shortBoardAvailable) =>
             !longBoardAvailable || !shortBoardAvailable;
+
+        /// <summary>
+        /// Grace после входа: journal (State=Open) обновляется раньше PositionsOnBoard —
+        /// иначе long j&gt;0 / p=0 шумит Error сразу после confirm (HOME/ALICE 20.07.2026).
+        /// </summary>
+        public static readonly TimeSpan PortfolioJournalAuditPostOpenGrace = TimeSpan.FromSeconds(60);
+
+        public static bool ShouldSkipPortfolioJournalAuditPostOpen(
+            DateTime entryTimeUtc,
+            DateTime nowUtc)
+        {
+            return ShouldSkipPortfolioJournalAuditPostOpen(
+                entryTimeUtc,
+                nowUtc,
+                PortfolioJournalAuditPostOpenGrace);
+        }
+
+        public static bool ShouldSkipPortfolioJournalAuditPostOpen(
+            DateTime entryTimeUtc,
+            DateTime nowUtc,
+            TimeSpan grace)
+        {
+            if (grace <= TimeSpan.Zero)
+            {
+                return false;
+            }
+
+            // Нет EntryTime — fail-safe: не аудитить (как OI post-open grace).
+            if (entryTimeUtc.Year <= 1970)
+            {
+                return true;
+            }
+
+            DateTime entry = entryTimeUtc.Kind == DateTimeKind.Utc
+                ? entryTimeUtc
+                : DateTime.SpecifyKind(entryTimeUtc, DateTimeKind.Utc);
+            DateTime now = nowUtc.Kind == DateTimeKind.Utc
+                ? nowUtc
+                : DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc);
+
+            return (now - entry) < grace;
+        }
 
         /// <summary>
         /// Строка PositionsOnBoard относится к инструменту вкладки (bare / _LONG / _SHORT / _BOTH).
@@ -8460,6 +8850,23 @@ namespace OsEngine.Robots.Arbitrage
         public bool HasOpenPosition { get; set; }
         public decimal EntryPriceLong { get; set; }
         public decimal EntryPriceShort { get; set; }
+
+        // Realized-slippage лог (факт исполнения vs опорная ask/bid) пишется один раз на пару
+        // при подтверждении открытия обеих ног. Сбрасывается в ClearOpeningState.
+        public bool SlippageLogged { get; set; }
+
+        // Close-slippage: опорный touch, зафиксированный в момент старта закрытия пары
+        // (long закрывается продажей → best bid; short закрывается покупкой → best ask).
+        // Факт исполнения (ClosePrice) сравнивается с ним в OnPositionClosed. Логируется
+        // один раз на ногу; всё сбрасывается в ClearOpeningState перед новым циклом.
+        public decimal CloseRefLong { get; set; }
+        public decimal CloseRefShort { get; set; }
+        public bool CloseSlippageLoggedLong { get; set; }
+        public bool CloseSlippageLoggedShort { get; set; }
+
+        // Троттлинг диагностики «settled rate не получен»: не спамить каждый poll,
+        // пока ждём settled rate ноги (или до fallback). Runtime-only.
+        public DateTime LastSettlementRateWaitLogUtc { get; set; }
 
         // Объём (qty) в монетах, зафиксированный при открытии. Нужен боту-наследнику
         // FundingSignalCarryTradePNLBot для расчёта PNL_trading при закрытии (в т.ч. в paper-режиме,

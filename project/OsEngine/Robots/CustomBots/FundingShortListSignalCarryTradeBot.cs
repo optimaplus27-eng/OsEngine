@@ -106,6 +106,10 @@ namespace OsEngine.Robots.Arbitrage
         private volatile bool _coinGlassFetchInProgress;
         private DateTime _scanFetchStartedUtc = DateTime.MinValue;
         private int _fetchGeneration;
+        private int _scanProgressDone;
+        private int _scanProgressTotal;
+        private bool _pendingEmergencyFundingOnly;
+        private List<string> _emergencyFundingOnlyCoins = new List<string>();
 
         // Кэш торгуемых инструментов: грузится один раз (первый скан после старта),
         // обновляется по расписанию (Tradable Refresh Times). Снижает нагрузку на API.
@@ -161,7 +165,9 @@ namespace OsEngine.Robots.Arbitrage
             SendLog($"✅ FundingShortListSignalCarryTradeBot v{ShortListScannerVersion.Version} инициализирован", LogMessageType.System);
             SendLog($"📁 CSV Output: {_signalsOutputPath.ValueString}", LogMessageType.System);
             SendLog($"🔗 Executor core: {FundingSignalBotVersion.LogName} (Signals Path = тот же файл)", LogMessageType.System);
-            SendLog("📡 Shortlist: CoinGlass FrArbitrage → REST funding → CSV", LogMessageType.System);
+            SendLog(
+                "📡 Shortlist: CoinGlass → REST funding (parallel, phase1) → CSV → OI/L/S enrich shortlist (phase2)",
+                LogMessageType.System);
             SendLog("ℹ️ Screener не используется для сканирования — только Exchange Id / комиссии", LogMessageType.System);
             SendLog("ℹ️ Экспорт: все пары без PnL-фильтров — Top Signals To Export ограничивает CSV", LogMessageType.System);
             SendLog("🎭 Playwright .NET: Chromium auto-install при первом запросе CoinGlass (всегда включено)", LogMessageType.System);
@@ -227,7 +233,7 @@ namespace OsEngine.Robots.Arbitrage
                 coinglass);
             _coinGlassCacheTtlMin = CreateParameter("CoinGlass Cache TTL (min)", 30, 5, 240, 5, coinglass);
             _coinGlassTimeoutSec = CreateParameter("CoinGlass Timeout (sec)", 120, 30, 300, 10, coinglass);
-            _scanHangTimeoutMin = CreateParameter("Scan Hang Timeout (min)", 20, 0, 60, 1, coinglass);
+            _scanHangTimeoutMin = CreateParameter("Scan Hang Timeout (min)", 35, 0, 90, 1, coinglass);
             _apiRequestDelayMs = CreateParameter("API Request Delay (ms)", 500, 100, 5000, 100, "Advanced");
             _validateTradableInstruments = CreateParameter("Validate Tradable Instruments", true, "Advanced");
             _tradableRefreshTimes = CreateParameter("Tradable Refresh Times (UTC)", "00:45, 08:45, 16:45", "Advanced");
@@ -500,6 +506,10 @@ namespace OsEngine.Robots.Arbitrage
             _scanCts = null;
             _coinGlassFetchInProgress = false;
             _scanFetchStartedUtc = DateTime.MinValue;
+            _scanProgressDone = 0;
+            _scanProgressTotal = 0;
+            _pendingEmergencyFundingOnly = false;
+            _emergencyFundingOnlyCoins.Clear();
 
             lock (_pollSync)
             {
@@ -561,17 +571,29 @@ namespace OsEngine.Robots.Arbitrage
                         switch (_state)
                         {
                             case ShortListScannerState.Idle:
-                                TryStartScanCycle();
+                                if (_pendingEmergencyFundingOnly)
+                                {
+                                    TryStartEmergencyFundingOnlyScan();
+                                }
+                                else
+                                {
+                                    TryStartScanCycle();
+                                }
+
                                 break;
                             case ShortListScannerState.FetchingCoinGlass:
                             case ShortListScannerState.FetchingFundingRest:
                                 TryAbortHungScan();
                                 break;
                             case ShortListScannerState.GeneratingSignals:
-                                GenerateAndExportSignals();
+                                GenerateAndExportSignals(finishCycle: true);
                                 break;
                             case ShortListScannerState.Cooldown:
-                                if (IsScanDue())
+                                if (_pendingEmergencyFundingOnly)
+                                {
+                                    _state = ShortListScannerState.Idle;
+                                }
+                                else if (IsScanDue())
                                 {
                                     _state = ShortListScannerState.Idle;
                                 }
@@ -796,6 +818,8 @@ namespace OsEngine.Robots.Arbitrage
             _lastSignals.Clear();
             _perExchangeShortlist.Clear();
             _pendingScanCoins.Clear();
+            _scanProgressDone = 0;
+            _scanProgressTotal = 0;
 
             _state = ShortListScannerState.FetchingCoinGlass;
             _coinGlassFetchInProgress = true;
@@ -820,6 +844,60 @@ namespace OsEngine.Robots.Arbitrage
             Task.Run(() => FetchCoinGlassAndFundingAsync(scanToken, fetchGeneration), scanToken);
         }
 
+        /// <summary>
+        /// Emergency: после hang abort близко к funding — funding-only без CoinGlass / без OI,
+        /// по сохранённому shortlist монет.
+        /// </summary>
+        private void TryStartEmergencyFundingOnlyScan()
+        {
+            if (!_pendingEmergencyFundingOnly || _coinGlassFetchInProgress)
+            {
+                return;
+            }
+
+            List<string> coins;
+            lock (_pollSync)
+            {
+                coins = _emergencyFundingOnlyCoins.ToList();
+            }
+
+            if (coins.Count == 0)
+            {
+                _pendingEmergencyFundingOnly = false;
+                return;
+            }
+
+            _scanMetrics.Clear();
+            _shortlist.Clear();
+            _lastSignals.Clear();
+            _perExchangeShortlist.Clear();
+            _pendingScanCoins = coins;
+            foreach (string exchangeId in GetActiveExchangeIds())
+            {
+                _perExchangeShortlist[exchangeId] = _pendingScanCoins;
+            }
+
+            _pendingEmergencyFundingOnly = false;
+            _emergencyFundingOnlyCoins.Clear();
+            _state = ShortListScannerState.FetchingFundingRest;
+            _coinGlassFetchInProgress = true;
+            _scanProgressDone = 0;
+            _scanProgressTotal = 0;
+            ShortListScanWatchdogLogic.TouchHeartbeat(ref _scanFetchStartedUtc, DateTime.UtcNow);
+            int fetchGeneration = Interlocked.Increment(ref _fetchGeneration);
+            _scanCts?.Cancel();
+            _scanCts?.Dispose();
+            _scanCts = new CancellationTokenSource();
+            var scanToken = _scanCts.Token;
+
+            double minsToFunding = FundingTimingLogic.MinutesToNextUtcHourSettlement(DateTime.UtcNow);
+            SendLog(
+                $"🚑 Emergency funding-only scan: {coins.Count} монет (до funding {minsToFunding:F0} мин, без CoinGlass/OI)",
+                LogMessageType.System);
+
+            Task.Run(() => FetchFundingPhasesAsync(coins, scanToken, fetchGeneration, emergencyOnly: true), scanToken);
+        }
+
         private async Task FetchCoinGlassAndFundingAsync(CancellationToken cancellationToken, int fetchGeneration)
         {
             try
@@ -841,9 +919,10 @@ namespace OsEngine.Robots.Arbitrage
 
                 cancellationToken.ThrowIfCancellationRequested();
 
+                List<string> baseCoins;
                 lock (_pollSync)
                 {
-                    if (_isDisposed)
+                    if (_isDisposed || fetchGeneration != _fetchGeneration)
                     {
                         return;
                     }
@@ -886,65 +965,12 @@ namespace OsEngine.Robots.Arbitrage
                     }
 
                     _state = ShortListScannerState.FetchingFundingRest;
+                    ShortListScanWatchdogLogic.TouchHeartbeat(ref _scanFetchStartedUtc, DateTime.UtcNow);
+                    baseCoins = _pendingScanCoins.ToList();
                 }
 
-                var standardSymbols = result.BaseCoins
-                    .Select(c => FundingSymbolNormalizer.ToStandardSymbol(c + "/USDT"))
-                    .ToList();
-                var commissions = BuildCommissionMap();
-                var activeExchangeIds = GetActiveExchangeIds();
-                var restOptions = new FundingRestFetchOptions
-                {
-                    RequestDelayMs = _apiRequestDelayMs.ValueInt,
-                    TimeoutSeconds = 15,
-                    ValidateTradableInstruments = _validateTradableInstruments.ValueBool,
-                    FetchMarketMetrics = true,
-                    OiSnapshotStorePath = OiSnapshotStore.ResolveDefaultPath(_signalsOutputPath.ValueString)
-                };
-
-                // Первичная загрузка кэша торгуемых инструментов (один раз после старта);
-                // далее кэш обновляется по расписанию (MaybeRefreshTradableCache).
-                await EnsureTradableCacheLoadedAsync(activeExchangeIds, restOptions, cancellationToken).ConfigureAwait(false);
-                var tradableSnapshot = _validateTradableInstruments.ValueBool
-                    ? _tradableCache.Snapshot()
-                    : null;
-
-                var restResult = await FundingRestFetcher.FetchAllExchangesAsync(
-                    activeExchangeIds,
-                    commissions,
-                    standardSymbols,
-                    restOptions,
-                    cancellationToken,
-                    tradableSnapshot).ConfigureAwait(false);
-
-                cancellationToken.ThrowIfCancellationRequested();
-
-                lock (_pollSync)
-                {
-                    if (_isDisposed)
-                    {
-                        return;
-                    }
-
-                    _scanMetrics.Clear();
-                    _scanMetrics.AddRange(restResult.Metrics);
-
-                    SendLog(
-                        $"✅ REST funding: {restResult.Metrics.Count} строк, " +
-                        $"{restResult.RequestCount} запросов, {restResult.FailedCount} ошибок, " +
-                        $"{restResult.FilteredCount} отсеяно (не торгуется), " +
-                        $"{restResult.Elapsed.TotalSeconds:F1}s",
-                        LogMessageType.System);
-
-                    if (_scanMetrics.Count == 0)
-                    {
-                        SendLog("⚠️ REST funding не вернул метрик — сигналы не сформированы", LogMessageType.System);
-                        FinishCycle();
-                        return;
-                    }
-
-                    _state = ShortListScannerState.GeneratingSignals;
-                }
+                await FetchFundingPhasesAsync(baseCoins, cancellationToken, fetchGeneration, emergencyOnly: false)
+                    .ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -969,6 +995,251 @@ namespace OsEngine.Robots.Arbitrage
                 {
                     _coinGlassFetchInProgress = false;
                 }
+            }
+        }
+
+        /// <summary>
+        /// Phase1: parallel funding-only → CSV ASAP.
+        /// Phase2: OI/L/S enrich только shortlist → re-export (пропускается в emergency).
+        /// </summary>
+        private async Task FetchFundingPhasesAsync(
+            IReadOnlyList<string> baseCoins,
+            CancellationToken cancellationToken,
+            int fetchGeneration,
+            bool emergencyOnly)
+        {
+            try
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                var standardSymbols = baseCoins
+                    .Select(c => FundingSymbolNormalizer.ToStandardSymbol(c + "/USDT"))
+                    .ToList();
+                var commissions = BuildCommissionMap();
+                var activeExchangeIds = GetActiveExchangeIds();
+
+                Action<FundingRestProgress> onProgress = progress =>
+                {
+                    Interlocked.Exchange(ref _scanProgressDone, progress.Completed);
+                    Interlocked.Exchange(ref _scanProgressTotal, progress.Total);
+                    ShortListScanWatchdogLogic.TouchHeartbeat(ref _scanFetchStartedUtc, DateTime.UtcNow);
+                };
+
+                var phase1Options = new FundingRestFetchOptions
+                {
+                    RequestDelayMs = _apiRequestDelayMs.ValueInt,
+                    TimeoutSeconds = 15,
+                    ValidateTradableInstruments = _validateTradableInstruments.ValueBool,
+                    FetchMarketMetrics = false,
+                    OnProgress = onProgress,
+                    ProgressEveryN = 25
+                };
+
+                await EnsureTradableCacheLoadedAsync(activeExchangeIds, phase1Options, cancellationToken)
+                    .ConfigureAwait(false);
+                var tradableSnapshot = _validateTradableInstruments.ValueBool
+                    ? _tradableCache.Snapshot()
+                    : null;
+
+                SendLog(
+                    $"📡 REST funding phase1 (parallel, no OI/L/S): {standardSymbols.Count} монет × {activeExchangeIds.Count} бирж",
+                    LogMessageType.System);
+                ShortListScanWatchdogLogic.TouchHeartbeat(ref _scanFetchStartedUtc, DateTime.UtcNow);
+
+                FundingRestFetchResult restResult;
+                using (ExchangeRestThrottle.BeginSource("scan-p1"))
+                {
+                    restResult = await FundingRestFetcher.FetchAllExchangesParallelAsync(
+                        activeExchangeIds,
+                        commissions,
+                        standardSymbols,
+                        phase1Options,
+                        cancellationToken,
+                        tradableSnapshot,
+                        maxParallelExchanges: 4).ConfigureAwait(false);
+                }
+
+                cancellationToken.ThrowIfCancellationRequested();
+
+                List<string> shortlistSymbols;
+                lock (_pollSync)
+                {
+                    if (_isDisposed || fetchGeneration != _fetchGeneration)
+                    {
+                        return;
+                    }
+
+                    _scanMetrics.Clear();
+                    _scanMetrics.AddRange(restResult.Metrics);
+
+                    SendLog(
+                        $"✅ REST funding phase1: {restResult.Metrics.Count} строк, " +
+                        $"{restResult.RequestCount} запросов, {restResult.FailedCount} ошибок, " +
+                        $"{restResult.FilteredCount} отсеяно (не торгуется), " +
+                        $"{restResult.Elapsed.TotalSeconds:F1}s",
+                        LogMessageType.System);
+
+                    if (_scanMetrics.Count == 0)
+                    {
+                        SendLog("⚠️ REST funding не вернул метрик — сигналы не сформированы", LogMessageType.System);
+                        FinishCycle();
+                        return;
+                    }
+
+                    // CSV сразу — executor не ждёт OI/L/S.
+                    GenerateAndExportSignals(finishCycle: false);
+
+                    if (emergencyOnly)
+                    {
+                        FinishCycle();
+                        return;
+                    }
+
+                    shortlistSymbols = _shortlist
+                        .Select(e => FundingSymbolNormalizer.ToStandardSymbol(e.BaseCoin + "/USDT"))
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToList();
+                }
+
+                if (shortlistSymbols.Count == 0)
+                {
+                    lock (_pollSync)
+                    {
+                        if (!_isDisposed && fetchGeneration == _fetchGeneration)
+                        {
+                            FinishCycle();
+                        }
+                    }
+
+                    return;
+                }
+
+                // Phase2: enrich только топ shortlist (не всю вселенную).
+                ShortListScanWatchdogLogic.TouchHeartbeat(ref _scanFetchStartedUtc, DateTime.UtcNow);
+                _scanProgressDone = 0;
+                _scanProgressTotal = 0;
+                SendLog(
+                    $"📡 REST enrich phase2 (OI/L/S, parallel): {shortlistSymbols.Count} shortlist-монет",
+                    LogMessageType.System);
+
+                var phase2Options = new FundingRestFetchOptions
+                {
+                    RequestDelayMs = _apiRequestDelayMs.ValueInt,
+                    TimeoutSeconds = 15,
+                    ValidateTradableInstruments = _validateTradableInstruments.ValueBool,
+                    FetchMarketMetrics = true,
+                    OiSnapshotStorePath = OiSnapshotStore.ResolveDefaultPath(_signalsOutputPath.ValueString),
+                    OnProgress = onProgress,
+                    ProgressEveryN = 10
+                };
+
+                FundingRestFetchResult enrichResult;
+                using (ExchangeRestThrottle.BeginSource("scan-p2-enrich"))
+                {
+                    enrichResult = await FundingRestFetcher.FetchAllExchangesParallelAsync(
+                        activeExchangeIds,
+                        commissions,
+                        shortlistSymbols,
+                        phase2Options,
+                        cancellationToken,
+                        tradableSnapshot,
+                        maxParallelExchanges: 4).ConfigureAwait(false);
+                }
+
+                cancellationToken.ThrowIfCancellationRequested();
+
+                lock (_pollSync)
+                {
+                    if (_isDisposed || fetchGeneration != _fetchGeneration)
+                    {
+                        return;
+                    }
+
+                    MergeEnrichedMetrics(_scanMetrics, enrichResult.Metrics);
+                    SendLog(
+                        $"✅ REST enrich phase2: {enrichResult.Metrics.Count} строк, " +
+                        $"{enrichResult.RequestCount} запросов, {enrichResult.Elapsed.TotalSeconds:F1}s → CSV update",
+                        LogMessageType.System);
+                    GenerateAndExportSignals(finishCycle: true);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (Exception ex)
+            {
+                lock (_pollSync)
+                {
+                    if (_isDisposed || fetchGeneration != _fetchGeneration)
+                    {
+                        return;
+                    }
+
+                    SendLog($"⚠️ Scan error: {ex.Message}", LogMessageType.Error);
+                    // Если phase1 уже выгрузил CSV — завершаем цикл, не теряем экспорт.
+                    if (_lastSignals.Count > 0)
+                    {
+                        FinishCycle();
+                    }
+                    else
+                    {
+                        ResetToIdle();
+                    }
+                }
+            }
+            finally
+            {
+                if (fetchGeneration == _fetchGeneration)
+                {
+                    _coinGlassFetchInProgress = false;
+                }
+            }
+        }
+
+        private static void MergeEnrichedMetrics(
+            List<FundingMetricsRow> target,
+            IReadOnlyList<FundingMetricsRow> enriched)
+        {
+            if (target == null || enriched == null || enriched.Count == 0)
+            {
+                return;
+            }
+
+            var map = new Dictionary<string, FundingMetricsRow>(StringComparer.OrdinalIgnoreCase);
+            foreach (FundingMetricsRow row in enriched)
+            {
+                if (row == null || string.IsNullOrWhiteSpace(row.ExchangeId) || string.IsNullOrWhiteSpace(row.Symbol))
+                {
+                    continue;
+                }
+
+                map[row.ExchangeId + "|" + row.Symbol] = row;
+            }
+
+            for (int i = 0; i < target.Count; i++)
+            {
+                FundingMetricsRow row = target[i];
+                if (row == null)
+                {
+                    continue;
+                }
+
+                string key = row.ExchangeId + "|" + row.Symbol;
+                if (!map.TryGetValue(key, out FundingMetricsRow src))
+                {
+                    continue;
+                }
+
+                row.OpenInterest = src.OpenInterest;
+                row.Volume24h = src.Volume24h;
+                row.LsRatioAccounts = src.LsRatioAccounts;
+                row.LsRatioTop = src.LsRatioTop;
+                row.OiChange24hPct = src.OiChange24hPct;
+                row.LiquidityScore = src.LiquidityScore;
+                // funding/mark могли обновиться — берём свежие
+                row.FundingRate = src.FundingRate;
+                row.MarkPrice = src.MarkPrice;
+                row.NextFundingTime = src.NextFundingTime;
             }
         }
 
@@ -1001,7 +1272,7 @@ namespace OsEngine.Robots.Arbitrage
             return commissions;
         }
 
-        private void GenerateAndExportSignals()
+        private void GenerateAndExportSignals(bool finishCycle = true)
         {
             var shortlistOptions = new ShortlistOptions
             {
@@ -1017,7 +1288,11 @@ namespace OsEngine.Robots.Arbitrage
             if (_shortlist.Count == 0)
             {
                 SendLog("⚠️ Shortlist пуст после фильтра funding window — сигналы не сформированы", LogMessageType.System);
-                FinishCycle();
+                if (finishCycle)
+                {
+                    FinishCycle();
+                }
+
                 return;
             }
 
@@ -1045,7 +1320,11 @@ namespace OsEngine.Robots.Arbitrage
             if (signals.Count == 0)
             {
                 SendLog("⚠️ Нет пар для экспорта в CSV", LogMessageType.System);
-                FinishCycle();
+                if (finishCycle)
+                {
+                    FinishCycle();
+                }
+
                 return;
             }
 
@@ -1065,14 +1344,26 @@ namespace OsEngine.Robots.Arbitrage
                         LogMessageType.System);
                 }
             }
+            else
+            {
+                SendLog($"📤 CSV без изменений ({signals.Count} сигналов)", LogMessageType.System);
+            }
 
-            FinishCycle();
+            // phase1: CSV уже доступен executor'у до enrich; lastScan фиксируем сразу.
+            _lastScanUtc = DateTime.UtcNow;
+
+            if (finishCycle)
+            {
+                FinishCycle();
+            }
         }
 
         private void FinishCycle()
         {
             _lastScanUtc = DateTime.UtcNow;
             _scanFetchStartedUtc = DateTime.MinValue;
+            _scanProgressDone = 0;
+            _scanProgressTotal = 0;
             _state = ShortListScannerState.Cooldown;
             _pendingCatchUpScan = false;
             SendLog($"✅ Цикл shortlist-сканера завершён. Следующий скан в :{_scanAtHourMinute.ValueInt:D2} UTC", LogMessageType.System);
@@ -1081,11 +1372,14 @@ namespace OsEngine.Robots.Arbitrage
         private void ResetToIdle()
         {
             _scanFetchStartedUtc = DateTime.MinValue;
+            _scanProgressDone = 0;
+            _scanProgressTotal = 0;
             _state = ShortListScannerState.Idle;
         }
 
         /// <summary>
         /// Сброс зависшего скана (CoinGlass Playwright или REST funding) по таймауту Scan Hang Timeout.
+        /// Heartbeat сбрасывает таймер на phase transition / REST progress — abort только при реальном застое.
         /// </summary>
         private void TryAbortHungScan()
         {
@@ -1100,9 +1394,27 @@ namespace OsEngine.Robots.Arbitrage
                 ? (now - _scanFetchStartedUtc).TotalMinutes
                 : 0;
 
+            int done = _scanProgressDone;
+            int total = _scanProgressTotal;
+            string phase = _state.ToString();
+
             SendLog(
-                ShortListScanWatchdogLogic.FormatAbortMessage(_state.ToString(), elapsedMin, timeoutMin),
+                ShortListScanWatchdogLogic.FormatAbortMessage(phase, elapsedMin, timeoutMin, done, total),
                 LogMessageType.Error);
+
+            List<string> coinsSnapshot = _pendingScanCoins.Count > 0
+                ? _pendingScanCoins.ToList()
+                : new List<string>();
+
+            bool phase1CsvReady = _lastSignals.Count > 0;
+            double minsToFunding = FundingTimingLogic.MinutesToNextUtcHourSettlement(now);
+            bool scheduleEmergency = !phase1CsvReady
+                && coinsSnapshot.Count > 0
+                && ShortListScanWatchdogLogic.ShouldScheduleEmergencyFundingOnly(
+                    minsToFunding,
+                    _catchUpOpenAtMinutes.ValueInt,
+                    _catchUpWarmLeadMinutes.ValueInt,
+                    _catchUpMaxMinutesBeforeFunding.ValueInt);
 
             Interlocked.Increment(ref _fetchGeneration);
             _scanCts?.Cancel();
@@ -1110,7 +1422,27 @@ namespace OsEngine.Robots.Arbitrage
             _scanCts = null;
             _coinGlassFetchInProgress = false;
             _pendingScanCoins.Clear();
+
+            if (phase1CsvReady)
+            {
+                // CSV уже отдан executor'у — не жжём emergency, закрываем цикл.
+                FinishCycle();
+                SendLog(
+                    "ℹ️ Hang abort после phase1 CSV — enrich отменён, цикл завершён",
+                    LogMessageType.System);
+                return;
+            }
+
             ResetToIdle();
+
+            if (scheduleEmergency)
+            {
+                _emergencyFundingOnlyCoins = coinsSnapshot;
+                _pendingEmergencyFundingOnly = true;
+                SendLog(
+                    $"🚑 Hang abort → emergency funding-only запланирован ({coinsSnapshot.Count} монет, до funding {minsToFunding:F0} мин)",
+                    LogMessageType.System);
+            }
         }
 
         private List<string> ParseFallbackCoins()
@@ -1635,6 +1967,8 @@ namespace OsEngine.Robots.Arbitrage
                 _lastSignals.Clear();
                 _perExchangeShortlist.Clear();
                 _pendingScanCoins.Clear();
+                _emergencyFundingOnlyCoins.Clear();
+                _pendingEmergencyFundingOnly = false;
             }
 
             if (_host?.Child != null)
@@ -1664,7 +1998,7 @@ namespace OsEngine.Robots.Arbitrage
 
     public static class ShortListScannerVersion
     {
-        public const string Version = "1.8.7";
+        public const string Version = "1.8.8";
         public const string BotName = "FundingShortListSignalCarryTradeBot";
     }
 

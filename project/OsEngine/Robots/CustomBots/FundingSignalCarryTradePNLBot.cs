@@ -28,6 +28,12 @@ namespace OsEngine.Robots.Arbitrage
         private const string PnlBotName = "FundingSignalCarryTradePNLBot";
         private const int ArmedStuckAfterMinutes = 5;
 
+        // Settled rate по ноге стабильно не приходит (TradFi/односторонний перп):
+        // после grace принимаем частичные ставки (missing leg = 0), чтобы gate не залипал.
+        private const int SettlementRateFallbackGraceMinutes = 10;
+        // Троттлинг диагностики ожидания settled rate (до fallback) — 1 строка / N мин на пару.
+        private static readonly TimeSpan SettlementRateWaitLogThrottle = TimeSpan.FromMinutes(5);
+
         internal override string ExecutorDisplayVersion =>
             $"{FundingSignalPnlBotVersion.Version} ({FundingSignalBotVersion.LogName} {FundingSignalBotVersion.Version})";
 
@@ -50,6 +56,38 @@ namespace OsEngine.Robots.Arbitrage
             public DateTime PriceUnknownSinceUtc = DateTime.MinValue;
             public DateTime LastStuckLogUtc = DateTime.MinValue;
             public DateTime LastBookReconnectUtc = DateTime.MinValue;
+            // Троттлинг повторяющихся armed-диагностик при пустом стакане/offline-ноге.
+            public DateTime LastFundingMarkFallbackLogUtc = DateTime.MinValue;
+            public DateTime LastArmedExitFallbackLogUtc = DateTime.MinValue;
+        }
+
+        // Armed-диагностики (пустой стакан / mark=entry) повторяются каждый poll — троттлим на монету.
+        private static readonly TimeSpan ArmedFallbackLogThrottle = TimeSpan.FromMinutes(5);
+
+        private ArmedExitDiagnostics GetArmedDiag(CarryTradePair pair)
+        {
+            string key = pair?.SecurityName ?? string.Empty;
+            if (!_armedExitDiagnostics.TryGetValue(key, out ArmedExitDiagnostics diag))
+            {
+                diag = new ArmedExitDiagnostics();
+                if (!string.IsNullOrWhiteSpace(key))
+                {
+                    _armedExitDiagnostics[key] = diag;
+                }
+            }
+
+            return diag;
+        }
+
+        private static bool ThrottlePassed(ref DateTime lastUtc, DateTime now, TimeSpan interval)
+        {
+            if (lastUtc != DateTime.MinValue && (now - lastUtc) < interval)
+            {
+                return false;
+            }
+
+            lastUtc = now;
+            return true;
         }
 
         public FundingSignalCarryTradePNLBot(string name, StartProgram startProgram)
@@ -62,7 +100,8 @@ namespace OsEngine.Robots.Arbitrage
 
             _pnlExitBeforeMinuteOfHour = CreateParameter("PNL Exit Before Minute Of Hour", 50, 1, 59, 1, "Settings");
             _enableOiCascadeExit = CreateParameter("Enable OI Cascade Exit", true, "Exit");
-            _enableOiCascadeEntryFilter = CreateParameter("Enable OI Cascade Entry Filter", true, "Exit");
+            _enableOiCascadeEntryFilter = CreateParameter(
+                "Enable OI Cascade Entry Filter", true, "Open Filters");
             _oiCascadeDropPct = CreateParameter("OI Cascade Drop %", 15m, 5m, 50m, 1m, "Exit");
             _oiCascadeLookbackHours = CreateParameter("OI Cascade Lookback (hours)", 1, 1, 6, 1, "Exit");
             _oiCascadeSampleIntervalMin = CreateParameter("OI Cascade Sample Interval (min)", 5, 1, 60, 1, "Exit");
@@ -97,7 +136,28 @@ namespace OsEngine.Robots.Arbitrage
             EnsureFundingLedgersRestoredForOpenPairs();
             PruneArmedExitDiagnostics();
             TryRefreshOiCascadeForOpenPairs(nowUtc);
+            ReportThrottle429Sources(nowUtc);
             base.OnBeforeClosePairsCheck(nowUtc);
+        }
+
+        // Диагностика (инструментирование): раз в 60с сбрасываем агрегат источников 429 в лог,
+        // чтобы точно видеть, КТО ловит rate-limit в окне открытия (scan / entry-squeeze / oi-exit).
+        private DateTime _lastThrottle429ReportUtc = DateTime.MinValue;
+
+        private void ReportThrottle429Sources(DateTime nowUtc)
+        {
+            if (_lastThrottle429ReportUtc != DateTime.MinValue &&
+                (nowUtc - _lastThrottle429ReportUtc) < TimeSpan.FromSeconds(60))
+            {
+                return;
+            }
+
+            _lastThrottle429ReportUtc = nowUtc;
+            string report = ExchangeRestThrottle.DrainThrottleReport();
+            if (!string.IsNullOrEmpty(report))
+            {
+                SendBotLog($"🔬 429 sources: {report}", LogMessageType.System);
+            }
         }
 
         internal static void DeleteFundingLedgerForPair(CarryTradePair pair)
@@ -377,9 +437,13 @@ namespace OsEngine.Robots.Arbitrage
 
             if (!string.IsNullOrEmpty(priceFallback) && ShouldLogDebug)
             {
-                SendBotLog(
-                    $"ℹ️ {pair.SecurityName}: funding mark fallback ({priceFallback})",
-                    LogMessageType.System);
+                ArmedExitDiagnostics diag = GetArmedDiag(pair);
+                if (ThrottlePassed(ref diag.LastFundingMarkFallbackLogUtc, DateTime.UtcNow, ArmedFallbackLogThrottle))
+                {
+                    SendBotLog(
+                        $"ℹ️ {pair.SecurityName}: funding mark fallback ({priceFallback})",
+                        LogMessageType.System);
+                }
             }
 
             bool includeShort = CarryTradePnlLogic.ShouldSubtractShortLegFunding(
@@ -418,17 +482,65 @@ namespace OsEngine.Robots.Arbitrage
 
             DateTime settledUtc = pair.TargetFundingUtc.ToUniversalTime();
 
-            if (!TryResolveSettlementRates(pair, settledUtc, out decimal rateLong, out decimal rateShort, out string rateReason))
+            if (!TryResolveSettlementRates(
+                    pair,
+                    settledUtc,
+                    out decimal rateLong,
+                    out decimal rateShort,
+                    out string rateReason,
+                    out bool longRateOk,
+                    out bool shortRateOk))
             {
-                if (ShouldLogDebug)
+                // Fallback: нога(и) стабильно не отдаёт settled rate (TradFi/односторонний перп).
+                // После grace принимаем доступные ноги, отсутствующие обнуляем — иначе gate висит
+                // вечно и спамит лог. Покрывает и случай, когда обе ноги нулевые (RDDT:
+                // long=False+short=False каждый poll — токенизированная акция, funding=0 на обеих
+                // биржах): без этого (longRateOk || shortRateOk) требование одной валидной ноги
+                // блокировало fallback навсегда, settlement не записывался и позиция не арм-илась.
+                bool canFallback =
+                    CarryTradeClosePnlLogic.ShouldFallbackSettlementRates(
+                        now,
+                        settledUtc,
+                        SettlementRateFallbackGraceMinutes);
+
+                if (!canFallback)
                 {
-                    SendBotLog(
-                        $"🔍 {pair.SecurityName}: settled rate не получен после settlement " +
-                        $"{settledUtc:HH:mm} UTC — {rateReason}",
-                        LogMessageType.System);
+                    if (ShouldLogDebug && ShouldLogSettlementRateWait(pair, now))
+                    {
+                        SendBotLog(
+                            $"🔍 {pair.SecurityName}: settled rate не получен после settlement " +
+                            $"{settledUtc:HH:mm} UTC — {rateReason} (ждём до fallback +{SettlementRateFallbackGraceMinutes}м)",
+                            LogMessageType.System);
+                    }
+
+                    return;
                 }
 
-                return;
+                if (!longRateOk)
+                {
+                    rateLong = 0m;
+                }
+
+                if (!shortRateOk)
+                {
+                    rateShort = 0m;
+                }
+
+                pair.FundingLong = rateLong;
+                pair.FundingShort = rateShort;
+
+                // Видимое (не debug) предупреждение — один раз на settlement (после записи gate не
+                // перезаходит), чтобы факт fallback был в истории для оптимизации.
+                string missingLegs =
+                    !longRateOk && !shortRateOk ? "long+short (обе ноги)"
+                    : !longRateOk ? "long"
+                    : "short";
+                SendBotLog(
+                    $"⚠️ {pair.SecurityName}: settled rate по " +
+                    $"{missingLegs} не пришёл +{SettlementRateFallbackGraceMinutes}м после " +
+                    $"{settledUtc:HH:mm} UTC → fallback rate=0 (TradFi/односторонний перп); " +
+                    $"funding по доступным ногам (long={rateLong:F6}, short={rateShort:F6})",
+                    LogMessageType.System);
             }
 
             if (!TryCalculateFundingPnl(pair, rateLong, rateShort, out decimal fundingPnl, out string calcReason))
@@ -491,6 +603,19 @@ namespace OsEngine.Robots.Arbitrage
                 $"📊 {pair.SecurityName}: settlement {settledUtc:HH:mm} UTC — " +
                 $"PNL_funding={fundingPnl:F4} USDT ≥ 0 → держим, след. funding {nextFunding:HH:mm} UTC",
                 LogMessageType.System);
+        }
+
+        // Троттлинг диагностики ожидания settled rate: не чаще 1 строки / SettlementRateWaitLogThrottle на пару.
+        private bool ShouldLogSettlementRateWait(CarryTradePair pair, DateTime now)
+        {
+            if (pair.LastSettlementRateWaitLogUtc != DateTime.MinValue &&
+                (now - pair.LastSettlementRateWaitLogUtc) < SettlementRateWaitLogThrottle)
+            {
+                return false;
+            }
+
+            pair.LastSettlementRateWaitLogUtc = now;
+            return true;
         }
 
         private void TryResyncStuckTargetFundingIfNeeded(CarryTradePair pair, DateTime now)
@@ -719,11 +844,15 @@ namespace OsEngine.Robots.Arbitrage
             DateTime settledUtc,
             out decimal rateLong,
             out decimal rateShort,
-            out string reason)
+            out string reason,
+            out bool longOk,
+            out bool shortOk)
         {
             rateLong = 0m;
             rateShort = 0m;
             reason = string.Empty;
+            longOk = false;
+            shortOk = false;
 
             if (!CarryTradePairCoinGuard.TryGetCoin(pair, out string coin))
             {
@@ -743,7 +872,7 @@ namespace OsEngine.Robots.Arbitrage
             Connections.UpdateFundingFromOsEngine(tLong, coin, pair.LongExIdx, now);
             Connections.UpdateFundingFromOsEngine(tShort, coin, pair.ShortExIdx, now);
 
-            bool longOk = CarryTradeSettledFundingRateResolver.TryResolveRateFraction(
+            longOk = CarryTradeSettledFundingRateResolver.TryResolveRateFraction(
                 tLong.Funding?.CurrentValue ?? 0m,
                 tLong.Funding?.PreviousValue ?? 0m,
                 tLong.Funding?.PreviousFundingTime ?? DateTime.MinValue,
@@ -753,7 +882,7 @@ namespace OsEngine.Robots.Arbitrage
                 settledUtc,
                 out rateLong);
 
-            bool shortOk = CarryTradeSettledFundingRateResolver.TryResolveRateFraction(
+            shortOk = CarryTradeSettledFundingRateResolver.TryResolveRateFraction(
                 tShort.Funding?.CurrentValue ?? 0m,
                 tShort.Funding?.PreviousValue ?? 0m,
                 tShort.Funding?.PreviousFundingTime ?? DateTime.MinValue,
@@ -869,12 +998,16 @@ namespace OsEngine.Robots.Arbitrage
 
             if ((!string.IsNullOrEmpty(fallbackKind) || usedShortAskFallback) && ShouldLogDebug)
             {
-                string detail = string.IsNullOrEmpty(fallbackKind)
-                    ? "askShort=0→bidShort"
-                    : fallbackKind;
-                SendBotLog(
-                    $"ℹ️ {pair.SecurityName}: armed exit — fallback ({detail})",
-                    LogMessageType.System);
+                ArmedExitDiagnostics diag = GetArmedDiag(pair);
+                if (ThrottlePassed(ref diag.LastArmedExitFallbackLogUtc, DateTime.UtcNow, ArmedFallbackLogThrottle))
+                {
+                    string detail = string.IsNullOrEmpty(fallbackKind)
+                        ? "askShort=0→bidShort"
+                        : fallbackKind;
+                    SendBotLog(
+                        $"ℹ️ {pair.SecurityName}: armed exit — fallback ({detail})",
+                        LogMessageType.System);
+                }
             }
 
             decimal feeLong = CommissionPercents[pair.LongExIdx].ValueDecimal / 100m;
@@ -1099,6 +1232,7 @@ namespace OsEngine.Robots.Arbitrage
             int lookbackHours = Math.Max(_oiCascadeLookbackHours.ValueInt, 1);
 
             using (OiSnapshotBatchSession batch = OiSnapshotStore.BeginBatch(storePath))
+            using (ExchangeRestThrottle.BeginSource("oi-exit"))
             {
                 foreach (CarryTradePair pair in Connections.GetActiveTradePairsSnapshot())
                 {

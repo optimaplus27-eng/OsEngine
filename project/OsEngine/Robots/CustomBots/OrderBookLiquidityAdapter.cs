@@ -23,6 +23,23 @@ namespace OsEngine.Robots.Arbitrage
                 ToBidLevels(tShort?.MarketDepth));
         }
 
+        public static OrderBookPairDepth MeasurePairDepth(
+            decimal askLong,
+            decimal bidShort,
+            decimal slippagePct,
+            decimal volume,
+            BotTabSimple tLong,
+            BotTabSimple tShort)
+        {
+            return OrderBookLiquidityHelper.MeasurePairDepth(
+                askLong,
+                bidShort,
+                slippagePct,
+                volume,
+                ToAskLevels(tLong?.MarketDepth),
+                ToBidLevels(tShort?.MarketDepth));
+        }
+
         private static List<(decimal Price, decimal Volume)> ToAskLevels(MarketDepth depth)
         {
             if (depth?.Asks == null)
