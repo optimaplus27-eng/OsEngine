@@ -803,9 +803,17 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | SmartMoneyDivergenceScannerBot / ExecutorBot | **1.2.0 / 1.4.2** |
 | Microsoft.Playwright | 1.50.0 |
 
+### Framework (2026-07-25) — `BotTabSimple.Delete()` anti-race teardown (NRE fix)
+
+**Инцидент:** при массовом auto-trim скринера (`🧹 Auto-trim queued (pair fully closed (ORDER))`, `tabs 1045→173`) в лог падал `System.NullReferenceException` из `BotTabSimple.Delete()` (стр. 433, `ManualPositionSupport.LogMessageEvent -=`). Не фатальна (весь метод в `try/catch` → лог `Error`), но замусоривала лог и указывала на гонку.
+
+**Первопричина:** `Delete()` выполняется на **UI-потоке** (`TrimScreenerToActiveCoins` → `Dispatcher.BeginInvoke` → `tab.Delete()`), а poll-циклы ботов читают те же поля вкладки (`_connector`, `_journal`, `ManualPositionSupport` и т.д.) на **фоновых потоках**. Исходный check-then-act (`if (field != null) { field.X(); field = null; }`) — TOCTOU: повторный/гоночный `Delete()` или реентранси из вложенного `field.Delete()` обнуляли поле между null-check и разыменованием → NRE.
+
+**Сделано** (`OsTrader/Panels/Tab/BotTabSimple.cs`): единый anti-race паттерн для **всех** дочерних структур в `Delete()` — читаем поле один раз в локальную ссылку, **сразу** гасим поле (параллельные читатели видят null и не трогают удаляемый объект), далее работаем только с локальной копией. Применено к `_connector`, `_journal`, `_alerts`, `_icebergMaker`, `ManualPositionSupport`, `_chartMaster`, `GridsMaster`, `_marketDepthPainter`, `PositionOpenerToStop`. Память: без новых аллокаций (локальные ссылки на стеке).
+
 ### PNL v1.3.115 (2026-07-24) — settlement gate fallback при обеих нулевых ногах (RDDT unstuck)
 
-**Инцидент:** позиция RDDT (pos#711/712, открыта 22.07) висела бесконечно. Пара — OKX `RDDT-USDT-SWAP` + Binance `RDDTUSDT` (токенизированная акция, funding = 0 на **обеих** биржах). `CarryTradeSettledFundingRateResolver.TryResolveRateFraction` трактует нулевую ставку как «данных нет» → каждый poll `long=False, short=False`.
+**Инцидент:** позиция RDDT (pos#711/712, открыта 22.07) висела бесконечно. Пара — OKX `RDDT-USDT-SWAP` + BitGet `RDDTUSDT` (токенизированная акция, funding = 0 на **обеих** биржах). `CarryTradeSettledFundingRateResolver.TryResolveRateFraction` трактует нулевую ставку как «данных нет» → каждый poll `long=False, short=False`.
 
 Fallback из v1.3.109 требовал `(longRateOk || shortRateOk)` — хотя бы одну валидную ногу. При двух нулях условие `canFallback` было навсегда `false`, поэтому `LastProcessedSettlementUtc` не двигался, settlement не записывался, а лог спамил `🔍 RDDT: … (ждём до fallback +10м)` бесконечно. Подтверждено циклами settlement 08:00 и 16:00 UTC 24.07 (на 16:25 всё ещё «ждём»).
 
