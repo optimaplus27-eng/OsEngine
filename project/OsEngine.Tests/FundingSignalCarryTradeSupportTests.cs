@@ -25,7 +25,7 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.114", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.115", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
