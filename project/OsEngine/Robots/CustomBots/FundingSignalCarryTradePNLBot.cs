@@ -140,23 +140,14 @@ namespace OsEngine.Robots.Arbitrage
             base.OnBeforeClosePairsCheck(nowUtc);
         }
 
-        // Диагностика (инструментирование): раз в 60с сбрасываем агрегат источников 429 в лог,
-        // чтобы точно видеть, КТО ловит rate-limit в окне открытия (scan / entry-squeeze / oi-exit).
+        // Диагностика: раз в 60с сбрасываем process-wide агрегат 429 (Throttle429LogReporter).
         private DateTime _lastThrottle429ReportUtc = DateTime.MinValue;
 
         private void ReportThrottle429Sources(DateTime nowUtc)
         {
-            if (_lastThrottle429ReportUtc != DateTime.MinValue &&
-                (nowUtc - _lastThrottle429ReportUtc) < TimeSpan.FromSeconds(60))
+            if (Throttle429LogReporter.TryBuild(nowUtc, ref _lastThrottle429ReportUtc, out string message))
             {
-                return;
-            }
-
-            _lastThrottle429ReportUtc = nowUtc;
-            string report = ExchangeRestThrottle.DrainThrottleReport();
-            if (!string.IsNullOrEmpty(report))
-            {
-                SendBotLog($"🔬 429 sources: {report}", LogMessageType.System);
+                SendBotLog(message, LogMessageType.System);
             }
         }
 

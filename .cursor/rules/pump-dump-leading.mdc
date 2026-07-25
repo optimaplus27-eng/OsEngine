@@ -71,6 +71,7 @@ Collect: `PriceChangePct=0`, `VolumeSpikeRatio=1.0` (нет short-window volume 
 - Paper Trading default **true**; логи `[PAPER] LONG/SHORT`, `[PAPER] CLOSED`.
 - Confirm cycles, max signal age, reentry cooldown + `Prune` каждый poll.
 - Exit: SL / TP / max hold / bias collapse (`PumpDumpExitLogic`).
+- **API load P3 (v0.5.4 / 0.4.2):** `Throttle429LogReporter` → `🔬 429 sources` в scanner; hub-интеграционные тесты. Память: +1 DateTime.
 - **API load P2 (v0.5.3 / 0.4.1):** 429-теги `pd-scan-light`/`pd-scan-deep`/`pd-snapshot`; collector + shared catalog Snapshot. Память: без новых коллекций.
 - **MarketDataHub single-instance (v0.5.2):** `BackgroundQuietFactor` 4.0→2.0; доки без TEST↔live. Память: без новых коллекций.
 - **Offline-connector close hardening (v0.5.1, порт FundingSignal v1.6.125 / Fix B):** перед `CloseAtMarket` во всех путях (exit L660, TradFi halt, paper-sync чужих `PD_`-позиций) — проверка `tab.IsConnected`; на офлайн-вкладке ордер не шлём (даёт лишь «Подключение к торговой площадке отсутствует» + спам), пропускаем close **и** связанный `ClearOpenState` (иначе потеряем позицию), ждём reconnect. Лог 1/мин на вкладку (`MaybeLogOfflineCloseSkip`, `_lastOfflineCloseWarnUtc`).
@@ -113,7 +114,7 @@ Collect: `PriceChangePct=0`, `VolumeSpikeRatio=1.0` (нет short-window volume 
 
 ## 7. Версии и тесты
 
-- `PumpDumpLeadingSignalVersion` (**Executor 0.5.3 / Scanner 0.4.1**) + `VERSION_PumpDumpLeading.txt`
+- `PumpDumpLeadingSignalVersion` (**Executor 0.5.4 / Scanner 0.4.2**) + `VERSION_PumpDumpLeading.txt`
 - Snapshot: `PumpDumpSnapshotArchiveVersion` + `VERSION_PumpDumpSnapshot.txt`
 - Тесты: `OsEngine.Tests` — `PumpDumpLeadingSignalTests`, `PumpDumpExecutorSupportTests`, `PumpDumpCalibrationTests`
 - После правок: `dotnet test ... --filter FullyQualifiedName~PumpDump` и rebuild OsEngine (`Stop-TestOsEngine.ps1` перед copy exe).

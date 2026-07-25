@@ -43,9 +43,9 @@ public class PumpDumpLeadingSignalTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("0.5.3", PumpDumpLeadingSignalVersion.Version);
-        Assert.Equal("0.4.1", PumpDumpLeadingSignalVersion.ScannerVersion);
-        Assert.Equal("0.5.3", PumpDumpLeadingSignalVersion.ExecutorVersion);
+        Assert.Equal("0.5.4", PumpDumpLeadingSignalVersion.Version);
+        Assert.Equal("0.4.2", PumpDumpLeadingSignalVersion.ScannerVersion);
+        Assert.Equal("0.5.4", PumpDumpLeadingSignalVersion.ExecutorVersion);
         Assert.Equal("PumpDumpLeadingSignal", PumpDumpLeadingSignalVersion.ModuleName);
         Assert.Equal("PumpDumpLeadingScannerBot", PumpDumpLeadingSignalVersion.ScannerBotName);
         Assert.Equal("PumpDumpLeadingExecutorBot", PumpDumpLeadingSignalVersion.ExecutorBotName);

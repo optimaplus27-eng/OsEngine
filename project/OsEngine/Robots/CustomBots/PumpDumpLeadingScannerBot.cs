@@ -61,6 +61,7 @@ namespace OsEngine.Robots.Arbitrage
         private volatile bool _scanInProgress;
         private volatile int _catalogRefreshInProgress;
         private bool _isDisposed;
+        private DateTime _lastThrottle429ReportUtc = DateTime.MinValue;
         private string _lastUniverseSource = string.Empty;
         private HashSet<string> _dynamicTradFiBaseCoins;
         public PumpDumpLeadingScannerBot(string name, StartProgram startProgram) : base(name, startProgram)
@@ -156,12 +157,13 @@ namespace OsEngine.Robots.Arbitrage
             try
             {
                 _ = EnsureTradableCatalogAsync();
+                DateTime now = DateTime.UtcNow;
+                ReportThrottle429Sources(now);
                 if (_scanInProgress)
                 {
                     TryAbortHungScan();
                     return;
                 }
-                DateTime now = DateTime.UtcNow;
                 if ((now - _lastScanUtc).TotalMinutes < _scanIntervalMin.ValueInt)
                 {
                     return;
@@ -171,6 +173,14 @@ namespace OsEngine.Robots.Arbitrage
             finally
             {
                 Monitor.Exit(_pollSync);
+            }
+        }
+
+        private void ReportThrottle429Sources(DateTime nowUtc)
+        {
+            if (Throttle429LogReporter.TryBuild(nowUtc, ref _lastThrottle429ReportUtc, out string message))
+            {
+                SendLog(message, LogMessageType.System);
             }
         }
 

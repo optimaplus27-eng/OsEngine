@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.129";
+        public const string Version = "1.6.130";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -46,7 +46,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.116";
+        public const string Version = "1.3.118";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -9298,6 +9298,36 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return GetShortLegLsAccounts(pair);
+        }
+    }
+
+    /// <summary>
+    /// Гейт live-REST для метрик входа: не добивать биржу при 429-backoff и в funding open-window,
+    /// если уже есть CSV/hub. Чистая функция — unit-тесты.
+    /// </summary>
+    public static class CarryTradeLiveMetricFetchGate
+    {
+        /// <summary>
+        /// true → пропускаем live REST (caller берёт hub/CSV / 0).
+        /// </summary>
+        public static bool ShouldSkipLiveRest(
+            bool hubHit,
+            bool hostInBackoff,
+            bool inOpenWindow,
+            bool hasCsvFallback)
+        {
+            if (hubHit)
+            {
+                return true;
+            }
+
+            if (hostInBackoff)
+            {
+                return true;
+            }
+
+            // Open-window + CSV: entry-squeeze-ls|bitget был главным источником 429 → open-gate.
+            return inOpenWindow && hasCsvFallback;
         }
     }
 

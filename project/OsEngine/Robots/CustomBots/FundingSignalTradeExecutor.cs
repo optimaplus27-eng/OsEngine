@@ -2588,6 +2588,31 @@ namespace OsEngine.Robots.Arbitrage
             string stdSymbol = FundingSymbolNormalizer.ToStandardSymbol(
                 CoinNameNormalizer.GetBaseCoinFromSignalSymbol(coin, _bot.SuffixesToStrip.ValueString) + "/USDT");
 
+            DateTime nowUtc = DateTime.UtcNow;
+            bool hubHit = MarketMetricsHub.TryGet(
+                exchangeId,
+                "ls_acct",
+                stdSymbol,
+                MarketMetricsHub.TtlLsRatioSec,
+                out decimal hubLs);
+            bool hostInBackoff = ExchangeRestThrottle.IsInBackoff(exchangeId, nowUtc, out _);
+            bool inOpenWindow = ExchangeRestThrottle.OpenWindowGuardEnabled &&
+                ExchangeRestThrottle.IsInOpenWindow(
+                    nowUtc,
+                    ExchangeRestThrottle.FundingIntervalHours,
+                    ExchangeRestThrottle.OpenWindowPre,
+                    ExchangeRestThrottle.OpenWindowPost);
+
+            if (CarryTradeLiveMetricFetchGate.ShouldSkipLiveRest(
+                    hubHit,
+                    hostInBackoff,
+                    inOpenWindow,
+                    hasCsvFallback: csvLs > 0m))
+            {
+                decimal skippedLive = hubHit ? hubLs : 0m;
+                return CarryTradeLegMetricsLogic.ResolveShortLegLsAccountsForEntry(pair, skippedLive);
+            }
+
             var fetchOptions = new FundingRestFetchOptions
             {
                 RequestDelayMs = 0,

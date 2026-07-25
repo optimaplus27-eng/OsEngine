@@ -537,6 +537,12 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
                 return cachedOi;
             }
 
+            // Уже в 429-backoff — не добиваем хост; caller использует CSV/skip.
+            if (ExchangeRestThrottle.IsInBackoff(ex, DateTime.UtcNow, out _))
+            {
+                return 0m;
+            }
+
             try
             {
                 decimal oi = ex switch
@@ -666,6 +672,12 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
             if (MarketMetricsHub.TryGet(ex, "ls_acct", standardSymbol, MarketMetricsHub.TtlLsRatioSec, out decimal cachedLs))
             {
                 return cachedLs;
+            }
+
+            // Уже в 429-backoff — не добиваем хост (типичный storm: entry-squeeze-ls|bitget).
+            if (ExchangeRestThrottle.IsInBackoff(ex, DateTime.UtcNow, out _))
+            {
+                return 0m;
             }
 
             try

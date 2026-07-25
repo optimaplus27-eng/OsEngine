@@ -1,6 +1,7 @@
 FundingShortListSignalCarryTradeBot
-Version: 1.8.8
+Version: 1.8.9
 Role: Scanner — CoinGlass shortlist → REST funding + OI/L/S metrics → CSV export + Balance Report module
+Changes: v1.8.9 — API load P3: `Throttle429LogReporter` → периодический `🔬 429 sources` в лог (process-wide Drain). Память: +1 DateTime.
 Changes: v1.8.8 — hang watchdog heartbeat (phase reset + REST progress); parallel REST (FetchAllExchangesParallelAsync); two-phase scan (funding-only → CSV, then OI/L/S enrich shortlist only); emergency funding-only after hang near :00; Scan Hang Timeout default 35.
 Memory audit (v1.8.8): `_emergencyFundingOnlyCoins` Clear в CancelActiveScan/DeleteBot (bounded universe); `_scanProgressDone/_Total` ints; `OnProgress`/`FundingRestProgress` эфемерны на fetch; `_scanCts` Cancel+Dispose; phase Dictionaries/Lists эфемерны; SemaphoreSlim using; без новых таймеров/static/event-подписок. Утечек не найдено.
 Changes: v1.8.7 — liquidity_score формула USDT/USDT: (OI×markPrice)/volume24h (FundingSignalsService 1.3.1). Память: stateless CalculateLiquidityScore; EnrichLiquidity — эфемерные клоны строк на вызов; без static-коллекций.

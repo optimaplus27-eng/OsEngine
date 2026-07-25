@@ -128,6 +128,7 @@ namespace OsEngine.Robots.Arbitrage
         private int _currentSnapshotExchangeCount;
         private DateTime _lastAutoCurrentBriefUtc = DateTime.MinValue;
         private DateTime _lastAutoOverviewBriefUtc = DateTime.MinValue;
+        private DateTime _lastThrottle429ReportUtc = DateTime.MinValue;
         private volatile bool _balanceReportInProgress;
 
         private DataGridView _grid;
@@ -536,6 +537,14 @@ namespace OsEngine.Robots.Arbitrage
             _pollTimer = null;
         }
 
+        private void ReportThrottle429Sources(DateTime nowUtc)
+        {
+            if (Throttle429LogReporter.TryBuild(nowUtc, ref _lastThrottle429ReportUtc, out string message))
+            {
+                SendLog(message, LogMessageType.System);
+            }
+        }
+
         private void OnPollTick()
         {
             if (_isDisposed)
@@ -559,6 +568,8 @@ namespace OsEngine.Robots.Arbitrage
 
                 try
                 {
+                    ReportThrottle429Sources(DateTime.UtcNow);
+
                     if (balanceOn)
                     {
                         OnBalanceReportPollTick();
@@ -1998,7 +2009,7 @@ namespace OsEngine.Robots.Arbitrage
 
     public static class ShortListScannerVersion
     {
-        public const string Version = "1.8.8";
+        public const string Version = "1.8.9";
         public const string BotName = "FundingShortListSignalCarryTradeBot";
     }
 

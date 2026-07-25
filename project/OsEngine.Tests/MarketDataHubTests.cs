@@ -7,6 +7,12 @@ using Xunit;
 
 namespace OsEngine.Tests;
 
+[CollectionDefinition("MarketDataHubSerial", DisableParallelization = true)]
+public class MarketDataHubSerialCollection
+{
+}
+
+[Collection("MarketDataHubSerial")]
 public class MarketDataHubTests
 {
     [Fact]

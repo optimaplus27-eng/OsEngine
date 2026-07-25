@@ -18,14 +18,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.129", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.130", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.116", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.118", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -4460,6 +4460,28 @@ public class FundingSignalCarryTradeSupportTests
         decimal resolved = CarryTradeLegMetricsLogic.ResolveShortLegLsAccountsForEntry(pair, 0m);
 
         Assert.Equal(0.72m, resolved);
+    }
+
+    [Theory]
+    [InlineData(true, false, false, false, true)]   // hub hit
+    [InlineData(false, true, false, true, true)]    // backoff
+    [InlineData(false, false, true, true, true)]    // open-window + CSV
+    [InlineData(false, false, true, false, false)]  // open-window, no CSV → live ok
+    [InlineData(false, false, false, true, false)]  // outside window + CSV → live ok
+    public void LiveMetricFetchGate_SkipsRestOnHubBackoffOrOpenWindowCsv(
+        bool hubHit,
+        bool hostInBackoff,
+        bool inOpenWindow,
+        bool hasCsvFallback,
+        bool expectedSkip)
+    {
+        bool skip = CarryTradeLiveMetricFetchGate.ShouldSkipLiveRest(
+            hubHit,
+            hostInBackoff,
+            inOpenWindow,
+            hasCsvFallback);
+
+        Assert.Equal(expectedSkip, skip);
     }
 
     [Fact]

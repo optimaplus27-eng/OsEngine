@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.8`, **Executor PNL `v1.3.116`** (CarryTradeCore `v1.6.129`), FundingSignals `v1.3.2`, **Smart Money Scanner `v1.4.1` / Executor `v1.7.3`**, **ManagerBot `v1.0.7`**. MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.9`, **Executor PNL `v1.3.118`** (CarryTradeCore `v1.6.130`), FundingSignals `v1.3.2`, **Smart Money Scanner `v1.4.2` / Executor `v1.7.4`**, **ManagerBot `v1.0.7`**. MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -796,12 +796,22 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 
 | Компонент | Версия |
 |-----------|--------|
-| FundingShortListSignalCarryTradeBot | **1.8.7** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.129** |
-| FundingSignalCarryTradePNLBot | **1.3.116** |
+| FundingShortListSignalCarryTradeBot | **1.8.9** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.130** |
+| FundingSignalCarryTradePNLBot | **1.3.118** |
 | FundingSignalsService | **1.3.2** |
-| SmartMoneyDivergenceScannerBot / ExecutorBot | **1.4.1 / 1.7.3** |
+| SmartMoneyDivergenceScannerBot / ExecutorBot | **1.4.2 / 1.7.4** |
 | Microsoft.Playwright | 1.50.0 |
+
+### Carry v1.6.130 / PNL v1.3.118 (2026-07-25) — skip live L/S в open-window / backoff
+
+Hotspot `🔬 429 sources`: `entry-squeeze-ls|bitget|/api/v2/mix/market/account-long-short` → host backoff → open-gate `REST 429 backoff`.
+
+- `CarryTradeLiveMetricFetchGate`: hub / backoff / (open-window ∧ CSV>0) → без live REST
+- `TryFetchLs*` / `TryFetchOI*`: early-return при `IsInBackoff`
+- Squeeze filter использует hub или CSV
+
+> **Память:** чисто — stateless helper, без новых коллекций.
 
 ### Carry v1.6.129 / PNL v1.3.116 (2026-07-25) — MarketDataHub single-instance
 

@@ -4,11 +4,12 @@
 
 | Роль | Бот | CSV |
 |------|-----|-----|
-| **Scanner (writer)** | `SmartMoneyDivergenceScannerBot` v1.4.1 | `smart_money_signals.csv` |
-| **Executor (reader)** | `SmartMoneyDivergenceExecutorBot` v1.7.3 | читает тот же файл |
+| **Scanner (writer)** | `SmartMoneyDivergenceScannerBot` v1.4.2 | `smart_money_signals.csv` |
+| **Executor (reader)** | `SmartMoneyDivergenceExecutorBot` v1.7.4 | читает тот же файл |
 
 Связь — только через CSV. Не смешивать с `FundingSignalCarryTradeBot` / `current.csv`.
 
+> **v1.7.4 / 1.4.2** — API load P3: `🔬 429 sources` в лог (Throttle429LogReporter) + интеграционные тесты enrich↔hub.  
 > **v1.7.3 / 1.4.1** — API load P2: 429-теги `sm-scan-light`/`sm-scan-deep`/`sm-entry-refetch`/`sm-exit-metrics`; entry-refetch использует shared catalog Snapshot (без лишнего exchangeInfo).  
 > **v1.7.2** — `MarketDataHub` single-instance: `BackgroundQuietFactor` 4.0→2.0; доки без TEST↔live. Память: без новых коллекций.  
 > **v1.7.1** — Offline-connector close hardening (порт FundingSignal v1.6.125 / Fix B): `SubmitCloseOrder` не шлёт `CloseAtMarket`/`CloseAtLimit` на офлайн-вкладку (`tab.IsConnected==false`), ждёт reconnect, лог 1/мин. Плюс обновлён общий REST-слой (`MarketDataHub`/`FundingRestFetcher`: open-batch smoothing 429 + инструментирование) и фреймворк `BotTabSimple.Delete()` (anti-race, фикс NRE).  

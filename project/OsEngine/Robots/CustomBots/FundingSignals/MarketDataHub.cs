@@ -580,4 +580,42 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
         /// <summary>Единый общий кэш инструментов для всех ботов процесса.</summary>
         public static TradableInstrumentsCache Global => _global.Value;
     }
+
+    /// <summary>
+    /// Общий helper для периодического сброса агрегата 429 в лог бота.
+    /// Агрегат process-wide: первый бот, прошедший throttle-интервал, забирает отчёт через
+    /// <see cref="ExchangeRestThrottle.DrainThrottleReport"/>; остальные в том же окне получают пусто.
+    /// </summary>
+    public static class Throttle429LogReporter
+    {
+        public static readonly TimeSpan DefaultInterval = TimeSpan.FromSeconds(60);
+
+        /// <summary>
+        /// Если прошёл interval с прошлого вызова и есть 429-хиты — формирует строку
+        /// «🔬 429 sources: …» и возвращает true. Иначе false (без спама).
+        /// </summary>
+        public static bool TryBuild(
+            DateTime nowUtc,
+            ref DateTime lastReportUtc,
+            out string message,
+            TimeSpan? interval = null)
+        {
+            message = null;
+            TimeSpan gap = interval ?? DefaultInterval;
+            if (lastReportUtc != DateTime.MinValue && (nowUtc - lastReportUtc) < gap)
+            {
+                return false;
+            }
+
+            lastReportUtc = nowUtc;
+            string report = ExchangeRestThrottle.DrainThrottleReport();
+            if (string.IsNullOrEmpty(report))
+            {
+                return false;
+            }
+
+            message = "🔬 429 sources: " + report;
+            return true;
+        }
+    }
 }

@@ -107,6 +107,8 @@ namespace OsEngine.Robots.Arbitrage
         // отсутствует" и спамит лог. Троттлим предупреждение (1/мин на вкладку).
         private readonly Dictionary<string, DateTime> _lastOfflineCloseWarnUtc =
             new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+
+        private DateTime _lastThrottle429ReportUtc = DateTime.MinValue;
         private static readonly TimeSpan OfflineCloseWarnThrottle = TimeSpan.FromMinutes(1);
         private readonly Dictionary<int, DateTime> _lastReloadSecuritiesUtc = new Dictionary<int, DateTime>();
         private static readonly TimeSpan ReloadSecuritiesThrottle =
@@ -601,7 +603,16 @@ namespace OsEngine.Robots.Arbitrage
                 TryEvaluateEntry(now);
             }
 
+            ReportThrottle429Sources(now);
             _ui.UpdateAllTables();
+        }
+
+        private void ReportThrottle429Sources(DateTime nowUtc)
+        {
+            if (Throttle429LogReporter.TryBuild(nowUtc, ref _lastThrottle429ReportUtc, out string message))
+            {
+                SendNewLogMessage(message, LogMessageType.System);
+            }
         }
 
         private void MaybeQueueSmExitMetricsRefresh(IReadOnlyList<RuntimeOpenSlot> slots, DateTime now)
