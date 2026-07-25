@@ -8,6 +8,8 @@
 2. [`CONTEXT_CODING_GUIDELINES.md`](CONTEXT_CODING_GUIDELINES.md) — стиль кода.
 3. Доменный `CONTEXT_*.md` по задаче.
 4. Новые funding/carry-trade боты — [`.cursor/rules/carry-trade-new-bot.mdc`](../.cursor/rules/carry-trade-new-bot.mdc) + [`README_FundingCarryTradeBots.md`](OsEngine/Robots/CustomBots/README_FundingCarryTradeBots.md).
+5. Smart Money Divergence — [`.cursor/rules/smart-money-divergence.mdc`](../.cursor/rules/smart-money-divergence.mdc) + [`README_SmartMoneyDivergence.md`](OsEngine/Robots/CustomBots/README_SmartMoneyDivergence.md).
+6. Pump/Dump Leading — [`.cursor/rules/pump-dump-leading.mdc`](../.cursor/rules/pump-dump-leading.mdc) + [`README_PumpDumpLeading.md`](OsEngine/Robots/CustomBots/README_PumpDumpLeading.md).
 
 ## Принципы
 
@@ -18,13 +20,24 @@
 
 ## Сборка и тесты
 
-```bash
-# Завершить процесс, если запущен
-taskkill /F /IM OsEngine.exe
+Репозиторий: **`C:\OsEngine-master — TEST`**. Live pricePNL — отдельно в `C:\OsEngine-master` (его `OsEngine.exe` **не останавливать**).
+
+```powershell
+# Перед rebuild — только TEST-инстанс:
+.\scripts\Stop-TestOsEngine.ps1
 
 # Сборка
 dotnet build OsEngine.sln
 
+# Старт TEST OsEngine (-robotslight); live из другого каталога не блокирует:
+.\scripts\Start-TestOsEngine.ps1
+# или: project\OsEngine\bin\Debug\start_test_osengine_robots_light.bat
+```
+
+Exe: `project\OsEngine\bin\Debug\OsEngine.exe` (TEST).  
+**Не** штатный `start_osengine_robots_light.bat` (глобальный tasklist). **Не** `taskkill /F /IM OsEngine.exe`.
+
+```bash
 # Тестовый стенд MCP
 cd Tests/McpTestStand/OsEngine.McpApi.TestStand/bin/Debug/net10.0
 ./OsEngine.McpApi.TestStand.exe

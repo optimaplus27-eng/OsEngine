@@ -39,7 +39,8 @@ namespace OsEngine.Robots.Arbitrage
         // System.Threading.Timer перестал выполнять полезную работу (watchdog замолчал на 1.5 ч,
         // funding-окна пропускались). Независимый heartbeat-таймер + проверка из обработчика свечей
         // (управляется рыночными данными) пересоздают poll-таймер, если цикл «замолчал».
-        private static readonly TimeSpan PollStuckThreshold = TimeSpan.FromMinutes(3);
+        private static readonly TimeSpan PollStuckThreshold = CarryTradePollTickPolicy.DefaultStuckThreshold;
+        private static readonly TimeSpan PollHardWorkTimeout = CarryTradePollTickPolicy.DefaultHardWorkTimeout;
         private static readonly TimeSpan HeartbeatInterval = TimeSpan.FromMinutes(5);
 
         private readonly List<BotTabScreener> _screeners = new List<BotTabScreener>();
@@ -48,7 +49,10 @@ namespace OsEngine.Robots.Arbitrage
         private readonly List<StrategyParameterDecimal> _commissionPercents = new List<StrategyParameterDecimal>();
         private readonly FundingSignalBotSharedState _shared = new FundingSignalBotSharedState();
         private readonly object _sync = new object();
-        private readonly object _pollSync = new object();
+        // Interlocked slot вместо Monitor: hung ReloadSecurities не должен вечно блокировать poll.
+        // Generation-abandon сбрасывает слот; устаревший worker при выходе не трогает новый слот.
+        private int _pollRunning;
+        private int _pollGeneration;
         // Отдельный лок жизненного цикла poll-таймера: create/dispose могут вызываться из разных
         // потоков (heartbeat, обработчик свечей, смена параметров, Dispose) — защищаем от гонки,
         // чтобы не «потерять» (не Dispose) старый Timer при пересоздании.
@@ -69,21 +73,37 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterDecimal _volume;
         private StrategyParameterString _tradeAssetInPortfolio;
         private StrategyParameterDecimal _slippagePct;
+        private StrategyParameterDecimal _closeSlippagePct;
+        private StrategyParameterInt _closeRepriceIntervalSec;
+        private StrategyParameterInt _closeChaseTimeoutSec;
         private StrategyParameterBool _usePaperTrading;
         private StrategyParameterDecimal _maxPoses;
         private StrategyParameterInt _apiRequestDelayMs;
+        private StrategyParameterBool _exchangeHealthWatchdog;
         private StrategyParameterString _screenerRefreshTimes;
         private StrategyParameterString _suffixesToStrip;
         private StrategyParameterBool _enableDebugLogs;
+        private StrategyParameterBool _enableLegacyDebugLogs;
         private StrategyParameterString _priorityMode;
         private StrategyParameterString _perExchangeCoinMode;
         private StrategyParameterString _globalCoinMode;
         private StrategyParameterBool _allowBestPnlWithOpenPosition;
+        private StrategyParameterInt _maxBestPnlEntriesWithOpen;
+        private StrategyParameterInt _coinReentryCooldownMin;
+        private StrategyParameterInt _maxCoinEntriesPer24h;
+        private StrategyParameterBool _limitExchangeDirectionSlots;
         private StrategyParameterString _maxOpenPriorityScore;
         private StrategyParameterInt _maxWarmCoins;
         private StrategyParameterInt _warmTierMinutes;
         private StrategyParameterInt _maxTabsPerExchange;
-        private StrategyParameterBool _skipTradFiPerps;
+        private StrategyParameterString _skipTradFiPerps;
+        private StrategyParameterInt _tradFiEntryBufferAfterOpenMin;
+        private StrategyParameterInt _tradFiEntryBufferBeforeCloseMin;
+        private StrategyParameterInt _maxTradFiOpenPositions;
+        private StrategyParameterDecimal _tradFiMaxEntryPriceSpreadPct;
+        private StrategyParameterBool _tradFiHaltForceClose;
+        private StrategyParameterInt _tradFiHaltForceCloseMin;
+        private StrategyParameterBool _autoUpdateTradFiCoins;
         private StrategyParameterBool _enableMaxEntryPriceSpreadFilter;
         private StrategyParameterDecimal _maxEntryPriceSpreadPct;
         private StrategyParameterBool _enableShortLegSqueezeFilter;
@@ -130,7 +150,15 @@ namespace OsEngine.Robots.Arbitrage
         private static readonly TimeSpan RepeatLogThrottle = TimeSpan.FromMinutes(1);
         private readonly Dictionary<string, DateTime> _lastEntryWaitLog = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, DateTime> _lastCloseIncompleteLog = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, DateTime> _lastCloseDeadlineLog = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, DateTime> _lastFundingWindowAttemptLog = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<DateTime, HashSet<string>> _bookRejectedBySettlementUtc =
+            new Dictionary<DateTime, HashSet<string>>();
+        // Post-close coin cooldown + max entries / 24h (не OpeningFail-reentry).
+        private readonly Dictionary<string, DateTime> _coinLastCloseUtc =
+            new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, List<DateTime>> _coinOpenTimesUtc =
+            new Dictionary<string, List<DateTime>>(StringComparer.OrdinalIgnoreCase);
 
         private System.Threading.Timer _pollTimer;
         private System.Threading.Timer _heartbeatTimer;
@@ -162,23 +190,49 @@ namespace OsEngine.Robots.Arbitrage
         internal StrategyParameterString VolumeType => _volumeType;
         internal StrategyParameterDecimal Volume => _volume;
         internal StrategyParameterDecimal SlippagePct => _slippagePct;
+        internal StrategyParameterDecimal CloseSlippagePct => _closeSlippagePct;
+        internal StrategyParameterInt CloseRepriceIntervalSec => _closeRepriceIntervalSec;
+        internal StrategyParameterInt CloseChaseTimeoutSec => _closeChaseTimeoutSec;
         internal StrategyParameterBool UsePaperTrading => _usePaperTrading;
         internal StrategyParameterDecimal MaxPoses => _maxPoses;
         internal StrategyParameterInt ApiRequestDelayMs => _apiRequestDelayMs;
+        internal StrategyParameterBool ExchangeHealthWatchdog => _exchangeHealthWatchdog;
+        /// <summary>Exchange Health Watchdog On (default true).</summary>
+        internal bool IsExchangeHealthWatchdogOn =>
+            _exchangeHealthWatchdog == null || _exchangeHealthWatchdog.ValueBool;
         internal StrategyParameterString ScreenerRefreshTimes => _screenerRefreshTimes;
         internal StrategyParameterString SuffixesToStrip => _suffixesToStrip;
         internal StrategyParameterInt MaxMinutesBeforeFunding => _maxMinutesBeforeFunding;
         internal StrategyParameterInt OpenAtMinutesBeforeFunding => _openAtMinutesBeforeFunding;
         internal StrategyParameterInt FundingLegToleranceMinutes => _fundingLegToleranceMinutes;
         internal StrategyParameterBool EnableDebugLogs => _enableDebugLogs;
+        internal StrategyParameterBool EnableLegacyDebugLogs => _enableLegacyDebugLogs;
+        internal bool ShouldLogDebug =>
+            CarryTradeDebugLogGate.ShouldLogDebug(_enableDebugLogs.ValueBool);
+        internal bool ShouldLogLegacyDebug =>
+            CarryTradeDebugLogGate.ShouldLogLegacyDebug(_enableLegacyDebugLogs.ValueBool);
         internal StrategyParameterString PriorityMode => _priorityMode;
         internal StrategyParameterString PerExchangeCoinMode => _perExchangeCoinMode;
         internal StrategyParameterString GlobalCoinMode => _globalCoinMode;
         internal StrategyParameterBool AllowBestPnlWithOpenPosition => _allowBestPnlWithOpenPosition;
+        internal StrategyParameterInt MaxBestPnlEntriesWithOpen => _maxBestPnlEntriesWithOpen;
+        internal StrategyParameterInt CoinReentryCooldownMin => _coinReentryCooldownMin;
+        internal StrategyParameterInt MaxCoinEntriesPer24h => _maxCoinEntriesPer24h;
+        internal StrategyParameterBool LimitExchangeDirectionSlots => _limitExchangeDirectionSlots;
         internal StrategyParameterString MaxOpenPriorityScore => _maxOpenPriorityScore;
         internal StrategyParameterInt MaxWarmCoins => _maxWarmCoins;
         internal StrategyParameterInt WarmTierMinutes => _warmTierMinutes;
         internal StrategyParameterInt MaxTabsPerExchange => _maxTabsPerExchange;
+        internal StrategyParameterString SkipTradFiPerps => _skipTradFiPerps;
+        /// <summary>Skip TradFi = On (или legacy True). Default On.</summary>
+        internal bool IsSkipTradFiPerpsOn =>
+            TradFiSkipParamLogic.IsSkipOn(_skipTradFiPerps?.ValueString);
+        internal StrategyParameterInt TradFiEntryBufferAfterOpenMin => _tradFiEntryBufferAfterOpenMin;
+        internal StrategyParameterInt TradFiEntryBufferBeforeCloseMin => _tradFiEntryBufferBeforeCloseMin;
+        internal StrategyParameterInt MaxTradFiOpenPositions => _maxTradFiOpenPositions;
+        internal StrategyParameterDecimal TradFiMaxEntryPriceSpreadPct => _tradFiMaxEntryPriceSpreadPct;
+        internal StrategyParameterBool TradFiHaltForceClose => _tradFiHaltForceClose;
+        internal StrategyParameterInt TradFiHaltForceCloseMin => _tradFiHaltForceCloseMin;
         internal StrategyParameterBool EnableMaxEntryPriceSpreadFilter => _enableMaxEntryPriceSpreadFilter;
         internal StrategyParameterDecimal MaxEntryPriceSpreadPct => _maxEntryPriceSpreadPct;
         internal StrategyParameterBool EnableShortLegSqueezeFilter => _enableShortLegSqueezeFilter;
@@ -410,15 +464,21 @@ namespace OsEngine.Robots.Arbitrage
             _volume = CreateParameter("Volume", 100m, 0.0001m, 1000000m, 0.0001m, tab);
             _tradeAssetInPortfolio = CreateParameter("Asset in portfolio", "Prime", tab);
             _slippagePct = CreateParameter("Slippage %", 0.05m, 0.01m, 1m, 0.01m, tab);
+            _closeSlippagePct = CreateParameter("Close Slippage %", 0.05m, 0.01m, 1m, 0.01m, tab);
+            _closeRepriceIntervalSec = CreateParameter("Close Reprice Interval (sec)", 3, 1, 60, 1, tab);
+            _closeChaseTimeoutSec = CreateParameter("Close Chase Timeout (sec)", 90, 10, 600, 5, tab);
             _usePaperTrading = CreateParameter("Paper Trading", true, tab);
             _maxPoses = CreateParameter("Max Portfolio Exposure %", 70m, 1m, 100m, 0.1m, tab);
             _apiRequestDelayMs = CreateParameter("API Request Delay (ms)", 500, 100, 5000, 100, "Advanced");
+            // Disconnect → StartServer; zombie Connect (пустые warm-стаканы) → soft Wake → hard Stop/Start.
+            _exchangeHealthWatchdog = CreateParameter("Exchange Health Watchdog", true, "Advanced");
             _screenerRefreshTimes = CreateParameter(
                 "Screener Refresh Times (UTC)",
                 "01:45, 09:45, 17:45",
                 "Advanced");
             _suffixesToStrip = CreateParameter("Suffixes to Strip", ".P, -USDT-SWAP, USDT, /USDT", tab);
             _enableDebugLogs = CreateParameter("Enable Debug Logs", false, tab);
+            _enableLegacyDebugLogs = CreateParameter("Enable Legacy Debug Logs", false, tab);
             const string openFilters = "Open Filters";
             _priorityMode = CreateParameter(
                 "Priority Mode",
@@ -444,6 +504,22 @@ namespace OsEngine.Robots.Arbitrage
                 "Allow Best PNL With Open Position",
                 false,
                 openFilters);
+            // Сколько Best-PNL-входов разрешено за один settlement при уже открытых позициях.
+            // 1 = прежнее поведение («1 вход в settlement»). >1 — ловим больше окон: бот через
+            // последующие поллинги открывает до N разных монет за settlement, каждую со свежими
+            // guard'ами (баланс/направление-слоты/лимиты монеты). Реальный потолок всё равно
+            // ограничен свободным капиталом (balance-filter в ExecuteOpenPositions).
+            _maxBestPnlEntriesWithOpen = CreateParameter("Max Best-PNL Entries With Open", 1, 1, 10, 1, openFilters);
+            // После закрытия пары — пауза перед новым входом в ту же монету (не OpeningFail-cooldown).
+            _coinReentryCooldownMin = CreateParameter("Coin Reentry Cooldown (min)", 90, 0, 720, 15, openFilters);
+            // Скользящее окно 24ч UTC: сколько раз можно открыть одну монету (0 = без лимита).
+            _maxCoinEntriesPer24h = CreateParameter("Max Coin Entries / 24h", 2, 0, 20, 1, openFilters);
+            // На каждой бирже (screener) не более 1 Long + 1 Short среди open / OpeningInProgress.
+            // Новая пара занимает long-слот на LongEx и short-слот на ShortEx; иначе skip.
+            _limitExchangeDirectionSlots = CreateParameter(
+                "Exchange Direction Slots (1L+1S)",
+                true,
+                openFilters);
             // Сколько монет держать «прогретыми» (подключёнными) одновременно. Включение EventsIsOn
             // на десятках инструментов (4 биржи × N) перегружает rate-limited загрузку candle-series,
             // и к окну входа большинство ног «не ready». При лимите капитала бот всё равно открывает
@@ -457,17 +533,33 @@ namespace OsEngine.Robots.Arbitrage
             // 0 = тиринг выключен (поведение как раньше: только кап по количеству).
             _warmTierMinutes = CreateParameter("Warm Tier Minutes (0=off)", 120, 0, 1440, 1, openFilters);
             _maxTabsPerExchange = CreateParameter("Max Tabs Per Exchange (0=off)", 6, 0, 50, 1, openFilters);
-            // TradFi-перпы Binance (акции/товары/pre-market: TSLA, NVDA, XAU, SKHYNIX…) сканер v1.8.1
-            // экспортирует наравне с криптой. Они торгуются только в часы соответствующего рынка и
-            // встают на halt/выходных — окна торгов и стопы у разных бирж расходятся, риск незакрытой
-            // ноги. По умолчанию executor их НЕ торгует. Список — базовые монеты (как в CSV/Screener).
-            _skipTradFiPerps = CreateParameter("Skip TradFi Perps", true, openFilters);
             _enableMaxEntryPriceSpreadFilter = CreateParameter("Max Entry Price Spread Filter", false, openFilters);
             _maxEntryPriceSpreadPct = CreateParameter("Max Entry Price Spread %", 1.5m, 0.1m, 20m, 0.1m, openFilters);
             _enableShortLegSqueezeFilter = CreateParameter("Short Leg Squeeze Filter", true, openFilters);
             _shortLegSqueezeMinLsAccounts = CreateParameter("Short Leg Squeeze Min L/S Accounts", 0.8m, 0.1m, 3m, 0.05m, openFilters);
             _shortLegSqueezeMaxFundingPct = CreateParameter("Short Leg Squeeze Max Funding %", 0.1m, 0.01m, 1m, 0.01m, openFilters);
-            _tradFiCoins = CreateParameter("TradFi Coins (CSV)", TradFiCoinRegistry.DefaultTradFiCoins, openFilters);
+
+            // TradFi: отдельная вкладка (сессия equity/commodity, лимиты, halt, список монет).
+            const string tradFiTab = "TradFi";
+            // On = не грузить/не торговать. Off = торговать с сессионными гейтами (RTH/commodity).
+            _skipTradFiPerps = CreateParameter(
+                "Skip TradFi Perps",
+                "On",
+                new[] { "On", "Off" },
+                tradFiTab);
+            _tradFiEntryBufferAfterOpenMin = CreateParameter(
+                "TradFi Entry Buffer After Open (min)", 5, 0, 60, 1, tradFiTab);
+            _tradFiEntryBufferBeforeCloseMin = CreateParameter(
+                "TradFi Entry Buffer Before Close (min)", 30, 0, 120, 5, tradFiTab);
+            _maxTradFiOpenPositions = CreateParameter("Max TradFi Open Positions", 1, 0, 10, 1, tradFiTab);
+            _tradFiMaxEntryPriceSpreadPct = CreateParameter(
+                "TradFi Max Entry Price Spread %", 1.0m, 0.1m, 20m, 0.1m, tradFiTab);
+            _tradFiHaltForceClose = CreateParameter("TradFi Halt Force Close", true, tradFiTab);
+            _tradFiHaltForceCloseMin = CreateParameter(
+                "TradFi Halt Force Close (min)", 3, 1, 60, 1, tradFiTab);
+            // При плановом refresh с Binance перезаписывает «TradFi Coins (CSV)» union(param, Default, Binance).
+            _autoUpdateTradFiCoins = CreateParameter("Auto Update TradFi Coins", true, tradFiTab);
+            _tradFiCoins = CreateParameter("TradFi Coins (CSV)", TradFiCoinRegistry.DefaultTradFiCoins, tradFiTab);
 
             const string telegramTab = "Telegram (доп.)";
             _secondTgEnabled = CreateParameter("Доп. Telegram вкл.", false, telegramTab);
@@ -503,6 +595,10 @@ namespace OsEngine.Robots.Arbitrage
                     SecondaryTelegramLevels.WithOff,
                     mainTelegramTab));
             }
+
+            CarryTradeParameterUiHints.Apply(
+                ParamGuiSettings,
+                isPnlExecutor: this is FundingSignalCarryTradePNLBot);
         }
 
         private void ConfigureSecondaryTelegram()
@@ -590,12 +686,96 @@ namespace OsEngine.Robots.Arbitrage
 
         private bool IsTradFiCoin(string coin)
         {
-            if (!_skipTradFiPerps.ValueBool)
+            if (!IsSkipTradFiPerpsOn)
             {
                 return false;
             }
 
             return TradFiCoinRegistry.IsTradFiCoin(coin, GetTradFiMergedSet());
+        }
+
+        /// <summary>
+        /// Флаг TradFi для TradeHistory: по registry, независимо от Skip TradFi On/Off.
+        /// </summary>
+        internal bool IsTradFiCoinForHistory(string coin) =>
+            TradFiCoinRegistry.IsTradFiCoin(coin, GetTradFiMergedSet());
+
+        internal bool IsCommodityTradFiCoin(string coin) =>
+            TradFiCoinRegistry.IsCommodityTradFi(coin);
+
+        internal string ResolveExchangeIdByScreenerIndex(int screenerIdx)
+        {
+            if (screenerIdx < 0 || screenerIdx >= _exchangeIds.Count)
+            {
+                return string.Empty;
+            }
+
+            return _exchangeIds[screenerIdx]?.ValueString?.Trim() ?? string.Empty;
+        }
+
+        /// <summary>
+        /// Счётчики открытых пар для TradFi entry-гейтов (snapshot active pairs).
+        /// </summary>
+        internal void GetTradFiOpenCounts(
+            CarryTradePair candidate,
+            out int openTradFiCount,
+            out int otherOpenPairsCount)
+        {
+            openTradFiCount = 0;
+            otherOpenPairsCount = 0;
+            IReadOnlyList<CarryTradePair> pairs = Connections?.GetActiveTradePairsSnapshot();
+            if (pairs == null)
+            {
+                return;
+            }
+
+            openTradFiCount = TradFiTradabilityGate.CountOpenTradFiPairs(pairs, IsTradFiCoinForHistory);
+
+            foreach (CarryTradePair p in pairs)
+            {
+                if (p == null || ReferenceEquals(p, candidate))
+                {
+                    continue;
+                }
+
+                if (OpenPositionConnectionPolicy.PairHasOpenLegs(p) ||
+                    CarryTradeOpeningInProgressLogic.IsOpeningInProgress(p) ||
+                    p.TradingExitArmed)
+                {
+                    otherOpenPairsCount++;
+                }
+            }
+        }
+
+        internal void RegisterCoinOpenForEntryLimit(string coin, DateTime openUtc)
+        {
+            lock (_sync)
+            {
+                CarryTradeCoinCloseReentryLogic.RegisterOpen(_coinOpenTimesUtc, coin, openUtc);
+            }
+        }
+
+        internal void PruneCoinEntryLimits(DateTime nowUtc)
+        {
+            lock (_sync)
+            {
+                CarryTradeCoinCloseReentryLogic.Prune(_coinLastCloseUtc, _coinOpenTimesUtc, nowUtc);
+            }
+        }
+
+        internal bool IsCoinEntryLimitBlocked(string coin, DateTime nowUtc, out string reason)
+        {
+            lock (_sync)
+            {
+                return CarryTradeCoinCloseReentryLogic.IsBlocked(
+                    _coinLastCloseUtc,
+                    _coinOpenTimesUtc,
+                    coin,
+                    nowUtc,
+                    _coinReentryCooldownMin?.ValueInt ?? 0,
+                    _maxCoinEntriesPer24h?.ValueInt ?? 0,
+                    out reason);
+            }
         }
 
         private HashSet<string> GetTradFiMergedSet()
@@ -618,57 +798,65 @@ namespace OsEngine.Robots.Arbitrage
 
         /// <summary>
         /// Удаляет TradFi-пары из TradePairs / WarmCarryover и отключает лишние вкладки.
-        /// Вызывается после обновления динамического списка с Binance и при hot-reload CSV.
+        /// Open / OpeningInProgress / armed — сохраняются (не orphan после Skip On / refresh списка).
+        /// Вызывается после обновления динамического списка с Binance, при hot-reload CSV и Skip On.
         /// </summary>
         internal void PurgeTradFiPairsFromState(string reason)
         {
-            if (!_skipTradFiPerps.ValueBool)
+            if (!IsSkipTradFiPerpsOn)
             {
                 return;
             }
 
             HashSet<string> merged = GetTradFiMergedSet();
             int removed = 0;
+            int preserved = 0;
 
             lock (_sync)
             {
-                removed += RemoveTradFiPairsFromList(_shared.TradePairs, merged);
-                removed += RemoveTradFiPairsFromList(_shared.WarmCarryoverPairs, merged);
+                removed += TradFiPairPurgeLogic.RemoveTradFiPairsFromList(
+                    _shared.TradePairs, merged, out int preservedTrade);
+                preserved += preservedTrade;
+                removed += TradFiPairPurgeLogic.RemoveTradFiPairsFromList(
+                    _shared.WarmCarryoverPairs, merged, out int preservedWarm);
+                preserved += preservedWarm;
             }
 
-            if (removed <= 0)
+            if (removed <= 0 && preserved <= 0)
             {
                 return;
             }
 
-            Connections.EnforceSelectiveConnection();
+            if (removed > 0)
+            {
+                Connections.EnforceSelectiveConnection();
+            }
+
+            string preservePart = preserved > 0
+                ? $", сохранено open/armed {preserved}"
+                : string.Empty;
             SendBotLog(
-                $"🚫 TradFi-фильтр ({reason}): удалено {removed} пар, вкладки отключены",
+                $"🚫 TradFi-фильтр ({reason}): удалено {removed} пар{preservePart}, вкладки отключены",
                 LogMessageType.System);
             Ui.UpdatePairsTable();
             Ui.ScheduleConnectionsTableUpdate();
         }
 
-        private static int RemoveTradFiPairsFromList(List<CarryTradePair> pairs, HashSet<string> tradFiCoins)
+        private void OnParametersChangedByUser()
         {
-            int removed = 0;
-            for (int i = pairs.Count - 1; i >= 0; i--)
+            ApplyRegimeMonitoring();
+            ConfigureSecondaryTelegram();
+            if (_skipTradFiPerps != null && IsSkipTradFiPerpsOn)
             {
-                string coin = pairs[i].SecurityName?.Trim() ?? string.Empty;
-                if (coin.Length > 0 && tradFiCoins.Contains(coin))
-                {
-                    pairs.RemoveAt(i);
-                    removed++;
-                }
+                PurgeTradFiPairsFromState("Skip TradFi On");
             }
-
-            return removed;
         }
 
         /// <summary>
         /// Подтягивает актуальные базовые монеты TradFi-перпов с Binance и обновляет динамический
         /// блок-лист. Fire-and-forget из планового screener-refresh; не блокирует UI. keep-last-good:
-        /// при ошибке прошлый набор сохраняется. Параметр «TradFi Coins (CSV)» не перезаписывается.
+        /// при ошибке прошлый набор сохраняется. При «Auto Update TradFi Coins» также перезаписывает
+        /// параметр вкладки TradFi «TradFi Coins (CSV)» (union param+Default+Binance).
         /// </summary>
         internal void RefreshTradFiCoinsFromBinance()
         {
@@ -706,10 +894,13 @@ namespace OsEngine.Robots.Arbitrage
 
                         MainWindow.GetDispatcher.BeginInvoke(() =>
                         {
-                            if (!_shared.IsDisposed)
+                            if (_shared.IsDisposed)
                             {
-                                PurgeTradFiPairsFromState("обновление списка Binance");
+                                return;
                             }
+
+                            TryAutoUpdateTradFiCoinsParameter(coins);
+                            PurgeTradFiPairsFromState("обновление списка Binance");
                         });
                     }
                 }
@@ -728,6 +919,36 @@ namespace OsEngine.Robots.Arbitrage
                     Interlocked.Exchange(ref _tradFiRefreshInProgress, 0);
                 }
             }, token);
+        }
+
+        /// <summary>
+        /// Пишет объединённый TradFi CSV в параметр UI (если Auto Update вкл.). Только UI-thread.
+        /// </summary>
+        private void TryAutoUpdateTradFiCoinsParameter(IReadOnlyCollection<string> binanceCoins)
+        {
+            if (_autoUpdateTradFiCoins == null ||
+                !_autoUpdateTradFiCoins.ValueBool ||
+                _tradFiCoins == null ||
+                binanceCoins == null ||
+                binanceCoins.Count == 0)
+            {
+                return;
+            }
+
+            string current = _tradFiCoins.ValueString ?? string.Empty;
+            string next = TradFiCoinRegistry.BuildAutoUpdateCsv(current, binanceCoins);
+            if (string.IsNullOrWhiteSpace(next) || TradFiCoinRegistry.SameCoinSet(current, next))
+            {
+                return;
+            }
+
+            int beforeCount = TradFiCoinRegistry.BuildMergedSet(current, null).Count;
+            _tradFiCoins.ValueString = next;
+            _tradFiMergedSet = null;
+            int afterCount = TradFiCoinRegistry.BuildMergedSet(next, null).Count;
+            SendBotLog(
+                $"🧾 TradFi Coins (CSV) автообновлён: {afterCount} монет (было {beforeCount})",
+                LogMessageType.System);
         }
 
         private static string DefaultExchangeId(int index)
@@ -752,12 +973,6 @@ namespace OsEngine.Robots.Arbitrage
                 3 => "BTCUSDT",
                 _ => "BTCUSDT"
             };
-        }
-
-        private void OnParametersChangedByUser()
-        {
-            ApplyRegimeMonitoring();
-            ConfigureSecondaryTelegram();
         }
 
         private void ApplyRegimeMonitoring()
@@ -937,31 +1152,30 @@ namespace OsEngine.Robots.Arbitrage
             }
         }
 
-        // Если при Regime=On poll-цикл не отрабатывал дольше порога — пересоздаём poll-таймер.
-        // Вызывается из двух независимых источников: heartbeat-таймер и обработчик свечей
-        // (рыночные данные), чтобы восстановление сработало даже при сбое планировщика таймеров.
+        // Если при Regime=On poll-цикл не отрабатывал дольше порога — abandon generation + сброс слота
+        // + пересоздание таймера. Важно: Monitor.TryEnter нельзя «сбросить» из другого потока;
+        // Interlocked-слот позволяет новому тику войти, пока hung-worker ещё крутится.
         private void MaybeRecoverStuckPoll(DateTime now, string source)
         {
-            if (_shared.IsDisposed || !_signalMonitoringActive || !IsRegimeMonitoringActive)
+            if (!CarryTradePollTickPolicy.ShouldAbandonStuckPoll(
+                    _lastPollWorkUtc,
+                    now,
+                    PollStuckThreshold,
+                    _lastPollRecoveryUtc,
+                    IsRegimeMonitoringActive && _signalMonitoringActive,
+                    _shared.IsDisposed))
             {
                 return;
             }
 
-            if (_lastPollWorkUtc == DateTime.MinValue || (now - _lastPollWorkUtc) < PollStuckThreshold)
-            {
-                return;
-            }
-
-            // не пересоздаём чаще порога, чтобы не зациклить восстановление
-            if (_lastPollRecoveryUtc != DateTime.MinValue && (now - _lastPollRecoveryUtc) < PollStuckThreshold)
-            {
-                return;
-            }
-
+            double stuckMinutes = (now - _lastPollWorkUtc).TotalMinutes;
             _lastPollRecoveryUtc = now;
+            int newGen = CarryTradePollTickPolicy.AbandonStuckPollSlot(ref _pollGeneration, ref _pollRunning);
+            // Сбрасываем stuck-часы, иначе heartbeat спамит abandon каждые 3 мин без шанса на recovery tick.
+            _lastPollWorkUtc = now;
+
             SendBotLog(
-                $"♻️ poll-цикл не отрабатывал {(now - _lastPollWorkUtc).TotalMinutes:F1} мин при Regime=On " +
-                $"(источник: {source}) — пересоздаю poll-таймер (self-heal)",
+                CarryTradePollTickPolicy.FormatPollAbandonLog(stuckMinutes, source, newGen),
                 LogMessageType.Error);
 
             RestartPollTimer();
@@ -1023,6 +1237,8 @@ namespace OsEngine.Robots.Arbitrage
         private void OnPollTick()
         {
             bool pollWorkCompleted = false;
+            bool acquired = false;
+            int workerGeneration = 0;
             try
             {
                 if (_shared.IsDisposed || !IsRegimeMonitoringActive)
@@ -1036,11 +1252,16 @@ namespace OsEngine.Robots.Arbitrage
                     return;
                 }
 
-                if (!Monitor.TryEnter(_pollSync))
+                // Generation читаем ПОСЛЕ acquire: иначе abandon между read и acquire
+                // оставляет running=1 без владельца (release пропустит stale gen).
+                if (!CarryTradePollTickPolicy.TryAcquirePollSlot(ref _pollRunning))
                 {
                     MaybeLogPollOverlapSkip();
                     return;
                 }
+
+                acquired = true;
+                workerGeneration = Volatile.Read(ref _pollGeneration);
 
                 try
                 {
@@ -1049,23 +1270,40 @@ namespace OsEngine.Robots.Arbitrage
                         return;
                     }
 
-                    RunPollTickWork();
-                    pollWorkCompleted = true;
+                    DateTime workStartedUtc = DateTime.UtcNow;
+                    RunPollTickWork(workerGeneration, workStartedUtc);
+
+                    if (CarryTradePollTickPolicy.IsWorkerGenerationCurrent(
+                            workerGeneration,
+                            Volatile.Read(ref _pollGeneration)))
+                    {
+                        pollWorkCompleted = true;
+                    }
                 }
                 catch (Exception ex)
                 {
-                    pollWorkCompleted = true;
+                    if (CarryTradePollTickPolicy.IsWorkerGenerationCurrent(
+                            workerGeneration,
+                            Volatile.Read(ref _pollGeneration)))
+                    {
+                        pollWorkCompleted = true;
+                    }
+
                     SendBotLog(
                         $"⚠️ Ошибка poll tick: {ex.Message}\n{ex.StackTrace}",
                         LogMessageType.Error);
                 }
-                finally
-                {
-                    Monitor.Exit(_pollSync);
-                }
             }
             finally
             {
+                if (acquired)
+                {
+                    CarryTradePollTickPolicy.ReleasePollSlotIfCurrent(
+                        ref _pollRunning,
+                        workerGeneration,
+                        Volatile.Read(ref _pollGeneration));
+                }
+
                 if (CarryTradePollTickPolicy.ShouldTouchPollWorkUtc(
                         IsRegimeMonitoringActive,
                         _shared.IsDisposed,
@@ -1076,18 +1314,71 @@ namespace OsEngine.Robots.Arbitrage
             }
         }
 
-        private void RunPollTickWork()
+        private void RunPollTickWork(int workerGeneration, DateTime workStartedUtc)
         {
+            if (ShouldAbortPollWork(workerGeneration, workStartedUtc))
+            {
+                return;
+            }
+
+            PruneCoinEntryLimits(DateTime.UtcNow);
+            if (ShouldAbortPollWork(workerGeneration, workStartedUtc))
+            {
+                return;
+            }
+
             Connections.EnsureJournalLegTabsConnected();
+            if (ShouldAbortPollWork(workerGeneration, workStartedUtc))
+            {
+                return;
+            }
+
             Connections.EnforceSelectiveConnection();
+            if (ShouldAbortPollWork(workerGeneration, workStartedUtc))
+            {
+                return;
+            }
+
+            Connections.WakeStaleWarmTabs();
+            if (ShouldAbortPollWork(workerGeneration, workStartedUtc))
+            {
+                return;
+            }
+
+            Connections.WatchExchangeHealth();
+            if (ShouldAbortPollWork(workerGeneration, workStartedUtc))
+            {
+                return;
+            }
+
             Connections.LogJournalLegTabMap();
             Connections.AuditDisabledJournalLegTabs();
             Connections.RetryPendingConnects();
+            if (ShouldAbortPollWork(workerGeneration, workStartedUtc))
+            {
+                return;
+            }
+
             Connections.RefreshFundingFromSignalPairs();
             Ui.UpdateConnectionsTableIfDue();
+            if (ShouldAbortPollWork(workerGeneration, workStartedUtc))
+            {
+                return;
+            }
+
             CheckFundingCycle();
             Trade.MonitorOpeningInProgress();
+            if (ShouldAbortPollWork(workerGeneration, workStartedUtc))
+            {
+                return;
+            }
+
             ProcessSignalFile();
+            if (ShouldAbortPollWork(workerGeneration, workStartedUtc))
+            {
+                LogPollWorkAborted(workerGeneration, workStartedUtc, "после ProcessSignalFile");
+                return;
+            }
 
             if (CarryTradePollTickPolicy.ShouldDeferJournalHeavySteps(Connections.IsScreenerRefreshInProgress))
             {
@@ -1096,11 +1387,45 @@ namespace OsEngine.Robots.Arbitrage
             else
             {
                 Connections.RefreshJournalLegScreenerGrids(force: false);
+                if (ShouldAbortPollWork(workerGeneration, workStartedUtc))
+                {
+                    return;
+                }
+
                 RunPollJournalHeavySteps();
             }
 
+            if (ShouldAbortPollWork(workerGeneration, workStartedUtc))
+            {
+                return;
+            }
+
+            Connections.TryRunPendingAutoTrim();
             Connections.TrimFundingCaches();
             LogWatchdogHeartbeat();
+        }
+
+        private bool ShouldAbortPollWork(int workerGeneration, DateTime workStartedUtc)
+        {
+            return CarryTradePollTickPolicy.ShouldAbortPollWork(
+                workerGeneration,
+                Volatile.Read(ref _pollGeneration),
+                workStartedUtc,
+                DateTime.UtcNow,
+                PollHardWorkTimeout);
+        }
+
+        private void LogPollWorkAborted(int workerGeneration, DateTime workStartedUtc, string where)
+        {
+            bool stale = !CarryTradePollTickPolicy.IsWorkerGenerationCurrent(
+                workerGeneration,
+                Volatile.Read(ref _pollGeneration));
+            string reason = stale
+                ? $"generation устарела (abandon)"
+                : $"hard-timeout {PollHardWorkTimeout.TotalMinutes:F0} мин";
+            SendBotLog(
+                $"⏭️ poll work abort {where}: {reason}, elapsed={(DateTime.UtcNow - workStartedUtc).TotalSeconds:F0}s",
+                LogMessageType.System);
         }
 
         private void RunPollJournalHeavySteps()
@@ -1663,6 +1988,8 @@ namespace OsEngine.Robots.Arbitrage
                 return;
             }
 
+            PruneExpiredBookRejectedSets(now);
+
             var inWindowCoins = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var openedCoins = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var skippedReasons = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -1721,10 +2048,41 @@ namespace OsEngine.Robots.Arbitrage
                     targetFunding,
                     now,
                     openedCoins,
-                    skippedReasons);
+                    skippedReasons,
+                    GetBookRejectedCoinsForSettlement(targetFunding));
             }
 
             LogFundingWindowDiagnostics(now, inWindowCoins, openedCoins, skippedReasons);
+        }
+
+        private HashSet<string> GetBookRejectedCoinsForSettlement(DateTime settlementUtc)
+        {
+            DateTime key = settlementUtc.ToUniversalTime();
+            if (!_bookRejectedBySettlementUtc.TryGetValue(key, out HashSet<string> rejected))
+            {
+                rejected = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                _bookRejectedBySettlementUtc[key] = rejected;
+            }
+
+            return rejected;
+        }
+
+        private void PruneExpiredBookRejectedSets(DateTime nowUtc)
+        {
+            if (_bookRejectedBySettlementUtc.Count == 0)
+            {
+                return;
+            }
+
+            DateTime cutoff = nowUtc.ToUniversalTime().AddHours(-6);
+            List<DateTime> expired = _bookRejectedBySettlementUtc.Keys
+                .Where(settlementUtc => settlementUtc < cutoff)
+                .ToList();
+
+            foreach (DateTime settlementUtc in expired)
+            {
+                _bookRejectedBySettlementUtc.Remove(settlementUtc);
+            }
         }
 
         /// <summary>
@@ -1761,7 +2119,7 @@ namespace OsEngine.Robots.Arbitrage
 
             if (!Connections.TryGetFundingDiagnostics(pair, out string fundingReason))
             {
-                if (EnableDebugLogs.ValueBool &&
+                if (ShouldLogDebug &&
                     !string.IsNullOrEmpty(fundingReason) &&
                     !fundingReason.StartsWith("settlement не в ближайший час", StringComparison.Ordinal) &&
                     LogThrottlePassed(_lastEntryWaitLog, coin))
@@ -1811,9 +2169,20 @@ namespace OsEngine.Robots.Arbitrage
             if (CarryTradeReentryGuard.IsReentryBlocked(pair, now, out string reentryReason))
             {
                 skippedReasons[coin] = reentryReason;
-                if (EnableDebugLogs.ValueBool && LogThrottlePassed(_lastEntryWaitLog, coin))
+                if (ShouldLogDebug && LogThrottlePassed(_lastEntryWaitLog, coin))
                 {
                     SendBotLog($"⛔ {coin}: вход заблокирован — {reentryReason}", LogMessageType.System);
+                }
+
+                return false;
+            }
+
+            if (IsCoinEntryLimitBlocked(coin, now, out string coinLimitReason))
+            {
+                skippedReasons[coin] = coinLimitReason;
+                if (ShouldLogDebug && LogThrottlePassed(_lastEntryWaitLog, coin))
+                {
+                    SendBotLog($"⛔ {coin}: вход заблокирован — {coinLimitReason}", LogMessageType.System);
                 }
 
                 return false;
@@ -1882,16 +2251,28 @@ namespace OsEngine.Robots.Arbitrage
                         pair.NextFundingTimeShort);
                 }
 
-                if (!ShouldCloseOpenPair(pair, now, out string closeReason))
+                // Half-close / reconnect: ClosingSinceUtc уже засечён — не ждать PNL_trading>0 / :50.
+                string closeReason;
+                if (!CarryTradeClosePnlLogic.ShouldContinueIncompleteClose(
+                        pair.ClosingSinceUtc,
+                        pairHasOpenLegs: true,
+                        out closeReason)
+                    && !ShouldCloseOpenPair(pair, now, out closeReason))
                 {
                     continue;
                 }
 
                 pair.LastCloseReason = closeReason;
 
-                SendBotLog(
-                    $"🎯 {now:HH:mm} UTC — закрытие {pair.SecurityName} ({closeReason})",
-                    LogMessageType.System);
+                // Троттлинг: при застрявшей residual-ноге (offline) close повторяется каждый poll —
+                // не спамить «🎯 … закрытие» (сам close вызывается безусловно ниже).
+                if (LogThrottlePassed(_lastCloseDeadlineLog, pair.SecurityName))
+                {
+                    SendBotLog(
+                        $"🎯 {now:HH:mm} UTC — закрытие {pair.SecurityName} ({closeReason})",
+                        LogMessageType.System);
+                }
+
                 _shared.State = SignalBotState.Closing;
 
                 if (!Trade.TryCloseSinglePair(pair))
@@ -1926,8 +2307,46 @@ namespace OsEngine.Robots.Arbitrage
 
         /// <summary>
         /// Хук после полного закрытия carry-пары (journal пуст по паре). PNL-бот удаляет funding ledger.
+        /// Авто-trim screener ставится в очередь (выполнится, когда open/unowned ног не останется).
         /// </summary>
         internal virtual void OnPairPositionFullyClosed(CarryTradePair pair)
+        {
+            if (pair != null && CarryTradePairCoinGuard.TryGetCoin(pair, out string coin))
+            {
+                lock (_sync)
+                {
+                    CarryTradeCoinCloseReentryLogic.RegisterClose(
+                        _coinLastCloseUtc,
+                        coin,
+                        DateTime.UtcNow,
+                        _coinReentryCooldownMin?.ValueInt ?? 0);
+                }
+            }
+
+            Connections?.RequestAutoTrimScreener(
+                pair == null ? "pair fully closed" : $"pair fully closed ({pair.SecurityName})");
+        }
+
+        /// <summary>
+        /// PNL override: skip вход при уже активном OI cascade (rolling lookback). Default Off.
+        /// </summary>
+        internal virtual bool ShouldBlockEntryByOiCascade(
+            CarryTradePair pair,
+            BotTabSimple tLong,
+            BotTabSimple tShort,
+            out string reason)
+        {
+            reason = string.Empty;
+            return false;
+        }
+
+        /// <summary>
+        /// PNL override: сохранить EntryOi USDT baseline при open для exit since-entry.
+        /// </summary>
+        internal virtual void CaptureEntryOiBaseline(
+            CarryTradePair pair,
+            BotTabSimple tLong,
+            BotTabSimple tShort)
         {
         }
 
@@ -1984,6 +2403,7 @@ namespace OsEngine.Robots.Arbitrage
             _lastEntryWaitLog.Clear();
             _lastFundingWindowAttemptLog.Clear();
             _lastCloseIncompleteLog.Clear();
+            _lastCloseDeadlineLog.Clear();
             Connections.ClearFundingCaches();
 
             _shared.State = SignalBotState.Cooldown;
@@ -2462,6 +2882,9 @@ namespace OsEngine.Robots.Arbitrage
                 _lastEntryWaitLog.Clear();
             _lastFundingWindowAttemptLog.Clear();
                 _lastCloseIncompleteLog.Clear();
+                _lastCloseDeadlineLog.Clear();
+                _coinLastCloseUtc.Clear();
+                _coinOpenTimesUtc.Clear();
                 _shared.LastHandleCandleCallByTab.Clear();
                 _shared.LastFundingEventByTab.Clear();
                 for (int i = 0; i < _shared.TabCaches.Count; i++)

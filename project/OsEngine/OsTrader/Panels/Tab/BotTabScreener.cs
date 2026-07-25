@@ -568,6 +568,11 @@ namespace OsEngine.OsTrader.Panels.Tab
 
                     for (int i = 0; i < SecuritiesNames.Count; i++)
                     {
+                        if (SecuritiesNames[i] == null)
+                        {
+                            continue;
+                        }
+
                         writer.WriteLine(SecuritiesNames[i].GetSaveStr());
                     }
 
@@ -1006,6 +1011,45 @@ namespace OsEngine.OsTrader.Panels.Tab
 
                 bool deleteSomeTabs = false;
 
+                // Вкладки после Delete() имеют Connector=null — убрать всегда (и в safe mode),
+                // иначе TryCreateTab/Find падает или плодит дубликаты.
+                for (int i = 0; i < Tabs.Count; i++)
+                {
+                    BotTabSimple tab = Tabs[i];
+                    if (tab != null && tab.Connector != null)
+                    {
+                        continue;
+                    }
+
+                    if (tab != null)
+                    {
+                        string chartName = tab.TabName + "_Engine";
+
+                        for (int i2 = 0; _chartEngines != null && i2 < _chartEngines.Count; i2++)
+                        {
+                            if (chartName == _chartEngines[i2].NameStrategyUniq)
+                            {
+                                _chartEngines[i2].CloseGui();
+                                break;
+                            }
+                        }
+
+                        try
+                        {
+                            tab.Clear();
+                            tab.Delete();
+                        }
+                        catch
+                        {
+                            // already disposed during race with Delete()
+                        }
+                    }
+
+                    Tabs.RemoveAt(i);
+                    i--;
+                    deleteSomeTabs = true;
+                }
+
                 if (allowDeleteOrphanTabs)
                 {
                     for (int i = 0; i < Tabs.Count; i++)
@@ -1050,6 +1094,11 @@ namespace OsEngine.OsTrader.Panels.Tab
                 IsLoadTabs = true;
                 for (int i = 0; i < SecuritiesNames.Count; i++)
                 {
+                    if (SecuritiesNames[i] == null)
+                    {
+                        continue;
+                    }
+
                     int tabCount = Tabs.Count;
 
                     TryCreateTab(SecuritiesNames[i], TimeFrame, Tabs);
@@ -1102,6 +1151,11 @@ namespace OsEngine.OsTrader.Panels.Tab
         /// </summary>
         private void UpdateTabSettings(BotTabSimple tab)
         {
+            if (tab?.Connector == null)
+            {
+                return;
+            }
+
             bool haveNewSettings = false;
 
             if (tab.Connector.PortfolioName != PortfolioName)
@@ -1204,12 +1258,21 @@ namespace OsEngine.OsTrader.Panels.Tab
         /// </summary>
         private void TryCreateTab(ActivatedSecurity sec, TimeFrame frame, List<BotTabSimple> curTabs)
         {
-            if (sec.IsOn == false)
+            if (sec == null || sec.IsOn == false)
             {
                 return;
             }
 
-            if (curTabs.Find(tab => tab.Connector.SecurityName == sec.SecurityName) != null)
+            if (curTabs == null)
+            {
+                return;
+            }
+
+            // Tab.Delete() обнуляет Connector, пока вкладка ещё может быть в списке (race / orphan).
+            if (curTabs.Find(tab =>
+                    tab != null
+                    && tab.Connector != null
+                    && tab.Connector.SecurityName == sec.SecurityName) != null)
             {
                 return;
             }
@@ -1218,7 +1281,7 @@ namespace OsEngine.OsTrader.Panels.Tab
 
             int numerator = 1;
 
-            while (Tabs.Find(t => t.TabName == nameStart) != null)
+            while (Tabs.Find(t => t != null && t.TabName == nameStart) != null)
             {
                 nameStart = numerator + " " + TabName;
                 numerator++;
@@ -1255,6 +1318,11 @@ namespace OsEngine.OsTrader.Panels.Tab
         /// </summary>
         private bool TabIsAlive(List<ActivatedSecurity> securities, TimeFrame frame, BotTabSimple tab)
         {
+            if (tab?.Connector == null)
+            {
+                return false;
+            }
+
             if (StartProgram == StartProgram.IsOsTrader)
             {
                 if (tab.Connector.ServerFullName != ServerName)
@@ -1269,6 +1337,11 @@ namespace OsEngine.OsTrader.Panels.Tab
 
             for (int i = 0; i < securities.Count; i++)
             {
+                if (securities[i] == null)
+                {
+                    continue;
+                }
+
                 if (securities[i].SecurityName == tab.Connector.SecurityName
                     && securities[i].SecurityClass == tab.Connector.SecurityClass)
                 {
@@ -1363,6 +1436,11 @@ namespace OsEngine.OsTrader.Panels.Tab
 
             for (int i = 0; i < SecuritiesNames.Count; i++)
             {
+                if (SecuritiesNames[i] == null)
+                {
+                    continue;
+                }
+
                 if (SecuritiesNames[i].SecurityName == securityName
                     && SecuritiesNames[i].SecurityClass == securityClass)
                 {

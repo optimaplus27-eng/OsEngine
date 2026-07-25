@@ -19,12 +19,24 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.84";
+        public const string Version = "1.6.128";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
         public const string LogName = "CarryTradeCore";
     }
+
+    /// <summary>
+    /// Гейты диагностических логов. Legacy независим от Debug (вариант A).
+    /// Legacy — уже закрытые инциденты / антипаттерны (WARM, pin, PNL CHECK, OI Δ).
+    /// </summary>
+    public static class CarryTradeDebugLogGate
+    {
+        public static bool ShouldLogDebug(bool enableDebugLogs) => enableDebugLogs;
+
+        public static bool ShouldLogLegacyDebug(bool enableLegacyDebugLogs) => enableLegacyDebugLogs;
+    }
+
 
     /// <summary>
     /// Версия production-executor FundingSignalCarryTradePNLBot.
@@ -34,7 +46,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.70";
+        public const string Version = "1.3.115";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -43,15 +55,18 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class TradFiCoinRegistry
     {
-        // Базовые монеты TradFi-перпов Binance (contractType=TRADIFI_PERPETUAL) на 2026-06-29.
+        // Базовые монеты TradFi-перпов Binance (contractType=TRADIFI_PERPETUAL) на 2026-07-16
+        // + кросс-биржевые equity-перпы вне Binance (UNH и т.п. на OKX/Bitget).
         public const string DefaultTradFiCoins =
-            "AAOI, AAPL, ADBE, ALAB, AMAT, AMD, AMZN, ANTHROPIC, ARM, ASML, ASTS, AVGO, AXTI, BABA, " +
-            "BBX, BE, BMNR, BRKB, BX, BZ, CBRS, CIEN, CL, COHR, COIN, COPPER, COST, CRCL, CRDO, CRM, " +
-            "CRWD, CRWV, CSCO, DELL, DIS, DKNG, DRAM, EBAY, EWJ, EWT, EWY, EWZ, FLNC, GLW, GME, GOOGL, " +
-            "HD, HIMS, HOOD, HPE, HYUNDAI, IBM, INTC, IREN, IWM, JPM, KLAC, KORU, LITE, LLY, LRCX, META, " +
-            "MRVL, MSFT, MSTR, MU, NATGAS, NBIS, NFLX, NOK, NOW, NVDA, NVO, ONDS, OPENAI, ORCL, PAYP, " +
-            "PLTR, QCOM, QNTX, QQQ, RIVN, RKLB, SAMSUNG, SKHYNIX, SMCI, SNDK, SONY, SOXL, SPCX, SPY, " +
-            "STXX, TSLA, TSM, UBER, URNM, USAR, UVXY, V, WDC, WMT, XAG, XAU, XLE, XPD, XPT, ZM";
+            "AAOI, AAPL, ADBE, ALAB, AMAT, AMD, AMZN, ANTHROPIC, APP, ARM, ASML, ASTS, AVGO, AXTI, BABA, " +
+            "BBX, BE, BMNR, BNC, BOT, BRKB, BSP, BX, BZ, CAT, CBRS, CIEN, CL, COHR, COIN, COPPER, COST, " +
+            "CRCL, CRDO, CRM, CRWD, CRWV, CSCO, DELL, DIS, DKNG, DRAM, EBAY, EWJ, EWT, EWY, EWZ, FLEX, " +
+            "FLNC, FWDI, GEV, GLW, GME, GOOGL, HD, HIMS, HOOD, HPE, HYUNDAI, IBM, INTC, INTW, IREN, IWM, " +
+            "JPM, KLAC, KORU, KSTR, LITE, LLY, LRCX, META, MRVL, MSFT, MSTR, MU, MUU, MVLL, NATGAS, NBIS, " +
+            "NFLX, NOK, NOW, NVDA, NVO, ONDS, OPENAI, ORCL, PAYP, PLTR, QCOM, QNTX, QQQ, RIVN, RKLB, " +
+            "SAMSUNG, SKHY, SKHYNIX, SMCI, SNDK, SNOW, SNXX, SONY, SOXL, SOXS, SPCX, SPY, SQQQ, STRC, " +
+            "STXX, TER, TQQQ, TSLA, TSM, TTWO, TXN, TZA, UBER, UNH, URNM, USAR, UVXY, V, VRT, WDC, WEN, " +
+            "WMT, XAG, XAU, XBI, XLE, XPD, XPT, ZM";
 
         public static HashSet<string> BuildMergedSet(string parameterCsv, IReadOnlyCollection<string> dynamicCoins)
         {
@@ -73,6 +88,41 @@ namespace OsEngine.Robots.Arbitrage
             return set;
         }
 
+        /// <summary>
+        /// CSV для параметра вкладки TradFi «TradFi Coins (CSV)»: union(param, Default, Binance), sorted.
+        /// Сохраняет ручные кросс-биржевые тикеры (UNH…) и подтягивает новые с Binance.
+        /// </summary>
+        public static string BuildAutoUpdateCsv(string parameterCsv, IReadOnlyCollection<string> dynamicCoins) =>
+            FormatSortedCsv(BuildMergedSet(parameterCsv, dynamicCoins));
+
+        public static string FormatSortedCsv(IEnumerable<string> coins)
+        {
+            if (coins == null)
+            {
+                return string.Empty;
+            }
+
+            return string.Join(
+                ", ",
+                coins
+                    .Where(c => !string.IsNullOrWhiteSpace(c))
+                    .Select(c => c.Trim())
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .OrderBy(c => c, StringComparer.OrdinalIgnoreCase));
+        }
+
+        /// <summary>
+        /// Сравнение двух CSV как наборов монет (без учёта порядка/пробелов/регистра).
+        /// </summary>
+        public static bool SameCoinSet(string csvA, string csvB)
+        {
+            var a = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var b = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            MergeCsv(a, csvA);
+            MergeCsv(b, csvB);
+            return a.SetEquals(b);
+        }
+
         public static bool IsTradFiCoin(string coin, HashSet<string> mergedSet)
         {
             if (mergedSet == null || mergedSet.Count == 0 || string.IsNullOrWhiteSpace(coin))
@@ -81,6 +131,25 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return mergedSet.Contains(coin.Trim());
+        }
+
+        /// <summary>
+        /// Commodity-подобные TradFi (металлы/энергия). Остальные TradFi считаются equity-like (US RTH).
+        /// </summary>
+        public static readonly HashSet<string> DefaultCommodityCoins = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "XAU", "XAG", "XPD", "XPT", "COPPER", "NATGAS", "CL", "BZ", "URNM"
+        };
+
+        public static bool IsCommodityTradFi(string coin, ISet<string> commoditySet = null)
+        {
+            if (string.IsNullOrWhiteSpace(coin))
+            {
+                return false;
+            }
+
+            ISet<string> set = commoditySet ?? DefaultCommodityCoins;
+            return set.Contains(coin.Trim());
         }
 
         private static void MergeCsv(HashSet<string> set, string csv)
@@ -98,6 +167,594 @@ namespace OsEngine.Robots.Arbitrage
                     set.Add(trimmed);
                 }
             }
+        }
+    }
+
+    /// <summary>
+    /// UI «Skip TradFi Perps»: On/Off (+ legacy True/False из старых сохранений).
+    /// </summary>
+    public static class TradFiSkipParamLogic
+    {
+        public static bool IsSkipOn(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                return true;
+            }
+
+            string v = value.Trim();
+            if (v.Equals("Off", StringComparison.OrdinalIgnoreCase) ||
+                v.Equals("False", StringComparison.OrdinalIgnoreCase) ||
+                v == "0")
+            {
+                return false;
+            }
+
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Сессии TradFi: equity = US RTH (09:30–16:00 ET); commodity = будни ET (не выходные).
+    /// Праздники США — общий блок на вход. TimeZone: Eastern Standard Time / America/New_York.
+    /// </summary>
+    public static class TradFiSessionClock
+    {
+        // US federal holidays (observed dates) 2025–2027 — достаточно для v1 без внешнего API.
+        private static readonly HashSet<string> UsHolidaysEt = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "2025-01-01", "2025-01-20", "2025-02-17", "2025-04-18", "2025-05-26", "2025-06-19",
+            "2025-07-04", "2025-09-01", "2025-11-27", "2025-12-25",
+            "2026-01-01", "2026-01-19", "2026-02-16", "2026-04-03", "2026-05-25", "2026-06-19",
+            "2026-07-03", "2026-09-07", "2026-11-26", "2026-12-25",
+            "2027-01-01", "2027-01-18", "2027-02-15", "2027-03-26", "2027-05-31", "2027-06-18",
+            "2027-07-05", "2027-09-06", "2027-11-25", "2027-12-24"
+        };
+
+        public static TimeZoneInfo ResolveEasternTimeZone()
+        {
+            try
+            {
+                return TimeZoneInfo.FindSystemTimeZoneById("Eastern Standard Time");
+            }
+            catch (TimeZoneNotFoundException)
+            {
+                return TimeZoneInfo.FindSystemTimeZoneById("America/New_York");
+            }
+        }
+
+        public static DateTime ToEastern(DateTime utc, TimeZoneInfo et = null)
+        {
+            DateTime u = utc.Kind == DateTimeKind.Unspecified
+                ? DateTime.SpecifyKind(utc, DateTimeKind.Utc)
+                : utc.ToUniversalTime();
+            return TimeZoneInfo.ConvertTimeFromUtc(u, et ?? ResolveEasternTimeZone());
+        }
+
+        public static bool IsUsHoliday(DateTime etDate)
+        {
+            string key = etDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            return UsHolidaysEt.Contains(key);
+        }
+
+        public static bool IsUsEquityRegularSession(
+            DateTime nowUtc,
+            int bufferAfterOpenMinutes,
+            int bufferBeforeCloseMinutes,
+            out string reason)
+        {
+            reason = string.Empty;
+            TimeZoneInfo etz = ResolveEasternTimeZone();
+            DateTime et = ToEastern(nowUtc, etz);
+
+            if (et.DayOfWeek == DayOfWeek.Saturday || et.DayOfWeek == DayOfWeek.Sunday)
+            {
+                reason = "tradfi-session: weekend (equity RTH)";
+                return false;
+            }
+
+            if (IsUsHoliday(et.Date))
+            {
+                reason = "tradfi-holiday: US holiday (equity)";
+                return false;
+            }
+
+            TimeSpan t = et.TimeOfDay;
+            TimeSpan open = new TimeSpan(9, 30, 0);
+            TimeSpan close = new TimeSpan(16, 0, 0);
+            TimeSpan entryStart = open.Add(TimeSpan.FromMinutes(Math.Max(0, bufferAfterOpenMinutes)));
+            TimeSpan entryEnd = close.Add(-TimeSpan.FromMinutes(Math.Max(0, bufferBeforeCloseMinutes)));
+
+            if (entryEnd <= entryStart)
+            {
+                reason = "tradfi-session: buffers collapse RTH window";
+                return false;
+            }
+
+            if (t < entryStart)
+            {
+                reason = "tradfi-session: before equity RTH (+buffer)";
+                return false;
+            }
+
+            if (t >= entryEnd)
+            {
+                reason = "tradfi-session: near/after equity close (−buffer)";
+                return false;
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Commodity crypto-перпы: будни ET, не праздник; без узкого RTH (почти 24/5).
+        /// </summary>
+        public static bool IsCommodityWeekdaySession(DateTime nowUtc, out string reason)
+        {
+            reason = string.Empty;
+            DateTime et = ToEastern(nowUtc);
+
+            if (et.DayOfWeek == DayOfWeek.Saturday || et.DayOfWeek == DayOfWeek.Sunday)
+            {
+                reason = "tradfi-session: weekend (commodity)";
+                return false;
+            }
+
+            if (IsUsHoliday(et.Date))
+            {
+                reason = "tradfi-holiday: US holiday (commodity)";
+                return false;
+            }
+
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Профиль сессии TradFi на бирже (поверх общего US clock).
+    /// AlwaysOpen / WeekdayEt не расширяют US RTH для equity — только могут ужесточить.
+    /// </summary>
+    public enum TradFiExchangeSessionKind
+    {
+        /// <summary>US RTH 09:30–16:00 ET + holidays + buffers.</summary>
+        UsEquityRth = 0,
+        /// <summary>Будни ET, не праздник (24/5-подобно).</summary>
+        WeekdayEt = 1,
+        /// <summary>Без доп. времени (всё равно нужен US clock + Activ/book).</summary>
+        AlwaysOpen = 2
+    }
+
+    /// <summary>
+    /// Карта сессий по Exchange Id. Неизвестная биржа → UsEquityRth (жёстче).
+    /// </summary>
+    public static class TradFiExchangeSessionMap
+    {
+        private static readonly Dictionary<string, TradFiExchangeSessionKind> EquityDefaults =
+            new Dictionary<string, TradFiExchangeSessionKind>(StringComparer.OrdinalIgnoreCase)
+            {
+                // Консервативно: Binance equity ≈ US RTH.
+                ["binance"] = TradFiExchangeSessionKind.UsEquityRth,
+                // Bybit TradFi часто 24/5 — в RTH не ужесточает; вне RTH всё равно режет US clock.
+                ["bybit"] = TradFiExchangeSessionKind.WeekdayEt,
+                // OKX/Bitget stock perps заявляют широкий график.
+                ["okx"] = TradFiExchangeSessionKind.AlwaysOpen,
+                ["bitget"] = TradFiExchangeSessionKind.AlwaysOpen
+            };
+
+        private static readonly Dictionary<string, TradFiExchangeSessionKind> CommodityDefaults =
+            new Dictionary<string, TradFiExchangeSessionKind>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["binance"] = TradFiExchangeSessionKind.WeekdayEt,
+                ["bybit"] = TradFiExchangeSessionKind.WeekdayEt,
+                ["okx"] = TradFiExchangeSessionKind.AlwaysOpen,
+                ["bitget"] = TradFiExchangeSessionKind.AlwaysOpen
+            };
+
+        public static string NormalizeExchangeKey(string exchangeId)
+        {
+            if (string.IsNullOrWhiteSpace(exchangeId))
+            {
+                return string.Empty;
+            }
+
+            string e = exchangeId.Trim().ToLowerInvariant();
+            if (e.IndexOf("binance", StringComparison.Ordinal) >= 0)
+            {
+                return "binance";
+            }
+
+            if (e.IndexOf("bybit", StringComparison.Ordinal) >= 0)
+            {
+                return "bybit";
+            }
+
+            if (e.IndexOf("okx", StringComparison.Ordinal) >= 0)
+            {
+                return "okx";
+            }
+
+            if (e.IndexOf("bitget", StringComparison.Ordinal) >= 0)
+            {
+                return "bitget";
+            }
+
+            return e;
+        }
+
+        public static TradFiExchangeSessionKind ResolveKind(string exchangeId, bool isCommodity)
+        {
+            string key = NormalizeExchangeKey(exchangeId);
+            Dictionary<string, TradFiExchangeSessionKind> map = isCommodity ? CommodityDefaults : EquityDefaults;
+            if (key.Length > 0 && map.TryGetValue(key, out TradFiExchangeSessionKind kind))
+            {
+                return kind;
+            }
+
+            return TradFiExchangeSessionKind.UsEquityRth;
+        }
+
+        public static bool IsExchangeInSession(
+            string exchangeId,
+            bool isCommodity,
+            DateTime nowUtc,
+            int bufferAfterOpenMinutes,
+            int bufferBeforeCloseMinutes,
+            out string reason)
+        {
+            reason = string.Empty;
+            string key = NormalizeExchangeKey(exchangeId);
+            TradFiExchangeSessionKind kind = ResolveKind(exchangeId, isCommodity);
+            string label = key.Length > 0 ? key : "?";
+
+            switch (kind)
+            {
+                case TradFiExchangeSessionKind.AlwaysOpen:
+                    return true;
+
+                case TradFiExchangeSessionKind.WeekdayEt:
+                    if (!TradFiSessionClock.IsCommodityWeekdaySession(nowUtc, out string weekReason))
+                    {
+                        reason = $"tradfi-ex-session: {label} weekday — {weekReason}";
+                        return false;
+                    }
+
+                    return true;
+
+                case TradFiExchangeSessionKind.UsEquityRth:
+                default:
+                    if (!TradFiSessionClock.IsUsEquityRegularSession(
+                            nowUtc,
+                            bufferAfterOpenMinutes,
+                            bufferBeforeCloseMinutes,
+                            out string rthReason))
+                    {
+                        reason = $"tradfi-ex-session: {label} RTH — {rthReason}";
+                        return false;
+                    }
+
+                    return true;
+            }
+        }
+
+        /// <summary>Обе ноги биржи в своей сессии (AND).</summary>
+        public static bool AreBothExchangesInSession(
+            string longExchangeId,
+            string shortExchangeId,
+            bool isCommodity,
+            DateTime nowUtc,
+            int bufferAfterOpenMinutes,
+            int bufferBeforeCloseMinutes,
+            out string reason)
+        {
+            if (!IsExchangeInSession(
+                    longExchangeId,
+                    isCommodity,
+                    nowUtc,
+                    bufferAfterOpenMinutes,
+                    bufferBeforeCloseMinutes,
+                    out reason))
+            {
+                return false;
+            }
+
+            return IsExchangeInSession(
+                shortExchangeId,
+                isCommodity,
+                nowUtc,
+                bufferAfterOpenMinutes,
+                bufferBeforeCloseMinutes,
+                out reason);
+        }
+    }
+
+    /// <summary>
+    /// Гейты входа/force-close для TradFi (сессия, лимит позиций, спред, halt).
+    /// </summary>
+    public static class TradFiTradabilityGate
+    {
+        public static bool ShouldLoadTradFiPair(bool skipTradFiPerps) => !skipTradFiPerps;
+
+        public static bool CanEnterTradFi(
+            bool skipTradFiPerps,
+            bool isTradFiCoin,
+            bool isCommodity,
+            DateTime nowUtc,
+            int bufferAfterOpenMinutes,
+            int bufferBeforeCloseMinutes,
+            int openTradFiCount,
+            int maxTradFiOpenPositions,
+            int otherOpenPairsCount,
+            bool blockTradFiWhenAnyOpen,
+            string longExchangeId,
+            string shortExchangeId,
+            out string reason)
+        {
+            reason = string.Empty;
+            if (!isTradFiCoin)
+            {
+                return true;
+            }
+
+            if (skipTradFiPerps)
+            {
+                reason = "tradfi: Skip TradFi Perps On";
+                return false;
+            }
+
+            if (maxTradFiOpenPositions > 0 && openTradFiCount >= maxTradFiOpenPositions)
+            {
+                reason = $"tradfi: max open {openTradFiCount}/{maxTradFiOpenPositions}";
+                return false;
+            }
+
+            if (blockTradFiWhenAnyOpen && otherOpenPairsCount > 0)
+            {
+                reason = "tradfi: blocked while other pairs open (no Best PNL with open)";
+                return false;
+            }
+
+            // 1) Общий US clock
+            bool usOk = isCommodity
+                ? TradFiSessionClock.IsCommodityWeekdaySession(nowUtc, out reason)
+                : TradFiSessionClock.IsUsEquityRegularSession(
+                    nowUtc,
+                    bufferAfterOpenMinutes,
+                    bufferBeforeCloseMinutes,
+                    out reason);
+            if (!usOk)
+            {
+                return false;
+            }
+
+            // 2) Per-exchange map поверх US clock (может только ужесточить)
+            return TradFiExchangeSessionMap.AreBothExchangesInSession(
+                longExchangeId,
+                shortExchangeId,
+                isCommodity,
+                nowUtc,
+                bufferAfterOpenMinutes,
+                bufferBeforeCloseMinutes,
+                out reason);
+        }
+
+        public static bool ShouldBlockByTradFiSpread(
+            bool isTradFiCoin,
+            bool skipTradFiPerps,
+            decimal tradFiMaxEntryPriceSpreadPct,
+            decimal askLong,
+            decimal bidShort,
+            out decimal spreadPct,
+            out string reason)
+        {
+            spreadPct = 0m;
+            reason = string.Empty;
+            if (!isTradFiCoin || skipTradFiPerps || tradFiMaxEntryPriceSpreadPct <= 0m)
+            {
+                return false;
+            }
+
+            return CarryTradeEntrySpreadFilterLogic.ShouldBlockEntry(
+                filterEnabled: true,
+                maxSpreadPct: tradFiMaxEntryPriceSpreadPct,
+                askLong,
+                bidShort,
+                out spreadPct,
+                out reason);
+        }
+
+        /// <summary>
+        /// Force-close: TradFi open + пустой стакан/офлайн ноги дольше порога.
+        /// </summary>
+        public static bool ShouldForceCloseOnHalt(
+            bool isTradFiOpen,
+            bool haltForceCloseEnabled,
+            bool longBookOk,
+            bool shortBookOk,
+            DateTime haltSinceUtc,
+            DateTime nowUtc,
+            int haltForceCloseMinutes,
+            out string reason)
+        {
+            reason = string.Empty;
+            if (!isTradFiOpen || !haltForceCloseEnabled || haltForceCloseMinutes <= 0)
+            {
+                return false;
+            }
+
+            if (longBookOk && shortBookOk)
+            {
+                return false;
+            }
+
+            if (haltSinceUtc.Year <= 1970)
+            {
+                return false;
+            }
+
+            double minutes = (nowUtc.ToUniversalTime() - haltSinceUtc.ToUniversalTime()).TotalMinutes;
+            if (minutes < haltForceCloseMinutes)
+            {
+                return false;
+            }
+
+            reason =
+                $"tradfi-halt force-close: book/offline ≥{haltForceCloseMinutes}m " +
+                $"(longOk={longBookOk}, shortOk={shortBookOk})";
+            return true;
+        }
+
+        public static int CountOpenTradFiPairs(
+            IEnumerable<CarryTradePair> pairs,
+            Func<string, bool> isTradFiCoin)
+        {
+            if (pairs == null || isTradFiCoin == null)
+            {
+                return 0;
+            }
+
+            int n = 0;
+            foreach (CarryTradePair p in pairs)
+            {
+                if (p == null || string.IsNullOrWhiteSpace(p.SecurityName))
+                {
+                    continue;
+                }
+
+                if (!isTradFiCoin(p.SecurityName))
+                {
+                    continue;
+                }
+
+                if (OpenPositionConnectionPolicy.PairHasOpenLegs(p) ||
+                    CarryTradeOpeningInProgressLogic.IsOpeningInProgress(p) ||
+                    p.TradingExitArmed)
+                {
+                    n++;
+                }
+            }
+
+            return n;
+        }
+
+        /// <summary>
+        /// Pre-order: блок TradFi, если нога явно не TRADING (closed).
+        /// unknown — fail-open (многие коннекторы не заполняют State).
+        /// </summary>
+        public static bool ShouldBlockByLegNotTrading(
+            bool isTradFiCoin,
+            bool longLegClosed,
+            bool shortLegClosed,
+            out string reason)
+        {
+            reason = string.Empty;
+            if (!isTradFiCoin)
+            {
+                return false;
+            }
+
+            if (longLegClosed)
+            {
+                reason = "tradfi-halt: long leg not TRADING (State=Close)";
+                return true;
+            }
+
+            if (shortLegClosed)
+            {
+                reason = "tradfi-halt: short leg not TRADING (State=Close)";
+                return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Pre-order поверх US clock: обе ноги Activ (или Unknown) + непустой стакан.
+        /// State=Close → блок. Unknown + book → fail-open (как у многих коннекторов).
+        /// </summary>
+        public static bool ShouldBlockByLegsNotActivAndBook(
+            bool isTradFiCoin,
+            bool longIsActiv,
+            bool shortIsActiv,
+            bool longStateUnknown,
+            bool shortStateUnknown,
+            bool longBookOk,
+            bool shortBookOk,
+            out string reason)
+        {
+            reason = string.Empty;
+            if (!isTradFiCoin)
+            {
+                return false;
+            }
+
+            bool longReady = longBookOk && (longIsActiv || longStateUnknown);
+            bool shortReady = shortBookOk && (shortIsActiv || shortStateUnknown);
+
+            if (longReady && shortReady)
+            {
+                return false;
+            }
+
+            reason =
+                "tradfi: need both legs Activ+book " +
+                $"(long activ={longIsActiv}/unk={longStateUnknown}/book={longBookOk}; " +
+                $"short activ={shortIsActiv}/unk={shortStateUnknown}/book={shortBookOk})";
+            return true;
+        }
+
+        public static bool IsTabBookOk(decimal bestBid, decimal bestAsk) =>
+            bestBid > 0m && bestAsk > 0m;
+    }
+
+    /// <summary>
+    /// Purge TradFi из TradePairs/WarmCarryover: не трогать open / OpeningInProgress / armed.
+    /// </summary>
+    public static class TradFiPairPurgeLogic
+    {
+        public static bool ShouldPreservePair(CarryTradePair pair)
+        {
+            if (pair == null)
+            {
+                return false;
+            }
+
+            return OpenPositionConnectionPolicy.PairHasOpenLegs(pair)
+                || CarryTradeOpeningInProgressLogic.IsOpeningInProgress(pair)
+                || pair.TradingExitArmed;
+        }
+
+        public static int RemoveTradFiPairsFromList(
+            List<CarryTradePair> pairs,
+            HashSet<string> tradFiCoins,
+            out int preserved)
+        {
+            preserved = 0;
+            if (pairs == null || tradFiCoins == null || tradFiCoins.Count == 0)
+            {
+                return 0;
+            }
+
+            int removed = 0;
+            for (int i = pairs.Count - 1; i >= 0; i--)
+            {
+                CarryTradePair pair = pairs[i];
+                string coin = pair?.SecurityName?.Trim() ?? string.Empty;
+                if (coin.Length == 0 || !tradFiCoins.Contains(coin))
+                {
+                    continue;
+                }
+
+                if (ShouldPreservePair(pair))
+                {
+                    preserved++;
+                    continue;
+                }
+
+                pairs.RemoveAt(i);
+                removed++;
+            }
+
+            return removed;
         }
     }
 
@@ -349,6 +1006,44 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return result;
+        }
+
+        /// <summary>
+        /// Авто-trim после закрытия последней ноги: нет owned/recoverable и нет unowned.
+        /// </summary>
+        public static bool ShouldAutoTrimWhenNoOpenLegs(
+            bool hasOpenCarryLegs,
+            bool hasUnownedCarryLegs) =>
+            !hasOpenCarryLegs && !hasUnownedCarryLegs;
+
+        public static readonly TimeSpan DefaultAutoTrimThrottle = TimeSpan.FromMinutes(2);
+
+        public static bool ShouldRunPendingAutoTrim(
+            bool pending,
+            bool hasOpenCarryLegs,
+            bool hasUnownedCarryLegs,
+            DateTime lastAutoTrimUtc,
+            DateTime nowUtc,
+            TimeSpan throttle)
+        {
+            if (!pending)
+            {
+                return false;
+            }
+
+            if (!ShouldAutoTrimWhenNoOpenLegs(hasOpenCarryLegs, hasUnownedCarryLegs))
+            {
+                return false;
+            }
+
+            if (throttle > TimeSpan.Zero
+                && lastAutoTrimUtc.Year > 1970
+                && (nowUtc - lastAutoTrimUtc) < throttle)
+            {
+                return false;
+            }
+
+            return true;
         }
     }
 
@@ -2983,6 +3678,7 @@ namespace OsEngine.Robots.Arbitrage
 
     /// <summary>
     /// Watchdog зависшего цикла сканера (CoinGlass / REST funding) для FundingShortListSignalCarryTradeBot.
+    /// Таймер — «время с последнего heartbeat», не wall-clock от старта CoinGlass.
     /// </summary>
     public static class ShortListScanWatchdogLogic
     {
@@ -2999,9 +3695,61 @@ namespace OsEngine.Robots.Arbitrage
             return (nowUtc - fetchStartedUtc).TotalMinutes >= hangTimeoutMinutes;
         }
 
+        /// <summary>Сброс таймера hang (phase transition / REST progress heartbeat).</summary>
+        public static void TouchHeartbeat(ref DateTime fetchStartedUtc, DateTime nowUtc)
+        {
+            if (nowUtc.Year > 1970)
+            {
+                fetchStartedUtc = nowUtc;
+            }
+        }
+
         public static string FormatAbortMessage(string phase, double elapsedMinutes, int timeoutMinutes) =>
-            $"⏱️ Scan hang watchdog: {phase} без прогресса {elapsedMinutes:F0} мин " +
-            $"(лимит {timeoutMinutes} мин) — принудительный сброс после 📡 Запрос shortlist";
+            FormatAbortMessage(phase, elapsedMinutes, timeoutMinutes, done: 0, total: 0);
+
+        public static string FormatAbortMessage(
+            string phase,
+            double elapsedMinutes,
+            int timeoutMinutes,
+            int done,
+            int total)
+        {
+            string progress = total > 0
+                ? $", прогресс {done}/{total} ({100.0 * done / total:F0}%)"
+                : string.Empty;
+
+            return $"⏱️ Scan hang watchdog: {phase} без прогресса {elapsedMinutes:F0} мин " +
+                   $"(лимит {timeoutMinutes} мин){progress} — принудительный сброс после 📡 Запрос shortlist";
+        }
+
+        /// <summary>
+        /// После hang abort: обычный catch-up уже не проходит (мало минут до funding),
+        /// но до settlement ещё есть окно — запускаем emergency funding-only (без CoinGlass / без OI).
+        /// </summary>
+        public static bool ShouldScheduleEmergencyFundingOnly(
+            double minutesToNearestFunding,
+            int openAtMinutesBeforeFunding,
+            int warmLeadMinutes,
+            int maxMinutesBeforeFunding)
+        {
+            if (minutesToNearestFunding <= 0 || minutesToNearestFunding > maxMinutesBeforeFunding)
+            {
+                return false;
+            }
+
+            // Обычный catch-up ещё возможен — emergency не нужен.
+            if (FundingTimingLogic.ShouldAllowCatchUpScan(
+                    minutesToNearestFunding,
+                    openAtMinutesBeforeFunding,
+                    maxMinutesBeforeFunding,
+                    warmLeadMinutes))
+            {
+                return false;
+            }
+
+            // Есть хотя бы 1 мин до funding — успеем funding-only CSV.
+            return minutesToNearestFunding >= 1;
+        }
     }
 
     public static class CarryTradePnlLogic
@@ -3337,6 +4085,24 @@ namespace OsEngine.Robots.Arbitrage
         }
 
         /// <summary>
+        /// Settled rate по ноге стабильно не приходит (TradFi/односторонний перп): по истечении
+        /// grace-периода от settlement переходим на fallback (missing leg = 0), чтобы funding-gate
+        /// не залипал вечно и позиция обрабатывалась по доступной ноге.
+        /// </summary>
+        public static bool ShouldFallbackSettlementRates(
+            DateTime nowUtc,
+            DateTime settledUtc,
+            int graceMinutes)
+        {
+            if (settledUtc.Year <= 1970 || graceMinutes <= 0)
+            {
+                return false;
+            }
+
+            return nowUtc.ToUniversalTime() >= settledUtc.ToUniversalTime().AddMinutes(graceMinutes);
+        }
+
+        /// <summary>
         /// Следующий funding после только что прошедшего settlement.
         /// </summary>
         public static DateTime GetNextFundingUtcAfterSettlement(
@@ -3482,9 +4248,88 @@ namespace OsEngine.Robots.Arbitrage
         }
 
         /// <summary>
-        /// Закрытие в armed-режиме: PNL_trading &gt; 0 до дедлайна
-        /// или безусловно при достижении exitBeforeMinuteOfHour UTC-часа
-        /// (PNL Exit Before Minute Of Hour — страховка только после PNL_funding &lt; 0).
+        /// Убыток от немедленного close по цене: −min(0, PNL_trading).
+        /// </summary>
+        public static decimal CloseLossFromTradingPnl(decimal tradingPnl) =>
+            tradingPnl < 0m ? -tradingPnl : 0m;
+
+        /// <summary>
+        /// Убыток от ожидаемой выплаты funding на след. settlement: −min(0, expectedNet).
+        /// </summary>
+        public static decimal FundingLossFromExpectedNet(decimal expectedNextFundingNet) =>
+            expectedNextFundingNet < 0m ? -expectedNextFundingNet : 0m;
+
+        /// <summary>
+        /// Переносим в новый час только если есть реальный funding-убыток и close дороже него.
+        /// fundLoss=0 (следующий funding ≥0 / нулевые ставки) — не defer: иначе :50 крутится вечно.
+        /// </summary>
+        public static bool ShouldDeferArmedDeadlineForFunding(
+            decimal closeLossUsdt,
+            decimal nextFundingLossUsdt) =>
+            nextFundingLossUsdt > 0m && closeLossUsdt > nextFundingLossUsdt;
+
+        /// <summary>
+        /// Следующий :N UTC (exitBeforeMinute) строго после now — точка, до которой deadline подавлен после defer.
+        /// </summary>
+        public static DateTime GetNextArmedDeadlineUtc(DateTime nowUtc, int exitBeforeMinuteOfHour)
+        {
+            if (exitBeforeMinuteOfHour <= 0 || exitBeforeMinuteOfHour > 59)
+            {
+                return DateTime.MinValue;
+            }
+
+            DateTime now = nowUtc.ToUniversalTime();
+            var candidate = new DateTime(
+                now.Year, now.Month, now.Day, now.Hour, exitBeforeMinuteOfHour, 0, DateTimeKind.Utc);
+            if (now < candidate)
+            {
+                return candidate;
+            }
+
+            return candidate.AddHours(1);
+        }
+
+        public static bool IsArmedDeadlineSuppressed(DateTime nowUtc, DateTime deferUntilUtc) =>
+            deferUntilUtc.Year > 1970
+            && nowUtc.ToUniversalTime() < deferUntilUtc.ToUniversalTime();
+
+        public static string FormatArmedDeadlineDeferReason(
+            decimal closeLossUsdt,
+            decimal fundingLossUsdt,
+            DateTime deferUntilUtc) =>
+            $"armed :deadline defer — closeLoss={closeLossUsdt:F4} > fundLoss={fundingLossUsdt:F4}; " +
+            $"перенос hunting б/у до {deferUntilUtc:HH:mm} UTC";
+
+        public static string FormatArmedDeadlineCloseReason(
+            int exitBeforeMinuteOfHour,
+            decimal closeLossUsdt,
+            decimal fundingLossUsdt) =>
+            $"достигнута :{exitBeforeMinuteOfHour:D2} UTC — closeLoss={closeLossUsdt:F4} ≤ fundLoss={fundingLossUsdt:F4} (лимит-close)";
+
+        /// <summary>
+        /// Начатый TryClosePair (ClosingSinceUtc) при живых ногах — продолжать close
+        /// независимо от armed PNL_trading / :50. Иначе half-close + PnL≤0 → сирота до дедлайна.
+        /// </summary>
+        public static bool ShouldContinueIncompleteClose(
+            DateTime closingSinceUtc,
+            bool pairHasOpenLegs,
+            out string reason)
+        {
+            reason = string.Empty;
+
+            if (!pairHasOpenLegs || closingSinceUtc.Year <= 1970)
+            {
+                return false;
+            }
+
+            reason =
+                $"close in progress — residual leg (since {closingSinceUtc.ToUniversalTime():HH:mm} UTC)";
+            return true;
+        }
+
+        /// <summary>
+        /// Закрытие в armed-режиме: PNL_trading &gt; 0 до дедлайна;
+        /// на :N — сравнить убыток close vs убыток next funding (иначе close; если close&gt;fund — defer).
         /// </summary>
         public static bool ShouldCloseWhenArmed(
             DateTime armedAtUtc,
@@ -3492,9 +4337,33 @@ namespace OsEngine.Robots.Arbitrage
             int exitBeforeMinuteOfHour,
             decimal tradingPnl,
             bool tradingPnlKnown,
-            out string reason)
+            out string reason) =>
+            ShouldCloseWhenArmed(
+                armedAtUtc,
+                nowUtc,
+                exitBeforeMinuteOfHour,
+                tradingPnl,
+                tradingPnlKnown,
+                expectedNextFundingNet: 0m,
+                nextFundingKnown: false,
+                deadlineDeferUntilUtc: DateTime.MinValue,
+                out reason,
+                out _);
+
+        public static bool ShouldCloseWhenArmed(
+            DateTime armedAtUtc,
+            DateTime nowUtc,
+            int exitBeforeMinuteOfHour,
+            decimal tradingPnl,
+            bool tradingPnlKnown,
+            decimal expectedNextFundingNet,
+            bool nextFundingKnown,
+            DateTime deadlineDeferUntilUtc,
+            out string reason,
+            out bool deferredDeadline)
         {
             reason = string.Empty;
+            deferredDeadline = false;
 
             if (armedAtUtc == DateTime.MinValue)
             {
@@ -3504,20 +4373,6 @@ namespace OsEngine.Robots.Arbitrage
             DateTime armed = armedAtUtc.ToUniversalTime();
             DateTime now = nowUtc.ToUniversalTime();
 
-            if (WasArmedAfterExitDeadline(armed, exitBeforeMinuteOfHour))
-            {
-                reason =
-                    $"armed в :{armed.Minute:D2} UTC (после :{exitBeforeMinuteOfHour:D2}) — немедленное закрытие";
-                return true;
-            }
-
-            if (IsArmedExitDeadlineReached(now, exitBeforeMinuteOfHour))
-            {
-                reason =
-                    $"достигнута :{exitBeforeMinuteOfHour:D2} UTC — закрытие без учёта PNL_trading";
-                return true;
-            }
-
             if (tradingPnlKnown && tradingPnl > 0m)
             {
                 reason =
@@ -3525,7 +4380,36 @@ namespace OsEngine.Robots.Arbitrage
                 return true;
             }
 
-            return false;
+            bool rawDeadline = WasArmedAfterExitDeadline(armed, exitBeforeMinuteOfHour)
+                || IsArmedExitDeadlineReached(now, exitBeforeMinuteOfHour);
+
+            if (!rawDeadline || IsArmedDeadlineSuppressed(now, deadlineDeferUntilUtc))
+            {
+                return false;
+            }
+
+            if (!tradingPnlKnown || !nextFundingKnown)
+            {
+                reason =
+                    $"достигнута :{exitBeforeMinuteOfHour:D2} UTC — закрытие (нет оценки close/funding)";
+                return true;
+            }
+
+            decimal closeLoss = CloseLossFromTradingPnl(tradingPnl);
+            decimal fundLoss = FundingLossFromExpectedNet(expectedNextFundingNet);
+
+            if (ShouldDeferArmedDeadlineForFunding(closeLoss, fundLoss))
+            {
+                DateTime deferUntil = GetNextArmedDeadlineUtc(now, exitBeforeMinuteOfHour);
+                deferredDeadline = true;
+                reason = FormatArmedDeadlineDeferReason(closeLoss, fundLoss, deferUntil);
+                return false;
+            }
+
+            reason = fundLoss <= 0m
+                ? $"достигнута :{exitBeforeMinuteOfHour:D2} UTC — fundLoss=0, limit-close (closeLoss={closeLoss:F4})"
+                : FormatArmedDeadlineCloseReason(exitBeforeMinuteOfHour, closeLoss, fundLoss);
+            return true;
         }
 
         /// <summary>
@@ -3567,19 +4451,54 @@ namespace OsEngine.Robots.Arbitrage
             decimal bidShort,
             out decimal exitLong,
             out decimal exitShort,
-            out bool usedShortAskFallback)
-        {
-            exitLong = bidLong;
-            exitShort = askShort;
-            usedShortAskFallback = false;
+            out bool usedShortAskFallback) =>
+            TryResolveExitPrices(
+                bidLong,
+                askShort,
+                bidShort,
+                centerLong: 0m,
+                centerShort: 0m,
+                entryLong: 0m,
+                entryShort: 0m,
+                out exitLong,
+                out exitShort,
+                out usedShortAskFallback,
+                out _);
 
+        /// <summary>
+        /// Как базовая ResolveExitPrices, плюс fallback mid стакана → цена входа (пустой Bybit/оффлайн стакан).
+        /// </summary>
+        public static bool TryResolveExitPrices(
+            decimal bidLong,
+            decimal askShort,
+            decimal bidShort,
+            decimal centerLong,
+            decimal centerShort,
+            decimal entryLong,
+            decimal entryShort,
+            out decimal exitLong,
+            out decimal exitShort,
+            out bool usedShortAskFallback,
+            out string fallbackKind)
+        {
+            usedShortAskFallback = false;
+            fallbackKind = string.Empty;
+
+            exitLong = FirstPositive(bidLong, centerLong, entryLong);
             if (exitLong <= 0m)
             {
+                exitShort = 0m;
                 return false;
             }
 
-            if (exitShort > 0m)
+            if (bidLong <= 0m)
             {
+                fallbackKind = centerLong > 0m ? "long=center" : "long=entry";
+            }
+
+            if (askShort > 0m)
+            {
+                exitShort = askShort;
                 return true;
             }
 
@@ -3587,10 +4506,80 @@ namespace OsEngine.Robots.Arbitrage
             {
                 exitShort = bidShort;
                 usedShortAskFallback = true;
+                fallbackKind = string.IsNullOrEmpty(fallbackKind)
+                    ? "short=bid"
+                    : fallbackKind + ",short=bid";
                 return true;
             }
 
-            return false;
+            exitShort = FirstPositive(centerShort, entryShort);
+            if (exitShort <= 0m)
+            {
+                return false;
+            }
+
+            usedShortAskFallback = true;
+            string shortKind = centerShort > 0m ? "short=center" : "short=entry";
+            fallbackKind = string.IsNullOrEmpty(fallbackKind)
+                ? shortKind
+                : fallbackKind + "," + shortKind;
+            return true;
+        }
+
+        public static decimal FirstPositive(params decimal[] values)
+        {
+            if (values == null)
+            {
+                return 0m;
+            }
+
+            for (int i = 0; i < values.Length; i++)
+            {
+                if (values[i] > 0m)
+                {
+                    return values[i];
+                }
+            }
+
+            return 0m;
+        }
+
+        /// <summary>
+        /// Цены для оценки следующего funding: ask long / bid short с mid→entry fallback.
+        /// </summary>
+        public static bool TryResolveFundingMarkPrices(
+            decimal askLong,
+            decimal bidShort,
+            decimal centerLong,
+            decimal centerShort,
+            decimal entryLong,
+            decimal entryShort,
+            out decimal markLong,
+            out decimal markShort,
+            out string fallbackKind)
+        {
+            fallbackKind = string.Empty;
+            markLong = FirstPositive(askLong, centerLong, entryLong);
+            markShort = FirstPositive(bidShort, centerShort, entryShort);
+            if (markLong <= 0m || markShort <= 0m)
+            {
+                return false;
+            }
+
+            if (askLong <= 0m)
+            {
+                fallbackKind = centerLong > 0m ? "long=center" : "long=entry";
+            }
+
+            if (bidShort <= 0m)
+            {
+                string shortKind = centerShort > 0m ? "short=center" : "short=entry";
+                fallbackKind = string.IsNullOrEmpty(fallbackKind)
+                    ? shortKind
+                    : fallbackKind + "," + shortKind;
+            }
+
+            return true;
         }
 
         public static bool ShouldLogArmedStuck(
@@ -3655,6 +4644,9 @@ namespace OsEngine.Robots.Arbitrage
         public decimal CommissionCloseUsdt { get; set; }
         public decimal TradePnlUsdt { get; set; }
         public bool BookCrossed { get; set; }
+
+        /// <summary>Глубина стакана в USDT в пределах slip-limit при открытии (0 = не измеряли / нет стакана).</summary>
+        public decimal BookDepthUsdt { get; set; }
     }
 
     public sealed class CarryTradeOpenSnapshot
@@ -3674,6 +4666,15 @@ namespace OsEngine.Robots.Arbitrage
         public bool PriceDataReliable => !HasCrossedBook;
         public DateTime OpenTimeUtc { get; set; }
         public DateTime? NextFundingUtc { get; set; }
+
+        /// <summary>True, если при открытии измерили глубину стакана @slip.</summary>
+        public bool HasBookDepth { get; set; }
+
+        /// <summary>Slippage % использованный для окна глубины.</summary>
+        public decimal BookDepthSlippagePct { get; set; }
+
+        /// <summary>Notional ордера long+short (USDT) при открытии.</summary>
+        public decimal OrderNotionalUsdt { get; set; }
 
         /// <summary>Заполнено в post-settlement отчёте (PNL-бот).</summary>
         public DateTime? SettlementUtc { get; set; }
@@ -4146,7 +5147,10 @@ namespace OsEngine.Robots.Arbitrage
             "entry_pnl_pct,spread_fund,price_spread_pct,priority_score,priority_tier,has_book_liquidity," +
             "entry_price_long,entry_price_short,exit_price_long,exit_price_short," +
             "pnl_trading_usdt,pnl_funding_usdt,pnl_total_usdt,roi_pct," +
-            "funding_settlement_count,trading_exit_armed,exit_kind,exit_reason_detail,is_paper";
+            "funding_settlement_count,trading_exit_armed,exit_kind,exit_reason_detail,is_paper," +
+            "time_armed_utc,ls_accounts_short,is_tradfi,is_best_pnl_entry,price_spread_close_pct";
+
+        private const int MinColumnCount = 27;
 
         private static readonly object FileSync = new object();
 
@@ -4169,10 +5173,7 @@ namespace OsEngine.Robots.Arbitrage
 
             lock (FileSync)
             {
-                if (!File.Exists(path))
-                {
-                    File.WriteAllText(path, Header + Environment.NewLine, Encoding.UTF8);
-                }
+                EnsureHeader(path);
 
                 if (ContainsComment(path, row.UniqueComment))
                 {
@@ -4183,6 +5184,33 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return true;
+        }
+
+        /// <summary>
+        /// Создаёт файл с актуальным header или обновляет устаревший header (v1 → extended).
+        /// </summary>
+        private static void EnsureHeader(string path)
+        {
+            if (!File.Exists(path))
+            {
+                File.WriteAllText(path, Header + Environment.NewLine, Encoding.UTF8);
+                return;
+            }
+
+            string[] lines = File.ReadAllLines(path);
+            if (lines.Length == 0)
+            {
+                File.WriteAllText(path, Header + Environment.NewLine, Encoding.UTF8);
+                return;
+            }
+
+            if (lines[0].IndexOf("time_armed_utc", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return;
+            }
+
+            lines[0] = Header;
+            File.WriteAllLines(path, lines, Encoding.UTF8);
         }
 
         public static List<CarryTradeTradeHistoryRow> ReadAll(string directory = null)
@@ -4277,7 +5305,7 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             string[] parts = line.Split(',');
-            if (parts.Length < 27)
+            if (parts.Length < MinColumnCount)
             {
                 return false;
             }
@@ -4290,6 +5318,14 @@ namespace OsEngine.Robots.Arbitrage
             if (!DateTime.TryParse(parts[5], CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out DateTime closeUtc))
             {
                 closeUtc = DateTime.MinValue;
+            }
+
+            DateTime timeArmed = DateTime.MinValue;
+            if (parts.Length > 27 &&
+                !string.IsNullOrWhiteSpace(parts[27]) &&
+                DateTime.TryParse(parts[27], CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out DateTime armedParsed))
+            {
+                timeArmed = armedParsed;
             }
 
             row = new CarryTradeTradeHistoryRow
@@ -4320,7 +5356,12 @@ namespace OsEngine.Robots.Arbitrage
                 TradingExitArmed = parts[23] == "1",
                 ExitKind = parts[24],
                 ExitReasonDetail = parts[25],
-                IsPaper = parts[26] == "1"
+                IsPaper = parts[26] == "1",
+                TimeArmedUtc = timeArmed,
+                LsAccountsShort = parts.Length > 28 ? ParseDecimal(parts[28]) : 0m,
+                IsTradFi = parts.Length > 29 && parts[29] == "1",
+                IsBestPnlEntry = parts.Length > 30 && parts[30] == "1",
+                PriceSpreadClosePct = parts.Length > 31 ? ParseDecimal(parts[31]) : 0m
             };
 
             return true;
@@ -4354,7 +5395,14 @@ namespace OsEngine.Robots.Arbitrage
                 row.TradingExitArmed ? "1" : "0",
                 Escape(row.ExitKind),
                 Escape(row.ExitReasonDetail),
-                row.IsPaper ? "1" : "0");
+                row.IsPaper ? "1" : "0",
+                row.TimeArmedUtc.Year > 1970
+                    ? row.TimeArmedUtc.ToUniversalTime().ToString("o", CultureInfo.InvariantCulture)
+                    : string.Empty,
+                row.LsAccountsShort.ToString(CultureInfo.InvariantCulture),
+                row.IsTradFi ? "1" : "0",
+                row.IsBestPnlEntry ? "1" : "0",
+                row.PriceSpreadClosePct.ToString(CultureInfo.InvariantCulture));
 
         private static string Escape(string value)
         {
@@ -4401,6 +5449,11 @@ namespace OsEngine.Robots.Arbitrage
         public string ExitKind { get; set; } = string.Empty;
         public string ExitReasonDetail { get; set; } = string.Empty;
         public bool IsPaper { get; set; }
+        public DateTime TimeArmedUtc { get; set; }
+        public decimal LsAccountsShort { get; set; }
+        public bool IsTradFi { get; set; }
+        public bool IsBestPnlEntry { get; set; }
+        public decimal PriceSpreadClosePct { get; set; }
     }
 
     /// <summary>
@@ -4601,6 +5654,13 @@ namespace OsEngine.Robots.Arbitrage
         public string PriorityText { get; set; } = string.Empty;
         public DateTime OpenTimeUtc { get; set; } = DateTime.UtcNow;
         public DateTime? NextFundingUtc { get; set; }
+
+        /// <summary>Опционально: глубина стакана @slip при открытии (для логов / sizing).</summary>
+        public bool HasBookDepth { get; set; }
+        public decimal BookDepthSlippagePct { get; set; }
+        public decimal LongBookDepthUsdt { get; set; }
+        public decimal ShortBookDepthUsdt { get; set; }
+        public decimal OrderNotionalUsdt { get; set; }
     }
 
     public static class TabEventThrottle
@@ -4681,6 +5741,107 @@ namespace OsEngine.Robots.Arbitrage
                     if (!retain.Contains(key))
                     {
                         lastCallByKey.Remove(key);
+                    }
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Throttle/prune для string-key словарей (funding-pin log, connect log).
+    /// Потокобезопасно; null/пустые ключи отбрасываются (Dictionary.Remove(null) бросает).
+    /// </summary>
+    public static class StringLogThrottle
+    {
+        public static bool ShouldProcess(
+            object syncRoot,
+            Dictionary<string, DateTime> lastCallByKey,
+            string key,
+            TimeSpan interval,
+            DateTime nowUtc)
+        {
+            if (syncRoot == null)
+            {
+                throw new ArgumentNullException(nameof(syncRoot));
+            }
+
+            if (lastCallByKey == null || string.IsNullOrEmpty(key))
+            {
+                return false;
+            }
+
+            lock (syncRoot)
+            {
+                if (lastCallByKey.TryGetValue(key, out DateTime last) && (nowUtc - last) < interval)
+                {
+                    return false;
+                }
+
+                lastCallByKey[key] = nowUtc;
+                return true;
+            }
+        }
+
+        public static void PruneInactiveKeys(
+            object syncRoot,
+            Dictionary<string, DateTime> lastCallByKey,
+            IReadOnlyCollection<string> retainKeys)
+        {
+            PruneInactiveKeys(syncRoot, lastCallByKey, retainKeys, static _ => true);
+        }
+
+        public static void PruneInactiveKeys<TValue>(
+            object syncRoot,
+            Dictionary<string, TValue> dictionary,
+            IReadOnlyCollection<string> retainKeys,
+            Func<TValue, bool> shouldRetainValue)
+        {
+            if (syncRoot == null)
+            {
+                throw new ArgumentNullException(nameof(syncRoot));
+            }
+
+            if (dictionary == null || dictionary.Count == 0)
+            {
+                return;
+            }
+
+            shouldRetainValue ??= static _ => true;
+
+            var retain = retainKeys == null
+                ? new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                : new HashSet<string>(
+                    retainKeys.Where(key => !string.IsNullOrEmpty(key)),
+                    StringComparer.OrdinalIgnoreCase);
+
+            lock (syncRoot)
+            {
+                if (dictionary.Count == 0)
+                {
+                    return;
+                }
+
+                if (dictionary.Keys.Any(key => string.IsNullOrEmpty(key)))
+                {
+                    var retained = dictionary
+                        .Where(kv => !string.IsNullOrEmpty(kv.Key) &&
+                                     retain.Contains(kv.Key) &&
+                                     shouldRetainValue(kv.Value))
+                        .ToList();
+                    dictionary.Clear();
+                    foreach (var kv in retained)
+                    {
+                        dictionary[kv.Key] = kv.Value;
+                    }
+
+                    return;
+                }
+
+                foreach (string key in dictionary.Keys.ToList())
+                {
+                    if (!retain.Contains(key))
+                    {
+                        dictionary.Remove(key);
                     }
                 }
             }
@@ -4893,7 +6054,8 @@ namespace OsEngine.Robots.Arbitrage
                     CommissionOpenUsdt = longCommOpen,
                     CommissionCloseUsdt = longCommClose,
                     TradePnlUsdt = longTradePnl,
-                    BookCrossed = longBookCrossed
+                    BookCrossed = longBookCrossed,
+                    BookDepthUsdt = input.LongBookDepthUsdt
                 },
                 ShortLeg = new CarryTradeOpenSnapshotLeg
                 {
@@ -4905,12 +6067,18 @@ namespace OsEngine.Robots.Arbitrage
                     CommissionOpenUsdt = shortCommOpen,
                     CommissionCloseUsdt = shortCommClose,
                     TradePnlUsdt = shortTradePnl,
-                    BookCrossed = shortBookCrossed
+                    BookCrossed = shortBookCrossed,
+                    BookDepthUsdt = input.ShortBookDepthUsdt
                 },
                 TotalPnlUsdt = totalPnlUsdt,
                 RoiPercent = roiPercent,
                 ExecutorPnlPercent = executorPnlPercent,
                 HasCrossedBook = longBookCrossed || shortBookCrossed,
+                HasBookDepth = input.HasBookDepth,
+                BookDepthSlippagePct = input.BookDepthSlippagePct,
+                OrderNotionalUsdt = input.OrderNotionalUsdt > 0m
+                    ? input.OrderNotionalUsdt
+                    : capital,
                 OpenTimeUtc = CarryTradeSnapshotTime.NormalizeUtc(input.OpenTimeUtc),
                 NextFundingUtc = CarryTradeSnapshotTime.NormalizeUtc(input.NextFundingUtc)
             };
@@ -4961,6 +6129,20 @@ namespace OsEngine.Robots.Arbitrage
 
             sb.AppendLine($"⭐ приоритет: {snapshot.PriorityText}");
             sb.AppendLine($"📦 объём: {FormatQty(snapshot.Volume)}");
+            if (snapshot.HasBookDepth)
+            {
+                string longDepth = snapshot.LongLeg.BookDepthUsdt > 0m
+                    ? $"{FormatUsd(snapshot.LongLeg.BookDepthUsdt)} USDT"
+                    : "n/a";
+                string shortDepth = snapshot.ShortLeg.BookDepthUsdt > 0m
+                    ? $"{FormatUsd(snapshot.ShortLeg.BookDepthUsdt)} USDT"
+                    : "n/a";
+                sb.AppendLine(
+                    $"📊 глубина стакана @slip {FormatPct(snapshot.BookDepthSlippagePct)}%: " +
+                    $"long {longDepth} | short {shortDepth} | " +
+                    $"order≈{FormatUsd(snapshot.OrderNotionalUsdt)} USDT");
+            }
+
             sb.AppendLine($"🕐 время открытия: {CarryTradeSnapshotTime.FormatUtcAndMsk(snapshot.OpenTimeUtc)}");
 
             if (snapshot.SettlementUtc.HasValue)
@@ -5512,9 +6694,13 @@ namespace OsEngine.Robots.Arbitrage
 
     /// <summary>
     /// Poll tick: skip overlap не сбрасывает stuck-детектор; метка живости — только после завершённого RunPollTickWork.
+    /// Зависший тик (CSV/ReloadSecurities) снимается generation-abandon: сброс running-слота без ожидания hung-потока.
     /// </summary>
     public static class CarryTradePollTickPolicy
     {
+        public static readonly TimeSpan DefaultStuckThreshold = TimeSpan.FromMinutes(3);
+        public static readonly TimeSpan DefaultHardWorkTimeout = TimeSpan.FromMinutes(2);
+
         public static bool ShouldSkipOverlappingTick(bool lockTaken) => !lockTaken;
 
         public static bool ShouldTouchPollWorkUtc(bool monitoringActive, bool disposed, bool pollWorkCompleted) =>
@@ -5525,6 +6711,663 @@ namespace OsEngine.Robots.Arbitrage
         /// </summary>
         public static bool ShouldDeferJournalHeavySteps(bool screenerRefreshInProgress) =>
             screenerRefreshInProgress;
+
+        public static bool ShouldAbandonStuckPoll(
+            DateTime lastPollWorkUtc,
+            DateTime nowUtc,
+            TimeSpan stuckThreshold,
+            DateTime lastRecoveryUtc,
+            bool monitoringActive,
+            bool disposed)
+        {
+            if (disposed || !monitoringActive)
+            {
+                return false;
+            }
+
+            if (lastPollWorkUtc == DateTime.MinValue || stuckThreshold <= TimeSpan.Zero)
+            {
+                return false;
+            }
+
+            if ((nowUtc - lastPollWorkUtc) < stuckThreshold)
+            {
+                return false;
+            }
+
+            if (lastRecoveryUtc != DateTime.MinValue && (nowUtc - lastRecoveryUtc) < stuckThreshold)
+            {
+                return false;
+            }
+
+            return true;
+        }
+
+        public static bool IsWorkerGenerationCurrent(int workerGeneration, int currentGeneration) =>
+            workerGeneration == currentGeneration;
+
+        public static bool IsHardWorkTimeoutExceeded(
+            DateTime workStartedUtc,
+            DateTime nowUtc,
+            TimeSpan hardWorkTimeout)
+        {
+            if (hardWorkTimeout <= TimeSpan.Zero || workStartedUtc == DateTime.MinValue)
+            {
+                return false;
+            }
+
+            return (nowUtc - workStartedUtc) >= hardWorkTimeout;
+        }
+
+        public static bool ShouldAbortPollWork(
+            int workerGeneration,
+            int currentGeneration,
+            DateTime workStartedUtc,
+            DateTime nowUtc,
+            TimeSpan hardWorkTimeout)
+        {
+            if (!IsWorkerGenerationCurrent(workerGeneration, currentGeneration))
+            {
+                return true;
+            }
+
+            return IsHardWorkTimeoutExceeded(workStartedUtc, nowUtc, hardWorkTimeout);
+        }
+
+        /// <summary>
+        /// Atomically bump generation and clear running slot so a new poll tick can enter
+        /// while the hung worker (if any) is ignored when it resumes.
+        /// </summary>
+        public static int AbandonStuckPollSlot(ref int pollGeneration, ref int pollRunning)
+        {
+            int newGeneration = Interlocked.Increment(ref pollGeneration);
+            Interlocked.Exchange(ref pollRunning, 0);
+            return newGeneration;
+        }
+
+        public static bool TryAcquirePollSlot(ref int pollRunning) =>
+            Interlocked.CompareExchange(ref pollRunning, 1, 0) == 0;
+
+        public static void ReleasePollSlotIfCurrent(
+            ref int pollRunning,
+            int workerGeneration,
+            int currentGeneration)
+        {
+            if (IsWorkerGenerationCurrent(workerGeneration, currentGeneration))
+            {
+                Interlocked.Exchange(ref pollRunning, 0);
+            }
+        }
+
+        public static string FormatPollAbandonLog(
+            double stuckMinutes,
+            string source,
+            int newGeneration)
+        {
+            return
+                $"♻️ poll-цикл не отрабатывал {stuckMinutes:F1} мин при Regime=On " +
+                $"(источник: {source}) — abandon gen={newGeneration}, сброс poll-слота + пересоздание таймера";
+        }
+    }
+
+    /// <summary>
+    /// A1: штатные/rollback/hedge/orphan закрытия — limit + chase за лучшей ценой;
+    /// market — только force/offline или после chase-timeout / flatten без journal.
+    /// </summary>
+    public static class CarryTradeLimitCloseLogic
+    {
+        public static readonly TimeSpan DefaultRepriceInterval = TimeSpan.FromSeconds(3);
+        public static readonly TimeSpan DefaultChaseTimeout = TimeSpan.FromSeconds(90);
+
+        public static bool ShouldUseMarketClose(
+            bool forceClose,
+            bool chaseTimedOut,
+            bool allowMarketFallback) =>
+            forceClose || (allowMarketFallback && chaseTimedOut);
+
+        public static bool IsChaseTimedOut(
+            DateTime closingSinceUtc,
+            DateTime nowUtc,
+            TimeSpan chaseTimeout)
+        {
+            if (closingSinceUtc == DateTime.MinValue || chaseTimeout <= TimeSpan.Zero)
+            {
+                return false;
+            }
+
+            return (nowUtc - closingSinceUtc) >= chaseTimeout;
+        }
+
+        /// <summary>
+        /// Long (Buy) закрываем sell у bid×(1−slip); short (Sell) — buy у ask×(1+slip).
+        /// </summary>
+        public static bool TryCalculateCloseLimitPrice(
+            bool isLongPosition,
+            decimal bestBid,
+            decimal bestAsk,
+            decimal closeSlippagePercent,
+            decimal priceStep,
+            int priceDecimals,
+            out decimal limitPrice)
+        {
+            limitPrice = 0m;
+            decimal slip = closeSlippagePercent / 100m;
+            if (slip < 0m)
+            {
+                slip = 0m;
+            }
+
+            decimal raw;
+            if (isLongPosition)
+            {
+                if (bestBid <= 0m)
+                {
+                    return false;
+                }
+
+                raw = bestBid * (1m - slip);
+            }
+            else
+            {
+                if (bestAsk <= 0m)
+                {
+                    return false;
+                }
+
+                raw = bestAsk * (1m + slip);
+            }
+
+            if (raw <= 0m)
+            {
+                return false;
+            }
+
+            limitPrice = RoundClosePrice(raw, priceStep, priceDecimals);
+            return limitPrice > 0m;
+        }
+
+        public static decimal RoundClosePrice(decimal price, decimal priceStep, int priceDecimals)
+        {
+            if (priceStep > 0m)
+            {
+                decimal steps = Math.Floor(price / priceStep);
+                price = steps * priceStep;
+            }
+
+            if (priceDecimals >= 0)
+            {
+                price = Math.Round(price, priceDecimals, MidpointRounding.AwayFromZero);
+            }
+
+            return price;
+        }
+
+        public static bool ShouldRepriceClose(
+            bool hasActiveCloseOrder,
+            decimal activeOrderPrice,
+            decimal newLimitPrice,
+            decimal priceStep,
+            DateTime lastRepriceUtc,
+            DateTime nowUtc,
+            TimeSpan repriceInterval)
+        {
+            if (newLimitPrice <= 0m)
+            {
+                return false;
+            }
+
+            if (!hasActiveCloseOrder)
+            {
+                return true;
+            }
+
+            if (repriceInterval > TimeSpan.Zero
+                && lastRepriceUtc != DateTime.MinValue
+                && (nowUtc - lastRepriceUtc) < repriceInterval)
+            {
+                return false;
+            }
+
+            decimal minMove = priceStep > 0m ? priceStep : 0m;
+            decimal diff = Math.Abs(newLimitPrice - activeOrderPrice);
+            return diff >= minMove && diff > 0m;
+        }
+
+        public static bool IsActiveCloseOrderState(int orderStateCode) =>
+            orderStateCode == 1 // None
+            || orderStateCode == 2 // Active
+            || orderStateCode == 3 // Pending
+            || orderStateCode == 5; // Partial
+
+        public static string FormatLimitCloseLog(
+            string securityName,
+            string signalType,
+            decimal volume,
+            decimal limitPrice,
+            bool isReprice) =>
+            isReprice
+                ? $"♻️ close reprice {securityName}: {signalType} vol={volume:F4} @ {limitPrice}"
+                : $"📤 close limit {securityName}: {signalType} vol={volume:F4} @ {limitPrice}";
+
+        public static string FormatMarketFallbackLog(
+            string securityName,
+            string signalType,
+            string reason) =>
+            $"⚡ close market fallback {securityName}: {signalType} ({reason})";
+    }
+
+    /// <summary>
+    /// Пробуждение «спящих» warm-вкладок: EventsIsOn=true, но стакан пуст / не Connected
+    /// (типично OKX после WS reconnect без re-subscribe).
+    /// </summary>
+    public static class CarryTradeStaleTabWakeLogic
+    {
+        public static readonly TimeSpan DefaultWakeThrottle = TimeSpan.FromMinutes(2);
+        public const int DefaultMaxTabsPerWake = 25;
+
+        public static bool TabBookLooksEmpty(decimal bestBid, decimal bestAsk) =>
+            bestBid <= 0m && bestAsk <= 0m;
+
+        public static bool ShouldWakeTab(
+            bool eventsIsOn,
+            bool isConnected,
+            decimal bestBid,
+            decimal bestAsk,
+            bool forceWake)
+        {
+            if (!eventsIsOn)
+            {
+                return false;
+            }
+
+            if (forceWake)
+            {
+                return true;
+            }
+
+            return !isConnected || TabBookLooksEmpty(bestBid, bestAsk);
+        }
+
+        public static bool ShouldRunWakeCycle(
+            bool forceWake,
+            DateTime lastWakeUtc,
+            DateTime nowUtc,
+            TimeSpan throttle)
+        {
+            if (forceWake)
+            {
+                return true;
+            }
+
+            if (throttle <= TimeSpan.Zero || lastWakeUtc.Year <= 1970)
+            {
+                return true;
+            }
+
+            return (nowUtc - lastWakeUtc) >= throttle;
+        }
+
+        public static bool ExchangeMatchesFilter(string exchangeId, string exchangeFilter)
+        {
+            if (string.IsNullOrWhiteSpace(exchangeFilter))
+            {
+                return true;
+            }
+
+            if (string.IsNullOrWhiteSpace(exchangeId))
+            {
+                return false;
+            }
+
+            return string.Equals(
+                exchangeId.Trim(),
+                exchangeFilter.Trim(),
+                StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    /// <summary>
+    /// Сторож здоровья биржи: zombie Connect (зелёный статус, пустые стаканы warm-вкладок)
+    /// или Disconnect → soft wake tabs → hard StopServer/StartServer. Без рестарта процесса.
+    /// </summary>
+    public enum ExchangeHealthAction
+    {
+        None = 0,
+        SoftWakeTabs = 1,
+        StartServer = 2,
+        HardReconnectServer = 3,
+    }
+
+    public static class CarryTradeExchangeHealthLogic
+    {
+        public static readonly TimeSpan DefaultProbeThrottle = TimeSpan.FromMinutes(1);
+        public static readonly TimeSpan UnhealthyBeforeSoft = TimeSpan.FromMinutes(2);
+        public static readonly TimeSpan SoftToHardGrace = TimeSpan.FromMinutes(3);
+        public static readonly TimeSpan HardReconnectThrottle = TimeSpan.FromMinutes(10);
+        public static readonly TimeSpan StartServerThrottle = TimeSpan.FromMinutes(2);
+        public static readonly TimeSpan UserAlertThrottle = TimeSpan.FromMinutes(30);
+        public const int DefaultMinStaleWarmTabs = 2;
+
+        public static bool IsWarmTabStale(
+            bool eventsIsOn,
+            bool isConnected,
+            decimal bestBid,
+            decimal bestAsk)
+        {
+            if (!eventsIsOn)
+            {
+                return false;
+            }
+
+            return !isConnected || CarryTradeStaleTabWakeLogic.TabBookLooksEmpty(bestBid, bestAsk);
+        }
+
+        /// <summary>
+        /// Биржа «больна», если среди warm (EventsIsOn) достаточно пустых/offline вкладок (>= min и >= 50%).
+        /// eventsOn=0 → не судим (нет данных).
+        /// </summary>
+        public static bool IsExchangeUnhealthy(
+            int eventsOnCount,
+            int staleWarmCount,
+            int minStaleAbsolute = DefaultMinStaleWarmTabs)
+        {
+            if (eventsOnCount <= 0 || staleWarmCount <= 0)
+            {
+                return false;
+            }
+
+            int minAbs = Math.Min(Math.Max(1, minStaleAbsolute), eventsOnCount);
+            if (staleWarmCount < minAbs)
+            {
+                return false;
+            }
+
+            return staleWarmCount * 2 >= eventsOnCount;
+        }
+
+        public static DateTime UpdateUnhealthySince(
+            bool isUnhealthy,
+            DateTime previousUnhealthySinceUtc,
+            DateTime nowUtc)
+        {
+            if (!isUnhealthy)
+            {
+                return DateTime.MinValue;
+            }
+
+            return previousUnhealthySinceUtc.Year > 1970
+                ? previousUnhealthySinceUtc
+                : nowUtc;
+        }
+
+        public static bool ShouldRunProbe(
+            DateTime lastProbeUtc,
+            DateTime nowUtc,
+            TimeSpan throttle)
+        {
+            if (throttle <= TimeSpan.Zero || lastProbeUtc.Year <= 1970)
+            {
+                return true;
+            }
+
+            return (nowUtc - lastProbeUtc) >= throttle;
+        }
+
+        public static ExchangeHealthAction DecideAction(
+            bool watchdogEnabled,
+            bool serverConnected,
+            bool isUnhealthy,
+            DateTime unhealthySinceUtc,
+            DateTime lastSoftWakeUtc,
+            DateTime lastHardReconnectUtc,
+            DateTime lastStartServerUtc,
+            DateTime nowUtc,
+            TimeSpan unhealthyBeforeSoft,
+            TimeSpan softToHardGrace,
+            TimeSpan hardReconnectThrottle,
+            TimeSpan startServerThrottle)
+        {
+            if (!watchdogEnabled)
+            {
+                return ExchangeHealthAction.None;
+            }
+
+            if (!serverConnected)
+            {
+                if (lastStartServerUtc.Year > 1970
+                    && startServerThrottle > TimeSpan.Zero
+                    && (nowUtc - lastStartServerUtc) < startServerThrottle)
+                {
+                    return ExchangeHealthAction.None;
+                }
+
+                return ExchangeHealthAction.StartServer;
+            }
+
+            if (!isUnhealthy || unhealthySinceUtc.Year <= 1970)
+            {
+                return ExchangeHealthAction.None;
+            }
+
+            if ((nowUtc - unhealthySinceUtc) < unhealthyBeforeSoft)
+            {
+                return ExchangeHealthAction.None;
+            }
+
+            bool softDone = lastSoftWakeUtc.Year > 1970
+                && lastSoftWakeUtc >= unhealthySinceUtc;
+
+            if (!softDone)
+            {
+                return ExchangeHealthAction.SoftWakeTabs;
+            }
+
+            if ((nowUtc - lastSoftWakeUtc) < softToHardGrace)
+            {
+                return ExchangeHealthAction.None;
+            }
+
+            if (lastHardReconnectUtc.Year > 1970
+                && hardReconnectThrottle > TimeSpan.Zero
+                && (nowUtc - lastHardReconnectUtc) < hardReconnectThrottle)
+            {
+                return ExchangeHealthAction.None;
+            }
+
+            return ExchangeHealthAction.HardReconnectServer;
+        }
+
+        public static bool ShouldSendUserAlert(
+            DateTime lastAlertUtc,
+            DateTime nowUtc,
+            TimeSpan alertThrottle)
+        {
+            if (lastAlertUtc.Year <= 1970 || alertThrottle <= TimeSpan.Zero)
+            {
+                return true;
+            }
+
+            return (nowUtc - lastAlertUtc) >= alertThrottle;
+        }
+
+        /// <summary>Макс. из меток soft/hard/StartServer для open-gate cooldown.</summary>
+        public static DateTime MaxHealthActionUtc(
+            DateTime lastSoftWakeUtc,
+            DateTime lastHardReconnectUtc,
+            DateTime lastStartServerUtc)
+        {
+            DateTime max = DateTime.MinValue;
+            if (lastSoftWakeUtc > max)
+            {
+                max = lastSoftWakeUtc;
+            }
+
+            if (lastHardReconnectUtc > max)
+            {
+                max = lastHardReconnectUtc;
+            }
+
+            if (lastStartServerUtc > max)
+            {
+                max = lastStartServerUtc;
+            }
+
+            return max;
+        }
+    }
+
+    /// <summary>
+    /// Orphan / offline close: ждать reconnect перед market force; длинный throttle offline.
+    /// </summary>
+    public static class CarryTradeOrphanForceCloseLogic
+    {
+        /// <summary>Онлайн-stuck close → market (как раньше).</summary>
+        public static readonly TimeSpan OnlineForceCloseAfter = TimeSpan.FromMinutes(3);
+
+        /// <summary>Offline: сначала reconnect, market только после этой паузы.</summary>
+        public static readonly TimeSpan OfflineReconnectGrace = TimeSpan.FromMinutes(8);
+
+        public static readonly TimeSpan OnlineForceAttemptThrottle = TimeSpan.FromSeconds(30);
+        public static readonly TimeSpan OfflineForceAttemptThrottle = TimeSpan.FromMinutes(2);
+
+        /// <summary>
+        /// Одиночная неликвидная нога (напр. tokenized-stock перп) может залипнуть offline, пока
+        /// биржа в целом «здорова» → exchange-level watchdog её не трогает. После длинной паузы —
+        /// server-level reconnect биржи этой ноги (крайняя мера, сильно throttled).
+        /// </summary>
+        public static readonly TimeSpan OfflineLegServerReconnectAfter = TimeSpan.FromMinutes(15);
+        public static readonly TimeSpan OfflineLegServerReconnectThrottle = TimeSpan.FromMinutes(15);
+
+        /// <summary>
+        /// Отправлять close-ордер можно только по подключённой ноге: на offline-вкладке
+        /// CloseAtMarket лишь даёт «Подключение к торговой площадке отсутствует» и спамит лог.
+        /// </summary>
+        public static bool CanSubmitCloseOrder(bool tabConnected)
+        {
+            return tabConnected;
+        }
+
+        public static bool ShouldEscalateOfflineLegServerReconnect(
+            DateTime offlineSinceUtc,
+            DateTime nowUtc,
+            DateTime lastEscalationUtc,
+            TimeSpan escalateAfter,
+            TimeSpan throttle)
+        {
+            if (offlineSinceUtc.Year <= 1970 || escalateAfter <= TimeSpan.Zero)
+            {
+                return false;
+            }
+
+            if ((nowUtc - offlineSinceUtc) < escalateAfter)
+            {
+                return false;
+            }
+
+            if (lastEscalationUtc.Year > 1970
+                && throttle > TimeSpan.Zero
+                && (nowUtc - lastEscalationUtc) < throttle)
+            {
+                return false;
+            }
+
+            return true;
+        }
+
+        public static bool ShouldForceMarketWhileOffline(
+            DateTime closingOrFirstSeenUtc,
+            DateTime nowUtc,
+            TimeSpan offlineGrace)
+        {
+            if (closingOrFirstSeenUtc.Year <= 1970 || offlineGrace <= TimeSpan.Zero)
+            {
+                return false;
+            }
+
+            return (nowUtc - closingOrFirstSeenUtc) >= offlineGrace;
+        }
+
+        public static TimeSpan ForceAttemptThrottle(bool tabConnected)
+        {
+            return tabConnected ? OnlineForceAttemptThrottle : OfflineForceAttemptThrottle;
+        }
+
+        /// <summary>
+        /// Online: force после OnlineForceCloseAfter.
+        /// Offline: force только после OfflineReconnectGrace (игнорируем короткий online deadline).
+        /// </summary>
+        public static bool ShouldForceCloseNow(
+            bool tabConnected,
+            DateTime closingSinceUtc,
+            DateTime nowUtc,
+            TimeSpan onlineForceAfter,
+            TimeSpan offlineGrace)
+        {
+            if (closingSinceUtc.Year <= 1970)
+            {
+                return false;
+            }
+
+            if (!tabConnected)
+            {
+                return ShouldForceMarketWhileOffline(closingSinceUtc, nowUtc, offlineGrace);
+            }
+
+            return (nowUtc - closingSinceUtc) >= onlineForceAfter;
+        }
+    }
+
+    /// <summary>
+    /// Не открывать batch сразу после health StartServer/Wake/HARD или при активном REST 429 backoff.
+    /// </summary>
+    public static class CarryTradeOpenHealthGateLogic
+    {
+        public static readonly TimeSpan CoolDownAfterHealthAction = TimeSpan.FromSeconds(60);
+
+        public static bool ShouldBlockAfterHealthAction(
+            DateTime lastHealthActionUtc,
+            DateTime nowUtc,
+            TimeSpan coolDown,
+            out string reason)
+        {
+            reason = string.Empty;
+            if (lastHealthActionUtc.Year <= 1970 || coolDown <= TimeSpan.Zero)
+            {
+                return false;
+            }
+
+            TimeSpan elapsed = nowUtc - lastHealthActionUtc;
+            if (elapsed >= coolDown)
+            {
+                return false;
+            }
+
+            double left = Math.Max(0, (coolDown - elapsed).TotalSeconds);
+            reason = $"exchange health cooldown {left:F0}s";
+            return true;
+        }
+
+        public static bool ShouldBlockWhileRateLimited(
+            bool hostInBackoff,
+            DateTime backoffUntilUtc,
+            DateTime nowUtc,
+            out string reason)
+        {
+            reason = string.Empty;
+            if (!hostInBackoff || backoffUntilUtc.Year <= 1970 || nowUtc >= backoffUntilUtc)
+            {
+                return false;
+            }
+
+            double left = Math.Max(0, (backoffUntilUtc - nowUtc).TotalSeconds);
+            reason = $"REST 429 backoff {left:F0}s";
+            return true;
+        }
+
+        public static DateTime MaxUtc(DateTime a, DateTime b)
+        {
+            return a >= b ? a : b;
+        }
     }
 
     /// <summary>
@@ -5592,6 +7435,19 @@ namespace OsEngine.Robots.Arbitrage
             pair.HasOpenPosition = false;
             pair.PosLong = 0;
             pair.PosShort = 0;
+            // Armed/close residual must die with ownership — иначе CSV remap
+            // «с позициями» залипает после :50 close (HOME 20.07.2026).
+            pair.TradingExitArmed = false;
+            pair.TradingExitArmedUtc = DateTime.MinValue;
+            pair.ArmedDeadlineDeferUntilUtc = DateTime.MinValue;
+            pair.ClosingSinceUtc = DateTime.MinValue;
+            // Следующее открытие той же монеты должно снова залогировать slippage.
+            pair.SlippageLogged = false;
+            pair.CloseRefLong = 0m;
+            pair.CloseRefShort = 0m;
+            pair.CloseSlippageLoggedLong = false;
+            pair.CloseSlippageLoggedShort = false;
+            pair.LastSettlementRateWaitLogUtc = DateTime.MinValue;
         }
 
         public static void ClearOpeningInProgressFlagsOnly(CarryTradePair pair)
@@ -5787,6 +7643,15 @@ namespace OsEngine.Robots.Arbitrage
                 return true;
             }
 
+            // Экстремальный разрыв (напр. 3210 vs 166) — не ждём grace: immediate rollback.
+            if (IsExtremeOpenVolumeMismatch(longOpenVolume, shortOpenVolume))
+            {
+                reason =
+                    $"extreme volume mismatch long={longOpenVolume} short={shortOpenVolume} " +
+                    $"(ratio>{ExtremeOpenVolumeMismatchRatio:F1}x) — без grace";
+                return false;
+            }
+
             if (openInProgressUtc == default || nowUtc == default || gracePeriod <= TimeSpan.Zero)
             {
                 return false;
@@ -5814,11 +7679,298 @@ namespace OsEngine.Robots.Arbitrage
             return false;
         }
 
-        public static decimal ResolveRollbackCloseVolume(decimal journalOpenVolume, decimal portfolioResidualVolume)
+        /// <summary>
+        /// Ratio max/min объёмов ног выше порога (или одна нога = 0 при другой &gt; 0).
+        /// </summary>
+        public const decimal ExtremeOpenVolumeMismatchRatio = 2m;
+
+        public static bool IsExtremeOpenVolumeMismatch(
+            decimal longOpenVolume,
+            decimal shortOpenVolume,
+            decimal maxRatio = ExtremeOpenVolumeMismatchRatio)
+        {
+            if (maxRatio < 1m)
+            {
+                maxRatio = 1m;
+            }
+
+            decimal longAbs = Math.Abs(longOpenVolume);
+            decimal shortAbs = Math.Abs(shortOpenVolume);
+            if (longAbs <= 0m || shortAbs <= 0m)
+            {
+                return longAbs != shortAbs;
+            }
+
+            decimal max = Math.Max(longAbs, shortAbs);
+            decimal min = Math.Min(longAbs, shortAbs);
+            return max > min * maxRatio;
+        }
+
+        /// <summary>
+        /// True после фактического submit Best-PNL-with-open входа на данный settlement.
+        /// </summary>
+        public static bool IsBestPnlSettlementSlotTaken(DateTime lastOpenSettlementUtc, DateTime settlementUtc)
+        {
+            if (lastOpenSettlementUtc.Year <= 1970 || settlementUtc.Year <= 1970)
+            {
+                return false;
+            }
+
+            return lastOpenSettlementUtc.ToUniversalTime() == settlementUtc.ToUniversalTime();
+        }
+
+        /// <summary>
+        /// True если для данного settlement уже открыто >= maxEntries relaxed Best-PNL-with-open входов.
+        /// maxEntries&lt;=1 — прежнее поведение (ровно 1 вход в settlement). Если settlement другой/новый —
+        /// счётчик неактуален (false), новый settlement стартует с чистого лимита.
+        /// </summary>
+        public static bool IsBestPnlSettlementSlotFull(
+            DateTime lastOpenSettlementUtc,
+            int openCountInSettlement,
+            DateTime settlementUtc,
+            int maxEntries)
+        {
+            if (maxEntries < 1)
+            {
+                maxEntries = 1;
+            }
+
+            if (!IsBestPnlSettlementSlotTaken(lastOpenSettlementUtc, settlementUtc))
+            {
+                return false;
+            }
+
+            return openCountInSettlement >= maxEntries;
+        }
+
+        /// <param name="protectForeignPortfolioResidual">
+        /// true — на монете есть другой open comment: закрываем только journal-ногу,
+        /// не max(journal, portfolio) (иначе можно срезать чужой stacked объём и перевернуть сторону).
+        /// </param>
+        public static decimal ResolveRollbackCloseVolume(
+            decimal journalOpenVolume,
+            decimal portfolioResidualVolume,
+            bool protectForeignPortfolioResidual = false)
         {
             decimal journal = Math.Abs(journalOpenVolume);
+            if (protectForeignPortfolioResidual)
+            {
+                return journal;
+            }
+
             decimal portfolio = Math.Abs(portfolioResidualVolume);
             return Math.Max(journal, portfolio);
+        }
+
+        /// <summary>
+        /// Residual FlattenMarketExposure запрещён, если на монете жив другой UniqueComment.
+        /// </summary>
+        public static bool ShouldSkipPortfolioResidualSweep(bool hasOtherOpenCommentOnCoin) =>
+            hasOtherOpenCommentOnCoin;
+
+        /// <summary>
+        /// Другой open carry-comment на той же монете (TradePairs или journal legs).
+        /// </summary>
+        public static bool TryGetOtherOpenCommentOnCoin(
+            string ownUniqueComment,
+            string pairCoin,
+            IEnumerable<(string UniqueComment, string Coin, bool HasOpenLegs)> pairCandidates,
+            out string foreignComment)
+        {
+            foreignComment = null;
+            if (string.IsNullOrWhiteSpace(pairCoin) || pairCandidates == null)
+            {
+                return false;
+            }
+
+            foreach ((string UniqueComment, string Coin, bool HasOpenLegs) candidate in pairCandidates)
+            {
+                if (!candidate.HasOpenLegs
+                    || string.IsNullOrWhiteSpace(candidate.UniqueComment)
+                    || string.IsNullOrWhiteSpace(candidate.Coin))
+                {
+                    continue;
+                }
+
+                if (string.Equals(candidate.UniqueComment, ownUniqueComment, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                if (!string.Equals(candidate.Coin, pairCoin, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                foreignComment = candidate.UniqueComment;
+                return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Журнальные ноги на табах: carry SignalTypeOpen той же монеты, но не own UniqueComment.
+        /// </summary>
+        public static bool TryGetOtherOpenCommentFromLegs(
+            string ownUniqueComment,
+            string pairCoin,
+            IEnumerable<(string SignalTypeOpen, bool IsLive)> legs,
+            out string foreignComment)
+        {
+            foreignComment = null;
+            if (string.IsNullOrWhiteSpace(pairCoin) || legs == null)
+            {
+                return false;
+            }
+
+            foreach ((string SignalTypeOpen, bool IsLive) leg in legs)
+            {
+                if (!leg.IsLive || string.IsNullOrWhiteSpace(leg.SignalTypeOpen))
+                {
+                    continue;
+                }
+
+                if (!CarryTradeSignalComment.IsCarryTradeOpenSignal(leg.SignalTypeOpen))
+                {
+                    continue;
+                }
+
+                if (CarryTradeJournalLegTabPolicy.MatchesUniqueComment(leg.SignalTypeOpen, ownUniqueComment))
+                {
+                    continue;
+                }
+
+                if (!CarryTradeJournalLegTabPolicy.TryParsePairCoin(leg.SignalTypeOpen, out string commentCoin)
+                    || !string.Equals(commentCoin, pairCoin, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                foreignComment = leg.SignalTypeOpen;
+                return true;
+            }
+
+            return false;
+        }
+
+        public static string FormatResidualSweepBlockedAlert(
+            string coin,
+            string foreignComment,
+            bool isLong,
+            decimal portfolioResidual)
+        {
+            string side = isLong ? "long" : "short";
+            return
+                $"⛔ {coin ?? "?"}: residual sweep пропущен — на монете другой open comment=" +
+                $"{foreignComment ?? "?"}; portfolio≠journal ({side} port={portfolioResidual:F4})";
+        }
+
+        public static string FormatPortfolioJournalMismatchAlert(
+            string coin,
+            string uniqueComment,
+            decimal longJournal,
+            decimal shortJournal,
+            decimal longPortfolio,
+            decimal shortPortfolio)
+        {
+            return
+                $"⛔ {coin ?? "?"}: portfolio≠journal comment={uniqueComment ?? "?"} " +
+                $"(long j={longJournal:F4}/p={longPortfolio:F4}, short j={shortJournal:F4}/p={shortPortfolio:F4})";
+        }
+
+        public static bool IsPortfolioJournalMismatch(
+            decimal longJournal,
+            decimal shortJournal,
+            decimal longPortfolio,
+            decimal shortPortfolio,
+            decimal residualTolerance = 0m)
+        {
+            return Math.Abs(longJournal - longPortfolio) > residualTolerance
+                || Math.Abs(shortJournal - shortPortfolio) > residualTolerance;
+        }
+
+        /// <summary>
+        /// Не слать portfolio≠journal, если доска одной из ног недоступна (reconnect / Security=null).
+        /// Иначе p=0 ложно шумит при живой позиции на бирже.
+        /// </summary>
+        public static bool ShouldSkipPortfolioJournalAudit(
+            bool longBoardAvailable,
+            bool shortBoardAvailable) =>
+            !longBoardAvailable || !shortBoardAvailable;
+
+        /// <summary>
+        /// Grace после входа: journal (State=Open) обновляется раньше PositionsOnBoard —
+        /// иначе long j&gt;0 / p=0 шумит Error сразу после confirm (HOME/ALICE 20.07.2026).
+        /// </summary>
+        public static readonly TimeSpan PortfolioJournalAuditPostOpenGrace = TimeSpan.FromSeconds(60);
+
+        public static bool ShouldSkipPortfolioJournalAuditPostOpen(
+            DateTime entryTimeUtc,
+            DateTime nowUtc)
+        {
+            return ShouldSkipPortfolioJournalAuditPostOpen(
+                entryTimeUtc,
+                nowUtc,
+                PortfolioJournalAuditPostOpenGrace);
+        }
+
+        public static bool ShouldSkipPortfolioJournalAuditPostOpen(
+            DateTime entryTimeUtc,
+            DateTime nowUtc,
+            TimeSpan grace)
+        {
+            if (grace <= TimeSpan.Zero)
+            {
+                return false;
+            }
+
+            // Нет EntryTime — fail-safe: не аудитить (как OI post-open grace).
+            if (entryTimeUtc.Year <= 1970)
+            {
+                return true;
+            }
+
+            DateTime entry = entryTimeUtc.Kind == DateTimeKind.Utc
+                ? entryTimeUtc
+                : DateTime.SpecifyKind(entryTimeUtc, DateTimeKind.Utc);
+            DateTime now = nowUtc.Kind == DateTimeKind.Utc
+                ? nowUtc
+                : DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc);
+
+            return (now - entry) < grace;
+        }
+
+        /// <summary>
+        /// Строка PositionsOnBoard относится к инструменту вкладки (bare / _LONG / _SHORT / _BOTH).
+        /// </summary>
+        public static bool IsBoardRowForSecurity(string securityNameCode, string securityName)
+        {
+            if (string.IsNullOrWhiteSpace(securityNameCode))
+            {
+                return false;
+            }
+
+            if (string.IsNullOrWhiteSpace(securityName))
+            {
+                return true;
+            }
+
+            string code = securityNameCode.Trim();
+            string name = securityName.Trim();
+            if (code.Equals(name, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            if (code.Equals(name + "_LONG", StringComparison.OrdinalIgnoreCase) ||
+                code.Equals(name + "_SHORT", StringComparison.OrdinalIgnoreCase) ||
+                code.Equals(name + "_BOTH", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            return false;
         }
 
         public static bool IsJournalLegFullyClosed(int? positionStateCode)
@@ -5851,12 +8003,30 @@ namespace OsEngine.Robots.Arbitrage
             IReadOnlyList<PortfolioLegBoardRow> rows,
             bool isLongLeg)
         {
+            return ReadPortfolioResidualVolume(rows, isLongLeg, securityName: null);
+        }
+
+        /// <summary>
+        /// Остаток на доске портфеля для long/short ноги.
+        /// Hedge (Binance/OKX/Bitget/Bybit): предпочитает суффикс _LONG/_SHORT (объём по Abs),
+        /// игнорирует противоположную сторону; иначе signed bare/_BOTH.
+        /// </summary>
+        public static decimal ReadPortfolioResidualVolume(
+            IReadOnlyList<PortfolioLegBoardRow> rows,
+            bool isLongLeg,
+            string securityName)
+        {
             if (rows == null || rows.Count == 0)
             {
                 return 0m;
             }
 
-            decimal residual = 0m;
+            string wantSuffix = isLongLeg ? "_LONG" : "_SHORT";
+            string ignoreSuffix = isLongLeg ? "_SHORT" : "_LONG";
+            decimal suffixResidual = 0m;
+            decimal signedResidual = 0m;
+            bool hasSuffixMatch = false;
+
             for (int i = 0; i < rows.Count; i++)
             {
                 PortfolioLegBoardRow row = rows[i];
@@ -5865,22 +8035,52 @@ namespace OsEngine.Robots.Arbitrage
                     continue;
                 }
 
+                string code = row.SecurityNameCode ?? string.Empty;
+                if (!IsBoardRowForSecurity(code, securityName))
+                {
+                    continue;
+                }
+
                 decimal abs = Math.Abs(row.ValueCurrent);
+                if (code.EndsWith(ignoreSuffix, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (code.EndsWith(wantSuffix, StringComparison.OrdinalIgnoreCase))
+                {
+                    hasSuffixMatch = true;
+                    if (abs > suffixResidual)
+                    {
+                        suffixResidual = abs;
+                    }
+
+                    continue;
+                }
+
+                // bare / _BOTH / без суффикса: знак объёма
                 if (isLongLeg && row.ValueCurrent > 0m)
                 {
-                    residual = Math.Max(residual, row.ValueCurrent);
+                    if (row.ValueCurrent > signedResidual)
+                    {
+                        signedResidual = row.ValueCurrent;
+                    }
                 }
                 else if (!isLongLeg && row.ValueCurrent < 0m)
                 {
-                    residual = Math.Max(residual, abs);
-                }
-                else if (abs > residual)
-                {
-                    residual = abs;
+                    if (abs > signedResidual)
+                    {
+                        signedResidual = abs;
+                    }
                 }
             }
 
-            return residual;
+            if (hasSuffixMatch)
+            {
+                return suffixResidual;
+            }
+
+            return signedResidual;
         }
     }
 
@@ -6107,6 +8307,172 @@ namespace OsEngine.Robots.Arbitrage
                 double sec = (pair.ReentryBlockedUntilUtc - nowUtc).TotalSeconds;
                 reason = $"cooldown после OpeningFail ({sec:F0}s, фейлов {pair.OpenFailCount}/{MaxFailsPerSettlement})";
                 return true;
+            }
+
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Лимит повторных входов в монету после успешного/любого закрытия пары:
+    /// cooldown N минут + max K входов за скользящие 24ч UTC.
+    /// Отдельно от <see cref="CarryTradeReentryGuard"/> (тот — только OpeningFail).
+    /// </summary>
+    public static class CarryTradeCoinCloseReentryLogic
+    {
+        public static readonly TimeSpan EntryWindow = TimeSpan.FromHours(24);
+
+        public static string NormalizeCoin(string coin) =>
+            string.IsNullOrWhiteSpace(coin) ? string.Empty : coin.Trim().ToUpperInvariant();
+
+        public static void Prune(
+            IDictionary<string, DateTime> lastCloseUtcByCoin,
+            IDictionary<string, List<DateTime>> openTimesUtcByCoin,
+            DateTime nowUtc)
+        {
+            if (lastCloseUtcByCoin != null)
+            {
+                var staleCloses = new List<string>();
+                foreach (var kv in lastCloseUtcByCoin)
+                {
+                    // ключи старше окна+cooldown не нужны; prune по 48ч чтобы не раздувать map
+                    if ((nowUtc - kv.Value.ToUniversalTime()).TotalHours > 48)
+                    {
+                        staleCloses.Add(kv.Key);
+                    }
+                }
+
+                for (int i = 0; i < staleCloses.Count; i++)
+                {
+                    lastCloseUtcByCoin.Remove(staleCloses[i]);
+                }
+            }
+
+            if (openTimesUtcByCoin == null)
+            {
+                return;
+            }
+
+            DateTime cutoff = nowUtc.ToUniversalTime() - EntryWindow;
+            var emptyCoins = new List<string>();
+            foreach (var kv in openTimesUtcByCoin)
+            {
+                List<DateTime> times = kv.Value;
+                if (times == null)
+                {
+                    emptyCoins.Add(kv.Key);
+                    continue;
+                }
+
+                times.RemoveAll(t => t.ToUniversalTime() < cutoff);
+                if (times.Count == 0)
+                {
+                    emptyCoins.Add(kv.Key);
+                }
+            }
+
+            for (int i = 0; i < emptyCoins.Count; i++)
+            {
+                openTimesUtcByCoin.Remove(emptyCoins[i]);
+            }
+        }
+
+        public static void RegisterClose(
+            IDictionary<string, DateTime> lastCloseUtcByCoin,
+            string coin,
+            DateTime nowUtc,
+            int cooldownMinutes)
+        {
+            if (lastCloseUtcByCoin == null || cooldownMinutes <= 0)
+            {
+                return;
+            }
+
+            string key = NormalizeCoin(coin);
+            if (string.IsNullOrEmpty(key))
+            {
+                return;
+            }
+
+            lastCloseUtcByCoin[key] = nowUtc.ToUniversalTime();
+        }
+
+        public static void RegisterOpen(
+            IDictionary<string, List<DateTime>> openTimesUtcByCoin,
+            string coin,
+            DateTime openUtc)
+        {
+            if (openTimesUtcByCoin == null)
+            {
+                return;
+            }
+
+            string key = NormalizeCoin(coin);
+            if (string.IsNullOrEmpty(key))
+            {
+                return;
+            }
+
+            if (!openTimesUtcByCoin.TryGetValue(key, out List<DateTime> times) || times == null)
+            {
+                times = new List<DateTime>();
+                openTimesUtcByCoin[key] = times;
+            }
+
+            times.Add(openUtc.ToUniversalTime());
+        }
+
+        public static bool IsBlocked(
+            IDictionary<string, DateTime> lastCloseUtcByCoin,
+            IDictionary<string, List<DateTime>> openTimesUtcByCoin,
+            string coin,
+            DateTime nowUtc,
+            int cooldownMinutes,
+            int maxEntriesPer24h,
+            out string reason)
+        {
+            reason = string.Empty;
+            string key = NormalizeCoin(coin);
+            if (string.IsNullOrEmpty(key))
+            {
+                return false;
+            }
+
+            DateTime now = nowUtc.ToUniversalTime();
+
+            if (cooldownMinutes > 0 &&
+                lastCloseUtcByCoin != null &&
+                lastCloseUtcByCoin.TryGetValue(key, out DateTime lastClose))
+            {
+                DateTime until = lastClose.ToUniversalTime().AddMinutes(cooldownMinutes);
+                if (until > now)
+                {
+                    double left = (until - now).TotalMinutes;
+                    reason = $"coin cooldown после close ({left:F0} мин из {cooldownMinutes})";
+                    return true;
+                }
+            }
+
+            if (maxEntriesPer24h > 0 && openTimesUtcByCoin != null)
+            {
+                int count = 0;
+                if (openTimesUtcByCoin.TryGetValue(key, out List<DateTime> times) && times != null)
+                {
+                    DateTime cutoff = now - EntryWindow;
+                    for (int i = 0; i < times.Count; i++)
+                    {
+                        if (times[i].ToUniversalTime() >= cutoff)
+                        {
+                            count++;
+                        }
+                    }
+                }
+
+                if (count >= maxEntriesPer24h)
+                {
+                    reason = $"лимит входов в монету {count}/{maxEntriesPer24h} за 24ч";
+                    return true;
+                }
             }
 
             return false;
@@ -6478,10 +8844,29 @@ namespace OsEngine.Robots.Arbitrage
         public decimal FundingLong { get; set; }
         public decimal FundingShort { get; set; }
         public decimal EstimatedPnl { get; set; }
+        /// <summary>Snapshot forecast PNL% at open (для TradeHistory; не затирать CSV reload).</summary>
+        public decimal EntryForecastPnlPct { get; set; }
         public bool IsActive { get; set; }
         public bool HasOpenPosition { get; set; }
         public decimal EntryPriceLong { get; set; }
         public decimal EntryPriceShort { get; set; }
+
+        // Realized-slippage лог (факт исполнения vs опорная ask/bid) пишется один раз на пару
+        // при подтверждении открытия обеих ног. Сбрасывается в ClearOpeningState.
+        public bool SlippageLogged { get; set; }
+
+        // Close-slippage: опорный touch, зафиксированный в момент старта закрытия пары
+        // (long закрывается продажей → best bid; short закрывается покупкой → best ask).
+        // Факт исполнения (ClosePrice) сравнивается с ним в OnPositionClosed. Логируется
+        // один раз на ногу; всё сбрасывается в ClearOpeningState перед новым циклом.
+        public decimal CloseRefLong { get; set; }
+        public decimal CloseRefShort { get; set; }
+        public bool CloseSlippageLoggedLong { get; set; }
+        public bool CloseSlippageLoggedShort { get; set; }
+
+        // Троттлинг диагностики «settled rate не получен»: не спамить каждый poll,
+        // пока ждём settled rate ноги (или до fallback). Runtime-only.
+        public DateTime LastSettlementRateWaitLogUtc { get; set; }
 
         // Объём (qty) в монетах, зафиксированный при открытии. Нужен боту-наследнику
         // FundingSignalCarryTradePNLBot для расчёта PNL_trading при закрытии (в т.ч. в paper-режиме,
@@ -6501,6 +8886,9 @@ namespace OsEngine.Robots.Arbitrage
         public DateTime TradingExitArmedUtc { get; set; }
         public DateTime LastProcessedSettlementUtc { get; set; }
         public DateTime LastSettlementReportUtc { get; set; }
+
+        // Runtime-only: после defer :50 — не повторять deadline-close до следующего :N UTC.
+        public DateTime ArmedDeadlineDeferUntilUtc { get; set; }
 
         // Runtime-only (PNL-бот): учёт модельного funding cash-flow по settlement + CSV ledger.
         public decimal LastSettlementFundingLongUsdt { get; set; }
@@ -6553,13 +8941,25 @@ namespace OsEngine.Robots.Arbitrage
         public decimal OiChange24hPctShort { get; set; }
         public decimal LsRatioAccountsShort { get; set; }
         public decimal LsRatioTopShort { get; set; }
+        /// <summary>L/S accounts short на момент входа (snapshot для TradeHistory).</summary>
+        public decimal EntryLsAccountsShort { get; set; }
+        public bool IsTradFiEntry { get; set; }
+        public bool IsBestPnlEntry { get; set; }
+        /// <summary>Runtime: с какого момента TradFi-нога без стакана/offline (halt force-close).</summary>
+        public DateTime TradFiHaltSinceUtc { get; set; }
 
-        // Runtime-only (PNL OI cascade exit): live ΔOI за lookback-окно.
+        // Runtime-only (PNL OI cascade exit): live ΔOI (entry-anchored если EntryOi задан).
         public DateTime LastOiCascadeSampleUtc { get; set; }
         public bool OiChangeLookbackLongKnown { get; set; }
         public bool OiChangeLookbackShortKnown { get; set; }
         public decimal OiChangeLookbackPctLong { get; set; }
         public decimal OiChangeLookbackPctShort { get; set; }
+        /// <summary>OI USDT long на момент входа (якорь cascade exit). 0 = неизвестно → rolling lookback.</summary>
+        public decimal EntryOiUsdtLong { get; set; }
+        /// <summary>OI USDT short на момент входа. 0 = неизвестно → rolling lookback.</summary>
+        public decimal EntryOiUsdtShort { get; set; }
+        /// <summary>true если OiChangeLookback* посчитаны от EntryOi (не rolling).</summary>
+        public bool OiChangeFromEntryBaseline { get; set; }
 
         public string SaveStr() => string.Join("%",
             SecurityName, LongExIdx, ShortExIdx, LongExName, ShortExName,
@@ -6732,6 +9132,7 @@ namespace OsEngine.Robots.Arbitrage
             target.TargetFundingUtc = source.TargetFundingUtc;
             target.TradingExitArmed = source.TradingExitArmed;
             target.TradingExitArmedUtc = source.TradingExitArmedUtc;
+            target.ArmedDeadlineDeferUntilUtc = source.ArmedDeadlineDeferUntilUtc;
             target.OpenInProgressUtc = source.OpenInProgressUtc;
             target.OpenRollbackAttemptedUtc = source.OpenRollbackAttemptedUtc;
             target.LastProcessedSettlementUtc = source.LastProcessedSettlementUtc;
@@ -6743,6 +9144,22 @@ namespace OsEngine.Robots.Arbitrage
             target.AccumulatedFundingShortUsdt = source.AccumulatedFundingShortUsdt;
             target.AccumulatedFundingNetUsdt = source.AccumulatedFundingNetUsdt;
             target.FundingSettlementCount = source.FundingSettlementCount;
+            target.EntryForecastPnlPct = source.EntryForecastPnlPct;
+            target.EntryLsAccountsShort = source.EntryLsAccountsShort;
+            target.IsTradFiEntry = source.IsTradFiEntry;
+            target.IsBestPnlEntry = source.IsBestPnlEntry;
+            target.TradFiHaltSinceUtc = source.TradFiHaltSinceUtc;
+            target.EntryOiUsdtLong = source.EntryOiUsdtLong;
+            target.EntryOiUsdtShort = source.EntryOiUsdtShort;
+            target.OiChangeFromEntryBaseline = source.OiChangeFromEntryBaseline;
+            if (source.EstimatedPnl != 0m && target.EstimatedPnl == 0m)
+            {
+                target.EstimatedPnl = source.EstimatedPnl;
+            }
+            if (source.LsRatioAccountsShort != 0m)
+            {
+                target.LsRatioAccountsShort = source.LsRatioAccountsShort;
+            }
         }
     }
 
@@ -6930,6 +9347,12 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class CarryTradeOiCascadeExitLogic
     {
+        /// <summary>
+        /// Не закрывать по OI cascade сразу после входа — нога может ещё Opening;
+        /// иначе CloseAtMarket бьёт только готовую ногу → сирота (1000XEC 14.07).
+        /// </summary>
+        public static readonly TimeSpan PostOpenGrace = TimeSpan.FromSeconds(120);
+
         public static bool ShouldSample(DateTime lastSampleUtc, DateTime nowUtc, int minIntervalMinutes)
         {
             if (minIntervalMinutes <= 0)
@@ -6945,6 +9368,31 @@ namespace OsEngine.Robots.Arbitrage
             return (nowUtc.ToUniversalTime() - lastSampleUtc.ToUniversalTime()).TotalMinutes >= minIntervalMinutes;
         }
 
+        /// <summary>
+        /// Блок cascade: opening-in-progress или возраст позиции &lt; <see cref="PostOpenGrace"/>.
+        /// </summary>
+        public static bool IsWithinPostOpenGrace(
+            bool openingInProgress,
+            DateTime entryTimeUtc,
+            DateTime nowUtc,
+            TimeSpan? grace = null)
+        {
+            if (openingInProgress)
+            {
+                return true;
+            }
+
+            if (entryTimeUtc.Year <= 1970)
+            {
+                // Без EntryTime нельзя оценить возраст — fail-safe: grace активен.
+                // Иначе OI режет пару в ту же секунду, что и open (VANRY/TLM/1000XEC 13–14.07).
+                return true;
+            }
+
+            TimeSpan window = grace ?? PostOpenGrace;
+            return (nowUtc.ToUniversalTime() - entryTimeUtc.ToUniversalTime()) < window;
+        }
+
         public static bool ShouldForceExit(
             bool filterEnabled,
             decimal dropThresholdPct,
@@ -6952,7 +9400,7 @@ namespace OsEngine.Robots.Arbitrage
             decimal oiChangeLongPct,
             bool shortKnown,
             decimal oiChangeShortPct,
-            int lookbackHours,
+            string lookbackLabel,
             out string reason)
         {
             reason = string.Empty;
@@ -6963,22 +9411,306 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             decimal threshold = -Math.Abs(dropThresholdPct);
+            string window = string.IsNullOrWhiteSpace(lookbackLabel) ? "lookback" : lookbackLabel.Trim();
 
             if (longKnown && oiChangeLongPct <= threshold)
             {
                 reason =
-                    $"OI long {oiChangeLongPct:F1}% за {lookbackHours}h ≤ {threshold:F1}% (каскад)";
+                    $"OI long {oiChangeLongPct:F1}% {window} ≤ {threshold:F1}% (каскад)";
                 return true;
             }
 
             if (shortKnown && oiChangeShortPct <= threshold)
             {
                 reason =
-                    $"OI short {oiChangeShortPct:F1}% за {lookbackHours}h ≤ {threshold:F1}% (каскад)";
+                    $"OI short {oiChangeShortPct:F1}% {window} ≤ {threshold:F1}% (каскад)";
                 return true;
             }
 
             return false;
+        }
+
+        /// <summary>Entry filter: тот же порог, что exit. Fail-open если ΔOI неизвестен.</summary>
+        public static bool ShouldBlockEntry(
+            bool filterEnabled,
+            decimal dropThresholdPct,
+            bool longKnown,
+            decimal oiChangeLongPct,
+            bool shortKnown,
+            decimal oiChangeShortPct,
+            int lookbackHours,
+            out string reason) =>
+            ShouldForceExit(
+                filterEnabled,
+                dropThresholdPct,
+                longKnown,
+                oiChangeLongPct,
+                shortKnown,
+                oiChangeShortPct,
+                lookbackHours > 0 ? $"за {lookbackHours}h" : "lookback",
+                out reason);
+
+        /// <summary>Δ% относительно baseline (entry OI). null если нет данных.</summary>
+        public static decimal? ChangePctFromBaseline(decimal currentOiUsdt, decimal baselineOiUsdt)
+        {
+            if (currentOiUsdt <= 0m || baselineOiUsdt <= 0m)
+            {
+                return null;
+            }
+
+            return (currentOiUsdt - baselineOiUsdt) / baselineOiUsdt * 100m;
+        }
+
+        public static string FormatLookbackLabel(bool usesEntryBaseline, int lookbackHours) =>
+            usesEntryBaseline
+                ? "since entry"
+                : (lookbackHours > 0 ? $"за {lookbackHours}h" : "lookback");
+
+        /// <summary>
+        /// Не форсить OI-exit до первого funding settlement — иначе режем carry без оплаты.
+        /// </summary>
+        public static bool ShouldDeferOiExitUntilFirstSettlement(
+            bool oiExitTriggered,
+            int fundingSettlementCount) =>
+            oiExitTriggered && fundingSettlementCount <= 0;
+
+        public static bool ShouldApplyOiCascadeExit(
+            bool oiExitTriggered,
+            int fundingSettlementCount) =>
+            oiExitTriggered
+            && !ShouldDeferOiExitUntilFirstSettlement(oiExitTriggered, fundingSettlementCount);
+    }
+
+    /// <summary>
+    /// Классификация exit_kind для TradeHistory + корректный close_time/hold.
+    /// </summary>
+    public static class CarryTradeTradeHistoryArchiveLogic
+    {
+        public const string ExitKindOiCascade = "OiCascade";
+        public const string ExitKindArmedProfit = "ArmedProfit";
+        public const string ExitKindArmedDeadline = "ArmedDeadline";
+        public const string ExitKindForcePriceUnknown = "ForcePriceUnknown";
+        public const string ExitKindHedge = "Hedge";
+        public const string ExitKindTimeExit = "TimeExit";
+        public const string ExitKindArmedOther = "ArmedOther";
+        public const string ExitKindHold = "Hold";
+        public const string ExitKindOrphanRecovery = "OrphanRecovery";
+        public const string ExitKindTradFiHalt = "TradFiHalt";
+        public const string ExitKindUnknown = "Unknown";
+
+        public static string ClassifyExitKind(
+            string exitDetail,
+            bool tradingExitArmed,
+            int fundingSettlementCount)
+        {
+            string detail = exitDetail ?? string.Empty;
+
+            if (detail.IndexOf(CarryTradeLegIntegrityLogic.HedgeCloseSignal, StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return ExitKindHedge;
+            }
+
+            if (IsOiCascadeDetail(detail))
+            {
+                return ExitKindOiCascade;
+            }
+
+            if (detail.IndexOf("tradfi-halt", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return ExitKindTradFiHalt;
+            }
+
+            if (detail.IndexOf("recovery", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                detail.IndexOf("orphan", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return ExitKindOrphanRecovery;
+            }
+
+            if (detail.IndexOf("PNL_trading", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                detail.IndexOf("> 0", StringComparison.Ordinal) >= 0)
+            {
+                return ExitKindArmedProfit;
+            }
+
+            if (detail.IndexOf("достигнута", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                detail.IndexOf("без учёта PNL_trading", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                detail.IndexOf("немедленное закрытие", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return ExitKindArmedDeadline;
+            }
+
+            if (detail.IndexOf("price unknown", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                detail.IndexOf("неизвестен", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return ExitKindForcePriceUnknown;
+            }
+
+            if (detail.IndexOf("дедлайн", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                detail.IndexOf("UTC", StringComparison.Ordinal) >= 0)
+            {
+                return ExitKindTimeExit;
+            }
+
+            if (tradingExitArmed)
+            {
+                return ExitKindArmedOther;
+            }
+
+            if (fundingSettlementCount > 0)
+            {
+                return ExitKindHold;
+            }
+
+            return ExitKindUnknown;
+        }
+
+        public static bool IsOiCascadeDetail(string exitDetail)
+        {
+            string detail = exitDetail ?? string.Empty;
+            return detail.IndexOf("OI long", StringComparison.OrdinalIgnoreCase) >= 0
+                || detail.IndexOf("OI short", StringComparison.OrdinalIgnoreCase) >= 0
+                || detail.IndexOf("(каскад)", StringComparison.OrdinalIgnoreCase) >= 0
+                || detail.IndexOf("OI cascade", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        /// <summary>
+        /// Journal TimeClose часто равен TimeOpen в момент archive (ещё не проставлен Done) —
+        /// тогда hold=0 при реальных settlement. Fallback: ClosingSinceUtc / UtcNow.
+        /// </summary>
+        public static DateTime ResolveCloseTimeUtc(
+            DateTime entryUtc,
+            DateTime journalMaxCloseUtc,
+            DateTime closingSinceUtc,
+            DateTime nowUtc,
+            int fundingSettlementCount)
+        {
+            DateTime entry = NormalizeUtc(entryUtc);
+            DateTime now = NormalizeUtc(nowUtc);
+            DateTime close = NormalizeUtc(journalMaxCloseUtc);
+
+            if (close.Year <= 1970)
+            {
+                close = closingSinceUtc.Year > 1970 ? NormalizeUtc(closingSinceUtc) : now;
+            }
+
+            if (entry.Year <= 1970)
+            {
+                return close.Year > 1970 ? close : now;
+            }
+
+            double holdMin = (close - entry).TotalMinutes;
+            bool implausibleZeroHold = holdMin < 0.5d
+                && (fundingSettlementCount > 0
+                    || (closingSinceUtc.Year > 1970 && NormalizeUtc(closingSinceUtc) > entry));
+
+            if (close <= entry || implausibleZeroHold)
+            {
+                if (closingSinceUtc.Year > 1970 && NormalizeUtc(closingSinceUtc) > entry)
+                {
+                    close = now > NormalizeUtc(closingSinceUtc) ? now : NormalizeUtc(closingSinceUtc);
+                }
+                else
+                {
+                    close = now;
+                }
+            }
+
+            if (close < entry)
+            {
+                close = now;
+            }
+
+            return close;
+        }
+
+        public static decimal CalculateHoldMinutes(DateTime openUtc, DateTime closeUtc)
+        {
+            DateTime open = NormalizeUtc(openUtc);
+            DateTime close = NormalizeUtc(closeUtc);
+            if (open.Year <= 1970 || close.Year <= 1970 || close < open)
+            {
+                return 0m;
+            }
+
+            return (decimal)(close - open).TotalMinutes;
+        }
+
+        private static DateTime NormalizeUtc(DateTime value)
+        {
+            if (value.Year <= 1970)
+            {
+                return value;
+            }
+
+            if (value.Kind == DateTimeKind.Utc)
+            {
+                return value;
+            }
+
+            if (value.Kind == DateTimeKind.Local)
+            {
+                return value.ToUniversalTime();
+            }
+
+            return DateTime.SpecifyKind(value, DateTimeKind.Utc);
+        }
+    }
+
+    /// <summary>
+    /// Recovery-пара с одной ногой — это сирота; штатный hedge не закрывает
+    /// (IntegrityAction.None при expectLong-only). Форс-close на poll.
+    /// </summary>
+    public static class CarryTradeRecoveryCloseLogic
+    {
+        public static bool ShouldForceCloseSingleLeg(
+            bool isRecoveryOnly,
+            int posLong,
+            int posShort)
+        {
+            if (!isRecoveryOnly)
+            {
+                return false;
+            }
+
+            bool hasLong = posLong > 0;
+            bool hasShort = posShort > 0;
+            return hasLong != hasShort;
+        }
+
+        /// <summary>
+        /// После CloseAtMarket не сбрасывать ownership, пока journal ещё имеет
+        /// Open/Opening/Closing по паре или обе ноги ожидались и close ещё «молодой».
+        /// </summary>
+        public static bool ShouldKeepPairOwnershipAfterCloseAttempt(
+            bool closeOrdersSentOk,
+            bool residualLiveLegsFound,
+            bool expectBothLegs,
+            DateTime closingSinceUtc,
+            DateTime nowUtc,
+            TimeSpan? settleGrace = null)
+        {
+            if (!closeOrdersSentOk)
+            {
+                return true;
+            }
+
+            if (residualLiveLegsFound)
+            {
+                return true;
+            }
+
+            if (!expectBothLegs)
+            {
+                return false;
+            }
+
+            if (closingSinceUtc.Year <= 1970)
+            {
+                return true;
+            }
+
+            TimeSpan grace = settleGrace ?? TimeSpan.FromSeconds(15);
+            return (nowUtc.ToUniversalTime() - closingSinceUtc.ToUniversalTime()) < grace;
         }
     }
 

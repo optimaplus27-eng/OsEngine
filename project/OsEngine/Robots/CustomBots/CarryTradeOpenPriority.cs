@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 
 namespace OsEngine.Robots.Arbitrage
@@ -236,6 +237,32 @@ namespace OsEngine.Robots.Arbitrage
         }
     }
 
+    /// <summary>Доступная глубина стакана в пределах slip-limit (монеты + USDT notional).</summary>
+    public sealed class OrderBookDepthSide
+    {
+        public decimal AvailableVolume { get; set; }
+        public decimal AvailableUsdt { get; set; }
+        public int LevelCount { get; set; }
+        public bool HasDepth => AvailableVolume > 0m || AvailableUsdt > 0m;
+    }
+
+    /// <summary>Глубина обеих ног + notional ордера для оценки размера позиции.</summary>
+    public sealed class OrderBookPairDepth
+    {
+        public OrderBookDepthSide Long { get; set; } = new OrderBookDepthSide();
+        public OrderBookDepthSide Short { get; set; } = new OrderBookDepthSide();
+        public decimal OrderLongUsdt { get; set; }
+        public decimal OrderShortUsdt { get; set; }
+        public decimal SlippagePct { get; set; }
+        public bool HasAnyDepth => Long.HasDepth || Short.HasDepth;
+
+        public decimal LongCoverRatio =>
+            OrderLongUsdt > 0m ? Long.AvailableUsdt / OrderLongUsdt : 0m;
+
+        public decimal ShortCoverRatio =>
+            OrderShortUsdt > 0m ? Short.AvailableUsdt / OrderShortUsdt : 0m;
+    }
+
     public static class OrderBookLiquidityHelper
     {
         public static bool HasLiquidityForBuyLevels(
@@ -294,6 +321,68 @@ namespace OsEngine.Robots.Arbitrage
             return false;
         }
 
+        /// <summary>Сумма asks с Price ≤ limit: объём и USDT (price×vol).</summary>
+        public static OrderBookDepthSide MeasureBuyDepth(
+            IReadOnlyList<(decimal Price, decimal Volume)> levels,
+            decimal limitPrice)
+        {
+            var result = new OrderBookDepthSide();
+            if (levels == null || levels.Count == 0 || limitPrice <= 0)
+            {
+                return result;
+            }
+
+            foreach (var level in levels)
+            {
+                if (level.Price <= 0 || level.Volume <= 0)
+                {
+                    continue;
+                }
+
+                if (level.Price > limitPrice)
+                {
+                    break;
+                }
+
+                result.AvailableVolume += level.Volume;
+                result.AvailableUsdt += level.Price * level.Volume;
+                result.LevelCount++;
+            }
+
+            return result;
+        }
+
+        /// <summary>Сумма bids с Price ≥ limit: объём и USDT (price×vol).</summary>
+        public static OrderBookDepthSide MeasureSellDepth(
+            IReadOnlyList<(decimal Price, decimal Volume)> levels,
+            decimal limitPrice)
+        {
+            var result = new OrderBookDepthSide();
+            if (levels == null || levels.Count == 0 || limitPrice <= 0)
+            {
+                return result;
+            }
+
+            foreach (var level in levels)
+            {
+                if (level.Price <= 0 || level.Volume <= 0)
+                {
+                    continue;
+                }
+
+                if (level.Price < limitPrice)
+                {
+                    break;
+                }
+
+                result.AvailableVolume += level.Volume;
+                result.AvailableUsdt += level.Price * level.Volume;
+                result.LevelCount++;
+            }
+
+            return result;
+        }
+
         public static bool HasPairLiquidity(
             decimal askLong,
             decimal bidShort,
@@ -314,6 +403,221 @@ namespace OsEngine.Robots.Arbitrage
             bool longOk = HasLiquidityForBuyLevels(longAsks, buyLimit, volume);
             bool shortOk = HasLiquidityForSellLevels(shortBids, sellLimit, volume);
             return longOk && shortOk;
+        }
+
+        /// <summary>
+        /// Глубина стакана в пределах slip-adjusted limit (как у HasPairLiquidity) + notional ордера.
+        /// </summary>
+        public static OrderBookPairDepth MeasurePairDepth(
+            decimal askLong,
+            decimal bidShort,
+            decimal slippagePct,
+            decimal volume,
+            IReadOnlyList<(decimal Price, decimal Volume)> longAsks,
+            IReadOnlyList<(decimal Price, decimal Volume)> shortBids)
+        {
+            var result = new OrderBookPairDepth
+            {
+                SlippagePct = slippagePct
+            };
+
+            if (askLong > 0 && volume > 0)
+            {
+                result.OrderLongUsdt = askLong * volume;
+            }
+
+            if (bidShort > 0 && volume > 0)
+            {
+                result.OrderShortUsdt = bidShort * volume;
+            }
+
+            if (askLong <= 0 || bidShort <= 0)
+            {
+                return result;
+            }
+
+            decimal slip = slippagePct / 100m;
+            decimal buyLimit = askLong * (1m + slip);
+            decimal sellLimit = bidShort * (1m - slip);
+
+            result.Long = MeasureBuyDepth(longAsks, buyLimit);
+            result.Short = MeasureSellDepth(shortBids, sellLimit);
+            return result;
+        }
+
+        public static string FormatPairDepthLog(string coin, OrderBookPairDepth depth)
+        {
+            if (string.IsNullOrEmpty(coin) || depth == null)
+            {
+                return string.Empty;
+            }
+
+            var inv = CultureInfo.InvariantCulture;
+            string longUsdt = depth.Long.HasDepth
+                ? depth.Long.AvailableUsdt.ToString("F1", inv)
+                : "n/a";
+            string shortUsdt = depth.Short.HasDepth
+                ? depth.Short.AvailableUsdt.ToString("F1", inv)
+                : "n/a";
+            string longCover = depth.OrderLongUsdt > 0m && depth.Long.HasDepth
+                ? $" ×{depth.LongCoverRatio.ToString("F1", inv)}"
+                : string.Empty;
+            string shortCover = depth.OrderShortUsdt > 0m && depth.Short.HasDepth
+                ? $" ×{depth.ShortCoverRatio.ToString("F1", inv)}"
+                : string.Empty;
+
+            return
+                $"📊 {coin}: book depth @slip {depth.SlippagePct.ToString("F2", inv)}% " +
+                $"long={longUsdt} USDT{longCover} | short={shortUsdt} USDT{shortCover} | " +
+                $"order≈{(depth.OrderLongUsdt + depth.OrderShortUsdt).ToString("F1", inv)} USDT";
+        }
+    }
+
+    /// <summary>
+    /// Реализованное проскальзывание входа: факт цены исполнения ноги vs опорная цена
+    /// (best ask для long, best bid для short) на момент решения. Знак «adverse»:
+    /// положительный = исполнились хуже опорной (long купили дороже ask / short продали дешевле bid).
+    /// </summary>
+    public sealed class CarryTradeOpenSlippage
+    {
+        public decimal LongSlippagePct { get; set; }
+        public decimal ShortSlippagePct { get; set; }
+        public decimal TotalSlippagePct { get; set; }
+        public decimal TolerancePct { get; set; }
+        public decimal RefLong { get; set; }
+        public decimal FillLong { get; set; }
+        public decimal RefShort { get; set; }
+        public decimal FillShort { get; set; }
+        public bool HasLong { get; set; }
+        public bool HasShort { get; set; }
+        public bool HasAny => HasLong || HasShort;
+    }
+
+    public static class CarryTradeOpenSlippageLog
+    {
+        public static CarryTradeOpenSlippage Measure(
+            decimal refLong,
+            decimal fillLong,
+            decimal refShort,
+            decimal fillShort,
+            decimal tolerancePct)
+        {
+            var result = new CarryTradeOpenSlippage
+            {
+                RefLong = refLong,
+                FillLong = fillLong,
+                RefShort = refShort,
+                FillShort = fillShort,
+                TolerancePct = tolerancePct
+            };
+
+            if (refLong > 0m && fillLong > 0m)
+            {
+                // Long = buy: платим больше ask → положительный adverse.
+                result.LongSlippagePct = (fillLong - refLong) / refLong * 100m;
+                result.HasLong = true;
+            }
+
+            if (refShort > 0m && fillShort > 0m)
+            {
+                // Short = sell: продаём ниже bid → положительный adverse.
+                result.ShortSlippagePct = (refShort - fillShort) / refShort * 100m;
+                result.HasShort = true;
+            }
+
+            result.TotalSlippagePct = result.LongSlippagePct + result.ShortSlippagePct;
+            return result;
+        }
+
+        public static string Format(string coin, CarryTradeOpenSlippage slippage)
+        {
+            if (string.IsNullOrEmpty(coin) || slippage == null || !slippage.HasAny)
+            {
+                return string.Empty;
+            }
+
+            var inv = CultureInfo.InvariantCulture;
+            const string pctFmt = "+0.000;-0.000;0.000";
+            const string priceFmt = "0.########";
+
+            string longPart = slippage.HasLong
+                ? $"long {slippage.LongSlippagePct.ToString(pctFmt, inv)}% " +
+                  $"({slippage.RefLong.ToString(priceFmt, inv)}→{slippage.FillLong.ToString(priceFmt, inv)})"
+                : "long n/a";
+            string shortPart = slippage.HasShort
+                ? $"short {slippage.ShortSlippagePct.ToString(pctFmt, inv)}% " +
+                  $"({slippage.RefShort.ToString(priceFmt, inv)}→{slippage.FillShort.ToString(priceFmt, inv)})"
+                : "short n/a";
+
+            return
+                $"📉 {coin}: slippage реализ {slippage.TotalSlippagePct.ToString(pctFmt, inv)}% " +
+                $"| {longPart} | {shortPart} " +
+                $"| толеранс UI {slippage.TolerancePct.ToString("F2", inv)}%";
+        }
+    }
+
+    /// <summary>
+    /// Реализованное проскальзывание закрытия одной ноги: факт цены исполнения (ClosePrice)
+    /// vs опорный touch на момент старта закрытия. При закрытии ноги идут в обратную сторону
+    /// относительно входа: long закрывается ПРОДАЖЕЙ (опора — best bid, adverse+ = продали ниже
+    /// bid), short закрывается ПОКУПКОЙ (опора — best ask, adverse+ = купили выше ask).
+    /// </summary>
+    public sealed class CarryTradeCloseSlippage
+    {
+        public bool IsLongLeg { get; set; }
+        public decimal SlippagePct { get; set; }
+        public decimal TolerancePct { get; set; }
+        public decimal Ref { get; set; }
+        public decimal Fill { get; set; }
+        public bool HasData { get; set; }
+    }
+
+    public static class CarryTradeCloseSlippageLog
+    {
+        public static CarryTradeCloseSlippage MeasureLeg(
+            bool isLongLeg,
+            decimal reference,
+            decimal fill,
+            decimal tolerancePct)
+        {
+            var result = new CarryTradeCloseSlippage
+            {
+                IsLongLeg = isLongLeg,
+                Ref = reference,
+                Fill = fill,
+                TolerancePct = tolerancePct
+            };
+
+            if (reference > 0m && fill > 0m)
+            {
+                // Close long = sell: продаём ниже bid → положительный adverse.
+                // Close short = buy: покупаем выше ask → положительный adverse.
+                result.SlippagePct = isLongLeg
+                    ? (reference - fill) / reference * 100m
+                    : (fill - reference) / reference * 100m;
+                result.HasData = true;
+            }
+
+            return result;
+        }
+
+        public static string Format(string coin, CarryTradeCloseSlippage slippage)
+        {
+            if (string.IsNullOrEmpty(coin) || slippage == null || !slippage.HasData)
+            {
+                return string.Empty;
+            }
+
+            var inv = CultureInfo.InvariantCulture;
+            const string pctFmt = "+0.000;-0.000;0.000";
+            const string priceFmt = "0.########";
+
+            string leg = slippage.IsLongLeg ? "long/sell" : "short/buy";
+
+            return
+                $"📉 {coin}: close slippage реализ {slippage.SlippagePct.ToString(pctFmt, inv)}% " +
+                $"| {leg} ({slippage.Ref.ToString(priceFmt, inv)}→{slippage.Fill.ToString(priceFmt, inv)}) " +
+                $"| толеранс UI {slippage.TolerancePct.ToString("F2", inv)}%";
         }
     }
 
@@ -536,6 +840,132 @@ namespace OsEngine.Robots.Arbitrage
 
             return selected;
         }
+
+        public const string BestPnlBookLiquiditySkipReason =
+            "стакан: недостаточная ликвидность (Best PNL fallback)";
+
+        /// <summary>
+        /// Best PNL: идём по очереди сверху вниз; liq=bad → в bookRejectedCoins до конца funding-окна
+        /// (settlement), следующая монета по PNL.
+        /// </summary>
+        public static List<CarryTradePair> SelectBestPnlWithBookLiquidityWalk(
+            IReadOnlyList<CarryTradeOpenCandidate> candidates,
+            HashSet<string> bookRejectedCoins,
+            IDictionary<string, string> skippedReasons,
+            bool onePerExchange,
+            bool oneGlobal)
+        {
+            if (candidates == null || candidates.Count == 0)
+            {
+                return new List<CarryTradePair>();
+            }
+
+            List<CarryTradeOpenCandidate> sorted = ApplyOnePairPerSymbol(SortByPnl(candidates));
+            var selected = new List<CarryTradePair>();
+
+            if (oneGlobal)
+            {
+                foreach (CarryTradeOpenCandidate candidate in sorted)
+                {
+                    if (!TryAcceptBestPnlBookCandidate(
+                            candidate,
+                            bookRejectedCoins,
+                            skippedReasons,
+                            out _))
+                    {
+                        continue;
+                    }
+
+                    selected.Add(candidate.Pair);
+                    break;
+                }
+
+                return selected;
+            }
+
+            if (!onePerExchange)
+            {
+                foreach (CarryTradeOpenCandidate candidate in sorted)
+                {
+                    if (!TryAcceptBestPnlBookCandidate(
+                            candidate,
+                            bookRejectedCoins,
+                            skippedReasons,
+                            out _))
+                    {
+                        continue;
+                    }
+
+                    selected.Add(candidate.Pair);
+                }
+
+                return selected;
+            }
+
+            var exchangeCoins = new Dictionary<int, string>();
+            foreach (CarryTradeOpenCandidate candidate in sorted)
+            {
+                if (!TryAcceptBestPnlBookCandidate(
+                        candidate,
+                        bookRejectedCoins,
+                        skippedReasons,
+                        out _))
+                {
+                    continue;
+                }
+
+                CarryTradePair pair = candidate.Pair;
+                if (exchangeCoins.TryGetValue(pair.LongExIdx, out string longCoin) &&
+                    !string.Equals(longCoin, pair.SecurityName, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (exchangeCoins.TryGetValue(pair.ShortExIdx, out string shortCoin) &&
+                    !string.Equals(shortCoin, pair.SecurityName, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                selected.Add(pair);
+                exchangeCoins[pair.LongExIdx] = pair.SecurityName;
+                exchangeCoins[pair.ShortExIdx] = pair.SecurityName;
+            }
+
+            return selected;
+        }
+
+        private static bool TryAcceptBestPnlBookCandidate(
+            CarryTradeOpenCandidate candidate,
+            HashSet<string> bookRejectedCoins,
+            IDictionary<string, string> skippedReasons,
+            out string coin)
+        {
+            coin = string.Empty;
+            if (candidate?.Pair == null || !CarryTradePairCoinGuard.TryGetCoin(candidate.Pair, out coin))
+            {
+                return false;
+            }
+
+            if (bookRejectedCoins != null && bookRejectedCoins.Contains(coin))
+            {
+                return false;
+            }
+
+            bool hasBookLiquidity = candidate.Priority?.HasBookLiquidity ?? candidate.Pair.HasBookLiquidity;
+            if (hasBookLiquidity)
+            {
+                return true;
+            }
+
+            bookRejectedCoins?.Add(coin);
+            if (skippedReasons != null)
+            {
+                skippedReasons[coin] = BestPnlBookLiquiditySkipReason;
+            }
+
+            return false;
+        }
     }
 
     /// <summary>
@@ -579,6 +1009,179 @@ namespace OsEngine.Robots.Arbitrage
                 $"askLong > bidShort, спред {spreadPct:F3}% > лимита {maxSpreadPct:F3}% " +
                 $"(askLong={askLong}, bidShort={bidShort})";
             return true;
+        }
+    }
+
+    /// <summary>
+    /// На каждой бирже не более 1 Long + 1 Short (по screener index).
+    /// Занятость: open legs и OpeningInProgress (передаёт caller в alreadyOpen).
+    /// </summary>
+    public static class CarryTradeExchangeDirectionSlotLogic
+    {
+        public const string SkipPrefix = "ex-slots";
+
+        public static void CollectOccupiedSlots(
+            IReadOnlyList<CarryTradePair> openPairs,
+            HashSet<int> longOccupiedExIdx,
+            HashSet<int> shortOccupiedExIdx)
+        {
+            if (openPairs == null || longOccupiedExIdx == null || shortOccupiedExIdx == null)
+            {
+                return;
+            }
+
+            foreach (CarryTradePair pair in openPairs)
+            {
+                if (pair == null)
+                {
+                    continue;
+                }
+
+                longOccupiedExIdx.Add(pair.LongExIdx);
+                shortOccupiedExIdx.Add(pair.ShortExIdx);
+            }
+        }
+
+        public static bool CanOpenPair(
+            CarryTradePair candidate,
+            HashSet<int> longOccupiedExIdx,
+            HashSet<int> shortOccupiedExIdx,
+            out string skipReason)
+        {
+            skipReason = string.Empty;
+            if (candidate == null)
+            {
+                skipReason = $"{SkipPrefix}: нет пары";
+                return false;
+            }
+
+            bool longBusy = longOccupiedExIdx != null &&
+                            longOccupiedExIdx.Contains(candidate.LongExIdx);
+            bool shortBusy = shortOccupiedExIdx != null &&
+                             shortOccupiedExIdx.Contains(candidate.ShortExIdx);
+
+            if (!longBusy && !shortBusy)
+            {
+                return true;
+            }
+
+            if (longBusy && shortBusy)
+            {
+                skipReason =
+                    $"{SkipPrefix}: long busy ex={candidate.LongExIdx}, short busy ex={candidate.ShortExIdx}";
+            }
+            else if (longBusy)
+            {
+                skipReason = $"{SkipPrefix}: long busy ex={candidate.LongExIdx}";
+            }
+            else
+            {
+                skipReason = $"{SkipPrefix}: short busy ex={candidate.ShortExIdx}";
+            }
+
+            return false;
+        }
+
+        public static void OccupySlots(
+            CarryTradePair pair,
+            HashSet<int> longOccupiedExIdx,
+            HashSet<int> shortOccupiedExIdx)
+        {
+            if (pair == null || longOccupiedExIdx == null || shortOccupiedExIdx == null)
+            {
+                return;
+            }
+
+            longOccupiedExIdx.Add(pair.LongExIdx);
+            shortOccupiedExIdx.Add(pair.ShortExIdx);
+        }
+
+        public static bool CanOpenPairAgainstOpen(
+            CarryTradePair candidate,
+            IReadOnlyList<CarryTradePair> alreadyOpenPairs,
+            out string skipReason)
+        {
+            var longOccupied = new HashSet<int>();
+            var shortOccupied = new HashSet<int>();
+            CollectOccupiedSlots(alreadyOpenPairs, longOccupied, shortOccupied);
+            return CanOpenPair(candidate, longOccupied, shortOccupied, out skipReason);
+        }
+
+        /// <summary>
+        /// Жадный отбор после сортировки: каждая выбранная пара занимает L/S слоты бирж.
+        /// </summary>
+        public static List<CarryTradeOpenCandidate> ApplyDirectionSlots(
+            IReadOnlyList<CarryTradeOpenCandidate> sortedCandidates,
+            IReadOnlyList<CarryTradePair> alreadyOpenPairs)
+        {
+            if (sortedCandidates == null || sortedCandidates.Count == 0)
+            {
+                return new List<CarryTradeOpenCandidate>();
+            }
+
+            var longOccupied = new HashSet<int>();
+            var shortOccupied = new HashSet<int>();
+            CollectOccupiedSlots(alreadyOpenPairs, longOccupied, shortOccupied);
+
+            var selected = new List<CarryTradeOpenCandidate>();
+            foreach (CarryTradeOpenCandidate candidate in sortedCandidates)
+            {
+                if (candidate?.Pair == null)
+                {
+                    continue;
+                }
+
+                if (!CanOpenPair(candidate.Pair, longOccupied, shortOccupied, out _))
+                {
+                    continue;
+                }
+
+                selected.Add(candidate);
+                OccupySlots(candidate.Pair, longOccupied, shortOccupied);
+            }
+
+            return selected;
+        }
+
+        public static List<CarryTradePair> FilterPairsByDirectionSlots(
+            IReadOnlyList<CarryTradePair> ranked,
+            IReadOnlyList<CarryTradePair> alreadyOpenPairs,
+            IDictionary<string, string> skippedReasons)
+        {
+            var selected = new List<CarryTradePair>();
+            if (ranked == null || ranked.Count == 0)
+            {
+                return selected;
+            }
+
+            var longOccupied = new HashSet<int>();
+            var shortOccupied = new HashSet<int>();
+            CollectOccupiedSlots(alreadyOpenPairs, longOccupied, shortOccupied);
+
+            foreach (CarryTradePair pair in ranked)
+            {
+                if (pair == null)
+                {
+                    continue;
+                }
+
+                if (!CanOpenPair(pair, longOccupied, shortOccupied, out string skipReason))
+                {
+                    if (skippedReasons != null &&
+                        CarryTradePairCoinGuard.TryGetCoin(pair, out string coin) &&
+                        !skippedReasons.ContainsKey(coin))
+                    {
+                        skippedReasons[coin] = skipReason;
+                    }
+
+                    continue;
+                }
+
+                selected.Add(pair);
+                OccupySlots(pair, longOccupied, shortOccupied);
+            }
+
+            return selected;
         }
     }
 }

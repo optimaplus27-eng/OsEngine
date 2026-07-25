@@ -28,11 +28,18 @@ namespace OsEngine.Robots.Arbitrage
         private const string PnlBotName = "FundingSignalCarryTradePNLBot";
         private const int ArmedStuckAfterMinutes = 5;
 
+        // Settled rate по ноге стабильно не приходит (TradFi/односторонний перп):
+        // после grace принимаем частичные ставки (missing leg = 0), чтобы gate не залипал.
+        private const int SettlementRateFallbackGraceMinutes = 10;
+        // Троттлинг диагностики ожидания settled rate (до fallback) — 1 строка / N мин на пару.
+        private static readonly TimeSpan SettlementRateWaitLogThrottle = TimeSpan.FromMinutes(5);
+
         internal override string ExecutorDisplayVersion =>
             $"{FundingSignalPnlBotVersion.Version} ({FundingSignalBotVersion.LogName} {FundingSignalBotVersion.Version})";
 
         private StrategyParameterInt _pnlExitBeforeMinuteOfHour;
         private StrategyParameterBool _enableOiCascadeExit;
+        private StrategyParameterBool _enableOiCascadeEntryFilter;
         private StrategyParameterDecimal _oiCascadeDropPct;
         private StrategyParameterInt _oiCascadeLookbackHours;
         private StrategyParameterInt _oiCascadeSampleIntervalMin;
@@ -48,6 +55,39 @@ namespace OsEngine.Robots.Arbitrage
         {
             public DateTime PriceUnknownSinceUtc = DateTime.MinValue;
             public DateTime LastStuckLogUtc = DateTime.MinValue;
+            public DateTime LastBookReconnectUtc = DateTime.MinValue;
+            // Троттлинг повторяющихся armed-диагностик при пустом стакане/offline-ноге.
+            public DateTime LastFundingMarkFallbackLogUtc = DateTime.MinValue;
+            public DateTime LastArmedExitFallbackLogUtc = DateTime.MinValue;
+        }
+
+        // Armed-диагностики (пустой стакан / mark=entry) повторяются каждый poll — троттлим на монету.
+        private static readonly TimeSpan ArmedFallbackLogThrottle = TimeSpan.FromMinutes(5);
+
+        private ArmedExitDiagnostics GetArmedDiag(CarryTradePair pair)
+        {
+            string key = pair?.SecurityName ?? string.Empty;
+            if (!_armedExitDiagnostics.TryGetValue(key, out ArmedExitDiagnostics diag))
+            {
+                diag = new ArmedExitDiagnostics();
+                if (!string.IsNullOrWhiteSpace(key))
+                {
+                    _armedExitDiagnostics[key] = diag;
+                }
+            }
+
+            return diag;
+        }
+
+        private static bool ThrottlePassed(ref DateTime lastUtc, DateTime now, TimeSpan interval)
+        {
+            if (lastUtc != DateTime.MinValue && (now - lastUtc) < interval)
+            {
+                return false;
+            }
+
+            lastUtc = now;
+            return true;
         }
 
         public FundingSignalCarryTradePNLBot(string name, StartProgram startProgram)
@@ -60,16 +100,20 @@ namespace OsEngine.Robots.Arbitrage
 
             _pnlExitBeforeMinuteOfHour = CreateParameter("PNL Exit Before Minute Of Hour", 50, 1, 59, 1, "Settings");
             _enableOiCascadeExit = CreateParameter("Enable OI Cascade Exit", true, "Exit");
+            _enableOiCascadeEntryFilter = CreateParameter(
+                "Enable OI Cascade Entry Filter", true, "Open Filters");
             _oiCascadeDropPct = CreateParameter("OI Cascade Drop %", 15m, 5m, 50m, 1m, "Exit");
             _oiCascadeLookbackHours = CreateParameter("OI Cascade Lookback (hours)", 1, 1, 6, 1, "Exit");
             _oiCascadeSampleIntervalMin = CreateParameter("OI Cascade Sample Interval (min)", 5, 1, 60, 1, "Exit");
             ParamGuiSettings.Title = "Funding Signal Carry Trade PNL Bot";
+            CarryTradeParameterUiHints.Apply(ParamGuiSettings, isPnlExecutor: true);
 
             SendBotLog(
                 $"✅ {FundingSignalPnlBotVersion.BotName} v{FundingSignalPnlBotVersion.Version} инициализирован — " +
                 $"двухфазный выход: PNL_funding gate после settlement, затем PNL_trading>0 " +
                 $"(дедлайн :{_pnlExitBeforeMinuteOfHour.ValueInt:D2} UTC); OI cascade exit " +
-                $"({_oiCascadeDropPct.ValueDecimal:F0}% / {_oiCascadeLookbackHours.ValueInt}h); post-settlement отчёт в Telegram; " +
+                $"({_oiCascadeDropPct.ValueDecimal:F0}% since entry / entry-filter " +
+                $"{(_enableOiCascadeEntryFilter.ValueBool ? "On" : "Off")}); post-settlement отчёт в Telegram; " +
                 $"funding ledger {CarryTradeFundingLedgerStore.DefaultDirectory}; " +
                 $"CSV/connect: {FundingSignalBotVersion.LogName} v{FundingSignalBotVersion.Version} (diff-only warm)",
                 LogMessageType.System);
@@ -92,7 +136,28 @@ namespace OsEngine.Robots.Arbitrage
             EnsureFundingLedgersRestoredForOpenPairs();
             PruneArmedExitDiagnostics();
             TryRefreshOiCascadeForOpenPairs(nowUtc);
+            ReportThrottle429Sources(nowUtc);
             base.OnBeforeClosePairsCheck(nowUtc);
+        }
+
+        // Диагностика (инструментирование): раз в 60с сбрасываем агрегат источников 429 в лог,
+        // чтобы точно видеть, КТО ловит rate-limit в окне открытия (scan / entry-squeeze / oi-exit).
+        private DateTime _lastThrottle429ReportUtc = DateTime.MinValue;
+
+        private void ReportThrottle429Sources(DateTime nowUtc)
+        {
+            if (_lastThrottle429ReportUtc != DateTime.MinValue &&
+                (nowUtc - _lastThrottle429ReportUtc) < TimeSpan.FromSeconds(60))
+            {
+                return;
+            }
+
+            _lastThrottle429ReportUtc = nowUtc;
+            string report = ExchangeRestThrottle.DrainThrottleReport();
+            if (!string.IsNullOrEmpty(report))
+            {
+                SendBotLog($"🔬 429 sources: {report}", LogMessageType.System);
+            }
         }
 
         internal static void DeleteFundingLedgerForPair(CarryTradePair pair)
@@ -110,6 +175,7 @@ namespace OsEngine.Robots.Arbitrage
         {
             CarryTradeTradeHistoryArchiver.TryArchiveOnClose(this, pair);
             DeleteFundingLedgerForPair(pair);
+            base.OnPairPositionFullyClosed(pair);
         }
 
         private void EnsureFundingLedgersRestoredForOpenPairs()
@@ -130,7 +196,7 @@ namespace OsEngine.Robots.Arbitrage
                 }
 
                 if (CarryTradeFundingLedgerStore.TryRestorePair(pair, CarryTradeFundingLedgerStore.DefaultDirectory) &&
-                    EnableDebugLogs.ValueBool)
+                    ShouldLogDebug)
                 {
                     SendBotLog(
                         $"♻️ Funding ledger: {pair.SecurityName} restored net={pair.AccumulatedFundingNetUsdt:F4} " +
@@ -159,15 +225,58 @@ namespace OsEngine.Robots.Arbitrage
         {
             reason = string.Empty;
 
-            if (CarryTradeOiCascadeExitLogic.ShouldForceExit(
+            if (CarryTradeRecoveryCloseLogic.ShouldForceCloseSingleLeg(
+                    pair.IsRecoveryOnly,
+                    pair.PosLong,
+                    pair.PosShort))
+            {
+                reason = "recovery single-leg orphan";
+                SendBotLog(
+                    $"🛑 {pair.SecurityName}: форс-закрытие сироты recovery " +
+                    $"(long#{pair.PosLong} short#{pair.PosShort})",
+                    LogMessageType.System);
+                pair.FundingOpenWindowMissed = true;
+                return true;
+            }
+
+            if (TryForceCloseTradFiHalt(pair, now, out reason))
+            {
+                return true;
+            }
+
+            bool oiGrace = CarryTradeOiCascadeExitLogic.IsWithinPostOpenGrace(
+                CarryTradeOpeningInProgressLogic.IsOpeningInProgress(pair),
+                pair.EntryTime,
+                now);
+
+            string oiReason = string.Empty;
+            bool oiTriggered = !oiGrace &&
+                CarryTradeOiCascadeExitLogic.ShouldForceExit(
                     _enableOiCascadeExit.ValueBool,
                     _oiCascadeDropPct.ValueDecimal,
                     pair.OiChangeLookbackLongKnown,
                     pair.OiChangeLookbackPctLong,
                     pair.OiChangeLookbackShortKnown,
                     pair.OiChangeLookbackPctShort,
-                    _oiCascadeLookbackHours.ValueInt,
-                    out string oiReason))
+                    CarryTradeOiCascadeExitLogic.FormatLookbackLabel(
+                        pair.OiChangeFromEntryBaseline,
+                        _oiCascadeLookbackHours.ValueInt),
+                    out oiReason);
+
+            if (CarryTradeOiCascadeExitLogic.ShouldDeferOiExitUntilFirstSettlement(
+                    oiTriggered,
+                    pair.FundingSettlementCount))
+            {
+                if (ShouldLogDebug)
+                {
+                    SendBotLog(
+                        $"⏳ {pair.SecurityName}: OI cascade отложен до 1-го settlement — {oiReason}",
+                        LogMessageType.System);
+                }
+            }
+            else if (CarryTradeOiCascadeExitLogic.ShouldApplyOiCascadeExit(
+                         oiTriggered,
+                         pair.FundingSettlementCount))
             {
                 reason = oiReason;
                 SendBotLog($"🌊 {pair.SecurityName}: OI cascade exit — {oiReason}", LogMessageType.System);
@@ -211,7 +320,7 @@ namespace OsEngine.Robots.Arbitrage
                     return true;
                 }
 
-                if (EnableDebugLogs.ValueBool)
+                if (ShouldLogDebug)
                 {
                     SendBotLog(
                         $"🔍 {pair.SecurityName}: PNL_trading не рассчитан (armed) — {tradingReason}",
@@ -223,20 +332,136 @@ namespace OsEngine.Robots.Arbitrage
                 ClearArmedExitDiagnostics(pair.SecurityName);
             }
 
+            bool nextFundingKnown = TryEstimateUpcomingFundingNet(
+                pair, out decimal expectedNextFundingNet, out string fundingEstReason);
+
             bool shouldClose = CarryTradeClosePnlLogic.ShouldCloseWhenArmed(
                 pair.TradingExitArmedUtc,
                 now,
                 exitBeforeMinute,
                 tradingPnl,
                 tradingKnown,
-                out reason);
+                expectedNextFundingNet,
+                nextFundingKnown,
+                pair.ArmedDeadlineDeferUntilUtc,
+                out reason,
+                out bool deferredDeadline);
+
+            if (deferredDeadline)
+            {
+                pair.ArmedDeadlineDeferUntilUtc =
+                    CarryTradeClosePnlLogic.GetNextArmedDeadlineUtc(now, exitBeforeMinute);
+                SendBotLog($"↪️ {pair.SecurityName}: {reason}", LogMessageType.System);
+                if (!nextFundingKnown && ShouldLogDebug)
+                {
+                    SendBotLog(
+                        $"🔍 {pair.SecurityName}: funding estimate — {fundingEstReason}",
+                        LogMessageType.System);
+                }
+
+                return false;
+            }
 
             if (shouldClose)
             {
                 pair.FundingOpenWindowMissed = true;
+                pair.ArmedDeadlineDeferUntilUtc = DateTime.MinValue;
             }
 
             return shouldClose;
+        }
+
+        /// <summary>
+        /// Ожидаемый net funding на ближайший settlement (без round-trip комиссий) —
+        /// для сравнения с убытком немедленного close на :50.
+        /// </summary>
+        private bool TryEstimateUpcomingFundingNet(
+            CarryTradePair pair,
+            out decimal netUsdt,
+            out string reason)
+        {
+            netUsdt = 0m;
+            reason = string.Empty;
+
+            if (pair == null || pair.OpenVolume <= 0m)
+            {
+                reason = "нет объёма";
+                return false;
+            }
+
+            EnsureArmedPairMarketData(pair);
+
+            Connections.ResolvePairTabs(pair, out BotTabSimple tLong, out BotTabSimple tShort);
+            if (tLong == null || tShort == null)
+            {
+                reason = "вкладки ног не найдены";
+                return false;
+            }
+
+            if (!CarryTradePairCoinGuard.TryGetCoin(pair, out string coin))
+            {
+                coin = pair.SecurityName;
+            }
+
+            DateTime now = DateTime.UtcNow;
+            Connections.UpdateFundingFromOsEngine(tLong, coin, pair.LongExIdx, now);
+            Connections.UpdateFundingFromOsEngine(tShort, coin, pair.ShortExIdx, now);
+
+            decimal rateLong = tLong.Funding != null
+                ? CarryTradePnlLogic.FromOsEngineValue(tLong.Funding.CurrentValue)
+                : pair.FundingLong;
+            decimal rateShort = tShort.Funding != null
+                ? CarryTradePnlLogic.FromOsEngineValue(tShort.Funding.CurrentValue)
+                : pair.FundingShort;
+
+            if (rateLong == 0m && rateShort == 0m && pair.FundingLong == 0m && pair.FundingShort == 0m)
+            {
+                reason = "нет ставки funding";
+                return false;
+            }
+
+            if (!CarryTradeClosePnlLogic.TryResolveFundingMarkPrices(
+                    tLong.PriceBestAsk,
+                    tShort.PriceBestBid,
+                    tLong.PriceCenterMarketDepth,
+                    tShort.PriceCenterMarketDepth,
+                    pair.EntryPriceLong,
+                    pair.EntryPriceShort,
+                    out decimal askLong,
+                    out decimal bidShort,
+                    out string priceFallback))
+            {
+                reason = $"нет стакана (askL={tLong.PriceBestAsk}, bidS={tShort.PriceBestBid})";
+                return false;
+            }
+
+            if (!string.IsNullOrEmpty(priceFallback) && ShouldLogDebug)
+            {
+                ArmedExitDiagnostics diag = GetArmedDiag(pair);
+                if (ThrottlePassed(ref diag.LastFundingMarkFallbackLogUtc, DateTime.UtcNow, ArmedFallbackLogThrottle))
+                {
+                    SendBotLog(
+                        $"ℹ️ {pair.SecurityName}: funding mark fallback ({priceFallback})",
+                        LogMessageType.System);
+                }
+            }
+
+            bool includeShort = CarryTradePnlLogic.ShouldSubtractShortLegFunding(
+                pair.NextFundingTimeLong,
+                pair.NextFundingTimeShort,
+                FundingLegToleranceMinutes.ValueInt);
+
+            CarryTradeFundingSettlementAmounts amounts =
+                CarryTradeFundingAccumulatorLogic.ComputeSettlementAmounts(
+                    pair.OpenVolume,
+                    rateLong,
+                    rateShort,
+                    askLong,
+                    bidShort,
+                    includeShort);
+
+            netUsdt = amounts.NetUsdt;
+            return true;
         }
 
         /// <summary>
@@ -257,22 +482,70 @@ namespace OsEngine.Robots.Arbitrage
 
             DateTime settledUtc = pair.TargetFundingUtc.ToUniversalTime();
 
-            if (!TryResolveSettlementRates(pair, settledUtc, out decimal rateLong, out decimal rateShort, out string rateReason))
+            if (!TryResolveSettlementRates(
+                    pair,
+                    settledUtc,
+                    out decimal rateLong,
+                    out decimal rateShort,
+                    out string rateReason,
+                    out bool longRateOk,
+                    out bool shortRateOk))
             {
-                if (EnableDebugLogs.ValueBool)
+                // Fallback: нога(и) стабильно не отдаёт settled rate (TradFi/односторонний перп).
+                // После grace принимаем доступные ноги, отсутствующие обнуляем — иначе gate висит
+                // вечно и спамит лог. Покрывает и случай, когда обе ноги нулевые (RDDT:
+                // long=False+short=False каждый poll — токенизированная акция, funding=0 на обеих
+                // биржах): без этого (longRateOk || shortRateOk) требование одной валидной ноги
+                // блокировало fallback навсегда, settlement не записывался и позиция не арм-илась.
+                bool canFallback =
+                    CarryTradeClosePnlLogic.ShouldFallbackSettlementRates(
+                        now,
+                        settledUtc,
+                        SettlementRateFallbackGraceMinutes);
+
+                if (!canFallback)
                 {
-                    SendBotLog(
-                        $"🔍 {pair.SecurityName}: settled rate не получен после settlement " +
-                        $"{settledUtc:HH:mm} UTC — {rateReason}",
-                        LogMessageType.System);
+                    if (ShouldLogDebug && ShouldLogSettlementRateWait(pair, now))
+                    {
+                        SendBotLog(
+                            $"🔍 {pair.SecurityName}: settled rate не получен после settlement " +
+                            $"{settledUtc:HH:mm} UTC — {rateReason} (ждём до fallback +{SettlementRateFallbackGraceMinutes}м)",
+                            LogMessageType.System);
+                    }
+
+                    return;
                 }
 
-                return;
+                if (!longRateOk)
+                {
+                    rateLong = 0m;
+                }
+
+                if (!shortRateOk)
+                {
+                    rateShort = 0m;
+                }
+
+                pair.FundingLong = rateLong;
+                pair.FundingShort = rateShort;
+
+                // Видимое (не debug) предупреждение — один раз на settlement (после записи gate не
+                // перезаходит), чтобы факт fallback был в истории для оптимизации.
+                string missingLegs =
+                    !longRateOk && !shortRateOk ? "long+short (обе ноги)"
+                    : !longRateOk ? "long"
+                    : "short";
+                SendBotLog(
+                    $"⚠️ {pair.SecurityName}: settled rate по " +
+                    $"{missingLegs} не пришёл +{SettlementRateFallbackGraceMinutes}м после " +
+                    $"{settledUtc:HH:mm} UTC → fallback rate=0 (TradFi/односторонний перп); " +
+                    $"funding по доступным ногам (long={rateLong:F6}, short={rateShort:F6})",
+                    LogMessageType.System);
             }
 
             if (!TryCalculateFundingPnl(pair, rateLong, rateShort, out decimal fundingPnl, out string calcReason))
             {
-                if (EnableDebugLogs.ValueBool)
+                if (ShouldLogDebug)
                 {
                     SendBotLog(
                         $"🔍 {pair.SecurityName}: PNL_funding не рассчитан после settlement " +
@@ -285,7 +558,7 @@ namespace OsEngine.Robots.Arbitrage
 
             if (!TryRecordFundingSettlement(pair, settledUtc, rateLong, rateShort))
             {
-                if (EnableDebugLogs.ValueBool)
+                if (ShouldLogDebug)
                 {
                     SendBotLog(
                         $"🔍 {pair.SecurityName}: funding settlement не записан {settledUtc:HH:mm} UTC",
@@ -302,6 +575,7 @@ namespace OsEngine.Robots.Arbitrage
             {
                 pair.TradingExitArmed = true;
                 pair.TradingExitArmedUtc = now;
+                pair.ArmedDeadlineDeferUntilUtc = DateTime.MinValue;
                 int exitMinute = _pnlExitBeforeMinuteOfHour?.ValueInt ?? 50;
                 SendBotLog(
                     $"🎯 ARMED {pair.SecurityName}: settlement {settledUtc:HH:mm} UTC — " +
@@ -329,6 +603,19 @@ namespace OsEngine.Robots.Arbitrage
                 $"📊 {pair.SecurityName}: settlement {settledUtc:HH:mm} UTC — " +
                 $"PNL_funding={fundingPnl:F4} USDT ≥ 0 → держим, след. funding {nextFunding:HH:mm} UTC",
                 LogMessageType.System);
+        }
+
+        // Троттлинг диагностики ожидания settled rate: не чаще 1 строки / SettlementRateWaitLogThrottle на пару.
+        private bool ShouldLogSettlementRateWait(CarryTradePair pair, DateTime now)
+        {
+            if (pair.LastSettlementRateWaitLogUtc != DateTime.MinValue &&
+                (now - pair.LastSettlementRateWaitLogUtc) < SettlementRateWaitLogThrottle)
+            {
+                return false;
+            }
+
+            pair.LastSettlementRateWaitLogUtc = now;
+            return true;
         }
 
         private void TryResyncStuckTargetFundingIfNeeded(CarryTradePair pair, DateTime now)
@@ -362,7 +649,7 @@ namespace OsEngine.Robots.Arbitrage
 
             pair.TargetFundingUtc = resynced;
 
-            if (EnableDebugLogs.ValueBool)
+            if (ShouldLogDebug)
             {
                 SendBotLog(
                     $"♻️ {pair.SecurityName}: resync TargetFunding {stuckTarget:HH:mm} → {resynced:HH:mm} UTC " +
@@ -384,7 +671,7 @@ namespace OsEngine.Robots.Arbitrage
 
             if (!TryBuildSettlementSnapshot(pair, settledUtc, rateLong, rateShort, out CarryTradeOpenSnapshot snapshot, out string reason))
             {
-                if (EnableDebugLogs.ValueBool)
+                if (ShouldLogDebug)
                 {
                     SendBotLog(
                         $"🔍 {pair.SecurityName}: settlement-отчёт не собран — {reason}",
@@ -557,11 +844,15 @@ namespace OsEngine.Robots.Arbitrage
             DateTime settledUtc,
             out decimal rateLong,
             out decimal rateShort,
-            out string reason)
+            out string reason,
+            out bool longOk,
+            out bool shortOk)
         {
             rateLong = 0m;
             rateShort = 0m;
             reason = string.Empty;
+            longOk = false;
+            shortOk = false;
 
             if (!CarryTradePairCoinGuard.TryGetCoin(pair, out string coin))
             {
@@ -581,7 +872,7 @@ namespace OsEngine.Robots.Arbitrage
             Connections.UpdateFundingFromOsEngine(tLong, coin, pair.LongExIdx, now);
             Connections.UpdateFundingFromOsEngine(tShort, coin, pair.ShortExIdx, now);
 
-            bool longOk = CarryTradeSettledFundingRateResolver.TryResolveRateFraction(
+            longOk = CarryTradeSettledFundingRateResolver.TryResolveRateFraction(
                 tLong.Funding?.CurrentValue ?? 0m,
                 tLong.Funding?.PreviousValue ?? 0m,
                 tLong.Funding?.PreviousFundingTime ?? DateTime.MinValue,
@@ -591,7 +882,7 @@ namespace OsEngine.Robots.Arbitrage
                 settledUtc,
                 out rateLong);
 
-            bool shortOk = CarryTradeSettledFundingRateResolver.TryResolveRateFraction(
+            shortOk = CarryTradeSettledFundingRateResolver.TryResolveRateFraction(
                 tShort.Funding?.CurrentValue ?? 0m,
                 tShort.Funding?.PreviousValue ?? 0m,
                 tShort.Funding?.PreviousFundingTime ?? DateTime.MinValue,
@@ -674,6 +965,8 @@ namespace OsEngine.Robots.Arbitrage
                 return false;
             }
 
+            EnsureArmedPairMarketData(pair);
+
             Connections.ResolvePairTabs(pair, out BotTabSimple tLong, out BotTabSimple tShort);
 
             if (tLong == null || tShort == null)
@@ -690,19 +983,31 @@ namespace OsEngine.Robots.Arbitrage
                     exitLong,
                     exitShortAsk,
                     exitShortBid,
+                    tLong.PriceCenterMarketDepth,
+                    tShort.PriceCenterMarketDepth,
+                    pair.EntryPriceLong,
+                    pair.EntryPriceShort,
                     out decimal resolvedExitLong,
                     out decimal resolvedExitShort,
-                    out bool usedShortAskFallback))
+                    out bool usedShortAskFallback,
+                    out string fallbackKind))
             {
                 reason = $"нет цены выхода (bidLong={exitLong}, askShort={exitShortAsk}, bidShort={exitShortBid})";
                 return false;
             }
 
-            if (usedShortAskFallback && EnableDebugLogs.ValueBool)
+            if ((!string.IsNullOrEmpty(fallbackKind) || usedShortAskFallback) && ShouldLogDebug)
             {
-                SendBotLog(
-                    $"ℹ️ {pair.SecurityName}: armed exit — askShort=0, оценка PNL_trading по bidShort={exitShortBid}",
-                    LogMessageType.System);
+                ArmedExitDiagnostics diag = GetArmedDiag(pair);
+                if (ThrottlePassed(ref diag.LastArmedExitFallbackLogUtc, DateTime.UtcNow, ArmedFallbackLogThrottle))
+                {
+                    string detail = string.IsNullOrEmpty(fallbackKind)
+                        ? "askShort=0→bidShort"
+                        : fallbackKind;
+                    SendBotLog(
+                        $"ℹ️ {pair.SecurityName}: armed exit — fallback ({detail})",
+                        LogMessageType.System);
+                }
             }
 
             decimal feeLong = CommissionPercents[pair.LongExIdx].ValueDecimal / 100m;
@@ -718,6 +1023,123 @@ namespace OsEngine.Robots.Arbitrage
                 pair.OpenVolume,
                 feeShort);
 
+            return true;
+        }
+
+        /// <summary>
+        /// Подключает ноги и при пустом стакане/офлайне форсит EventsIsOn (throttle 60s).
+        /// </summary>
+        private void EnsureArmedPairMarketData(CarryTradePair pair)
+        {
+            if (pair == null)
+            {
+                return;
+            }
+
+            Connections.EnsureOpenLegTabsConnected(pair);
+            Connections.ResolvePairTabs(pair, out BotTabSimple tLong, out BotTabSimple tShort);
+
+            DateTime now = DateTime.UtcNow;
+            bool needReconnect =
+                TabBookLooksEmpty(tLong)
+                || TabBookLooksEmpty(tShort)
+                || (tLong != null && !tLong.IsConnected)
+                || (tShort != null && !tShort.IsConnected);
+
+            if (!needReconnect)
+            {
+                return;
+            }
+
+            if (!_armedExitDiagnostics.TryGetValue(pair.SecurityName ?? string.Empty, out ArmedExitDiagnostics diag))
+            {
+                diag = new ArmedExitDiagnostics();
+                if (!string.IsNullOrWhiteSpace(pair.SecurityName))
+                {
+                    _armedExitDiagnostics[pair.SecurityName] = diag;
+                }
+            }
+
+            if (diag.LastBookReconnectUtc.Year > 1970
+                && (now - diag.LastBookReconnectUtc).TotalSeconds < 60)
+            {
+                return;
+            }
+
+            diag.LastBookReconnectUtc = now;
+            if (tLong != null && (TabBookLooksEmpty(tLong) || !tLong.IsConnected))
+            {
+                Connections.ForceReconnectTab(tLong);
+            }
+
+            if (tShort != null && (TabBookLooksEmpty(tShort) || !tShort.IsConnected))
+            {
+                Connections.ForceReconnectTab(tShort);
+            }
+        }
+
+        private static bool TabBookLooksEmpty(BotTabSimple tab)
+        {
+            if (tab == null)
+            {
+                return true;
+            }
+
+            return tab.PriceBestBid <= 0m && tab.PriceBestAsk <= 0m;
+        }
+
+        /// <summary>
+        /// TradFi open + пустой стакан/offline дольше порога → force close (до armed/OI).
+        /// </summary>
+        private bool TryForceCloseTradFiHalt(CarryTradePair pair, DateTime now, out string reason)
+        {
+            reason = string.Empty;
+            if (pair == null || string.IsNullOrWhiteSpace(pair.SecurityName))
+            {
+                return false;
+            }
+
+            if (!IsTradFiCoinForHistory(pair.SecurityName))
+            {
+                pair.TradFiHaltSinceUtc = DateTime.MinValue;
+                return false;
+            }
+
+            Connections.ResolvePairTabs(pair, out BotTabSimple tLong, out BotTabSimple tShort);
+            bool longOk = tLong != null && tLong.IsConnected && !TabBookLooksEmpty(tLong);
+            bool shortOk = tShort != null && tShort.IsConnected && !TabBookLooksEmpty(tShort);
+
+            if (longOk && shortOk)
+            {
+                pair.TradFiHaltSinceUtc = DateTime.MinValue;
+                return false;
+            }
+
+            if (pair.TradFiHaltSinceUtc.Year <= 1970)
+            {
+                pair.TradFiHaltSinceUtc = now;
+                int waitMin = TradFiHaltForceCloseMin?.ValueInt ?? 3;
+                SendUserLog(
+                    $"⚠️ TRADFI HALT {pair.SecurityName}: пустой стакан/offline " +
+                    $"(longOk={longOk}, shortOk={shortOk}) — ждём {waitMin} мин, затем force-close");
+            }
+
+            if (!TradFiTradabilityGate.ShouldForceCloseOnHalt(
+                    isTradFiOpen: true,
+                    haltForceCloseEnabled: TradFiHaltForceClose?.ValueBool ?? true,
+                    longBookOk: longOk,
+                    shortBookOk: shortOk,
+                    haltSinceUtc: pair.TradFiHaltSinceUtc,
+                    nowUtc: now,
+                    haltForceCloseMinutes: TradFiHaltForceCloseMin?.ValueInt ?? 3,
+                    out reason))
+            {
+                return false;
+            }
+
+            SendUserLog($"🛑 TRADFI HALT FORCE-CLOSE {pair.SecurityName}: {reason}");
+            SendBotLog($"🛑 {pair.SecurityName}: {reason}", LogMessageType.System);
+            pair.FundingOpenWindowMissed = true;
             return true;
         }
 
@@ -810,6 +1232,7 @@ namespace OsEngine.Robots.Arbitrage
             int lookbackHours = Math.Max(_oiCascadeLookbackHours.ValueInt, 1);
 
             using (OiSnapshotBatchSession batch = OiSnapshotStore.BeginBatch(storePath))
+            using (ExchangeRestThrottle.BeginSource("oi-exit"))
             {
                 foreach (CarryTradePair pair in Connections.GetActiveTradePairsSnapshot())
                 {
@@ -846,6 +1269,8 @@ namespace OsEngine.Robots.Arbitrage
 
                     pair.OiChangeLookbackLongKnown = false;
                     pair.OiChangeLookbackShortKnown = false;
+                    pair.OiChangeFromEntryBaseline = false;
+                    bool usedEntryBaseline = false;
 
                     decimal oiLongContracts = ExchangeMarketMetricsFetcher.TryFetchOpenInterestContracts(
                         longEx,
@@ -853,16 +1278,28 @@ namespace OsEngine.Robots.Arbitrage
                         fetchOptions);
                     if (oiLongContracts > 0m && markLong > 0m)
                     {
-                        decimal? changeLong = OiSnapshotStore.TryRecordAndGetChangePct(
+                        decimal currentLongUsdt = oiLongContracts * markLong;
+                        // Store rolling sample для истории/entry-filter; exit — от EntryOi если есть.
+                        decimal? rollingLong = OiSnapshotStore.TryRecordAndGetChangePct(
                             batch,
                             longEx,
                             stdSymbol,
-                            oiLongContracts * markLong,
+                            currentLongUsdt,
                             nowUtc,
                             lookbackHours);
-                        if (changeLong.HasValue)
+
+                        decimal? fromEntry = CarryTradeOiCascadeExitLogic.ChangePctFromBaseline(
+                            currentLongUsdt,
+                            pair.EntryOiUsdtLong);
+                        if (fromEntry.HasValue)
                         {
-                            pair.OiChangeLookbackPctLong = changeLong.Value;
+                            pair.OiChangeLookbackPctLong = fromEntry.Value;
+                            pair.OiChangeLookbackLongKnown = true;
+                            usedEntryBaseline = true;
+                        }
+                        else if (rollingLong.HasValue)
+                        {
+                            pair.OiChangeLookbackPctLong = rollingLong.Value;
                             pair.OiChangeLookbackLongKnown = true;
                         }
                     }
@@ -873,27 +1310,42 @@ namespace OsEngine.Robots.Arbitrage
                         fetchOptions);
                     if (oiShortContracts > 0m && markShort > 0m)
                     {
-                        decimal? changeShort = OiSnapshotStore.TryRecordAndGetChangePct(
+                        decimal currentShortUsdt = oiShortContracts * markShort;
+                        decimal? rollingShort = OiSnapshotStore.TryRecordAndGetChangePct(
                             batch,
                             shortEx,
                             stdSymbol,
-                            oiShortContracts * markShort,
+                            currentShortUsdt,
                             nowUtc,
                             lookbackHours);
-                        if (changeShort.HasValue)
+
+                        decimal? fromEntry = CarryTradeOiCascadeExitLogic.ChangePctFromBaseline(
+                            currentShortUsdt,
+                            pair.EntryOiUsdtShort);
+                        if (fromEntry.HasValue)
                         {
-                            pair.OiChangeLookbackPctShort = changeShort.Value;
+                            pair.OiChangeLookbackPctShort = fromEntry.Value;
+                            pair.OiChangeLookbackShortKnown = true;
+                            usedEntryBaseline = true;
+                        }
+                        else if (rollingShort.HasValue)
+                        {
+                            pair.OiChangeLookbackPctShort = rollingShort.Value;
                             pair.OiChangeLookbackShortKnown = true;
                         }
                     }
 
+                    pair.OiChangeFromEntryBaseline = usedEntryBaseline;
                     pair.LastOiCascadeSampleUtc = nowUtc;
 
-                    if (EnableDebugLogs.ValueBool &&
+                    if (ShouldLogLegacyDebug &&
                         (pair.OiChangeLookbackLongKnown || pair.OiChangeLookbackShortKnown))
                     {
+                        string window = CarryTradeOiCascadeExitLogic.FormatLookbackLabel(
+                            pair.OiChangeFromEntryBaseline,
+                            lookbackHours);
                         SendBotLog(
-                            $"📉 {pair.SecurityName}: OI Δ{lookbackHours}h long=" +
+                            $"📉 {pair.SecurityName}: OI Δ ({window}) long=" +
                             $"{(pair.OiChangeLookbackLongKnown ? $"{pair.OiChangeLookbackPctLong:F1}" : "n/a")}% " +
                             $"short={(pair.OiChangeLookbackShortKnown ? $"{pair.OiChangeLookbackPctShort:F1}" : "n/a")}%",
                             LogMessageType.System);
@@ -912,6 +1364,194 @@ namespace OsEngine.Robots.Arbitrage
 
             exchangeId = ExchangeIds[screenerIdx].ValueString?.Trim().ToLowerInvariant() ?? string.Empty;
             return !string.IsNullOrEmpty(exchangeId);
+        }
+
+        /// <summary>A: skip вход если rolling ΔOI ≤ −threshold на любой ноге (fail-open).</summary>
+        internal override bool ShouldBlockEntryByOiCascade(
+            CarryTradePair pair,
+            BotTabSimple tLong,
+            BotTabSimple tShort,
+            out string reason)
+        {
+            reason = string.Empty;
+            if (pair == null || !_enableOiCascadeEntryFilter.ValueBool)
+            {
+                return false;
+            }
+
+            if (!TrySamplePairOiRolling(
+                    pair,
+                    tLong,
+                    tShort,
+                    out bool longKnown,
+                    out decimal longPct,
+                    out bool shortKnown,
+                    out decimal shortPct,
+                    out decimal oiLongUsdt,
+                    out decimal oiShortUsdt))
+            {
+                return false;
+            }
+
+            // Заодно запомним baseline на случай, если open пройдёт сразу после фильтра.
+            if (oiLongUsdt > 0m)
+            {
+                pair.EntryOiUsdtLong = oiLongUsdt;
+            }
+
+            if (oiShortUsdt > 0m)
+            {
+                pair.EntryOiUsdtShort = oiShortUsdt;
+            }
+
+            return CarryTradeOiCascadeExitLogic.ShouldBlockEntry(
+                filterEnabled: true,
+                dropThresholdPct: _oiCascadeDropPct.ValueDecimal,
+                longKnown: longKnown,
+                oiChangeLongPct: longPct,
+                shortKnown: shortKnown,
+                oiChangeShortPct: shortPct,
+                lookbackHours: Math.Max(_oiCascadeLookbackHours.ValueInt, 1),
+                out reason);
+        }
+
+        /// <summary>B: якорь EntryOi на open (если фильтр входа не выставил).</summary>
+        internal override void CaptureEntryOiBaseline(
+            CarryTradePair pair,
+            BotTabSimple tLong,
+            BotTabSimple tShort)
+        {
+            if (pair == null)
+            {
+                return;
+            }
+
+            if (pair.EntryOiUsdtLong > 0m && pair.EntryOiUsdtShort > 0m)
+            {
+                return;
+            }
+
+            if (!TrySamplePairOiRolling(
+                    pair,
+                    tLong,
+                    tShort,
+                    out _,
+                    out _,
+                    out _,
+                    out _,
+                    out decimal oiLongUsdt,
+                    out decimal oiShortUsdt))
+            {
+                return;
+            }
+
+            if (pair.EntryOiUsdtLong <= 0m && oiLongUsdt > 0m)
+            {
+                pair.EntryOiUsdtLong = oiLongUsdt;
+            }
+
+            if (pair.EntryOiUsdtShort <= 0m && oiShortUsdt > 0m)
+            {
+                pair.EntryOiUsdtShort = oiShortUsdt;
+            }
+        }
+
+        private bool TrySamplePairOiRolling(
+            CarryTradePair pair,
+            BotTabSimple tLong,
+            BotTabSimple tShort,
+            out bool longKnown,
+            out decimal longPct,
+            out bool shortKnown,
+            out decimal shortPct,
+            out decimal oiLongUsdt,
+            out decimal oiShortUsdt)
+        {
+            longKnown = false;
+            longPct = 0m;
+            shortKnown = false;
+            shortPct = 0m;
+            oiLongUsdt = 0m;
+            oiShortUsdt = 0m;
+
+            if (!TryResolveExchangeId(pair.LongExIdx, out string longEx) ||
+                !TryResolveExchangeId(pair.ShortExIdx, out string shortEx))
+            {
+                return false;
+            }
+
+            if (!TryGetOiMarkPrice(tLong, out decimal markLong) ||
+                !TryGetOiMarkPrice(tShort, out decimal markShort))
+            {
+                return false;
+            }
+
+            string storePath = OiSnapshotStore.ResolveDefaultPath(SignalsPath.ValueString);
+            if (string.IsNullOrWhiteSpace(storePath))
+            {
+                return false;
+            }
+
+            string coin = CoinNameNormalizer.GetBaseCoinFromSignalSymbol(
+                pair.SecurityName,
+                SuffixesToStrip.ValueString);
+            string stdSymbol = FundingSymbolNormalizer.ToStandardSymbol(coin + "/USDT");
+            int lookbackHours = Math.Max(_oiCascadeLookbackHours.ValueInt, 1);
+            DateTime nowUtc = DateTime.UtcNow;
+
+            var fetchOptions = new FundingRestFetchOptions
+            {
+                RequestDelayMs = 200,
+                TimeoutSeconds = 10,
+                FetchMarketMetrics = false
+            };
+
+            using (OiSnapshotBatchSession batch = OiSnapshotStore.BeginBatch(storePath))
+            {
+                decimal oiLongContracts = ExchangeMarketMetricsFetcher.TryFetchOpenInterestContracts(
+                    longEx,
+                    stdSymbol,
+                    fetchOptions);
+                if (oiLongContracts > 0m && markLong > 0m)
+                {
+                    oiLongUsdt = oiLongContracts * markLong;
+                    decimal? change = OiSnapshotStore.TryRecordAndGetChangePct(
+                        batch,
+                        longEx,
+                        stdSymbol,
+                        oiLongUsdt,
+                        nowUtc,
+                        lookbackHours);
+                    if (change.HasValue)
+                    {
+                        longPct = change.Value;
+                        longKnown = true;
+                    }
+                }
+
+                decimal oiShortContracts = ExchangeMarketMetricsFetcher.TryFetchOpenInterestContracts(
+                    shortEx,
+                    stdSymbol,
+                    fetchOptions);
+                if (oiShortContracts > 0m && markShort > 0m)
+                {
+                    oiShortUsdt = oiShortContracts * markShort;
+                    decimal? change = OiSnapshotStore.TryRecordAndGetChangePct(
+                        batch,
+                        shortEx,
+                        stdSymbol,
+                        oiShortUsdt,
+                        nowUtc,
+                        lookbackHours);
+                    if (change.HasValue)
+                    {
+                        shortPct = change.Value;
+                        shortKnown = true;
+                    }
+                }
+            }
+
+            return longKnown || shortKnown || oiLongUsdt > 0m || oiShortUsdt > 0m;
         }
 
         private static bool TryGetOiMarkPrice(BotTabSimple tab, out decimal mark)

@@ -54,17 +54,33 @@ namespace OsEngine.Robots.Arbitrage
             decimal roi = capital > 0m ? pnlTotal / capital * 100m : 0m;
 
             DateTime openUtc = pair.EntryTime != DateTime.MinValue ? pair.EntryTime.ToUniversalTime() : DateTime.UtcNow;
-            DateTime closeUtc = TryResolveCloseTime(bot, pair);
-            if (closeUtc.Year <= 1970)
-            {
-                closeUtc = DateTime.UtcNow;
-            }
+            DateTime journalCloseUtc = TryResolveCloseTime(bot, pair);
+            DateTime closeUtc = CarryTradeTradeHistoryArchiveLogic.ResolveCloseTimeUtc(
+                openUtc,
+                journalCloseUtc,
+                pair.ClosingSinceUtc,
+                DateTime.UtcNow,
+                pair.FundingSettlementCount);
 
-            double holdMin = Math.Max(0d, (closeUtc - openUtc).TotalMinutes);
+            decimal holdMin = CarryTradeTradeHistoryArchiveLogic.CalculateHoldMinutes(openUtc, closeUtc);
             string exitDetail = !string.IsNullOrWhiteSpace(pair.LastCloseReason)
                 ? pair.LastCloseReason
                 : hedgeHint;
-            string exitKind = ClassifyExitKind(pair, exitDetail);
+            string exitKind = CarryTradeTradeHistoryArchiveLogic.ClassifyExitKind(
+                exitDetail,
+                pair.TradingExitArmed,
+                pair.FundingSettlementCount);
+
+            decimal entryPnl = pair.EntryForecastPnlPct != 0m ? pair.EntryForecastPnlPct : pair.EstimatedPnl;
+            decimal lsShort = pair.EntryLsAccountsShort != 0m
+                ? pair.EntryLsAccountsShort
+                : pair.LsRatioAccountsShort;
+            decimal priceSpreadClose = 0m;
+            decimal midClose = (exitLong + exitShort) / 2m;
+            if (midClose > 0m && exitLong > 0m && exitShort > 0m)
+            {
+                priceSpreadClose = Math.Abs(exitLong - exitShort) / midClose * 100m;
+            }
 
             List<string> exchangeIds = BuildExchangeIdList(bot);
             var row = new CarryTradeTradeHistoryRow
@@ -77,9 +93,9 @@ namespace OsEngine.Robots.Arbitrage
                     exchangeIds, pair.ShortExIdx, pair.ShortExName),
                 OpenTimeUtc = openUtc,
                 CloseTimeUtc = closeUtc,
-                HoldMinutes = (decimal)holdMin,
+                HoldMinutes = holdMin,
                 Volume = volume,
-                EntryPnlPct = pair.EstimatedPnl,
+                EntryPnlPct = entryPnl,
                 SpreadFund = pair.FundingShort - pair.FundingLong,
                 PriceSpreadPct = pair.PriceLegSpreadPct,
                 PriorityScore = pair.OpenPriorityScore,
@@ -97,7 +113,12 @@ namespace OsEngine.Robots.Arbitrage
                 TradingExitArmed = pair.TradingExitArmed,
                 ExitKind = exitKind,
                 ExitReasonDetail = exitDetail ?? string.Empty,
-                IsPaper = bot.UsePaperTrading.ValueBool
+                IsPaper = bot.UsePaperTrading.ValueBool,
+                TimeArmedUtc = pair.TradingExitArmedUtc,
+                LsAccountsShort = lsShort,
+                IsTradFi = pair.IsTradFiEntry || bot.IsTradFiCoinForHistory(coin),
+                IsBestPnlEntry = pair.IsBestPnlEntry,
+                PriceSpreadClosePct = priceSpreadClose
             };
 
             bool saved = CarryTradeTradeHistoryStore.TryAppend(row);
@@ -123,52 +144,6 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return result;
-        }
-
-        private static string ClassifyExitKind(CarryTradePair pair, string exitDetail)
-        {
-            string detail = exitDetail ?? string.Empty;
-            if (detail.IndexOf(CarryTradeLegIntegrityLogic.HedgeCloseSignal, StringComparison.OrdinalIgnoreCase) >= 0)
-            {
-                return "Hedge";
-            }
-
-            if (detail.IndexOf("PNL_trading", StringComparison.OrdinalIgnoreCase) >= 0 &&
-                detail.IndexOf("> 0", StringComparison.Ordinal) >= 0)
-            {
-                return "ArmedProfit";
-            }
-
-            if (detail.IndexOf("достигнута", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                detail.IndexOf("без учёта PNL_trading", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                detail.IndexOf("немедленное закрытие", StringComparison.OrdinalIgnoreCase) >= 0)
-            {
-                return "ArmedDeadline";
-            }
-
-            if (detail.IndexOf("price unknown", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                detail.IndexOf("неизвестен", StringComparison.OrdinalIgnoreCase) >= 0)
-            {
-                return "ForcePriceUnknown";
-            }
-
-            if (detail.IndexOf("дедлайн", StringComparison.OrdinalIgnoreCase) >= 0 &&
-                detail.IndexOf("UTC", StringComparison.Ordinal) >= 0)
-            {
-                return "TimeExit";
-            }
-
-            if (pair != null && pair.TradingExitArmed)
-            {
-                return "ArmedOther";
-            }
-
-            if (pair != null && pair.FundingSettlementCount > 0)
-            {
-                return "Hold";
-            }
-
-            return "Unknown";
         }
 
         private static decimal GetCommissionFraction(FundingSignalCarryTradeBot bot, int exchangeIdx)
@@ -207,7 +182,21 @@ namespace OsEngine.Robots.Arbitrage
                 }
 
                 DateTime close = pos.TimeClose;
-                if (close.Year > 1970 && close > maxClose)
+                if (close.Year <= 1970)
+                {
+                    continue;
+                }
+
+                if (close.Kind == DateTimeKind.Local)
+                {
+                    close = close.ToUniversalTime();
+                }
+                else if (close.Kind == DateTimeKind.Unspecified)
+                {
+                    close = DateTime.SpecifyKind(close, DateTimeKind.Utc);
+                }
+
+                if (close > maxClose)
                 {
                     maxClose = close;
                 }

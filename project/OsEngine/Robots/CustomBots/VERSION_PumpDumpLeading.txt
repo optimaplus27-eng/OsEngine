@@ -1,0 +1,37 @@
+PumpDump Leading Signals
+Platform: OsEngine 2.0.1.8
+Date: 2026-07-25
+
+Scanner: PumpDumpLeadingScannerBot 0.4.0
+Executor: PumpDumpLeadingExecutorBot 0.5.1
+Support: PumpDumpLeadingSignalSupport / PumpDumpExecutorSupport
+
+CSV: C:\FundingArbitrageSignalsBot\data\signals\pump_dump_signals.csv
+
+v0.5.1 Executor: offline-connector close hardening (перенос из FundingSignal v1.6.125 / Fix B).
+  Перед `CloseAtMarket` во всех путях закрытия (обычный exit, TradFi halt force-close, paper-sync close
+  чужих PD_-позиций) — проверка `tab.IsConnected`: на офлайн-вкладке ордер лишь порождает
+  «Подключение к торговой площадке отсутствует» и спамит лог. Теперь close (и связанный `ClearOpenState`)
+  пропускаем, ждём reconnect, повторяем на следующем poll. Предупреждение троттлится 1/мин на вкладку
+  (`MaybeLogOfflineCloseSkip`, `_lastOfflineCloseWarnUtc` — Clear в DeleteBot). Плюс обновлён общий слой:
+  `MarketDataHub.cs`/`FundingRestFetcher.cs` (open-batch smoothing 429 + инструментирование источников) и
+  фреймворк `BotTabSimple.Delete()` (anti-race teardown, фикс NRE) — перенос из FundingSignal (все боты процесса).
+  Memory audit (main, 2026-07-25): `_lastOfflineCloseWarnUtc` bounded (ключи вкладок/символов) + Clear в DeleteBot;
+  без новых таймеров/подписок/IDisposable — утечек не найдено. Верифицировано: сборка Debug + OsEngine.Tests зелёные.
+v0.5.0/0.4.0 TradFi trading (порт PricePNL/Smart Money single-leg): Skip On/Off; Auto Update TradFi Coins;
+  executor вкладка TradFi (US RTH + commodity weekday, Max TradFi Open, Halt force-close);
+  Manual/catalog_empty фильтруются при Skip On; shared TradFiSessionClock/Gate/Registry.
+  Default Skip=On. Анти-паттерн: executor больше не торгует TradFi из CSV без гейтов.
+  Memory: `TradFiHaltSinceUtc` на `PumpDumpOpenSlot` (GC с `_openSlots.Clear`); scanner `_dynamicTradFiBaseCoins=null`;
+  TradFi static maps (holidays/session kinds) — fixed, без роста.
+v0.4.1 Executor: memory — `_screeners.Clear()` в DeleteBot; зависит от BotTabScreener null-safe
+  (TryCreateTab/UpdateTabSettings/TabIsAlive + purge зомби Connector==null даже в safe mode).
+v0.4.0 Executor: multi-screener (N=Exchange Count, 1 screener на биржу) + EnsureCoinProvisioned
+  из CSV (паттерн PricePNL). Монеты выборочно на нужный screener — Select All не нужен.
+v0.3.0: integrated scanner + executor + snapshot/calibration; memory audit.
+v0.2.0: scanner REST→CSV; executor paper; Evaluate/CSV pipeline.
+v0.1.0: pattern Evaluate / RankTradeable / event-study.
+
+Snapshot module: VERSION_PumpDumpSnapshot.txt
+Docs: README_PumpDumpLeading.md, RUNBOOK_PumpDumpLeading_Wire.md, .cursor/rules/pump-dump-leading.mdc
+Tools: scripts/Invoke-PumpDumpCalibration.ps1, project/Tools/PumpDumpCalibrationCli

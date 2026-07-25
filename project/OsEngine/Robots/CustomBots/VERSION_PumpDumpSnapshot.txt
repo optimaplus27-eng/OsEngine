@@ -1,0 +1,10 @@
+PumpDumpSnapshotCollectorBot
+Version: Collector 0.1.1
+Platform: OsEngine 2.0.1.8
+Date: 2026-07-14
+
+v0.1.1: version bump with PumpDump Leading 0.3.0; memory notes aligned (timer/CTS Dispose).
+v0.1.0: REST poll → append-only snapshots_yyyyMMdd.csv under
+  C:\FundingArbitrageSignalsBot\data\snapshots\pump_dump\
+  PriceChangePct=0 / VolumeSpikeRatio=1.0 at collect; calibrate offline via PumpDumpCalibrationLogic.
+  Does NOT write pump_dump_signals.csv.

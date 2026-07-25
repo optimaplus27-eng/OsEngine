@@ -10,7 +10,7 @@ public class FundingSignalsServiceTests
     [Fact]
     public void FundingSignalsVersion_IsSet()
     {
-        Assert.Equal("1.3.1", FundingSignalsVersion.Version);
+        Assert.Equal("1.3.2", FundingSignalsVersion.Version);
         Assert.Equal("FundingSignalsService", FundingSignalsVersion.ServiceName);
     }
 

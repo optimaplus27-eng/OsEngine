@@ -13,6 +13,13 @@ using System.Threading.Tasks;
 
 namespace OsEngine.Robots.Arbitrage.FundingSignals
 {
+    public sealed class FundingRestProgress
+    {
+        public string ExchangeId { get; set; } = string.Empty;
+        public int Completed { get; set; }
+        public int Total { get; set; }
+    }
+
     public sealed class FundingRestFetchOptions
     {
         public int RequestDelayMs { get; set; } = 200;
@@ -35,6 +42,12 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
 
         /// <summary>Синхронизация при параллельном deep-fetch (OI batch + merge metrics).</summary>
         public object ParallelSync { get; set; }
+
+        /// <summary>Heartbeat прогресса (сканер hang watchdog). null — без колбэка.</summary>
+        public Action<FundingRestProgress> OnProgress { get; set; }
+
+        /// <summary>Как часто звать OnProgress (по обработанным символам на биржу).</summary>
+        public int ProgressEveryN { get; set; } = 25;
     }
 
     public sealed class FundingRestFetchResult
@@ -97,21 +110,35 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
                 ? OiSnapshotStore.BeginBatch(options.OiSnapshotStorePath)
                 : null;
 
-            foreach (string exchangeId in exchangeIds.Where(x => !string.IsNullOrWhiteSpace(x)))
+            var exchangeList = exchangeIds
+                .Where(x => !string.IsNullOrWhiteSpace(x))
+                .Select(x => x.Trim().ToLowerInvariant())
+                .Where(x => SupportedExchanges.Contains(x))
+                .ToList();
+
+            int plannedTotal = symbols.Count * Math.Max(1, exchangeList.Count);
+            int sharedCompleted = 0;
+
+            foreach (string exchangeId in exchangeList)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                string ex = exchangeId.Trim().ToLowerInvariant();
-                if (!SupportedExchanges.Contains(ex))
-                {
-                    continue;
-                }
+                string ex = exchangeId;
 
                 // Готовый (кэшированный) набор торгуемых инструментов для биржи, если передан.
                 HashSet<string> cachedTradable = null;
                 tradableByExchange?.TryGetValue(ex, out cachedTradable);
 
                 decimal commission = commissions != null && commissions.TryGetValue(ex, out decimal c) ? c : 0.001m;
-                var batch = await FetchExchangeAsync(ex, symbols, commission, options, cancellationToken, cachedTradable, oiBatch)
+                var batch = await FetchExchangeAsync(
+                        ex,
+                        symbols,
+                        commission,
+                        options,
+                        cancellationToken,
+                        cachedTradable,
+                        oiBatch,
+                        plannedTotal,
+                        () => Interlocked.Increment(ref sharedCompleted))
                     .ConfigureAwait(false);
                 result.Metrics.AddRange(batch.Metrics);
                 result.RequestCount += batch.RequestCount;
@@ -159,6 +186,9 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
+            int plannedTotal = symbols.Count * Math.Max(1, exchangeList.Count);
+            int sharedCompleted = 0;
+
             using var gate = new SemaphoreSlim(parallel, parallel);
             var tasks = new List<Task>();
 
@@ -181,7 +211,9 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
                             options,
                             cancellationToken,
                             cachedTradable,
-                            oiBatch).ConfigureAwait(false);
+                            oiBatch,
+                            plannedTotal,
+                            () => Interlocked.Increment(ref sharedCompleted)).ConfigureAwait(false);
 
                         lock (syncRoot)
                         {
@@ -315,7 +347,9 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
             FundingRestFetchOptions options,
             CancellationToken cancellationToken,
             HashSet<string> cachedTradable = null,
-            OiSnapshotBatchSession oiBatch = null)
+            OiSnapshotBatchSession oiBatch = null,
+            int plannedTotal = 0,
+            Func<int> incrementCompleted = null)
         {
             var result = new FundingRestFetchResult();
 
@@ -330,6 +364,8 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
                     ?? await FetchTradableInstrumentsAsync(exchangeId, options, cancellationToken).ConfigureAwait(false);
             }
 
+            int everyN = options.ProgressEveryN > 0 ? options.ProgressEveryN : 25;
+
             foreach (string symbol in symbols)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -341,6 +377,7 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
                     {
                         // Делистнут / не листится на этой бирже — не тратим запрос на funding.
                         result.FilteredCount++;
+                        ReportProgress(options, exchangeId, plannedTotal, incrementCompleted, everyN);
                         continue;
                     }
                 }
@@ -397,9 +434,44 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
                 {
                     await Task.Delay(options.RequestDelayMs, cancellationToken).ConfigureAwait(false);
                 }
+
+                ReportProgress(options, exchangeId, plannedTotal, incrementCompleted, everyN);
             }
 
             return result;
+        }
+
+        private static void ReportProgress(
+            FundingRestFetchOptions options,
+            string exchangeId,
+            int plannedTotal,
+            Func<int> incrementCompleted,
+            int everyN)
+        {
+            if (options?.OnProgress == null || incrementCompleted == null)
+            {
+                return;
+            }
+
+            int done = incrementCompleted();
+            if (done % everyN != 0 && (plannedTotal <= 0 || done < plannedTotal))
+            {
+                return;
+            }
+
+            try
+            {
+                options.OnProgress(new FundingRestProgress
+                {
+                    ExchangeId = exchangeId,
+                    Completed = done,
+                    Total = plannedTotal
+                });
+            }
+            catch
+            {
+                // heartbeat не должен ронять fetch
+            }
         }
 
         /// <summary>
@@ -803,9 +875,26 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
             int timeoutSeconds,
             CancellationToken cancellationToken)
         {
+            // Единая точка публичного REST для всех ботов процесса: глобальный per-host троттл,
+            // чтобы суммарная частота запросов к бирже не пробила лимиты /IP (общий IP инстансов).
+            await ExchangeRestThrottle.WaitAsync(url, cancellationToken).ConfigureAwait(false);
+
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             cts.CancelAfter(TimeSpan.FromSeconds(Math.Max(timeoutSeconds, 5)));
             using HttpResponseMessage response = await HttpClient.GetAsync(url, cts.Token).ConfigureAwait(false);
+
+            // 429 Too Many Requests / 418 — зарегистрировать backoff по хосту, затем пробросить как ошибку.
+            if ((int)response.StatusCode == 429 || (int)response.StatusCode == 418)
+            {
+                TimeSpan? retryAfter = response.Headers?.RetryAfter?.Delta;
+                if (retryAfter == null && response.Headers?.RetryAfter?.Date != null)
+                {
+                    retryAfter = response.Headers.RetryAfter.Date.Value.UtcDateTime - DateTime.UtcNow;
+                }
+
+                ExchangeRestThrottle.NotifyThrottled(url, retryAfter);
+            }
+
             response.EnsureSuccessStatusCode();
             string body = await response.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
             return JsonDocument.Parse(body);
@@ -926,19 +1015,26 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
             var fetched = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
             int ok = 0;
 
-            foreach (string exchangeId in exchangeIds.Where(x => !string.IsNullOrWhiteSpace(x)))
+            // Плановое обновление каталогов инструментов — фоновая нагрузка (крупные ответы
+            // exchangeInfo/instruments-info). У funding-границы уступает бюджет хоста сигнальному
+            // сканеру/executor, чтобы не спровоцировать 429 и не «съесть» окно открытия.
+            using (ExchangeRestThrottle.BeginBackgroundScope())
+            using (ExchangeRestThrottle.BeginSource("catalog"))
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                string ex = exchangeId.Trim().ToLowerInvariant();
-
-                HashSet<string> set = await FundingRestFetcher
-                    .FetchTradableInstrumentsAsync(ex, options, cancellationToken)
-                    .ConfigureAwait(false);
-
-                if (set != null && set.Count > 0)
+                foreach (string exchangeId in exchangeIds.Where(x => !string.IsNullOrWhiteSpace(x)))
                 {
-                    fetched[ex] = set;
-                    ok++;
+                    cancellationToken.ThrowIfCancellationRequested();
+                    string ex = exchangeId.Trim().ToLowerInvariant();
+
+                    HashSet<string> set = await FundingRestFetcher
+                        .FetchTradableInstrumentsAsync(ex, options, cancellationToken)
+                        .ConfigureAwait(false);
+
+                    if (set != null && set.Count > 0)
+                    {
+                        fetched[ex] = set;
+                        ok++;
+                    }
                 }
             }
 

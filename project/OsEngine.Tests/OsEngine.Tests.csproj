@@ -23,9 +23,14 @@
     <Compile Include="..\OsEngine\Robots\CustomBots\FundingSignals\CoinGlassPlaywrightScraper.cs" Link="FundingSignals\CoinGlassPlaywrightScraper.cs" />
     <Compile Include="..\OsEngine\Robots\CustomBots\FundingSignals\PlaywrightBootstrap.cs" Link="FundingSignals\PlaywrightBootstrap.cs" />
     <Compile Include="..\OsEngine\Robots\CustomBots\FundingSignals\FundingRestFetcher.cs" Link="FundingSignals\FundingRestFetcher.cs" />
+    <Compile Include="..\OsEngine\Robots\CustomBots\FundingSignals\MarketDataHub.cs" Link="FundingSignals\MarketDataHub.cs" />
     <Compile Include="..\OsEngine\Robots\CustomBots\FundingSignals\OiSnapshotStore.cs" Link="FundingSignals\OiSnapshotStore.cs" />
     <Compile Include="..\OsEngine\Robots\CustomBots\FundingSignals\ExchangeMarketMetricsFetcher.cs" Link="FundingSignals\ExchangeMarketMetricsFetcher.cs" />
     <Compile Include="..\OsEngine\Robots\CustomBots\FundingSignals\SmartMoneyLightMetricsFetcher.cs" Link="FundingSignals\SmartMoneyLightMetricsFetcher.cs" />
     <Compile Include="..\OsEngine\Robots\CustomBots\SmartMoneyDivergenceSupport.cs" Link="SmartMoneyDivergenceSupport.cs" />
+    <Compile Include="..\OsEngine\Robots\CustomBots\PumpDumpLeadingSignalSupport.cs" Link="PumpDumpLeadingSignalSupport.cs" />
+    <Compile Include="..\OsEngine\Robots\CustomBots\PumpDumpExecutorSupport.cs" Link="PumpDumpExecutorSupport.cs" />
+    <Compile Include="..\OsEngine\Robots\CustomBots\PumpDumpSnapshotArchive.cs" Link="PumpDumpSnapshotArchive.cs" />
+    <Compile Include="..\OsEngine\Robots\CustomBots\PumpDumpCalibrationLogic.cs" Link="PumpDumpCalibrationLogic.cs" />
   </ItemGroup>
 </Project>

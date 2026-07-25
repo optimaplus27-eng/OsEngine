@@ -1,10 +1,12 @@
 # Phase 4 Runbook — Smart Money Divergence (24h paper)
 
-Операционный прогон для **SmartMoneyDivergenceScannerBot** v1.2.0 + **SmartMoneyDivergenceExecutorBot** v1.4.2.
+Операционный прогон для **SmartMoneyDivergenceScannerBot** v1.3.0 + **SmartMoneyDivergenceExecutorBot** v1.5.5.
 
 Конфигурация под **4 биржи** (Binance Futures, Bybit, OKX, BitGet) + дефолты ботов.
 
-См. также: [`README_SmartMoneyDivergence.md`](README_SmartMoneyDivergence.md), [`VERSION_SmartMoneyDivergence.txt`](VERSION_SmartMoneyDivergence.txt).
+См. также: [`README_SmartMoneyDivergence.md`](README_SmartMoneyDivergence.md), [`VERSION_SmartMoneyDivergence.txt`](VERSION_SmartMoneyDivergence.txt), [`PHASE4_SESSION.md`](PHASE4_SESSION.md).
+
+**Результат сессии 2026-07-13 → 2026-07-16:** **PASS** (paper). Детали — в `PHASE4_SESSION.md`.
 
 ---
 
@@ -18,6 +20,8 @@ Scanner (REST) → smart_money_signals.csv → Executor (paper) → UI + TradeHi
 
 **Pass:** ≥1 полный цикл `[PAPER] LONG/SHORT` → `[PAPER] CLOSED`, CSV свежий, UI корректен, нет утечек таймеров.
 
+**Сессия TEST (PASS):** confirm 2/2; multi-position paper; SL/TP/OnlyClose; restart `♻️ paper restored`; provision IsOn (v1.5.5); Exchange Catalog + Min Composite 0.45; 24h+ без crash.
+
 ---
 
 ## 1. Pre-flight (T−30 мин)
@@ -25,9 +29,17 @@ Scanner (REST) → smart_money_signals.csv → Executor (paper) → UI + TradeHi
 ### 1.1 Сборка и каталоги
 
 ```powershell
-taskkill /F /IM OsEngine.exe 2>$null
-dotnet build C:\OsEngine-master\project\OsEngine.sln
+# Только TEST-инстанс (live C:\OsEngine-master не трогать):
+cd C:\OsEngine-master` — TEST
+.\scripts\Stop-TestOsEngine.ps1
+dotnet build project\OsEngine\OsEngine.csproj -c Debug
+.\scripts\Start-TestOsEngine.ps1
 ```
+
+Или bat: `project\OsEngine\bin\Debug\start_test_osengine_robots_light.bat`  
+Или: `.\scripts\Start-SmartMoneyPhase4.ps1` (build + Start-TestOsEngine).
+
+**Не использовать** `taskkill /F /IM OsEngine.exe` — убьёт и live pricePNL.
 
 Создать каталоги (если нет):
 
@@ -269,7 +281,38 @@ OK → CONFIRM 1/2 → CONFIRM 2/2 → READY → [PAPER] LONG/SHORT
 
 ---
 
-## 8. Чеклист Phase 4 (заполнять вручную)
+## 8. Чеклист Phase 4
+
+### 8.1 Сессия 2026-07-13 → 2026-07-16 (TEST) — **PASS**
+
+```
+Дата начала: 2026-07-13   Завершение: 2026-07-16 ~04:40 UTC
+Версии: Scanner 1.3.0 / Executor 1.5.5
+Боты UI: SmScanner + SmExecutor
+
+[x] Scanner Regime=On, REST 4 биржи (Exchange Catalog)
+[x] CSV путь совпадает у scanner и executor
+[x] Scan: ~22–24 сигнала, composite ≥ 0.45
+[x] Executor Regime=On, Paper=true, Exchange Id=binance
+[x] Screener + on-demand provision (v1.5.4/1.5.5 IsOn)
+[x] Confirm 1/2 → 2/2 в логе
+[x] [PAPER] LONG (много символов)
+[x] Paper Positions / Max Open=4
+[x] [PAPER] CLOSED: SL / TP / OnlyClose
+[x] TradeHistory: smart_money_trades.csv
+[ ] Signals UI / PNL Report UI — не блокирует PASS (логика по логам)
+[x] OnlyClose: закрыл без re-entry
+[x] Restart: ♻️ paper restored (multi-position)
+[x] Smart Money unit-тесты green
+[x] 24h+ без crash / hang scan
+
+PASS / FAIL: PASS (paper)
+Заметки: smoke 0.40 снят → 0.45; live smoke не входил в Phase 4
+```
+
+Полный лог сессии: [`PHASE4_SESSION.md`](PHASE4_SESSION.md).
+
+### 8.2 Шаблон для повторного прогона
 
 ```
 Дата начала: ___________   Оператор: ___________
@@ -278,7 +321,7 @@ OK → CONFIRM 1/2 → CONFIRM 2/2 → READY → [PAPER] LONG/SHORT
 [ ] CSV путь совпадает у scanner и executor
 [ ] Первый scan: ___:___ UTC, N сигналов = ___
 [ ] Executor Regime=On, Paper=true, Exchange Id=binance
-[ ] Screener: 8 монет, bid/ask > 0
+[ ] Screener / provision: вкладки готовы
 [ ] Signals UI: статусы отображаются
 [ ] Confirm 1/2 → 2/2 в логе
 [ ] [PAPER] LONG или SHORT: символ=___ время=___
@@ -287,6 +330,7 @@ OK → CONFIRM 1/2 → CONFIRM 2/2 → READY → [PAPER] LONG/SHORT
 [ ] TradeHistory: smart_money_trades.csv запись есть
 [ ] PNL Report: сделка в таблице
 [ ] OnlyClose: закрыл без re-entry
+[ ] Restart: ♻️ paper restored
 [ ] dotnet build + Smart Money unit-тесты green
 [ ] 24h без crash / hang scan
 
@@ -300,10 +344,10 @@ PASS / FAIL: ___
 
 | Симптом | Причина | Действие |
 |---------|---------|----------|
-| `вкладка не найдена для SYMBOL` | Нет вкладки на screener executor | Добавить монету |
+| `вкладка не найдена для SYMBOL` | Нет вкладки / `IsOn=false` в SecuritiesNames | v1.5.5 provision включает IsOn; иначе Connect Binance + дождаться Securities |
 | `entry blocked: stale` | Сигнал старше 10 мин | Уменьшить Scan Interval или поднять Max Signal Age до 15 (только для теста) |
 | `entry blocked: live direction mismatch` | L/S изменился после CSV | Ожидаемо — анти-шум работает |
-| CSV пустой / 0 сигналов | Нет дивергенции на монетах | Расширить Coin List или подождать следующий scan |
+| CSV пустой / 0 сигналов | Нет дивергенции на монетах | Расширить Coin List (Phase4: 8 монет; расширенный smoke: +ADA,LTC,UNI,AAVE,APT,ARB,OP,SUI,NEAR) или подождать следующий scan |
 | CoinGlass пуст | Playwright / сеть | Fallback на Manual list |
 | `scan watchdog: abort` | Долгий REST | Увеличить Scan Hang Timeout до 30 |
 | Нет `[PAPER]` за 24h | Строгие фильтры | Проверить CSV: есть ли `exchange=binance` + composite ≥ 0.45 |

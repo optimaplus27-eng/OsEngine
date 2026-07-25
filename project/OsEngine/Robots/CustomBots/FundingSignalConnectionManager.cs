@@ -66,6 +66,23 @@ namespace OsEngine.Robots.Arbitrage
         private DateTime _lastFullEnforceScanUtc = DateTime.MinValue;
         private DateTime _lastEnforceStatsLogUtc = DateTime.MinValue;
         private bool _largeScreenerTrimWarningSent;
+        private bool _autoTrimPending;
+        private string _autoTrimReason = string.Empty;
+        private DateTime _lastAutoTrimUtc = DateTime.MinValue;
+        private static readonly TimeSpan AutoTrimThrottle = CarryTradeScreenerTrimLogic.DefaultAutoTrimThrottle;
+        private DateTime _lastStaleTabWakeUtc = DateTime.MinValue;
+        private static readonly TimeSpan StaleTabWakeThrottle = CarryTradeStaleTabWakeLogic.DefaultWakeThrottle;
+        private DateTime _lastExchangeHealthProbeUtc = DateTime.MinValue;
+        private readonly Dictionary<string, DateTime> _exchangeUnhealthySinceUtc =
+            new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, DateTime> _exchangeLastSoftWakeUtc =
+            new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, DateTime> _exchangeLastHardReconnectUtc =
+            new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, DateTime> _exchangeLastStartServerUtc =
+            new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, DateTime> _exchangeLastHealthAlertUtc =
+            new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<BotTabSimple, string> _tabWarmReasons = new Dictionary<BotTabSimple, string>();
         private DateTime _lastJournalPinAuditUtc = DateTime.MinValue;
         private DateTime _lastJournalMapLogUtc = DateTime.MinValue;
@@ -908,7 +925,7 @@ namespace OsEngine.Robots.Arbitrage
                 }
                 catch (Exception ex) when (ex is InvalidOperationException || ex is IndexOutOfRangeException)
                 {
-                    if (_bot.EnableDebugLogs.ValueBool)
+                    if (_bot.ShouldLogLegacyDebug)
                     {
                         _bot.SendBotLog($"⚠️ Journal grid refresh: {ex.Message}", LogMessageType.System);
                     }
@@ -1007,17 +1024,18 @@ namespace OsEngine.Robots.Arbitrage
                 bool wasOn = tab.EventsIsOn;
                 if (wasOn != shouldConnect)
                 {
-                    tab.EventsIsOn = shouldConnect;
                     if (shouldConnect)
                     {
+                        ForceReconnectTab(tab);
                         _enforceEventsOnTabs.Add(tab);
                     }
                     else
                     {
+                        tab.EventsIsOn = false;
                         _enforceEventsOnTabs.Remove(tab);
                     }
 
-                    if (_bot.EnableDebugLogs.ValueBool)
+                    if (_bot.ShouldLogLegacyDebug)
                     {
                         OnWarmTabConnectionChanged(tab, shouldConnect, wasOn);
                     }
@@ -1047,7 +1065,7 @@ namespace OsEngine.Robots.Arbitrage
 
             SyncFundingEventSubscriptions();
 
-            if (_bot.EnableDebugLogs.ValueBool)
+            if (_bot.ShouldLogLegacyDebug)
             {
                 TrackWarmReadyTransitions();
             }
@@ -1195,7 +1213,10 @@ namespace OsEngine.Robots.Arbitrage
             HashSet<BotTabSimple> journalTabs)
         {
             var allowed = new HashSet<BotTabSimple>();
-            _tabWarmReasons.Clear();
+            lock (_bot.Sync)
+            {
+                _tabWarmReasons.Clear();
+            }
 
             if (CarryTradeRegimeLogic.IsOnlyClose(_bot.Regime.ValueString))
             {
@@ -1790,7 +1811,7 @@ namespace OsEngine.Robots.Arbitrage
                 _shared.ConnectedTabs.Remove(tab);
             }
 
-            if (_bot.EnableDebugLogs.ValueBool)
+            if (_bot.ShouldLogLegacyDebug)
             {
                 _bot.SendBotLog(
                     $"❄️ CSV diff: отключена нога {coin} на {_screeners[screenerIdx].TabName} (нет в новом списке)",
@@ -2103,6 +2124,7 @@ namespace OsEngine.Robots.Arbitrage
                         return;
                     }
 
+                    _lastAutoTrimUtc = DateTime.UtcNow;
                     _bot.SendUserLog(
                         $"🧹 Trim screener: SecuritiesNames −{summary.SecuritiesRemoved}" +
                         (summary.SecuritiesDeduped > 0 ? $", dedup −{summary.SecuritiesDeduped}" : string.Empty) +
@@ -2120,6 +2142,55 @@ namespace OsEngine.Robots.Arbitrage
                     _bot.SendBotLog($"⚠️ Trim screener: {ex.Message}", LogMessageType.Error);
                 }
             });
+        }
+
+        /// <summary>
+        /// Запрос авто-trim после закрытия ног (выполняется, когда journal пуст — в т.ч. после Closing→Done).
+        /// </summary>
+        public void RequestAutoTrimScreener(string reason)
+        {
+            if (_shared.IsDisposed)
+            {
+                return;
+            }
+
+            _autoTrimPending = true;
+            if (!string.IsNullOrWhiteSpace(reason))
+            {
+                _autoTrimReason = reason.Trim();
+            }
+
+            TryRunPendingAutoTrim();
+        }
+
+        public void TryRunPendingAutoTrim()
+        {
+            if (_shared.IsDisposed)
+            {
+                return;
+            }
+
+            bool hasOpen = _bot.PositionLifecycle?.HasOpenCarryLegs() ?? false;
+            bool hasUnowned = _bot.PositionLifecycle?.HasUnownedCarryLegs() ?? false;
+            DateTime now = DateTime.UtcNow;
+            if (!CarryTradeScreenerTrimLogic.ShouldRunPendingAutoTrim(
+                    _autoTrimPending,
+                    hasOpen,
+                    hasUnowned,
+                    _lastAutoTrimUtc,
+                    now,
+                    AutoTrimThrottle))
+            {
+                return;
+            }
+
+            _autoTrimPending = false;
+            string reason = string.IsNullOrWhiteSpace(_autoTrimReason)
+                ? "all open legs closed"
+                : _autoTrimReason;
+            _autoTrimReason = string.Empty;
+            _bot.SendBotLog($"🧹 Auto-trim queued ({reason})", LogMessageType.System);
+            TrimScreenerToActiveCoins();
         }
 
         public void MaybeWarnLargeScreener()
@@ -3082,27 +3153,35 @@ namespace OsEngine.Robots.Arbitrage
                 {
                     cache.TimeUpdate = DateTime.UtcNow;
 
-                    if (_bot.EnableDebugLogs.ValueBool && timePinned)
+                    if (_bot.ShouldLogLegacyDebug && timePinned &&
+                        CoinNameNormalizer.TryGetTabCacheKey(
+                            securityName,
+                            _bot.SuffixesToStrip.ValueString,
+                            out string pinCoin))
                     {
-                        string pinKey = $"{securityName}@{screenerIdx}";
+                        string pinKey = $"{pinCoin}@{screenerIdx}";
                         string line =
-                            $"💰 {securityName}@{screenerIdx}: rate={funding.CurrentValue:F4}, " +
+                            $"💰 {pinCoin}@{screenerIdx}: rate={funding.CurrentValue:F4}, " +
                             $"next={cache.NextFundingTime:yyyy-MM-dd HH:mm:ss} UTC (pinned)";
                         QueueFundingPinLog(pinKey, line, nowUtc);
                     }
                 }
-                else if (_bot.EnableDebugLogs.ValueBool &&
-                         CarryTradeFundingTimeLogic.IsKnownFundingTime(funding.NextFundingTime))
+                else if (_bot.ShouldLogLegacyDebug &&
+                         CarryTradeFundingTimeLogic.IsKnownFundingTime(funding.NextFundingTime) &&
+                         CoinNameNormalizer.TryGetTabCacheKey(
+                             securityName,
+                             _bot.SuffixesToStrip.ValueString,
+                             out string debugCoin))
                 {
-                    string pinKey = $"{securityName}@{screenerIdx}";
+                    string pinKey = $"{debugCoin}@{screenerIdx}";
                     if (ShouldLogFundingPin(pinKey, nowUtc))
                     {
                         _bot.SendBotLog(
-                            $"🔍 {securityName}@{screenerIdx}: funding time unchanged (pin) next={cache.NextFundingTime:HH:mm} UTC",
+                            $"🔍 {debugCoin}@{screenerIdx}: funding time unchanged (pin) next={cache.NextFundingTime:HH:mm} UTC",
                             LogMessageType.System);
                     }
                 }
-                else if (_bot.EnableDebugLogs.ValueBool && funding.CurrentValue != 0)
+                else if (_bot.ShouldLogDebug && funding.CurrentValue != 0)
                 {
                     _bot.SendBotLog(
                         $"⚠️ {securityName}@{screenerIdx}: rate={funding.CurrentValue:F4}, NextFundingTime не готов (interval={funding.FundingIntervalHours})",
@@ -3139,13 +3218,11 @@ namespace OsEngine.Robots.Arbitrage
 
             for (int i = 0; i < _shared.FundingCaches.Count; i++)
             {
-                foreach (string key in _shared.FundingCaches[i].Keys.ToList())
-                {
-                    if (!activeCoins.Contains(key))
-                    {
-                        _shared.FundingCaches[i].Remove(key);
-                    }
-                }
+                StringLogThrottle.PruneInactiveKeys(
+                    _bot.Sync,
+                    _shared.FundingCaches[i],
+                    activeCoins,
+                    static _ => true);
             }
 
             TrimTabCaches();
@@ -3163,18 +3240,12 @@ namespace OsEngine.Robots.Arbitrage
 
         private bool ShouldLogFundingPin(string key, DateTime nowUtc)
         {
-            if (string.IsNullOrEmpty(key))
-            {
-                return false;
-            }
-
-            if (_lastFundingPinLog.TryGetValue(key, out DateTime last) && (nowUtc - last) < FundingPinLogThrottle)
-            {
-                return false;
-            }
-
-            _lastFundingPinLog[key] = nowUtc;
-            return true;
+            return StringLogThrottle.ShouldProcess(
+                _bot.Sync,
+                _lastFundingPinLog,
+                key,
+                FundingPinLogThrottle,
+                nowUtc);
         }
 
         private void BeginFundingPinBatch()
@@ -3196,7 +3267,7 @@ namespace OsEngine.Robots.Arbitrage
 
         private void QueueFundingPinLog(string pinKey, string line, DateTime nowUtc)
         {
-            if (!_bot.EnableDebugLogs.ValueBool || string.IsNullOrEmpty(line))
+            if (!_bot.ShouldLogLegacyDebug || string.IsNullOrEmpty(line))
             {
                 return;
             }
@@ -3217,7 +3288,7 @@ namespace OsEngine.Robots.Arbitrage
 
         private void FlushFundingPinBatch()
         {
-            if (!_bot.EnableDebugLogs.ValueBool || _fundingPinBatchLines.Count == 0)
+            if (!_bot.ShouldLogLegacyDebug || _fundingPinBatchLines.Count == 0)
             {
                 return;
             }
@@ -3255,19 +3326,12 @@ namespace OsEngine.Robots.Arbitrage
 
         private bool ShouldLogConnect(string key, DateTime nowUtc)
         {
-            if (string.IsNullOrEmpty(key))
-            {
-                return false;
-            }
-
-            if (_lastConnectLog.TryGetValue(key, out DateTime last) &&
-                (nowUtc - last) < CarryTradeExchangeWarmPriority.ConnectLogThrottle)
-            {
-                return false;
-            }
-
-            _lastConnectLog[key] = nowUtc;
-            return true;
+            return StringLogThrottle.ShouldProcess(
+                _bot.Sync,
+                _lastConnectLog,
+                key,
+                CarryTradeExchangeWarmPriority.ConnectLogThrottle,
+                nowUtc);
         }
 
         private void QueueConnectLog(string key, string line, DateTime nowUtc)
@@ -3314,47 +3378,22 @@ namespace OsEngine.Robots.Arbitrage
 
         private void PruneFundingPinLogKeys(HashSet<BotTabSimple> retainTabs)
         {
-            if (_lastFundingPinLog.Count == 0)
-            {
-                return;
-            }
-
-            var activeKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            for (int i = 0; i < _screeners.Count; i++)
-            {
-                foreach (var tab in SnapshotScreenerTabs(i))
-                {
-                    if (tab?.Connector == null || (retainTabs != null && !retainTabs.Contains(tab)))
-                    {
-                        continue;
-                    }
-
-                    string coin = CoinNameNormalizer.GetBaseCoinName(
-                        tab.Connector.SecurityName,
-                        _bot.SuffixesToStrip.ValueString);
-                    if (!string.IsNullOrEmpty(coin))
-                    {
-                        activeKeys.Add($"{coin}@{i}");
-                    }
-                }
-            }
-
-            foreach (string key in _lastFundingPinLog.Keys.ToList())
-            {
-                if (!activeKeys.Contains(key))
-                {
-                    _lastFundingPinLog.Remove(key);
-                }
-            }
+            StringLogThrottle.PruneInactiveKeys(
+                _bot.Sync,
+                _lastFundingPinLog,
+                BuildFundingPinLogActiveKeys(retainTabs));
         }
 
         private void PruneConnectLogKeys(HashSet<BotTabSimple> retainTabs)
         {
-            if (_lastConnectLog.Count == 0)
-            {
-                return;
-            }
+            StringLogThrottle.PruneInactiveKeys(
+                _bot.Sync,
+                _lastConnectLog,
+                BuildFundingPinLogActiveKeys(retainTabs));
+        }
 
+        private HashSet<string> BuildFundingPinLogActiveKeys(HashSet<BotTabSimple> retainTabs)
+        {
             var activeKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             for (int i = 0; i < _screeners.Count; i++)
             {
@@ -3365,23 +3404,19 @@ namespace OsEngine.Robots.Arbitrage
                         continue;
                     }
 
-                    string coin = CoinNameNormalizer.GetBaseCoinName(
-                        tab.Connector.SecurityName,
-                        _bot.SuffixesToStrip.ValueString);
-                    if (!string.IsNullOrEmpty(coin))
+                    if (!CoinNameNormalizer.TryGetTabCacheKey(
+                            tab.Connector.SecurityName,
+                            _bot.SuffixesToStrip.ValueString,
+                            out string coin))
                     {
-                        activeKeys.Add($"{coin}@{i}");
+                        continue;
                     }
+
+                    activeKeys.Add($"{coin}@{i}");
                 }
             }
 
-            foreach (string key in _lastConnectLog.Keys.ToList())
-            {
-                if (!activeKeys.Contains(key))
-                {
-                    _lastConnectLog.Remove(key);
-                }
-            }
+            return activeKeys;
         }
 
         private bool IsCoinListedOnExchange(int screenerIdx, string baseCoin)
@@ -3548,8 +3583,95 @@ namespace OsEngine.Robots.Arbitrage
             }
         }
 
+        // Fix A (offline-leg escalation): последний server-level reconnect на биржу застрявшей ноги.
+        private readonly Dictionary<string, DateTime> _offlineLegServerReconnectUtc =
+            new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+
+        private static IServer ResolveTabServer(BotTabSimple tab)
+        {
+            if (tab?.Connector == null)
+            {
+                return null;
+            }
+
+            List<IServer> servers = ServerMaster.GetServers();
+            if (servers == null)
+            {
+                return null;
+            }
+
+            for (int i = 0; i < servers.Count; i++)
+            {
+                IServer server = servers[i];
+                if (server.ServerType == tab.Connector.ServerType &&
+                    string.Equals(server.ServerNameAndPrefix, tab.Connector.ServerFullName, StringComparison.Ordinal))
+                {
+                    return server;
+                }
+            }
+
+            return null;
+        }
+
         /// <summary>
-        /// Форсированное переподключение вкладки открытой ноги (для восстановления закрытия при IsConnected=false).
+        /// Fix A: если нога с открытой позицией залипла offline дольше грейса, а exchange-level
+        /// watchdog её не поднял (одиночный неликвид &lt; 50% вкладок) — StopServer/StartServer
+        /// биржи этой ноги. Крайняя мера, throttle на биржу. Возвращает true, если reconnect запущен.
+        /// </summary>
+        public bool MaybeEscalateOfflineLegServerReconnect(BotTabSimple tab, DateTime offlineSinceUtc)
+        {
+            if (_shared.IsDisposed || tab == null)
+            {
+                return false;
+            }
+
+            IServer server = ResolveTabServer(tab);
+            if (server == null)
+            {
+                return false;
+            }
+
+            string key = !string.IsNullOrWhiteSpace(server.ServerNameAndPrefix)
+                ? server.ServerNameAndPrefix
+                : server.ServerType.ToString();
+
+            DateTime now = DateTime.UtcNow;
+            _offlineLegServerReconnectUtc.TryGetValue(key, out DateTime last);
+            if (!CarryTradeOrphanForceCloseLogic.ShouldEscalateOfflineLegServerReconnect(
+                    offlineSinceUtc,
+                    now,
+                    last,
+                    CarryTradeOrphanForceCloseLogic.OfflineLegServerReconnectAfter,
+                    CarryTradeOrphanForceCloseLogic.OfflineLegServerReconnectThrottle))
+            {
+                return false;
+            }
+
+            _offlineLegServerReconnectUtc[key] = now;
+            try
+            {
+                server.StopServer();
+                server.StartServer();
+                _bot.SendBotLog(
+                    $"🩺 Offline-leg escalation [{key}]: StopServer→StartServer " +
+                    $"(нога {tab.Connector?.SecurityName ?? tab.TabName} offline ≥" +
+                    $"{CarryTradeOrphanForceCloseLogic.OfflineLegServerReconnectAfter.TotalMinutes:F0}м, " +
+                    $"exchange-watchdog не поднял)",
+                    LogMessageType.System);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                _bot.SendBotLog(
+                    $"⚠️ Offline-leg escalation [{key}]: {ex.Message}",
+                    LogMessageType.Error);
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Форсированное переподключение вкладки: EventsIsOn + Connector.ReconnectHard
+        /// (пересоздаёт candle series / market depth после reconnect биржи).
         /// </summary>
         public void ForceReconnectTab(BotTabSimple tab)
         {
@@ -3570,6 +3692,368 @@ namespace OsEngine.Robots.Arbitrage
                     _shared.ConnectedTabs.Add(tab);
                 }
             }
+
+            try
+            {
+                tab.Connector?.ReconnectHard();
+            }
+            catch (Exception ex)
+            {
+                _bot.SendBotLog(
+                    $"⚠️ ForceReconnect {tab.Connector?.SecurityName ?? tab.TabName}: {ex.Message}",
+                    LogMessageType.Error);
+            }
+        }
+
+        /// <summary>
+        /// Разбудить warm-вкладки без стакана (OKX после WS reconnect и т.п.).
+        /// </summary>
+        /// <param name="exchangeFilter">например "okx"; null/empty — все биржи.</param>
+        /// <param name="forceWake">true — ReconnectHard по всем EventsIsOn (кнопка UI), игнор throttle.</param>
+        public int WakeStaleWarmTabs(string exchangeFilter = null, bool forceWake = false)
+        {
+            if (_shared.IsDisposed)
+            {
+                return 0;
+            }
+
+            DateTime now = DateTime.UtcNow;
+            if (!CarryTradeStaleTabWakeLogic.ShouldRunWakeCycle(
+                    forceWake,
+                    _lastStaleTabWakeUtc,
+                    now,
+                    StaleTabWakeThrottle))
+            {
+                return 0;
+            }
+
+            int woken = 0;
+            int maxTabs = CarryTradeStaleTabWakeLogic.DefaultMaxTabsPerWake;
+            if (forceWake)
+            {
+                maxTabs = Math.Max(maxTabs, 80);
+            }
+
+            for (int i = 0; i < _screeners.Count && woken < maxTabs; i++)
+            {
+                string exchangeId = GetExchangeId(i);
+                if (!CarryTradeStaleTabWakeLogic.ExchangeMatchesFilter(exchangeId, exchangeFilter))
+                {
+                    continue;
+                }
+
+                foreach (BotTabSimple tab in SnapshotScreenerTabs(i))
+                {
+                    if (tab == null || woken >= maxTabs)
+                    {
+                        break;
+                    }
+
+                    if (_shared.ManuallyDisconnectedTabs.Contains(tab))
+                    {
+                        continue;
+                    }
+
+                    if (!CarryTradeStaleTabWakeLogic.ShouldWakeTab(
+                            tab.EventsIsOn,
+                            tab.IsConnected,
+                            tab.PriceBestBid,
+                            tab.PriceBestAsk,
+                            forceWake: forceWake && tab.EventsIsOn))
+                    {
+                        continue;
+                    }
+
+                    ForceReconnectTab(tab);
+                    woken++;
+                }
+            }
+
+            if (woken > 0)
+            {
+                _lastStaleTabWakeUtc = now;
+                RebuildTabCaches();
+                string scope = string.IsNullOrWhiteSpace(exchangeFilter) ? "all" : exchangeFilter.Trim();
+                _bot.SendBotLog(
+                    $"⏰ Wake stale tabs ({scope}): ReconnectHard ×{woken}" +
+                    (forceWake ? " [force]" : string.Empty),
+                    LogMessageType.System);
+            }
+            else if (forceWake)
+            {
+                _lastStaleTabWakeUtc = now;
+                string scope = string.IsNullOrWhiteSpace(exchangeFilter) ? "all" : exchangeFilter.Trim();
+                _bot.SendBotLog(
+                    $"⏰ Wake stale tabs ({scope}): нечего будить (нет EventsIsOn / уже живы)",
+                    LogMessageType.System);
+            }
+
+            return woken;
+        }
+
+        /// <summary>
+        /// Сторож: Disconnect → StartServer; zombie Connect (пустые warm-стаканы) → soft Wake → hard Stop/Start.
+        /// Без рестарта процесса OsEngine. Throttle / state — bounded Dictionary по exchangeId.
+        /// </summary>
+        public void WatchExchangeHealth()
+        {
+            if (_shared.IsDisposed || !_bot.IsExchangeHealthWatchdogOn)
+            {
+                return;
+            }
+
+            DateTime now = DateTime.UtcNow;
+            if (!CarryTradeExchangeHealthLogic.ShouldRunProbe(
+                    _lastExchangeHealthProbeUtc,
+                    now,
+                    CarryTradeExchangeHealthLogic.DefaultProbeThrottle))
+            {
+                return;
+            }
+
+            _lastExchangeHealthProbeUtc = now;
+
+            for (int i = 0; i < _screeners.Count; i++)
+            {
+                string exchangeId = GetExchangeId(i);
+                if (string.IsNullOrEmpty(exchangeId))
+                {
+                    continue;
+                }
+
+                BotTabScreener screener = _screeners[i];
+                IServer server = ResolveScreenerServer(screener);
+                if (server == null)
+                {
+                    continue;
+                }
+
+                int eventsOn = 0;
+                int staleWarm = 0;
+                foreach (BotTabSimple tab in SnapshotScreenerTabs(i))
+                {
+                    if (tab == null || !tab.EventsIsOn)
+                    {
+                        continue;
+                    }
+
+                    eventsOn++;
+                    if (CarryTradeExchangeHealthLogic.IsWarmTabStale(
+                            tab.EventsIsOn,
+                            tab.IsConnected,
+                            tab.PriceBestBid,
+                            tab.PriceBestAsk))
+                    {
+                        staleWarm++;
+                    }
+                }
+
+                bool connected = server.ServerStatus == ServerConnectStatus.Connect;
+                bool unhealthy = connected
+                    && CarryTradeExchangeHealthLogic.IsExchangeUnhealthy(eventsOn, staleWarm);
+
+                _exchangeUnhealthySinceUtc.TryGetValue(exchangeId, out DateTime prevSince);
+                DateTime unhealthySince = CarryTradeExchangeHealthLogic.UpdateUnhealthySince(
+                    unhealthy,
+                    prevSince,
+                    now);
+                if (unhealthySince.Year > 1970)
+                {
+                    _exchangeUnhealthySinceUtc[exchangeId] = unhealthySince;
+                }
+                else
+                {
+                    _exchangeUnhealthySinceUtc.Remove(exchangeId);
+                }
+
+                _exchangeLastSoftWakeUtc.TryGetValue(exchangeId, out DateTime lastSoft);
+                _exchangeLastHardReconnectUtc.TryGetValue(exchangeId, out DateTime lastHard);
+                _exchangeLastStartServerUtc.TryGetValue(exchangeId, out DateTime lastStart);
+
+                ExchangeHealthAction action = CarryTradeExchangeHealthLogic.DecideAction(
+                    watchdogEnabled: true,
+                    serverConnected: connected,
+                    isUnhealthy: unhealthy,
+                    unhealthySinceUtc: unhealthySince,
+                    lastSoftWakeUtc: lastSoft,
+                    lastHardReconnectUtc: lastHard,
+                    lastStartServerUtc: lastStart,
+                    nowUtc: now,
+                    unhealthyBeforeSoft: CarryTradeExchangeHealthLogic.UnhealthyBeforeSoft,
+                    softToHardGrace: CarryTradeExchangeHealthLogic.SoftToHardGrace,
+                    hardReconnectThrottle: CarryTradeExchangeHealthLogic.HardReconnectThrottle,
+                    startServerThrottle: CarryTradeExchangeHealthLogic.StartServerThrottle);
+
+                if (action == ExchangeHealthAction.None)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    switch (action)
+                    {
+                        case ExchangeHealthAction.StartServer:
+                            server.StartServer();
+                            _exchangeLastStartServerUtc[exchangeId] = now;
+                            _bot.SendBotLog(
+                                $"🩺 Exchange health [{exchangeId}]: server Disconnect → StartServer",
+                                LogMessageType.System);
+                            MaybeAlertExchangeHealth(
+                                exchangeId,
+                                now,
+                                $"Exchange health [{exchangeId}]: был Disconnect → StartServer");
+                            break;
+
+                        case ExchangeHealthAction.SoftWakeTabs:
+                            // force: не ждать общего Wake throttle — биржа уже unhealthy ≥ UnhealthyBeforeSoft.
+                            int woken = WakeStaleWarmTabs(exchangeFilter: exchangeId, forceWake: true);
+                            _exchangeLastSoftWakeUtc[exchangeId] = now;
+                            _bot.SendBotLog(
+                                $"🩺 Exchange health [{exchangeId}]: soft Wake stale tabs" +
+                                $" (stale={staleWarm}/{eventsOn}, woken={woken})",
+                                LogMessageType.System);
+                            break;
+
+                        case ExchangeHealthAction.HardReconnectServer:
+                            server.StopServer();
+                            server.StartServer();
+                            _exchangeLastHardReconnectUtc[exchangeId] = now;
+                            _exchangeLastStartServerUtc[exchangeId] = now;
+                            // Следующий soft снова возможен после нового unhealthy-цикла.
+                            _exchangeLastSoftWakeUtc.Remove(exchangeId);
+                            _exchangeUnhealthySinceUtc[exchangeId] = now;
+                            _bot.SendBotLog(
+                                $"🩺 Exchange health [{exchangeId}]: HARD StopServer→StartServer" +
+                                $" (zombie Connect, stale={staleWarm}/{eventsOn})",
+                                LogMessageType.System);
+                            MaybeAlertExchangeHealth(
+                                exchangeId,
+                                now,
+                                $"Exchange health [{exchangeId}]: HARD reconnect " +
+                                $"(zombie Connect, stale warm {staleWarm}/{eventsOn})");
+                            break;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    _bot.SendBotLog(
+                        $"⚠️ Exchange health [{exchangeId}] {action}: {ex.Message}",
+                        LogMessageType.Error);
+                }
+            }
+
+            PruneExchangeHealthMaps(now);
+        }
+
+        private void MaybeAlertExchangeHealth(string exchangeId, DateTime nowUtc, string message)
+        {
+            _exchangeLastHealthAlertUtc.TryGetValue(exchangeId, out DateTime lastAlert);
+            if (!CarryTradeExchangeHealthLogic.ShouldSendUserAlert(
+                    lastAlert,
+                    nowUtc,
+                    CarryTradeExchangeHealthLogic.UserAlertThrottle))
+            {
+                return;
+            }
+
+            _exchangeLastHealthAlertUtc[exchangeId] = nowUtc;
+            _bot.SendUserLog($"🩺 {message}");
+        }
+
+        /// <summary>Последнее soft/HARD/StartServer для биржи (UTC).</summary>
+        public DateTime GetLastHealthActionUtc(string exchangeId)
+        {
+            if (string.IsNullOrWhiteSpace(exchangeId))
+            {
+                return DateTime.MinValue;
+            }
+
+            _exchangeLastSoftWakeUtc.TryGetValue(exchangeId, out DateTime soft);
+            _exchangeLastHardReconnectUtc.TryGetValue(exchangeId, out DateTime hard);
+            _exchangeLastStartServerUtc.TryGetValue(exchangeId, out DateTime start);
+            return CarryTradeExchangeHealthLogic.MaxHealthActionUtc(soft, hard, start);
+        }
+
+        /// <summary>
+        /// P2: блок нового open после health-действия или при активном REST 429 backoff на ногах.
+        /// </summary>
+        public bool ShouldBlockOpenAfterHealthOrRateLimit(
+            int longExIdx,
+            int shortExIdx,
+            DateTime nowUtc,
+            out string reason)
+        {
+            reason = string.Empty;
+            string longEx = GetExchangeId(longExIdx);
+            string shortEx = GetExchangeId(shortExIdx);
+            DateTime lastHealth = CarryTradeOpenHealthGateLogic.MaxUtc(
+                GetLastHealthActionUtc(longEx),
+                GetLastHealthActionUtc(shortEx));
+
+            if (CarryTradeOpenHealthGateLogic.ShouldBlockAfterHealthAction(
+                    lastHealth,
+                    nowUtc,
+                    CarryTradeOpenHealthGateLogic.CoolDownAfterHealthAction,
+                    out reason))
+            {
+                return true;
+            }
+
+            DateTime longUntil = DateTime.MinValue;
+            DateTime shortUntil = DateTime.MinValue;
+            bool longBackoff = !string.IsNullOrEmpty(longEx)
+                && ExchangeRestThrottle.IsInBackoff(longEx, nowUtc, out longUntil);
+            bool shortBackoff = !string.IsNullOrEmpty(shortEx)
+                && ExchangeRestThrottle.IsInBackoff(shortEx, nowUtc, out shortUntil);
+            DateTime until = CarryTradeOpenHealthGateLogic.MaxUtc(
+                longBackoff ? longUntil : DateTime.MinValue,
+                shortBackoff ? shortUntil : DateTime.MinValue);
+
+            return CarryTradeOpenHealthGateLogic.ShouldBlockWhileRateLimited(
+                longBackoff || shortBackoff,
+                until,
+                nowUtc,
+                out reason);
+        }
+
+        private void PruneExchangeHealthMaps(DateTime nowUtc)
+        {
+            // Ключи = exchangeId (~4). Prune по возрасту > 24h на случай переименования маппинга.
+            static void Prune(Dictionary<string, DateTime> map, DateTime now)
+            {
+                if (map.Count == 0)
+                {
+                    return;
+                }
+
+                List<string> drop = null;
+                foreach (KeyValuePair<string, DateTime> kv in map)
+                {
+                    if (kv.Value.Year > 1970 && (now - kv.Value) > TimeSpan.FromHours(24))
+                    {
+                        drop ??= new List<string>();
+                        drop.Add(kv.Key);
+                    }
+                }
+
+                if (drop == null)
+                {
+                    return;
+                }
+
+                for (int i = 0; i < drop.Count; i++)
+                {
+                    map.Remove(drop[i]);
+                }
+            }
+
+            Prune(_exchangeLastSoftWakeUtc, nowUtc);
+            Prune(_exchangeLastHardReconnectUtc, nowUtc);
+            Prune(_exchangeLastStartServerUtc, nowUtc);
+            Prune(_exchangeLastHealthAlertUtc, nowUtc);
+            // unhealthySince очищается при healthy; prune остаток.
+            Prune(_exchangeUnhealthySinceUtc, nowUtc);
         }
 
         public void RebuildTabCaches()
@@ -3777,7 +4261,7 @@ namespace OsEngine.Robots.Arbitrage
             }
             catch (Exception ex) when (ex is InvalidOperationException || ex is IndexOutOfRangeException)
             {
-                if (_bot.EnableDebugLogs.ValueBool)
+                if (_bot.ShouldLogLegacyDebug)
                 {
                     _bot.SendBotLog(
                         $"⚠️ Provision TryReLoadTabs {coin}@{exchangeId}: {ex.Message}",
@@ -4081,9 +4565,12 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             allowed.Add(tab);
-            if (!_tabWarmReasons.ContainsKey(tab))
+            lock (_bot.Sync)
             {
-                _tabWarmReasons[tab] = reason;
+                if (!_tabWarmReasons.ContainsKey(tab))
+                {
+                    _tabWarmReasons[tab] = reason;
+                }
             }
         }
 
@@ -4100,38 +4587,44 @@ namespace OsEngine.Robots.Arbitrage
                 ? CarryTradeSnapshotFormatting.FormatExchangeId(_bot.ExchangeIds[screenerIdx].ValueString, _screeners[screenerIdx].TabName)
                 : tab.TabName;
             string legKey = BuildLegDiagnosticKey(screenerIdx, coin);
+            string warmLogReason = null;
 
-            if (connected && !wasConnected)
+            lock (_bot.Sync)
             {
-                _tabWarmReasons.TryGetValue(tab, out string reason);
-                reason = string.IsNullOrWhiteSpace(reason) ? "selective" : reason;
-                if (!_warmLegDiagnostics.TryGetValue(legKey, out WarmLegDiagnosticState state))
+                if (connected && !wasConnected)
                 {
-                    state = new WarmLegDiagnosticState();
-                    _warmLegDiagnostics[legKey] = state;
+                    _tabWarmReasons.TryGetValue(tab, out string reason);
+                    reason = string.IsNullOrWhiteSpace(reason) ? "selective" : reason;
+                    if (!_warmLegDiagnostics.TryGetValue(legKey, out WarmLegDiagnosticState state))
+                    {
+                        state = new WarmLegDiagnosticState();
+                        _warmLegDiagnostics[legKey] = state;
+                    }
+
+                    state.Connected = true;
+                    state.Ready = false;
+                    state.ConnectedSinceUtc = DateTime.UtcNow;
+                    _coinTradeReadyLogged.Remove(coin);
+                    warmLogReason = reason;
                 }
+                else if (!connected && wasConnected)
+                {
+                    if (_warmLegDiagnostics.TryGetValue(legKey, out WarmLegDiagnosticState state))
+                    {
+                        state.Connected = false;
+                        state.Ready = false;
+                        state.ConnectedSinceUtc = DateTime.MinValue;
+                    }
 
-                state.Connected = true;
-                state.Ready = false;
-                state.ConnectedSinceUtc = DateTime.UtcNow;
-                _coinTradeReadyLogged.Remove(coin);
-
-                _bot.SendBotLog(
-                    $"🔥 WARM START {coin} {exchange} reason={reason}",
-                    LogMessageType.System);
-                return;
+                    _coinTradeReadyLogged.Remove(coin);
+                }
             }
 
-            if (!connected && wasConnected)
+            if (connected && !wasConnected && warmLogReason != null)
             {
-                if (_warmLegDiagnostics.TryGetValue(legKey, out WarmLegDiagnosticState state))
-                {
-                    state.Connected = false;
-                    state.Ready = false;
-                    state.ConnectedSinceUtc = DateTime.MinValue;
-                }
-
-                _coinTradeReadyLogged.Remove(coin);
+                _bot.SendBotLog(
+                    $"🔥 WARM START {coin} {exchange} reason={warmLogReason}",
+                    LogMessageType.System);
             }
         }
 
@@ -4147,22 +4640,31 @@ namespace OsEngine.Robots.Arbitrage
 
                 bool longReady = IsLegReady(pair.LongExIdx, coin);
                 bool shortReady = IsLegReady(pair.ShortExIdx, coin);
-                UpdateLegReadyState(pair.LongExIdx, coin, longReady);
-                UpdateLegReadyState(pair.ShortExIdx, coin, shortReady);
+                string warmReadyLog = null;
 
-                if (longReady && shortReady)
+                lock (_bot.Sync)
                 {
-                    if (_coinTradeReadyLogged.Add(coin))
+                    UpdateLegReadyState(pair.LongExIdx, coin, longReady);
+                    UpdateLegReadyState(pair.ShortExIdx, coin, shortReady);
+
+                    if (longReady && shortReady)
                     {
-                        double warmSeconds = GetCoinWarmSeconds(pair);
-                        _bot.SendBotLog(
-                            $"✅ WARM READY {coin} long={pair.LongExName} short={pair.ShortExName} after={warmSeconds:F0}s",
-                            LogMessageType.System);
+                        if (_coinTradeReadyLogged.Add(coin))
+                        {
+                            double warmSeconds = GetCoinWarmSeconds(pair);
+                            warmReadyLog =
+                                $"✅ WARM READY {coin} long={pair.LongExName} short={pair.ShortExName} after={warmSeconds:F0}s";
+                        }
+                    }
+                    else
+                    {
+                        _coinTradeReadyLogged.Remove(coin);
                     }
                 }
-                else
+
+                if (!string.IsNullOrEmpty(warmReadyLog))
                 {
-                    _coinTradeReadyLogged.Remove(coin);
+                    _bot.SendBotLog(warmReadyLog, LogMessageType.System);
                 }
             }
 
@@ -4171,7 +4673,15 @@ namespace OsEngine.Robots.Arbitrage
 
         private void PruneWarmDiagnostics()
         {
-            if (!_bot.EnableDebugLogs.ValueBool)
+            lock (_bot.Sync)
+            {
+                PruneWarmDiagnosticsCore();
+            }
+        }
+
+        private void PruneWarmDiagnosticsCore()
+        {
+            if (!_bot.ShouldLogLegacyDebug)
             {
                 if (_warmLegDiagnostics.Count > 0 || _coinTradeReadyLogged.Count > 0)
                 {

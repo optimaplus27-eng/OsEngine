@@ -15,12 +15,20 @@ namespace OsEngine.Robots.Arbitrage
     {
         private const int MinConnections = 2;
         private static readonly TimeSpan LegNotReadyLogThrottle = TimeSpan.FromMinutes(1);
+        private static readonly TimeSpan PortfolioJournalMismatchLogThrottle = TimeSpan.FromMinutes(5);
+        private static readonly TimeSpan OiEntrySkipLogThrottle = TimeSpan.FromMinutes(30);
+        private static readonly TimeSpan ThrottleMapRetention = TimeSpan.FromHours(6);
 
         private readonly FundingSignalCarryTradeBot _bot;
         private readonly FundingSignalBotSharedState _shared;
         private readonly FundingSignalConnectionManager _connections;
         private readonly FundingSignalPositionLifecycle _lifecycle;
+        private readonly object _oiEntrySkipLogSync = new object();
         private readonly Dictionary<string, DateTime> _lastLegNotReadyLog =
+            new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, DateTime> _lastPortfolioJournalMismatchLog =
+            new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, DateTime> _lastOiEntrySkipLog =
             new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
 
         public FundingSignalTradeExecutor(
@@ -82,6 +90,19 @@ namespace OsEngine.Robots.Arbitrage
                     return false;
                 }
 
+                if (_connections.ShouldBlockOpenAfterHealthOrRateLimit(
+                        targetPair.LongExIdx,
+                        targetPair.ShortExIdx,
+                        now,
+                        out string healthSkip))
+                {
+                    skipReason = healthSkip;
+                    _bot.SendBotLog(
+                        $"⛔ {targetPair.SecurityName}: открытие пропущено — {healthSkip}",
+                        LogMessageType.System);
+                    return false;
+                }
+
                 if (CarryTradeOrphanOpenGuard.ShouldBlockNewOpenForCoin(
                         targetPair.SecurityName,
                         _shared.PositionsOpened,
@@ -95,7 +116,9 @@ namespace OsEngine.Robots.Arbitrage
                 }
 
                 var openPairs = _shared.TradePairs
-                    .Where(OpenPositionConnectionPolicy.PairHasOpenLegs)
+                    .Where(p =>
+                        OpenPositionConnectionPolicy.PairHasOpenLegs(p)
+                        || CarryTradeOpeningInProgressLogic.IsOpeningInProgress(p))
                     .ToList();
 
                 bool onePerExchange = _bot.PerExchangeCoinMode.ValueString == CarryTradeCoinLimitModes.OneCoinOnly;
@@ -114,19 +137,53 @@ namespace OsEngine.Robots.Arbitrage
                     return false;
                 }
 
+                if (_bot.LimitExchangeDirectionSlots.ValueBool &&
+                    !CarryTradeExchangeDirectionSlotLogic.CanOpenPairAgainstOpen(
+                        targetPair,
+                        openPairs,
+                        out string slotSkip))
+                {
+                    skipReason = slotSkip;
+                    LogDebug($"🔍 {targetPair.SecurityName}: отсев {skipReason}");
+                    _bot.SendBotLog(
+                        $"⛔ {targetPair.SecurityName}: открытие пропущено — {skipReason}",
+                        LogMessageType.System);
+                    return false;
+                }
+
                 if (relaxAgainstOpen &&
                     CarryTradeOpenSelection.CoinAlreadyHasOpenLegs(targetPair, openPairs))
                 {
-                    skipReason = "best-pnl-with-open: монета уже с открытыми ногами";
-                    LogDebug($"🔍 {targetPair.SecurityName}: {skipReason}");
+                    skipReason = "Best PNL with open: повторный вход в монету с open legs запрещён";
+                    LogDebug($"🔍 {targetPair.SecurityName}: отсев {skipReason}");
+                    _bot.SendBotLog(
+                        $"⛔ {targetPair.SecurityName}: открытие пропущено — {skipReason}",
+                        LogMessageType.System);
+                    return false;
+                }
+
+                if (_bot.IsCoinEntryLimitBlocked(
+                        targetPair.SecurityName,
+                        DateTime.UtcNow,
+                        out string coinEntryLimitReason))
+                {
+                    skipReason = coinEntryLimitReason;
+                    LogDebug($"🔍 {targetPair.SecurityName}: отсев {skipReason}");
+                    _bot.SendBotLog(
+                        $"⛔ {targetPair.SecurityName}: открытие пропущено — {skipReason}",
+                        LogMessageType.System);
                     return false;
                 }
 
                 if (relaxAgainstOpen &&
                     TryResolveSettlementUtcForOpenGuard(targetPair, now, out DateTime settlementUtc) &&
-                    _shared.LastBestPnlBatchOpenSettlementUtc.ToUniversalTime() == settlementUtc)
+                    CarryTradeOpeningRollbackLogic.IsBestPnlSettlementSlotFull(
+                        _shared.LastBestPnlBatchOpenSettlementUtc,
+                        _shared.BestPnlOpenCountInSettlement,
+                        settlementUtc,
+                        _bot.MaxBestPnlEntriesWithOpen.ValueInt))
                 {
-                    skipReason = "best-pnl-with-open: уже 1 вход в settlement";
+                    skipReason = $"best-pnl-with-open: достигнут лимит {_bot.MaxBestPnlEntriesWithOpen.ValueInt} вход(ов) в settlement";
                     LogDebug($"🔍 {targetPair.SecurityName}: {skipReason}");
                     return false;
                 }
@@ -157,15 +214,14 @@ namespace OsEngine.Robots.Arbitrage
 
                 ExecuteOpenPositions(pairsToTrade);
 
+                if (relaxAgainstOpen &&
+                    TryResolveSettlementUtcForOpenGuard(targetPair, now, out DateTime firedSettlementUtc))
+                {
+                    RegisterBestPnlOpen(firedSettlementUtc);
+                }
+
                 if (_bot.UsePaperTrading.ValueBool)
                 {
-                    if (OpenPositionConnectionPolicy.PairHasOpenLegs(targetPair) &&
-                        relaxAgainstOpen &&
-                        TryResolveSettlementUtcForOpenGuard(targetPair, now, out DateTime paperSettlementUtc))
-                    {
-                        _shared.LastBestPnlBatchOpenSettlementUtc = paperSettlementUtc;
-                    }
-
                     return OpenPositionConnectionPolicy.PairHasOpenLegs(targetPair);
                 }
 
@@ -191,7 +247,8 @@ namespace OsEngine.Robots.Arbitrage
             DateTime targetFundingUtc,
             DateTime now,
             HashSet<string> openedCoins,
-            Dictionary<string, string> skippedReasons)
+            Dictionary<string, string> skippedReasons,
+            HashSet<string> bookRejectedCoins)
         {
             if (pairsInSettlement == null || pairsInSettlement.Count == 0 || _shared.IsDisposed)
             {
@@ -221,11 +278,14 @@ namespace OsEngine.Robots.Arbitrage
                 _lifecycle.WireSignalTabs();
 
                 var openPairs = _shared.TradePairs
-                    .Where(OpenPositionConnectionPolicy.PairHasOpenLegs)
+                    .Where(p =>
+                        OpenPositionConnectionPolicy.PairHasOpenLegs(p)
+                        || CarryTradeOpeningInProgressLogic.IsOpeningInProgress(p))
                     .ToList();
 
                 bool onePerExchange = _bot.PerExchangeCoinMode.ValueString == CarryTradeCoinLimitModes.OneCoinOnly;
                 bool oneGlobal = _bot.GlobalCoinMode.ValueString == CarryTradeCoinLimitModes.OneCoinOnly;
+                // OpeningInProgress тоже «занятость»: иначе Best PNL with open пускает 2-й вход, пока 1-й ещё в fill.
                 bool relaxAgainstOpen = _bot.AllowBestPnlWithOpenPosition.ValueBool && openPairs.Count > 0;
 
                 var passed = new List<CarryTradeOpenCandidate>();
@@ -236,11 +296,26 @@ namespace OsEngine.Robots.Arbitrage
                         continue;
                     }
 
+                    if (bookRejectedCoins != null && bookRejectedCoins.Contains(coin))
+                    {
+                        continue;
+                    }
+
                     if (CarryTradeOpeningInProgressLogic.BlocksNewEntry(pair))
                     {
                         skippedReasons[coin] = CarryTradeOpeningInProgressLogic.IsOpeningInProgress(pair)
                             ? "ожидание подтверждения ног"
                             : "уже открыта";
+                        continue;
+                    }
+
+                    if (_connections.ShouldBlockOpenAfterHealthOrRateLimit(
+                            pair.LongExIdx,
+                            pair.ShortExIdx,
+                            now,
+                            out string healthSkip))
+                    {
+                        skippedReasons[coin] = healthSkip;
                         continue;
                     }
 
@@ -272,6 +347,16 @@ namespace OsEngine.Robots.Arbitrage
                         continue;
                     }
 
+                    if (_bot.LimitExchangeDirectionSlots.ValueBool &&
+                        !CarryTradeExchangeDirectionSlotLogic.CanOpenPairAgainstOpen(
+                            pair,
+                            openPairs,
+                            out string slotSkip))
+                    {
+                        skippedReasons[coin] = slotSkip;
+                        continue;
+                    }
+
                     if (!TryBuildOpenCandidate(pair, out CarryTradeOpenCandidate candidate, out string buildSkipReason))
                     {
                         if (!string.IsNullOrEmpty(buildSkipReason))
@@ -290,7 +375,16 @@ namespace OsEngine.Robots.Arbitrage
                     return;
                 }
 
-                List<CarryTradePair> ranked = SelectPairsToOpen(passed);
+                string priorityMode = _bot.PriorityMode.ValueString;
+                bool isBestPnlMode = priorityMode == CarryTradeOpenPriorityModes.Pnl;
+                List<CarryTradePair> ranked = isBestPnlMode
+                    ? CarryTradeOpenSelection.SelectBestPnlWithBookLiquidityWalk(
+                        passed,
+                        bookRejectedCoins,
+                        skippedReasons,
+                        onePerExchange,
+                        relaxAgainstOpen || oneGlobal)
+                    : SelectPairsToOpen(passed);
 
                 if (relaxAgainstOpen)
                 {
@@ -327,6 +421,14 @@ namespace OsEngine.Robots.Arbitrage
                     selected.Add(pair);
                 }
 
+                if (_bot.LimitExchangeDirectionSlots.ValueBool)
+                {
+                    selected = CarryTradeExchangeDirectionSlotLogic.FilterPairsByDirectionSlots(
+                        selected,
+                        openPairs,
+                        skippedReasons);
+                }
+
                 RecordBatchPrioritySkips(passed, selected, skippedReasons, openedCoins);
 
                 if (selected.Count == 0)
@@ -334,7 +436,6 @@ namespace OsEngine.Robots.Arbitrage
                     return;
                 }
 
-                string priorityMode = _bot.PriorityMode.ValueString;
                 string queue = priorityMode == CarryTradeOpenPriorityModes.Pnl
                     ? string.Join(
                         " | ",
@@ -423,14 +524,19 @@ namespace OsEngine.Robots.Arbitrage
             Dictionary<string, string> skippedReasons)
         {
             DateTime settlementUtc = targetFundingUtc.ToUniversalTime();
-            if (_shared.LastBestPnlBatchOpenSettlementUtc.ToUniversalTime() == settlementUtc)
+            if (CarryTradeOpeningRollbackLogic.IsBestPnlSettlementSlotFull(
+                    _shared.LastBestPnlBatchOpenSettlementUtc,
+                    _shared.BestPnlOpenCountInSettlement,
+                    settlementUtc,
+                    _bot.MaxBestPnlEntriesWithOpen.ValueInt))
             {
                 foreach (CarryTradeOpenCandidate candidate in passed)
                 {
                     if (CarryTradePairCoinGuard.TryGetCoin(candidate.Pair, out string coin) &&
                         !openedCoins.Contains(coin))
                     {
-                        skippedReasons[coin] = "best-pnl-with-open: уже 1 вход в settlement";
+                        skippedReasons[coin] =
+                            $"best-pnl-with-open: достигнут лимит {_bot.MaxBestPnlEntriesWithOpen.ValueInt} вход(ов) в settlement";
                     }
                 }
 
@@ -457,6 +563,19 @@ namespace OsEngine.Robots.Arbitrage
                 return;
             }
 
+            if (_bot.LimitExchangeDirectionSlots.ValueBool &&
+                !CarryTradeExchangeDirectionSlotLogic.CanOpenPairAgainstOpen(
+                    winner,
+                    openPairs,
+                    out string slotSkip))
+            {
+                skippedReasons[winnerCoin] = slotSkip;
+                _bot.SendBotLog(
+                    $"⛔ Best PNL with open: {winner.SecurityName} — открытие пропущено — {slotSkip}",
+                    LogMessageType.System);
+                return;
+            }
+
             var selected = new List<CarryTradePair> { winner };
             RecordBatchPrioritySkips(passed, selected, skippedReasons, openedCoins);
 
@@ -465,25 +584,36 @@ namespace OsEngine.Robots.Arbitrage
                      string.Equals(c.Pair.SecurityName, winner.SecurityName, StringComparison.OrdinalIgnoreCase));
             decimal winnerPnl = winnerCandidate?.Pnl ?? winner.EstimatedPnl;
 
+            int maxEntries = Math.Max(1, _bot.MaxBestPnlEntriesWithOpen.ValueInt);
+            int entryNoInSettlement = CarryTradeOpeningRollbackLogic.IsBestPnlSettlementSlotTaken(
+                _shared.LastBestPnlBatchOpenSettlementUtc, settlementUtc)
+                ? _shared.BestPnlOpenCountInSettlement + 1
+                : 1;
             _bot.SendBotLog(
                 $"⭐ Settlement {settlementUtc:HH:mm} UTC — batch {passed.Count}/{pairsInSettlementCount} " +
-                $"прошли фильтры; relaxed Best PNL with open → 1 вход: {winner.SecurityName} pnl={winnerPnl:F3}%",
+                $"прошли фильтры; relaxed Best PNL with open → вход {entryNoInSettlement}/{maxEntries}: {winner.SecurityName} pnl={winnerPnl:F3}%",
                 LogMessageType.System);
             _bot.SendBotLog(
-                $"🔓 Best PNL with open: разрешён 1 вход — {winner.SecurityName} pnl={winnerPnl:F3}%",
+                $"🔓 Best PNL with open: разрешён вход {entryNoInSettlement}/{maxEntries} — {winner.SecurityName} pnl={winnerPnl:F3}%",
                 LogMessageType.System);
             _bot.SendBotLog(
                 $"✅ {winner.SecurityName} PNL {winnerPnl:F3}% — готова к открытию (batch)",
                 LogMessageType.System);
 
+            winner.IsBestPnlEntry = true;
             ExecuteOpenPositions(selected);
+
+            // Слот settlement занимаем сразу при submit ордеров. Раньше live-path при
+            // OpeningInProgress выходил без метки → следующий poll (~9с) пускал лишний вход.
+            // Счётчик: до maxEntries входов за settlement (следующие монеты — на последующих поллингах,
+            // т.к. уже открытые исключаются из passed/ranked ещё до этого метода).
+            RegisterBestPnlOpen(settlementUtc);
+            openedCoins.Add(winnerCoin);
 
             if (_bot.UsePaperTrading.ValueBool)
             {
                 if (OpenPositionConnectionPolicy.PairHasOpenLegs(winner))
                 {
-                    openedCoins.Add(winnerCoin);
-                    _shared.LastBestPnlBatchOpenSettlementUtc = settlementUtc;
                     _shared.PositionsOpened = _lifecycle.HasOpenCarryLegs();
                     if (_shared.PositionOpenTime == DateTime.MinValue)
                     {
@@ -652,6 +782,137 @@ namespace OsEngine.Robots.Arbitrage
                     _bot.SavePairsTable();
                 }
             }
+
+            AuditOpenPairsPortfolioJournalMatch(now);
+            PruneThrottleMaps(now);
+        }
+
+        private void PruneThrottleMaps(DateTime nowUtc)
+        {
+            PruneOlderThan(_lastLegNotReadyLog, nowUtc, ThrottleMapRetention);
+            PruneOlderThan(_lastPortfolioJournalMismatchLog, nowUtc, ThrottleMapRetention);
+            lock (_oiEntrySkipLogSync)
+            {
+                PruneOlderThan(_lastOiEntrySkipLog, nowUtc, ThrottleMapRetention);
+            }
+        }
+
+        private static void PruneOlderThan(Dictionary<string, DateTime> map, DateTime nowUtc, TimeSpan retention)
+        {
+            if (map == null || map.Count == 0)
+            {
+                return;
+            }
+
+            List<string> stale = null;
+            foreach (KeyValuePair<string, DateTime> kv in map)
+            {
+                if ((nowUtc - kv.Value) > retention)
+                {
+                    stale ??= new List<string>();
+                    stale.Add(kv.Key);
+                }
+            }
+
+            if (stale == null)
+            {
+                return;
+            }
+
+            for (int i = 0; i < stale.Count; i++)
+            {
+                map.Remove(stale[i]);
+            }
+        }
+
+        /// <summary>
+        /// Poll: алерт portfolio≠journal для открытых пар (throttled).
+        /// </summary>
+        public void AuditOpenPairsPortfolioJournalMatch(DateTime nowUtc)
+        {
+            if (_shared.IsDisposed || _bot.UsePaperTrading.ValueBool)
+            {
+                return;
+            }
+
+            List<CarryTradePair> openPairs;
+            lock (_bot.Sync)
+            {
+                openPairs = _shared.TradePairs
+                    .Where(OpenPositionConnectionPolicy.PairHasOpenLegs)
+                    .ToList();
+            }
+
+            foreach (CarryTradePair pair in openPairs)
+            {
+                if (!CarryTradePairCoinGuard.TryGetCoin(pair, out string coin))
+                {
+                    continue;
+                }
+
+                // In-flight open + board lag после confirm: journal уже Open, PositionsOnBoard ещё 0.
+                if (CarryTradeOpeningInProgressLogic.IsOpeningInProgress(pair) ||
+                    CarryTradeOpeningRollbackLogic.ShouldSkipPortfolioJournalAuditPostOpen(
+                        pair.EntryTime,
+                        nowUtc))
+                {
+                    continue;
+                }
+
+                Position longPos = pair.PosLong > 0
+                    ? ResolvePositionByNumber(pair.LongExIdx, pair.SecurityName, pair.PosLong)
+                    : null;
+                Position shortPos = pair.PosShort > 0
+                    ? ResolvePositionByNumber(pair.ShortExIdx, pair.SecurityName, pair.PosShort)
+                    : null;
+
+                _connections.ResolvePairTabs(pair, out BotTabSimple tLong, out BotTabSimple tShort);
+                decimal longJournal = longPos != null
+                    && !CarryTradeOpeningRollbackLogic.IsJournalLegFullyClosed((int)longPos.State)
+                    ? Math.Abs(longPos.OpenVolume)
+                    : 0m;
+                decimal shortJournal = shortPos != null
+                    && !CarryTradeOpeningRollbackLogic.IsJournalLegFullyClosed((int)shortPos.State)
+                    ? Math.Abs(shortPos.OpenVolume)
+                    : 0m;
+
+                bool longBoardOk = TryReadPortfolioLegResidual(tLong, isLong: true, out decimal longPortfolio);
+                bool shortBoardOk = TryReadPortfolioLegResidual(tShort, isLong: false, out decimal shortPortfolio);
+                if (CarryTradeOpeningRollbackLogic.ShouldSkipPortfolioJournalAudit(longBoardOk, shortBoardOk))
+                {
+                    continue;
+                }
+
+                if (!CarryTradeOpeningRollbackLogic.IsPortfolioJournalMismatch(
+                        longJournal,
+                        shortJournal,
+                        longPortfolio,
+                        shortPortfolio))
+                {
+                    continue;
+                }
+
+                string throttleKey = coin + "|portfolio≠journal|" + (pair.UniqueComment ?? string.Empty);
+                if (!StringLogThrottle.ShouldProcess(
+                        _bot.Sync,
+                        _lastPortfolioJournalMismatchLog,
+                        throttleKey,
+                        PortfolioJournalMismatchLogThrottle,
+                        nowUtc))
+                {
+                    continue;
+                }
+
+                _bot.SendBotLog(
+                    CarryTradeOpeningRollbackLogic.FormatPortfolioJournalMismatchAlert(
+                        coin,
+                        pair.UniqueComment,
+                        longJournal,
+                        shortJournal,
+                        longPortfolio,
+                        shortPortfolio),
+                    LogMessageType.Error);
+            }
         }
 
         public bool TryConfirmRegisteredOpen(CarryTradePair pair, out string reason)
@@ -663,6 +924,7 @@ namespace OsEngine.Robots.Arbitrage
             {
                 case CarryTradeOpeningConfirmLogic.ConfirmStatus.Confirmed:
                     CarryTradeOpeningInProgressLogic.ConfirmOpen(pair);
+                    LogRealizedOpenSlippage(pair, longPos, shortPos);
                     return true;
 
                 case CarryTradeOpeningConfirmLogic.ConfirmStatus.VolumeMismatch:
@@ -675,6 +937,39 @@ namespace OsEngine.Robots.Arbitrage
 
                 default:
                     return false;
+            }
+        }
+
+        // Реализованное проскальзывание входа (факт EntryPrice ног vs опорная ask/bid) + толеранс из UI.
+        // Пишется один раз на пару при подтверждении открытия — сбор статистики для оптимизации.
+        private void LogRealizedOpenSlippage(CarryTradePair pair, Position longPos, Position shortPos)
+        {
+            if (pair == null || pair.SlippageLogged)
+            {
+                return;
+            }
+
+            decimal fillLong = longPos?.EntryPrice ?? 0m;
+            decimal fillShort = shortPos?.EntryPrice ?? 0m;
+
+            // В paper-режиме реальных fill-цен нет — статистику собираем только на live-исполнении.
+            if (fillLong <= 0m && fillShort <= 0m)
+            {
+                return;
+            }
+
+            CarryTradeOpenSlippage slippage = CarryTradeOpenSlippageLog.Measure(
+                pair.EntryPriceLong,
+                fillLong,
+                pair.EntryPriceShort,
+                fillShort,
+                _bot.SlippagePct.ValueDecimal);
+
+            string line = CarryTradeOpenSlippageLog.Format(pair.SecurityName, slippage);
+            if (!string.IsNullOrEmpty(line))
+            {
+                _bot.SendBotLog(line, LogMessageType.System);
+                pair.SlippageLogged = true;
             }
         }
 
@@ -847,6 +1142,8 @@ namespace OsEngine.Robots.Arbitrage
                 ? ResolvePositionByNumber(isLong ? pair.LongExIdx : pair.ShortExIdx, pair.SecurityName, posNumber)
                 : null;
 
+            bool protectForeign = TryResolveForeignOpenComment(pair, out string foreignComment);
+
             if (pos != null && !CarryTradeOpeningRollbackLogic.IsJournalLegFullyClosed((int)pos.State))
             {
                 TryRollbackRegisteredLeg(
@@ -854,7 +1151,21 @@ namespace OsEngine.Robots.Arbitrage
                     isLong,
                     CarryTradeOpeningRollbackLogic.ResidualSweepCloseSignal,
                     pos,
-                    portfolioResidual);
+                    portfolioResidual,
+                    protectForeign,
+                    foreignComment);
+                return;
+            }
+
+            if (CarryTradeOpeningRollbackLogic.ShouldSkipPortfolioResidualSweep(protectForeign))
+            {
+                _bot.SendBotLog(
+                    CarryTradeOpeningRollbackLogic.FormatResidualSweepBlockedAlert(
+                        pair.SecurityName,
+                        foreignComment,
+                        isLong,
+                        portfolioResidual),
+                    LogMessageType.Error);
                 return;
             }
 
@@ -867,6 +1178,70 @@ namespace OsEngine.Robots.Arbitrage
                 $"🧹 {pair.SecurityName}: post-rollback sweep {(isLong ? "long" : "short")} " +
                 $"residual={portfolioResidual:F4} ({closeSignal})",
                 LogMessageType.System);
+        }
+
+        private bool TryResolveForeignOpenComment(CarryTradePair pair, out string foreignComment)
+        {
+            foreignComment = null;
+            if (pair == null || !CarryTradePairCoinGuard.TryGetCoin(pair, out string coin))
+            {
+                return false;
+            }
+
+            List<(string UniqueComment, string Coin, bool HasOpenLegs)> pairCandidates;
+            lock (_bot.Sync)
+            {
+                pairCandidates = new List<(string, string, bool)>(_shared.TradePairs.Count);
+                foreach (CarryTradePair other in _shared.TradePairs)
+                {
+                    if (other == null || !CarryTradePairCoinGuard.TryGetCoin(other, out string otherCoin))
+                    {
+                        continue;
+                    }
+
+                    bool hasOpen =
+                        OpenPositionConnectionPolicy.PairHasOpenLegs(other)
+                        || CarryTradeOpeningInProgressLogic.IsOpeningInProgress(other);
+                    pairCandidates.Add((other.UniqueComment ?? string.Empty, otherCoin, hasOpen));
+                }
+            }
+
+            if (CarryTradeOpeningRollbackLogic.TryGetOtherOpenCommentOnCoin(
+                    pair.UniqueComment,
+                    coin,
+                    pairCandidates,
+                    out foreignComment))
+            {
+                return true;
+            }
+
+            var legs = new List<(string SignalTypeOpen, bool IsLive)>();
+            foreach (BotTabSimple candidateTab in _connections.EnumerateAllScreenerTabs())
+            {
+                if (candidateTab?.PositionsAll == null)
+                {
+                    continue;
+                }
+
+                foreach (Position live in CarryTradeJournalSnapshot.SnapshotPositions(candidateTab.PositionsAll))
+                {
+                    if (live == null)
+                    {
+                        continue;
+                    }
+
+                    bool isLive = live.State == PositionStateType.Open
+                        || live.State == PositionStateType.Opening
+                        || live.State == PositionStateType.Closing;
+                    legs.Add((live.SignalTypeOpen ?? string.Empty, isLive));
+                }
+            }
+
+            return CarryTradeOpeningRollbackLogic.TryGetOtherOpenCommentFromLegs(
+                pair.UniqueComment,
+                coin,
+                legs,
+                out foreignComment);
         }
 
         private static void FlattenMarketExposure(
@@ -892,12 +1267,12 @@ namespace OsEngine.Robots.Arbitrage
 
         private static List<PortfolioLegBoardRow> ReadPortfolioBoardRows(BotTabSimple tab)
         {
-            var rows = new List<PortfolioLegBoardRow>();
             if (tab?.PositionsOnBoard == null)
             {
-                return rows;
+                return null;
             }
 
+            var rows = new List<PortfolioLegBoardRow>();
             foreach (PositionOnBoard pob in tab.PositionsOnBoard)
             {
                 if (pob == null)
@@ -915,11 +1290,69 @@ namespace OsEngine.Robots.Arbitrage
             return rows;
         }
 
+        /// <summary>
+        /// Доска вкладки; при null PositionsOnBoard (reconnect / Security=null) — fallback на Portfolio.
+        /// false = доска недоступна (не трактовать как p=0).
+        /// </summary>
+        private static bool TryReadPortfolioLegResidual(BotTabSimple tab, bool isLong, out decimal residual)
+        {
+            residual = 0m;
+            if (tab == null)
+            {
+                return false;
+            }
+
+            string securityName = tab.Security?.Name;
+            if (string.IsNullOrWhiteSpace(securityName))
+            {
+                securityName = tab.Connector?.SecurityName;
+            }
+
+            List<PortfolioLegBoardRow> rows = ReadPortfolioBoardRows(tab);
+            if (rows != null && rows.Count > 0)
+            {
+                residual = CarryTradeOpeningRollbackLogic.ReadPortfolioResidualVolume(
+                    rows, isLong, securityName);
+                return true;
+            }
+
+            // PositionsOnBoard == null при Security/Portfolio null → не шумим p=0.
+            // Fallback: полный Portfolio.GetPositionOnBoard с фильтром по имени инструмента.
+            if (tab.Portfolio == null || string.IsNullOrWhiteSpace(securityName))
+            {
+                return false;
+            }
+
+            List<PositionOnBoard> all = tab.Portfolio.GetPositionOnBoard();
+            if (all == null)
+            {
+                return false;
+            }
+
+            var fallback = new List<PortfolioLegBoardRow>(all.Count);
+            for (int i = 0; i < all.Count; i++)
+            {
+                PositionOnBoard pob = all[i];
+                if (pob == null || pob.ValueCurrent == 0m)
+                {
+                    continue;
+                }
+
+                fallback.Add(new PortfolioLegBoardRow
+                {
+                    SecurityNameCode = pob.SecurityNameCode ?? string.Empty,
+                    ValueCurrent = pob.ValueCurrent
+                });
+            }
+
+            residual = CarryTradeOpeningRollbackLogic.ReadPortfolioResidualVolume(
+                fallback, isLong, securityName);
+            return true;
+        }
+
         private static decimal ReadPortfolioLegResidual(BotTabSimple tab, bool isLong)
         {
-            return CarryTradeOpeningRollbackLogic.ReadPortfolioResidualVolume(
-                ReadPortfolioBoardRows(tab),
-                isLong);
+            return TryReadPortfolioLegResidual(tab, isLong, out decimal residual) ? residual : 0m;
         }
 
         private static bool PositionHasActiveOpenOrder(Position position)
@@ -1044,6 +1477,26 @@ namespace OsEngine.Robots.Arbitrage
             Position pos,
             decimal portfolioResidual)
         {
+            bool protectForeign = TryResolveForeignOpenComment(pair, out string foreignComment);
+            TryRollbackRegisteredLeg(
+                pair,
+                isLong,
+                closeSignal,
+                pos,
+                portfolioResidual,
+                protectForeign,
+                foreignComment);
+        }
+
+        private void TryRollbackRegisteredLeg(
+            CarryTradePair pair,
+            bool isLong,
+            string closeSignal,
+            Position pos,
+            decimal portfolioResidual,
+            bool protectForeignPortfolioResidual,
+            string foreignComment)
+        {
             if (pair == null || pos == null)
             {
                 return;
@@ -1064,15 +1517,37 @@ namespace OsEngine.Robots.Arbitrage
 
             decimal closeVolume = CarryTradeOpeningRollbackLogic.ResolveRollbackCloseVolume(
                 pos.OpenVolume,
-                portfolioResidual);
+                portfolioResidual,
+                protectForeignPortfolioResidual);
             if (closeVolume <= 0m)
             {
                 return;
             }
 
+            if (protectForeignPortfolioResidual
+                && Math.Abs(portfolioResidual) > Math.Abs(pos.OpenVolume))
+            {
+                _bot.SendBotLog(
+                    CarryTradeOpeningRollbackLogic.FormatResidualSweepBlockedAlert(
+                        pair.SecurityName,
+                        foreignComment,
+                        isLong,
+                        portfolioResidual)
+                    + $"; откат journal-ноги #{posNumber} vol={closeVolume:F4} (без portfolio sweep)",
+                    LogMessageType.Error);
+            }
+
             try
             {
-                tab.CloseAtMarket(pos, closeVolume, closeSignal);
+                _lifecycle.SubmitCloseOrder(
+                    tab,
+                    pos,
+                    closeSignal,
+                    closeVolume,
+                    forceMarket: false,
+                    closingSinceUtc: pair.OpenRollbackAttemptedUtc != DateTime.MinValue
+                        ? pair.OpenRollbackAttemptedUtc
+                        : DateTime.UtcNow);
             }
             catch (Exception ex)
             {
@@ -1209,6 +1684,22 @@ namespace OsEngine.Robots.Arbitrage
             bool oneGlobal = _bot.GlobalCoinMode.ValueString == CarryTradeCoinLimitModes.OneCoinOnly;
             var selected = CarryTradeOpenSelection.ApplyCoinLimits(sorted, onePerExchange, oneGlobal);
 
+            if (_bot.LimitExchangeDirectionSlots.ValueBool)
+            {
+                var openPairs = _shared.TradePairs
+                    .Where(p =>
+                        OpenPositionConnectionPolicy.PairHasOpenLegs(p)
+                        || CarryTradeOpeningInProgressLogic.IsOpeningInProgress(p))
+                    .ToList();
+                int beforeSlots = selected.Count;
+                selected = CarryTradeExchangeDirectionSlotLogic.ApplyDirectionSlots(selected, openPairs);
+                if (selected.Count < beforeSlots)
+                {
+                    LogDebug(
+                        $"🔍 Exchange direction slots 1L+1S: {selected.Count}/{beforeSlots} пар после слотов");
+                }
+            }
+
             if (oneGlobal && sorted.Count > 0)
             {
                 string bestCoin = sorted[0].Pair.SecurityName;
@@ -1332,6 +1823,24 @@ namespace OsEngine.Robots.Arbitrage
                 return false;
             }
 
+            if (_bot.ShouldBlockEntryByOiCascade(pair, tLong, tShort, out string oiEntryReason))
+            {
+                if (StringLogThrottle.ShouldProcess(
+                        _oiEntrySkipLogSync,
+                        _lastOiEntrySkipLog,
+                        pair.SecurityName,
+                        OiEntrySkipLogThrottle,
+                        DateTime.UtcNow))
+                {
+                    _bot.SendBotLog(
+                        $"⛔ {pair.SecurityName}: фильтр OI Cascade Entry — {oiEntryReason}",
+                        LogMessageType.System);
+                }
+
+                skipReason = oiEntryReason;
+                return false;
+            }
+
             if (CarryTradeEntrySpreadFilterLogic.ShouldBlockEntry(
                     _bot.EnableMaxEntryPriceSpreadFilter.ValueBool,
                     _bot.MaxEntryPriceSpreadPct.ValueDecimal,
@@ -1345,6 +1854,95 @@ namespace OsEngine.Robots.Arbitrage
                     LogMessageType.System);
                 skipReason = $"спред цены {entrySpreadPct:F3}% выше лимита";
                 return false;
+            }
+
+            bool isTradFi = _bot.IsTradFiCoinForHistory(pair.SecurityName);
+            if (isTradFi)
+            {
+                _bot.GetTradFiOpenCounts(pair, out int openTradFiCount, out int otherOpenPairsCount);
+                string longExId = _bot.ResolveExchangeIdByScreenerIndex(pair.LongExIdx);
+                string shortExId = _bot.ResolveExchangeIdByScreenerIndex(pair.ShortExIdx);
+                if (!TradFiTradabilityGate.CanEnterTradFi(
+                        _bot.IsSkipTradFiPerpsOn,
+                        isTradFiCoin: true,
+                        isCommodity: _bot.IsCommodityTradFiCoin(pair.SecurityName),
+                        nowUtc: DateTime.UtcNow,
+                        bufferAfterOpenMinutes: _bot.TradFiEntryBufferAfterOpenMin.ValueInt,
+                        bufferBeforeCloseMinutes: _bot.TradFiEntryBufferBeforeCloseMin.ValueInt,
+                        openTradFiCount: openTradFiCount,
+                        maxTradFiOpenPositions: _bot.MaxTradFiOpenPositions.ValueInt,
+                        otherOpenPairsCount: otherOpenPairsCount,
+                        blockTradFiWhenAnyOpen: false,
+                        longExchangeId: longExId,
+                        shortExchangeId: shortExId,
+                        out string tradFiReason))
+                {
+                    _bot.SendBotLog(
+                        $"⛔ {pair.SecurityName}: TradFi gate — {tradFiReason}",
+                        LogMessageType.System);
+                    skipReason = tradFiReason;
+                    return false;
+                }
+
+                if (TradFiTradabilityGate.ShouldBlockByTradFiSpread(
+                        isTradFiCoin: true,
+                        skipTradFiPerps: _bot.IsSkipTradFiPerpsOn,
+                        tradFiMaxEntryPriceSpreadPct: _bot.TradFiMaxEntryPriceSpreadPct.ValueDecimal,
+                        askLong,
+                        bidShort,
+                        out decimal tradFiSpreadPct,
+                        out string tradFiSpreadReason))
+                {
+                    _bot.SendBotLog(
+                        $"⛔ {pair.SecurityName}: TradFi Max Entry Spread — {tradFiSpreadReason}",
+                        LogMessageType.System);
+                    skipReason = $"TradFi спред {tradFiSpreadPct:F3}% выше лимита";
+                    return false;
+                }
+
+                bool longClosed = tLong?.Security?.State == SecurityStateType.Close;
+                bool shortClosed = tShort?.Security?.State == SecurityStateType.Close;
+                if (TradFiTradabilityGate.ShouldBlockByLegNotTrading(
+                        isTradFiCoin: true,
+                        longClosed,
+                        shortClosed,
+                        out string notTradingReason))
+                {
+                    _bot.SendBotLog(
+                        $"⛔ {pair.SecurityName}: TradFi gate — {notTradingReason}",
+                        LogMessageType.System);
+                    skipReason = notTradingReason;
+                    return false;
+                }
+
+                bool longActiv = tLong?.Security?.State == SecurityStateType.Activ;
+                bool shortActiv = tShort?.Security?.State == SecurityStateType.Activ;
+                bool longUnknown = tLong?.Security == null
+                    || tLong.Security.State == SecurityStateType.UnKnown;
+                bool shortUnknown = tShort?.Security == null
+                    || tShort.Security.State == SecurityStateType.UnKnown;
+                bool longBookOk = TradFiTradabilityGate.IsTabBookOk(
+                    tLong?.PriceBestBid ?? 0m,
+                    tLong?.PriceBestAsk ?? 0m);
+                bool shortBookOk = TradFiTradabilityGate.IsTabBookOk(
+                    tShort?.PriceBestBid ?? 0m,
+                    tShort?.PriceBestAsk ?? 0m);
+                if (TradFiTradabilityGate.ShouldBlockByLegsNotActivAndBook(
+                        isTradFiCoin: true,
+                        longActiv,
+                        shortActiv,
+                        longUnknown,
+                        shortUnknown,
+                        longBookOk,
+                        shortBookOk,
+                        out string activBookReason))
+                {
+                    _bot.SendBotLog(
+                        $"⛔ {pair.SecurityName}: TradFi gate — {activBookReason}",
+                        LogMessageType.System);
+                    skipReason = activBookReason;
+                    return false;
+                }
             }
 
             if (!_bot.TryGetPairVolume(tLong, tShort, out decimal volume, out string volumeReason))
@@ -1395,8 +1993,15 @@ namespace OsEngine.Robots.Arbitrage
 
             var pnl = CalculatePairPnlWithFees(pair, volume, tLong, tShort);
             pair.EstimatedPnl = pnl;
+            pair.EntryForecastPnlPct = pnl;
+            pair.EntryLsAccountsShort = pair.LsRatioAccountsShort;
+            pair.IsTradFiEntry = _bot.IsTradFiCoinForHistory(pair.SecurityName);
+            if (_bot.PriorityMode.ValueString == CarryTradeOpenPriorityModes.Pnl)
+            {
+                pair.IsBestPnlEntry = true;
+            }
 
-            if (_bot.EnableDebugLogs.ValueBool)
+            if (_bot.ShouldLogLegacyDebug)
             {
                 LogPnlCheck(pair, volume, tLong, tShort, fundingLong, fundingShort, pnl);
             }
@@ -1483,6 +2088,22 @@ namespace OsEngine.Robots.Arbitrage
             pair.LiquidityPriorityScore = priority.LiquidityScore;
         }
 
+        /// <summary>
+        /// Зафиксировать relaxed Best-PNL вход в текущем settlement: при смене settlement счётчик
+        /// сбрасывается, иначе инкрементируется (лимит Max Best-PNL Entries With Open).
+        /// </summary>
+        private void RegisterBestPnlOpen(DateTime settlementUtc)
+        {
+            if (!CarryTradeOpeningRollbackLogic.IsBestPnlSettlementSlotTaken(
+                    _shared.LastBestPnlBatchOpenSettlementUtc, settlementUtc))
+            {
+                _shared.BestPnlOpenCountInSettlement = 0;
+            }
+
+            _shared.LastBestPnlBatchOpenSettlementUtc = settlementUtc;
+            _shared.BestPnlOpenCountInSettlement++;
+        }
+
         private void ExecuteOpenPositions(List<CarryTradePair> pairs)
         {
             decimal slip = _bot.SlippagePct.ValueDecimal / 100m;
@@ -1565,10 +2186,12 @@ namespace OsEngine.Robots.Arbitrage
                     pair.EntryPriceShort = bidShort;
                     pair.OpenVolume = volume;
                     pair.EntryTime = DateTime.UtcNow;
+                    _bot.CaptureEntryOiBaseline(pair, tLong, tShort);
 
                     // Гарантированно уникальный комментарий ставится в момент входа (а не при загрузке CSV),
                     // чтобы повторное открытие той же монеты не коллизировало по SignalTypeOpen при закрытии.
                     pair.UniqueComment = CarryTradeUniqueComment.Build(pair.SecurityName, pair.EntryTime);
+                    _bot.RegisterCoinOpenForEntryLimit(pair.SecurityName, pair.EntryTime);
 
                     LogOpenSnapshot(pair, volume, tLong, tShort, askLong, bidShort);
 
@@ -1644,7 +2267,13 @@ namespace OsEngine.Robots.Arbitrage
         {
             try
             {
-                tLong.CloseAtMarket(posLong, posLong.OpenVolume, "CarryTradeRollback");
+                _lifecycle.SubmitCloseOrder(
+                    tLong,
+                    posLong,
+                    "CarryTradeRollback",
+                    posLong.OpenVolume,
+                    forceMarket: false,
+                    closingSinceUtc: DateTime.UtcNow);
                 _bot.SendBotLog(
                     $"↩️ {pair.SecurityName}: откат long на {pair.LongExName} (short не открыт)",
                     LogMessageType.System);
@@ -1869,6 +2498,21 @@ namespace OsEngine.Robots.Arbitrage
             decimal askLong,
             decimal bidShort)
         {
+            decimal slipPct = _bot.SlippagePct.ValueDecimal;
+            OrderBookPairDepth bookDepth = OrderBookLiquidityAdapter.MeasurePairDepth(
+                askLong,
+                bidShort,
+                slipPct,
+                volume,
+                tLong,
+                tShort);
+
+            string depthLog = OrderBookLiquidityHelper.FormatPairDepthLog(pair.SecurityName, bookDepth);
+            if (!string.IsNullOrEmpty(depthLog))
+            {
+                _bot.SendBotLog(depthLog, LogMessageType.System);
+            }
+
             decimal bidLong = tLong?.PriceBestBid ?? 0m;
             decimal askShort = tShort?.PriceBestAsk ?? 0m;
             if (bidLong <= 0m || askShort <= 0m)
@@ -1915,7 +2559,12 @@ namespace OsEngine.Robots.Arbitrage
                 IncludeShortLegFunding = includeShortLegFunding,
                 PriorityText = priorityText,
                 OpenTimeUtc = openUtc,
-                NextFundingUtc = nextFunding
+                NextFundingUtc = nextFunding,
+                HasBookDepth = true,
+                BookDepthSlippagePct = slipPct,
+                LongBookDepthUsdt = bookDepth.Long.AvailableUsdt,
+                ShortBookDepthUsdt = bookDepth.Short.AvailableUsdt,
+                OrderNotionalUsdt = bookDepth.OrderLongUsdt + bookDepth.OrderShortUsdt
             });
 
             _bot.SendUserLog(CarryTradeOpenSnapshotBuilder.FormatTelegramMessage(snapshot));
@@ -1946,14 +2595,18 @@ namespace OsEngine.Robots.Arbitrage
                 FetchMarketMetrics = false
             };
 
-            decimal liveLs = ExchangeMarketMetricsFetcher.TryFetchLsRatioAccounts(
-                exchangeId,
-                stdSymbol,
-                fetchOptions);
+            decimal liveLs;
+            using (ExchangeRestThrottle.BeginSource("entry-squeeze-ls"))
+            {
+                liveLs = ExchangeMarketMetricsFetcher.TryFetchLsRatioAccounts(
+                    exchangeId,
+                    stdSymbol,
+                    fetchOptions);
+            }
 
             decimal resolved = CarryTradeLegMetricsLogic.ResolveShortLegLsAccountsForEntry(pair, liveLs);
 
-            if (_bot.EnableDebugLogs.ValueBool && liveLs > 0m && Math.Abs(liveLs - csvLs) >= 0.05m)
+            if (_bot.ShouldLogDebug && liveLs > 0m && Math.Abs(liveLs - csvLs) >= 0.05m)
             {
                 _bot.SendBotLog(
                     $"📊 {pair.SecurityName}: L/S short live={liveLs:F2} (CSV={csvLs:F2}) @ {exchangeId}",
@@ -2032,7 +2685,7 @@ namespace OsEngine.Robots.Arbitrage
                 includeShortLegFunding);
 
             decimal csvSpread = pair.FundingShort - pair.FundingLong;
-            LogDebug(breakdown.FormatCheckLog(pair.SecurityName, csvSpread));
+            _bot.SendBotLog(breakdown.FormatCheckLog(pair.SecurityName, csvSpread), LogMessageType.System);
         }
 
         private bool ShouldLogLegNotReady(string coin)
@@ -2073,7 +2726,7 @@ namespace OsEngine.Robots.Arbitrage
 
         private void LogDebug(string message)
         {
-            if (_bot.EnableDebugLogs.ValueBool)
+            if (_bot.ShouldLogDebug)
             {
                 _bot.SendBotLog(message, LogMessageType.System);
             }

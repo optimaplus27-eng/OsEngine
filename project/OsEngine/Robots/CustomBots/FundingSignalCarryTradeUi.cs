@@ -127,13 +127,18 @@ namespace OsEngine.Robots.Arbitrage
                 Button trim = CreateThemeButton(
                     "Trim Screener",
                     (s, e) => _connections.TrimScreenerToActiveCoins());
+                Button wakeTabs = CreateThemeButton(
+                    "Wake Tabs",
+                    (s, e) => _connections.WakeStaleWarmTabs(exchangeFilter: null, forceWake: true));
                 _connectionsHost.Child = BuildTabContainer(
                     _connectionsGrid,
                     "COIN CONNECT",
                     "Подключение ног по монетам: галочка Connect включает/выключает вкладку биржи. " +
-                    "Select All не нужен — бот добавляет монеты из CSV; лишние вкладки: Trim Screener.",
+                    "Select All не нужен — бот добавляет монеты из CSV; лишние вкладки: Trim Screener. " +
+                    "Wake Tabs — ReconnectHard на warm-вкладках всех бирж (пустой стакан / force).",
                     refresh,
-                    trim);
+                    trim,
+                    wakeTabs);
                 _bot.ParamGuiSettings.CreateCustomTab("Coin Connect").AddChildren(_connectionsHost);
                 UpdateConnectionsTable(force: true);
             }

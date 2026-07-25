@@ -23,7 +23,8 @@ namespace OsEngine.Robots.Arbitrage
 
         private readonly List<StrategyParameterString> _exchangeIds = new List<StrategyParameterString>();
         private readonly List<StrategyParameterDecimal> _commissionPercents = new List<StrategyParameterDecimal>();
-        private readonly TradableInstrumentsCache _tradableCache = new TradableInstrumentsCache();
+        // Общий на процесс кэш инструментов: каталоги тянутся 1×, а не по разу на каждого сканера.
+        private readonly TradableInstrumentsCache _tradableCache = SharedTradableInstrumentsRegistry.Global;
         private readonly object _sync = new object();
 
         private StrategyParameterInt _exchangeCount;
@@ -33,8 +34,9 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterString _coinSource;
         private StrategyParameterString _coinList;
         private StrategyParameterInt _catalogMinExchanges;
-        private StrategyParameterBool _skipTradFiPerps;
+        private StrategyParameterString _skipTradFiPerps;
         private StrategyParameterString _tradFiCoins;
+        private StrategyParameterBool _autoUpdateTradFiCoins;
         private StrategyParameterString _catalogRefreshTimes;
         private StrategyParameterDecimal _minOpenInterestUsdt;
         private StrategyParameterDecimal _minVolume24hUsdt;
@@ -52,6 +54,8 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterInt _signalTtlMin;
 
         private System.Threading.Timer _pollTimer;
+        private readonly object _pollSync = new object();
+        private DateTime _lastPollOverlapLogUtc = DateTime.MinValue;
         private CancellationTokenSource _scanCts;
         private CancellationTokenSource _catalogRefreshCts;
         private DateTime _lastScanUtc = DateTime.MinValue;
@@ -71,12 +75,15 @@ namespace OsEngine.Robots.Arbitrage
 
             InitializeParameters();
 
-            int count = Math.Min(Math.Max(_exchangeCount.ValueInt, 1), MaxExchanges);
-            for (int i = 0; i < count; i++)
+            // Всегда создаём MaxExchanges слотов: смена Exchange Count в GUI не умеет
+            // досоздавать CreateParameter — иначе в окне остаются только уже созданные Id.
+            for (int i = 0; i < MaxExchanges; i++)
             {
                 _exchangeIds.Add(CreateParameter($"Exchange Id {i + 1}", DefaultExchangeId(i), "Exchange Mapping"));
                 _commissionPercents.Add(CreateParameter($"Commission Ex {i + 1} %", 0.05m, 0m, 1m, 0.01m, "Exchange Mapping"));
             }
+
+            SmartMoneyUiParameterHints.ApplyScanner(ParamGuiSettings, MaxExchanges);
 
             SendLog(
                 $"✅ {SmartMoneyDivergenceVersion.ScannerBotName} v{SmartMoneyDivergenceVersion.ScannerVersion} инициализирован",
@@ -101,8 +108,9 @@ namespace OsEngine.Robots.Arbitrage
                 "Coin Universe");
             _coinList = CreateParameter("Coin List (CSV)", "BTC,ETH,SOL", "Coin Universe");
             _catalogMinExchanges = CreateParameter("Catalog Min Exchanges", 2, 1, MaxExchanges, 1, "Coin Universe");
-            _skipTradFiPerps = CreateParameter("Skip TradFi Perps", true, "Coin Universe");
+            _skipTradFiPerps = CreateParameter("Skip TradFi Perps", "On", new[] { "On", "Off" }, "Coin Universe");
             _tradFiCoins = CreateParameter("TradFi Coins (CSV)", TradFiCoinRegistry.DefaultTradFiCoins, "Coin Universe");
+            _autoUpdateTradFiCoins = CreateParameter("Auto Update TradFi Coins", true, "Coin Universe");
             _catalogRefreshTimes = CreateParameter("Catalog Refresh Times (UTC)", "00:30, 12:30", "Coin Universe");
             _minOpenInterestUsdt = CreateParameter("Min OI USDT (light pass)", 5_000_000m, 0m, 500_000_000m, 500_000m, "Coin Universe");
             _minVolume24hUsdt = CreateParameter("Min Volume 24h USDT (0=off)", 0m, 0m, 500_000_000m, 1_000_000m, "Coin Universe");
@@ -150,21 +158,47 @@ namespace OsEngine.Robots.Arbitrage
                 return;
             }
 
-            _ = EnsureTradableCatalogAsync();
-
-            if (_scanInProgress)
+            if (!Monitor.TryEnter(_pollSync))
             {
-                TryAbortHungScan();
+                MaybeLogPollOverlapSkip();
                 return;
             }
 
+            try
+            {
+                _ = EnsureTradableCatalogAsync();
+
+                if (_scanInProgress)
+                {
+                    TryAbortHungScan();
+                    return;
+                }
+
+                DateTime now = DateTime.UtcNow;
+                if ((now - _lastScanUtc).TotalMinutes < _scanIntervalMin.ValueInt)
+                {
+                    return;
+                }
+
+                _ = RunScanAsync();
+            }
+            finally
+            {
+                Monitor.Exit(_pollSync);
+            }
+        }
+
+        private void MaybeLogPollOverlapSkip()
+        {
             DateTime now = DateTime.UtcNow;
-            if ((now - _lastScanUtc).TotalMinutes < _scanIntervalMin.ValueInt)
+            if (_lastPollOverlapLogUtc != DateTime.MinValue &&
+                (now - _lastPollOverlapLogUtc).TotalMinutes < 1)
             {
                 return;
             }
 
-            _ = RunScanAsync();
+            _lastPollOverlapLogUtc = now;
+            SendLog("⏭️ SmartMoney scanner: poll tick пропущен (overlap)", LogMessageType.System);
         }
 
         private void TryAbortHungScan()
@@ -239,7 +273,9 @@ namespace OsEngine.Robots.Arbitrage
             try
             {
                 int ok = await _tradableCache.RefreshAsync(exchangeIds, restOptions, token).ConfigureAwait(false);
-                if (_skipTradFiPerps.ValueBool && exchangeIds.Any(x => x.Equals("binance", StringComparison.OrdinalIgnoreCase)))
+                bool skipTradFi = TradFiSkipParamLogic.IsSkipOn(_skipTradFiPerps.ValueString);
+                // Binance TradFi list: для Skip On (фильтр) и для Auto Update при Skip Off.
+                if (exchangeIds.Any(x => x.Equals("binance", StringComparison.OrdinalIgnoreCase)))
                 {
                     HashSet<string> dynamic = await FundingRestFetcher.FetchBinanceTradFiBaseCoinsAsync(restOptions, token)
                         .ConfigureAwait(false);
@@ -249,7 +285,21 @@ namespace OsEngine.Robots.Arbitrage
                     }
                 }
 
-                SendLog($"📋 SmartMoney catalog refresh: {ok}/{exchangeIds.Count} бирж", LogMessageType.System);
+                if (_autoUpdateTradFiCoins.ValueBool)
+                {
+                    string updated = TradFiCoinRegistry.BuildAutoUpdateCsv(
+                        _tradFiCoins.ValueString,
+                        _dynamicTradFiBaseCoins);
+                    if (!TradFiCoinRegistry.SameCoinSet(updated, _tradFiCoins.ValueString))
+                    {
+                        _tradFiCoins.ValueString = updated;
+                        SendLog(
+                            $"📋 SmartMoney TradFi Coins auto-update: {updated.Split(',').Length} тикеров",
+                            LogMessageType.System);
+                    }
+                }
+
+                SendLog($"📋 SmartMoney catalog refresh: {ok}/{exchangeIds.Count} бирж (Skip TradFi={skipTradFi})", LogMessageType.System);
             }
             catch (OperationCanceledException)
             {
@@ -371,12 +421,21 @@ namespace OsEngine.Robots.Arbitrage
             if (source == "Manual")
             {
                 _lastUniverseSource = "manual";
-                return ParseManualCoinList();
+                return SmartMoneyTradFiLogic.FilterOutTradFiCoins(
+                    ParseManualCoinList(),
+                    TradFiSkipParamLogic.IsSkipOn(_skipTradFiPerps.ValueString),
+                    _tradFiCoins.ValueString,
+                    _dynamicTradFiBaseCoins);
             }
 
             if (source.StartsWith("CoinGlass", StringComparison.OrdinalIgnoreCase))
             {
-                return await ResolveCoinGlassListAsync(cancellationToken).ConfigureAwait(false);
+                List<string> cg = await ResolveCoinGlassListAsync(cancellationToken).ConfigureAwait(false);
+                return SmartMoneyTradFiLogic.FilterOutTradFiCoins(
+                    cg,
+                    TradFiSkipParamLogic.IsSkipOn(_skipTradFiPerps.ValueString),
+                    _tradFiCoins.ValueString,
+                    _dynamicTradFiBaseCoins);
             }
 
             return await ResolveExchangeCatalogListAsync(exchangeIds, cancellationToken).ConfigureAwait(false);
@@ -403,7 +462,7 @@ namespace OsEngine.Robots.Arbitrage
             List<string> universe = SmartMoneyUniverseResolver.Resolve(
                 snapshot,
                 _catalogMinExchanges.ValueInt,
-                _skipTradFiPerps.ValueBool,
+                TradFiSkipParamLogic.IsSkipOn(_skipTradFiPerps.ValueString),
                 _tradFiCoins.ValueString,
                 _dynamicTradFiBaseCoins);
 
@@ -499,7 +558,8 @@ namespace OsEngine.Robots.Arbitrage
             _scanCts = null;
             _pollTimer?.Dispose();
             _pollTimer = null;
-            _tradableCache.Clear();
+            // _tradableCache — общий на процесс (SharedTradableInstrumentsRegistry): не чистим при удалении
+            // одного бота, иначе другие сканеры вынуждены заново тянуть каталоги. Кэш мал и живёт с процессом.
             _dynamicTradFiBaseCoins = null;
         }
 

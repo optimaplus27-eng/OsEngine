@@ -375,93 +375,110 @@ namespace OsEngine.OsTrader.Panels.Tab
             {
                 _isDelete = true;
 
-                if (_connector != null)
+                // Anti-race teardown. Массовый auto-trim удаляет вкладки на UI-потоке
+                // (Dispatcher.BeginInvoke), а poll-циклы ботов читают эти же поля на фоновых потоках.
+                // Исходный check-then-act (`if (field != null) { field.X(); field = null; }`) давал
+                // TOCTOU-гонку: повторный/гоночный Delete() или реентранси из вложенного field.Delete()
+                // обнуляли поле между null-check и разыменованием → NullReferenceException
+                // (наблюдалось на ManualPositionSupport.LogMessageEvent -=). Единый паттерн для всех
+                // дочерних структур: читаем поле один раз в локальную ссылку, СРАЗУ гасим поле (чтобы
+                // параллельные читатели увидели null и не трогали удаляемый объект), далее работаем
+                // только с локальной копией.
+                var connector = _connector;
+                if (connector != null)
                 {
-                    _connector.OrderChangeEvent -= _connector_OrderChangeEvent;
-                    _connector.CancelOrderFailEvent -= _connector_CancelOrderFailEvent;
-                    _connector.MyTradeEvent -= _connector_MyTradeEvent;
-                    _connector.BestBidAskChangeEvent -= _connector_BestBidAskChangeEvent;
-                    _connector.GlassChangeEvent -= _connector_GlassChangeEvent;
-                    _connector.TimeChangeEvent -= _connector_TimeServerChangeEvent;
-                    _connector.NewCandlesChangeEvent -= LogicToEndCandle;
-                    _connector.LastCandlesChangeEvent -= LogicToUpdateLastCandle;
-                    _connector.TickChangeEvent -= _connector_TickChangeEvent;
-                    _connector.ConnectorStartedReconnectEvent -= _connector_ConnectorStartedReconnectEvent;
-                    _connector.PortfolioOnExchangeChangedEvent -= _connector_PortfolioOnExchangeChangedEvent;
-                    _connector.SecuritySubscribeEvent -= _connector_SecuritySubscribeEvent;
-                    _connector.DialogClosed -= _connector_DialogClosed;
-                    _connector.FundingChangedEvent -= _connector_FundingChangedEvent;
-                    _connector.NewVolume24hChangedEvent -= _connector_NewVolume24hChangedEvent;
-
-                    if (_connector.TimeFrameBuilder != null)
-                        _connector.TimeFrameBuilder.Delete();
-
-                    _connector.Delete();
-                    _connector.LogMessageEvent -= SetNewLogMessage;
-
                     _connector = null;
+                    connector.OrderChangeEvent -= _connector_OrderChangeEvent;
+                    connector.CancelOrderFailEvent -= _connector_CancelOrderFailEvent;
+                    connector.MyTradeEvent -= _connector_MyTradeEvent;
+                    connector.BestBidAskChangeEvent -= _connector_BestBidAskChangeEvent;
+                    connector.GlassChangeEvent -= _connector_GlassChangeEvent;
+                    connector.TimeChangeEvent -= _connector_TimeServerChangeEvent;
+                    connector.NewCandlesChangeEvent -= LogicToEndCandle;
+                    connector.LastCandlesChangeEvent -= LogicToUpdateLastCandle;
+                    connector.TickChangeEvent -= _connector_TickChangeEvent;
+                    connector.ConnectorStartedReconnectEvent -= _connector_ConnectorStartedReconnectEvent;
+                    connector.PortfolioOnExchangeChangedEvent -= _connector_PortfolioOnExchangeChangedEvent;
+                    connector.SecuritySubscribeEvent -= _connector_SecuritySubscribeEvent;
+                    connector.DialogClosed -= _connector_DialogClosed;
+                    connector.FundingChangedEvent -= _connector_FundingChangedEvent;
+                    connector.NewVolume24hChangedEvent -= _connector_NewVolume24hChangedEvent;
+
+                    if (connector.TimeFrameBuilder != null)
+                        connector.TimeFrameBuilder.Delete();
+
+                    connector.Delete();
+                    connector.LogMessageEvent -= SetNewLogMessage;
                 }
 
-                if (_journal != null)
+                var journal = _journal;
+                if (journal != null)
                 {
-                    _journal.PositionStateChangeEvent -= _journal_PositionStateChangeEvent;
-                    _journal.PositionNetVolumeChangeEvent -= _journal_PositionNetVolumeChangeEvent;
-                    _journal.UserSelectActionEvent -= _journal_UserSelectActionEvent;
-                    _journal.Delete();
-                    _journal.LogMessageEvent -= SetNewLogMessage;
                     _journal = null;
+                    journal.PositionStateChangeEvent -= _journal_PositionStateChangeEvent;
+                    journal.PositionNetVolumeChangeEvent -= _journal_PositionNetVolumeChangeEvent;
+                    journal.UserSelectActionEvent -= _journal_UserSelectActionEvent;
+                    journal.Delete();
+                    journal.LogMessageEvent -= SetNewLogMessage;
                 }
 
-                if (_alerts != null)
+                var alerts = _alerts;
+                if (alerts != null)
                 {
-                    _alerts.Delete();
-                    _alerts.LogMessageEvent -= SetNewLogMessage;
                     _alerts = null;
+                    alerts.Delete();
+                    alerts.LogMessageEvent -= SetNewLogMessage;
                 }
 
-                if (_icebergMaker != null)
+                var icebergMaker = _icebergMaker;
+                if (icebergMaker != null)
                 {
-                    _icebergMaker.NewOrderNeedToExecute -= _icebergMaker_NewOrderNeedToExecute;
-                    _icebergMaker.NewOrderNeedToCancel -= _icebergMaker_NewOrderNeedToCancel;
                     _icebergMaker = null;
+                    icebergMaker.NewOrderNeedToExecute -= _icebergMaker_NewOrderNeedToExecute;
+                    icebergMaker.NewOrderNeedToCancel -= _icebergMaker_NewOrderNeedToCancel;
                 }
 
-                if (ManualPositionSupport != null)
+                var manualPositionSupport = ManualPositionSupport;
+                if (manualPositionSupport != null)
                 {
-                    ManualPositionSupport.DontOpenOrderDetectedEvent -= _dealOpeningWatcher_DontOpenOrderDetectedEvent;
-                    ManualPositionSupport.Delete();
-                    ManualPositionSupport.LogMessageEvent -= SetNewLogMessage;
                     ManualPositionSupport = null;
+                    manualPositionSupport.DontOpenOrderDetectedEvent -= _dealOpeningWatcher_DontOpenOrderDetectedEvent;
+                    manualPositionSupport.Delete();
+                    manualPositionSupport.LogMessageEvent -= SetNewLogMessage;
                 }
 
-                if (_chartMaster != null)
+                var chartMaster = _chartMaster;
+                if (chartMaster != null)
                 {
-                    _chartMaster.IndicatorUpdateEvent -= _chartMaster_IndicatorUpdateEvent;
-                    _chartMaster.IndicatorManuallyCreateEvent -= _chartMaster_IndicatorManuallyCreateEvent;
-                    _chartMaster.IndicatorManuallyDeleteEvent -= _chartMaster_IndicatorManuallyDeleteEvent;
-                    _chartMaster.Delete();
-                    _chartMaster.LogMessageEvent -= SetNewLogMessage;
                     _chartMaster = null;
+                    chartMaster.IndicatorUpdateEvent -= _chartMaster_IndicatorUpdateEvent;
+                    chartMaster.IndicatorManuallyCreateEvent -= _chartMaster_IndicatorManuallyCreateEvent;
+                    chartMaster.IndicatorManuallyDeleteEvent -= _chartMaster_IndicatorManuallyDeleteEvent;
+                    chartMaster.Delete();
+                    chartMaster.LogMessageEvent -= SetNewLogMessage;
                 }
 
-                if (GridsMaster != null)
+                var gridsMaster = GridsMaster;
+                if (gridsMaster != null)
                 {
-                    GridsMaster.Delete();
-                    GridsMaster.LogMessageEvent -= SetNewLogMessage;
                     GridsMaster = null;
+                    gridsMaster.Delete();
+                    gridsMaster.LogMessageEvent -= SetNewLogMessage;
                 }
 
-                if (_marketDepthPainter != null)
+                var marketDepthPainter = _marketDepthPainter;
+                if (marketDepthPainter != null)
                 {
-                    _marketDepthPainter.Delete();
-                    _marketDepthPainter.LogMessageEvent -= SetNewLogMessage;
                     _marketDepthPainter = null;
+                    marketDepthPainter.Delete();
+                    marketDepthPainter.LogMessageEvent -= SetNewLogMessage;
                 }
 
-                if (PositionOpenerToStop != null)
+                var positionOpenerToStop = PositionOpenerToStop;
+                if (positionOpenerToStop != null)
                 {
-                    PositionOpenerToStop.Clear();
                     PositionOpenerToStop = null;
+                    positionOpenerToStop.Clear();
                 }
 
                 if (_dealCreator != null)

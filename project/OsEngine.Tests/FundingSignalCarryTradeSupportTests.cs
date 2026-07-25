@@ -18,14 +18,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.84", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.128", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.70", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.115", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -598,6 +598,54 @@ public class FundingSignalCarryTradeSupportTests
     }
 
     [Fact]
+    public void ShortListScanWatchdog_TouchHeartbeat_ResetsTimer()
+    {
+        var started = new DateTime(2026, 7, 19, 11, 35, 0, DateTimeKind.Utc);
+        var now = started.AddMinutes(10);
+        ShortListScanWatchdogLogic.TouchHeartbeat(ref started, now);
+
+        Assert.Equal(now, started);
+        Assert.False(ShortListScanWatchdogLogic.ShouldAbortHang(started, now.AddMinutes(34), hangTimeoutMinutes: 35));
+        Assert.True(ShortListScanWatchdogLogic.ShouldAbortHang(started, now.AddMinutes(35), hangTimeoutMinutes: 35));
+    }
+
+    [Fact]
+    public void ShortListScanWatchdog_FormatAbortMessage_IncludesProgress()
+    {
+        string message = ShortListScanWatchdogLogic.FormatAbortMessage(
+            "FetchingFundingRest", 35, 35, done: 900, total: 1800);
+
+        Assert.Contains("FetchingFundingRest", message);
+        Assert.Contains("900/1800", message);
+        Assert.Contains("50%", message);
+    }
+
+    [Fact]
+    public void ShortListScanWatchdog_EmergencyFundingOnly_WhenCatchUpTooLate()
+    {
+        // 5 мин до funding < openAt+warm(5+15) → обычный catch-up запрещён, emergency OK
+        Assert.True(ShortListScanWatchdogLogic.ShouldScheduleEmergencyFundingOnly(
+            minutesToNearestFunding: 5,
+            openAtMinutesBeforeFunding: 5,
+            warmLeadMinutes: 15,
+            maxMinutesBeforeFunding: 60));
+
+        // 25 мин ≥ 20 → обычный catch-up ещё возможен → emergency не нужен
+        Assert.False(ShortListScanWatchdogLogic.ShouldScheduleEmergencyFundingOnly(
+            minutesToNearestFunding: 25,
+            openAtMinutesBeforeFunding: 5,
+            warmLeadMinutes: 15,
+            maxMinutesBeforeFunding: 60));
+
+        // после funding
+        Assert.False(ShortListScanWatchdogLogic.ShouldScheduleEmergencyFundingOnly(
+            minutesToNearestFunding: 0,
+            openAtMinutesBeforeFunding: 5,
+            warmLeadMinutes: 15,
+            maxMinutesBeforeFunding: 60));
+    }
+
+    [Fact]
     public void SignalCsvBaselineFallback_OnlyBtcEthSol_ReturnsTrue()
     {
         var records = new List<SignalCsvRecord>
@@ -861,6 +909,230 @@ public class FundingSignalCarryTradeSupportTests
     }
 
     [Fact]
+    public void StaleTabWake_ShouldWakeWhenBookEmptyOrOffline()
+    {
+        Assert.False(CarryTradeStaleTabWakeLogic.ShouldWakeTab(
+            eventsIsOn: false, isConnected: true, bestBid: 0m, bestAsk: 0m, forceWake: false));
+        Assert.False(CarryTradeStaleTabWakeLogic.ShouldWakeTab(
+            eventsIsOn: true, isConnected: true, bestBid: 1m, bestAsk: 1.1m, forceWake: false));
+        Assert.True(CarryTradeStaleTabWakeLogic.ShouldWakeTab(
+            eventsIsOn: true, isConnected: true, bestBid: 0m, bestAsk: 0m, forceWake: false));
+        Assert.True(CarryTradeStaleTabWakeLogic.ShouldWakeTab(
+            eventsIsOn: true, isConnected: false, bestBid: 1m, bestAsk: 1m, forceWake: false));
+        Assert.True(CarryTradeStaleTabWakeLogic.ShouldWakeTab(
+            eventsIsOn: true, isConnected: true, bestBid: 1m, bestAsk: 1m, forceWake: true));
+    }
+
+    [Fact]
+    public void StaleTabWake_ThrottleAndExchangeFilter()
+    {
+        DateTime now = new DateTime(2026, 7, 16, 6, 0, 0, DateTimeKind.Utc);
+        Assert.True(CarryTradeStaleTabWakeLogic.ShouldRunWakeCycle(
+            forceWake: true, lastWakeUtc: now, nowUtc: now, throttle: TimeSpan.FromMinutes(2)));
+        Assert.False(CarryTradeStaleTabWakeLogic.ShouldRunWakeCycle(
+            forceWake: false, lastWakeUtc: now.AddMinutes(-1), nowUtc: now, throttle: TimeSpan.FromMinutes(2)));
+        Assert.True(CarryTradeStaleTabWakeLogic.ShouldRunWakeCycle(
+            forceWake: false, lastWakeUtc: now.AddMinutes(-3), nowUtc: now, throttle: TimeSpan.FromMinutes(2)));
+        Assert.True(CarryTradeStaleTabWakeLogic.ExchangeMatchesFilter("okx", "okx"));
+        Assert.True(CarryTradeStaleTabWakeLogic.ExchangeMatchesFilter("okx", null));
+        Assert.False(CarryTradeStaleTabWakeLogic.ExchangeMatchesFilter("binance", "okx"));
+    }
+
+    [Fact]
+    public void ExchangeHealth_UnhealthyThresholdAndEscalation()
+    {
+        Assert.False(CarryTradeExchangeHealthLogic.IsWarmTabStale(
+            eventsIsOn: false, isConnected: true, bestBid: 0m, bestAsk: 0m));
+        Assert.True(CarryTradeExchangeHealthLogic.IsWarmTabStale(
+            eventsIsOn: true, isConnected: true, bestBid: 0m, bestAsk: 0m));
+        Assert.False(CarryTradeExchangeHealthLogic.IsExchangeUnhealthy(0, 0));
+        Assert.False(CarryTradeExchangeHealthLogic.IsExchangeUnhealthy(4, 1)); // < min 2
+        Assert.True(CarryTradeExchangeHealthLogic.IsExchangeUnhealthy(4, 2)); // 50%
+        Assert.False(CarryTradeExchangeHealthLogic.IsExchangeUnhealthy(5, 2)); // 40% < 50%
+
+        DateTime t0 = new DateTime(2026, 7, 18, 16, 0, 0, DateTimeKind.Utc);
+        Assert.Equal(ExchangeHealthAction.None, CarryTradeExchangeHealthLogic.DecideAction(
+            watchdogEnabled: false,
+            serverConnected: false,
+            isUnhealthy: true,
+            unhealthySinceUtc: t0,
+            lastSoftWakeUtc: DateTime.MinValue,
+            lastHardReconnectUtc: DateTime.MinValue,
+            lastStartServerUtc: DateTime.MinValue,
+            nowUtc: t0.AddMinutes(10),
+            unhealthyBeforeSoft: TimeSpan.FromMinutes(2),
+            softToHardGrace: TimeSpan.FromMinutes(3),
+            hardReconnectThrottle: TimeSpan.FromMinutes(10),
+            startServerThrottle: TimeSpan.FromMinutes(2)));
+
+        Assert.Equal(ExchangeHealthAction.StartServer, CarryTradeExchangeHealthLogic.DecideAction(
+            watchdogEnabled: true,
+            serverConnected: false,
+            isUnhealthy: false,
+            unhealthySinceUtc: DateTime.MinValue,
+            lastSoftWakeUtc: DateTime.MinValue,
+            lastHardReconnectUtc: DateTime.MinValue,
+            lastStartServerUtc: DateTime.MinValue,
+            nowUtc: t0,
+            unhealthyBeforeSoft: TimeSpan.FromMinutes(2),
+            softToHardGrace: TimeSpan.FromMinutes(3),
+            hardReconnectThrottle: TimeSpan.FromMinutes(10),
+            startServerThrottle: TimeSpan.FromMinutes(2)));
+
+        Assert.Equal(ExchangeHealthAction.None, CarryTradeExchangeHealthLogic.DecideAction(
+            watchdogEnabled: true,
+            serverConnected: true,
+            isUnhealthy: true,
+            unhealthySinceUtc: t0,
+            lastSoftWakeUtc: DateTime.MinValue,
+            lastHardReconnectUtc: DateTime.MinValue,
+            lastStartServerUtc: DateTime.MinValue,
+            nowUtc: t0.AddMinutes(1),
+            unhealthyBeforeSoft: TimeSpan.FromMinutes(2),
+            softToHardGrace: TimeSpan.FromMinutes(3),
+            hardReconnectThrottle: TimeSpan.FromMinutes(10),
+            startServerThrottle: TimeSpan.FromMinutes(2)));
+
+        Assert.Equal(ExchangeHealthAction.SoftWakeTabs, CarryTradeExchangeHealthLogic.DecideAction(
+            watchdogEnabled: true,
+            serverConnected: true,
+            isUnhealthy: true,
+            unhealthySinceUtc: t0,
+            lastSoftWakeUtc: DateTime.MinValue,
+            lastHardReconnectUtc: DateTime.MinValue,
+            lastStartServerUtc: DateTime.MinValue,
+            nowUtc: t0.AddMinutes(2),
+            unhealthyBeforeSoft: TimeSpan.FromMinutes(2),
+            softToHardGrace: TimeSpan.FromMinutes(3),
+            hardReconnectThrottle: TimeSpan.FromMinutes(10),
+            startServerThrottle: TimeSpan.FromMinutes(2)));
+
+        Assert.Equal(ExchangeHealthAction.HardReconnectServer, CarryTradeExchangeHealthLogic.DecideAction(
+            watchdogEnabled: true,
+            serverConnected: true,
+            isUnhealthy: true,
+            unhealthySinceUtc: t0,
+            lastSoftWakeUtc: t0.AddMinutes(2),
+            lastHardReconnectUtc: DateTime.MinValue,
+            lastStartServerUtc: DateTime.MinValue,
+            nowUtc: t0.AddMinutes(6),
+            unhealthyBeforeSoft: TimeSpan.FromMinutes(2),
+            softToHardGrace: TimeSpan.FromMinutes(3),
+            hardReconnectThrottle: TimeSpan.FromMinutes(10),
+            startServerThrottle: TimeSpan.FromMinutes(2)));
+
+        Assert.Equal(t0, CarryTradeExchangeHealthLogic.UpdateUnhealthySince(true, t0, t0.AddMinutes(5)));
+        Assert.Equal(DateTime.MinValue, CarryTradeExchangeHealthLogic.UpdateUnhealthySince(false, t0, t0.AddMinutes(5)));
+
+        Assert.Equal(t0.AddMinutes(3), CarryTradeExchangeHealthLogic.MaxHealthActionUtc(
+            t0, t0.AddMinutes(3), t0.AddMinutes(1)));
+    }
+
+    [Fact]
+    public void OrphanForceClose_WaitsOfflineGrace_BeforeMarket()
+    {
+        DateTime t0 = new DateTime(2026, 7, 19, 8, 0, 0, DateTimeKind.Utc);
+        Assert.False(CarryTradeOrphanForceCloseLogic.ShouldForceMarketWhileOffline(
+            t0, t0.AddMinutes(3), CarryTradeOrphanForceCloseLogic.OfflineReconnectGrace));
+        Assert.True(CarryTradeOrphanForceCloseLogic.ShouldForceMarketWhileOffline(
+            t0, t0.AddMinutes(8), CarryTradeOrphanForceCloseLogic.OfflineReconnectGrace));
+
+        Assert.False(CarryTradeOrphanForceCloseLogic.ShouldForceCloseNow(
+            tabConnected: false,
+            closingSinceUtc: t0,
+            nowUtc: t0.AddMinutes(3),
+            onlineForceAfter: CarryTradeOrphanForceCloseLogic.OnlineForceCloseAfter,
+            offlineGrace: CarryTradeOrphanForceCloseLogic.OfflineReconnectGrace));
+        Assert.True(CarryTradeOrphanForceCloseLogic.ShouldForceCloseNow(
+            tabConnected: true,
+            closingSinceUtc: t0,
+            nowUtc: t0.AddMinutes(3),
+            onlineForceAfter: CarryTradeOrphanForceCloseLogic.OnlineForceCloseAfter,
+            offlineGrace: CarryTradeOrphanForceCloseLogic.OfflineReconnectGrace));
+
+        Assert.Equal(
+            CarryTradeOrphanForceCloseLogic.OfflineForceAttemptThrottle,
+            CarryTradeOrphanForceCloseLogic.ForceAttemptThrottle(tabConnected: false));
+        Assert.Equal(
+            CarryTradeOrphanForceCloseLogic.OnlineForceAttemptThrottle,
+            CarryTradeOrphanForceCloseLogic.ForceAttemptThrottle(tabConnected: true));
+    }
+
+    [Fact]
+    public void CloseOrder_NotSubmittedWhileLegOffline()
+    {
+        // Fix B: на offline-вкладке ордер не отправляем (CloseAtMarket дал бы только Error).
+        Assert.False(CarryTradeOrphanForceCloseLogic.CanSubmitCloseOrder(tabConnected: false));
+        Assert.True(CarryTradeOrphanForceCloseLogic.CanSubmitCloseOrder(tabConnected: true));
+    }
+
+    [Fact]
+    public void OfflineLegServerReconnect_EscalatesAfterGrace_AndThrottles()
+    {
+        DateTime offlineSince = new DateTime(2026, 7, 23, 14, 45, 0, DateTimeKind.Utc);
+        TimeSpan after = CarryTradeOrphanForceCloseLogic.OfflineLegServerReconnectAfter;
+        TimeSpan throttle = CarryTradeOrphanForceCloseLogic.OfflineLegServerReconnectThrottle;
+
+        // До грейса — не эскалируем.
+        Assert.False(CarryTradeOrphanForceCloseLogic.ShouldEscalateOfflineLegServerReconnect(
+            offlineSince, offlineSince.AddMinutes(10), DateTime.MinValue, after, throttle));
+
+        // После грейса, первый раз — эскалируем.
+        Assert.True(CarryTradeOrphanForceCloseLogic.ShouldEscalateOfflineLegServerReconnect(
+            offlineSince, offlineSince.Add(after), DateTime.MinValue, after, throttle));
+
+        // Внутри throttle после предыдущей эскалации — нет.
+        DateTime lastEsc = offlineSince.Add(after);
+        Assert.False(CarryTradeOrphanForceCloseLogic.ShouldEscalateOfflineLegServerReconnect(
+            offlineSince, lastEsc.AddMinutes(5), lastEsc, after, throttle));
+
+        // После throttle — снова можно.
+        Assert.True(CarryTradeOrphanForceCloseLogic.ShouldEscalateOfflineLegServerReconnect(
+            offlineSince, lastEsc.Add(throttle), lastEsc, after, throttle));
+
+        // Невалидный offlineSince — нет.
+        Assert.False(CarryTradeOrphanForceCloseLogic.ShouldEscalateOfflineLegServerReconnect(
+            default, offlineSince.Add(after), DateTime.MinValue, after, throttle));
+    }
+
+    [Fact]
+    public void OpenHealthGate_BlocksAfterWakeAndWhile429()
+    {
+        DateTime t0 = new DateTime(2026, 7, 19, 9, 0, 0, DateTimeKind.Utc);
+        Assert.True(CarryTradeOpenHealthGateLogic.ShouldBlockAfterHealthAction(
+            t0, t0.AddSeconds(30), CarryTradeOpenHealthGateLogic.CoolDownAfterHealthAction, out string r1));
+        Assert.Contains("health cooldown", r1);
+        Assert.False(CarryTradeOpenHealthGateLogic.ShouldBlockAfterHealthAction(
+            t0, t0.AddSeconds(61), CarryTradeOpenHealthGateLogic.CoolDownAfterHealthAction, out _));
+
+        Assert.True(CarryTradeOpenHealthGateLogic.ShouldBlockWhileRateLimited(
+            hostInBackoff: true,
+            backoffUntilUtc: t0.AddSeconds(20),
+            nowUtc: t0,
+            out string r2));
+        Assert.Contains("429", r2);
+        Assert.False(CarryTradeOpenHealthGateLogic.ShouldBlockWhileRateLimited(
+            hostInBackoff: true,
+            backoffUntilUtc: t0,
+            nowUtc: t0.AddSeconds(1),
+            out _));
+    }
+
+    [Fact]
+    public void ExchangeHealth_ProbeAndAlertThrottle()
+    {
+        DateTime now = new DateTime(2026, 7, 18, 18, 0, 0, DateTimeKind.Utc);
+        Assert.True(CarryTradeExchangeHealthLogic.ShouldRunProbe(
+            DateTime.MinValue, now, TimeSpan.FromMinutes(1)));
+        Assert.False(CarryTradeExchangeHealthLogic.ShouldRunProbe(
+            now.AddSeconds(-30), now, TimeSpan.FromMinutes(1)));
+        Assert.True(CarryTradeExchangeHealthLogic.ShouldSendUserAlert(
+            DateTime.MinValue, now, TimeSpan.FromMinutes(30)));
+        Assert.False(CarryTradeExchangeHealthLogic.ShouldSendUserAlert(
+            now.AddMinutes(-10), now, TimeSpan.FromMinutes(30)));
+    }
+
+    [Fact]
     public void ScreenerTrim_DeduplicateSecurityEntries()
     {
         var entries = new List<(string Key, bool IsOn)>
@@ -875,6 +1147,58 @@ public class FundingSignalCarryTradeSupportTests
         Assert.Equal(2, deduped.Count);
         Assert.Contains(deduped, e => e.Key == "SLXUSDT|USDT-FUTURES" && e.IsOn);
         Assert.Contains(deduped, e => e.Key == "BTCUSDT|USDT-FUTURES" && e.IsOn);
+    }
+
+    [Fact]
+    public void ScreenerTrim_AutoTrim_OnlyWhenNoOpenOrUnownedLegs()
+    {
+        Assert.True(CarryTradeScreenerTrimLogic.ShouldAutoTrimWhenNoOpenLegs(
+            hasOpenCarryLegs: false, hasUnownedCarryLegs: false));
+        Assert.False(CarryTradeScreenerTrimLogic.ShouldAutoTrimWhenNoOpenLegs(
+            hasOpenCarryLegs: true, hasUnownedCarryLegs: false));
+        Assert.False(CarryTradeScreenerTrimLogic.ShouldAutoTrimWhenNoOpenLegs(
+            hasOpenCarryLegs: false, hasUnownedCarryLegs: true));
+    }
+
+    [Fact]
+    public void ScreenerTrim_PendingAutoTrim_WaitsForEmptyInventoryAndThrottle()
+    {
+        DateTime now = new DateTime(2026, 7, 15, 12, 0, 0, DateTimeKind.Utc);
+        Assert.False(CarryTradeScreenerTrimLogic.ShouldRunPendingAutoTrim(
+            pending: false,
+            hasOpenCarryLegs: false,
+            hasUnownedCarryLegs: false,
+            lastAutoTrimUtc: DateTime.MinValue,
+            nowUtc: now,
+            throttle: TimeSpan.FromMinutes(2)));
+        Assert.False(CarryTradeScreenerTrimLogic.ShouldRunPendingAutoTrim(
+            pending: true,
+            hasOpenCarryLegs: true,
+            hasUnownedCarryLegs: false,
+            lastAutoTrimUtc: DateTime.MinValue,
+            nowUtc: now,
+            throttle: TimeSpan.FromMinutes(2)));
+        Assert.True(CarryTradeScreenerTrimLogic.ShouldRunPendingAutoTrim(
+            pending: true,
+            hasOpenCarryLegs: false,
+            hasUnownedCarryLegs: false,
+            lastAutoTrimUtc: DateTime.MinValue,
+            nowUtc: now,
+            throttle: TimeSpan.FromMinutes(2)));
+        Assert.False(CarryTradeScreenerTrimLogic.ShouldRunPendingAutoTrim(
+            pending: true,
+            hasOpenCarryLegs: false,
+            hasUnownedCarryLegs: false,
+            lastAutoTrimUtc: now.AddMinutes(-1),
+            nowUtc: now,
+            throttle: TimeSpan.FromMinutes(2)));
+        Assert.True(CarryTradeScreenerTrimLogic.ShouldRunPendingAutoTrim(
+            pending: true,
+            hasOpenCarryLegs: false,
+            hasUnownedCarryLegs: false,
+            lastAutoTrimUtc: now.AddMinutes(-3),
+            nowUtc: now,
+            throttle: TimeSpan.FromMinutes(2)));
     }
 
     [Fact]
@@ -1309,6 +1633,42 @@ public class FundingSignalCarryTradeSupportTests
     }
 
     [Fact]
+    public void FormatTelegramMessage_IncludesBookDepthWhenMeasured()
+    {
+        var snapshot = CarryTradeOpenSnapshotBuilder.Build(new CarryTradeOpenSnapshotInput
+        {
+            Coin = "ACE",
+            LongExchange = "BINANCE",
+            ShortExchange = "BYBIT",
+            Volume = 100m,
+            FundingRateLong = -0.001m,
+            FundingRateShort = 0.0005m,
+            AskLong = 1m,
+            BidLong = 0.999m,
+            AskShort = 1.001m,
+            BidShort = 1m,
+            CommissionLongFraction = 0.0004m,
+            CommissionShortFraction = 0.0004m,
+            IncludeShortLegFunding = true,
+            PriorityText = "best pnl 0.100%",
+            OpenTimeUtc = new DateTime(2026, 7, 20, 0, 0, 0, DateTimeKind.Utc),
+            NextFundingUtc = new DateTime(2026, 7, 20, 0, 0, 0, DateTimeKind.Utc),
+            HasBookDepth = true,
+            BookDepthSlippagePct = 0.05m,
+            LongBookDepthUsdt = 1500m,
+            ShortBookDepthUsdt = 800m,
+            OrderNotionalUsdt = 200m
+        });
+
+        string message = CarryTradeOpenSnapshotBuilder.FormatTelegramMessage(snapshot);
+
+        Assert.Contains("глубина стакана @slip 0.050%", message);
+        Assert.Contains("long 1500.00 USDT", message);
+        Assert.Contains("short 800.00 USDT", message);
+        Assert.Contains("order≈200.00 USDT", message);
+    }
+
+    [Fact]
     public void CarryTradeBookSanity_DetectsCrossedBook()
     {
         Assert.True(CarryTradeBookSanity.IsBookCrossed(17.777m, 18.394m));
@@ -1584,6 +1944,38 @@ public class FundingSignalCarryTradeSupportTests
     }
 
     [Fact]
+    public void StringLogThrottle_PruneInactiveKeys_RemovesEmptyKeyWithoutThrow()
+    {
+        var sync = new object();
+        var dict = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["ANKR@1"] = DateTime.UtcNow,
+            [string.Empty] = DateTime.UtcNow
+        };
+
+        StringLogThrottle.PruneInactiveKeys(sync, dict, new[] { "ANKR@1" });
+
+        Assert.Single(dict);
+        Assert.True(dict.ContainsKey("ANKR@1"));
+    }
+
+    [Fact]
+    public void StringLogThrottle_PruneInactiveKeys_RemovesStaleKeys()
+    {
+        var sync = new object();
+        var dict = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["ANKR@1"] = DateTime.UtcNow,
+            ["HOT@0"] = DateTime.UtcNow
+        };
+
+        StringLogThrottle.PruneInactiveKeys(sync, dict, new[] { "ANKR@1" });
+
+        Assert.Single(dict);
+        Assert.True(dict.ContainsKey("ANKR@1"));
+    }
+
+    [Fact]
     public void TabEventThrottle_PerKey_IndependentIntervals()
     {
         var sync = new object();
@@ -1629,6 +2021,8 @@ public class FundingSignalCarryTradeSupportTests
         Assert.True(merged.Contains("NEWCOIN"));
         Assert.True(merged.Contains("SKHYNIX"));
         Assert.True(merged.Contains("SAMSUNG"));
+        Assert.True(merged.Contains("UNH"));
+        Assert.True(merged.Contains("APP"));
     }
 
     [Fact]
@@ -1636,7 +2030,32 @@ public class FundingSignalCarryTradeSupportTests
     {
         var merged = TradFiCoinRegistry.BuildMergedSet(string.Empty, null);
         Assert.True(TradFiCoinRegistry.IsTradFiCoin("skhynix", merged));
+        Assert.True(TradFiCoinRegistry.IsTradFiCoin("unh", merged));
         Assert.False(TradFiCoinRegistry.IsTradFiCoin("BTC", merged));
+    }
+
+    [Fact]
+    public void TradFiCoinRegistry_BuildAutoUpdateCsv_MergesAndSorts_PreservesManualExtras()
+    {
+        var binance = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "ZZZNEW", "AAPL" };
+        string csv = TradFiCoinRegistry.BuildAutoUpdateCsv("UNH, custom", binance);
+
+        Assert.Contains("AAPL", csv, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("ZZZNEW", csv, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("UNH", csv, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("CUSTOM", csv, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("SKHYNIX", csv, StringComparison.OrdinalIgnoreCase);
+
+        string[] parts = csv.Split(new[] { ',', ' ' }, StringSplitOptions.RemoveEmptyEntries);
+        string[] sorted = parts.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToArray();
+        Assert.Equal(sorted, parts);
+    }
+
+    [Fact]
+    public void TradFiCoinRegistry_SameCoinSet_IgnoresOrderAndCase()
+    {
+        Assert.True(TradFiCoinRegistry.SameCoinSet("b, a", "A, B"));
+        Assert.False(TradFiCoinRegistry.SameCoinSet("A", "A, B"));
     }
 
     [Fact]
@@ -2208,6 +2627,47 @@ public class FundingSignalCarryTradeSupportTests
     }
 
     [Fact]
+    public void ShouldFallbackSettlementRates_OnlyAfterGrace()
+    {
+        var settled = new DateTime(2026, 7, 23, 16, 0, 0, DateTimeKind.Utc);
+
+        // До истечения grace — ждём (ещё может прийти settled rate).
+        Assert.False(CarryTradeClosePnlLogic.ShouldFallbackSettlementRates(
+            settled.AddMinutes(9), settled, 10));
+        // Ровно на grace и после — fallback.
+        Assert.True(CarryTradeClosePnlLogic.ShouldFallbackSettlementRates(
+            settled.AddMinutes(10), settled, 10));
+        Assert.True(CarryTradeClosePnlLogic.ShouldFallbackSettlementRates(
+            settled.AddHours(2), settled, 10));
+    }
+
+    [Fact]
+    public void ShouldFallbackSettlementRates_GuardsInvalidInput()
+    {
+        var settled = new DateTime(2026, 7, 23, 16, 0, 0, DateTimeKind.Utc);
+
+        Assert.False(CarryTradeClosePnlLogic.ShouldFallbackSettlementRates(
+            settled.AddHours(1), DateTime.MinValue, 10));
+        Assert.False(CarryTradeClosePnlLogic.ShouldFallbackSettlementRates(
+            settled.AddHours(1), settled, 0));
+    }
+
+    [Fact]
+    public void ShouldContinueIncompleteClose_WhenClosingSinceAndOpenLegs()
+    {
+        var since = new DateTime(2026, 7, 19, 12, 15, 8, DateTimeKind.Utc);
+        Assert.True(CarryTradeClosePnlLogic.ShouldContinueIncompleteClose(
+            since, pairHasOpenLegs: true, out string reason));
+        Assert.Contains("close in progress", reason, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("12:15", reason);
+
+        Assert.False(CarryTradeClosePnlLogic.ShouldContinueIncompleteClose(
+            DateTime.MinValue, pairHasOpenLegs: true, out _));
+        Assert.False(CarryTradeClosePnlLogic.ShouldContinueIncompleteClose(
+            since, pairHasOpenLegs: false, out _));
+    }
+
+    [Fact]
     public void ShouldCloseWhenArmed_PositiveTradingPnl_Closes()
     {
         var armed = new DateTime(2026, 6, 30, 13, 5, 0, DateTimeKind.Utc);
@@ -2236,11 +2696,164 @@ public class FundingSignalCarryTradeSupportTests
         var armed = new DateTime(2026, 6, 30, 13, 0, 0, DateTimeKind.Utc);
         var now = new DateTime(2026, 6, 30, 13, 50, 0, DateTimeKind.Utc);
 
+        // Без оценки funding — прежнее поведение: close на дедлайне.
         bool close = CarryTradeClosePnlLogic.ShouldCloseWhenArmed(
             armed, now, exitBeforeMinuteOfHour: 50, tradingPnl: -100m, tradingPnlKnown: true, out string reason);
 
         Assert.True(close);
         Assert.Contains(":50", reason);
+    }
+
+    [Fact]
+    public void ShouldCloseWhenArmed_Deadline_DefersWhenCloseLossExceedsFundingLoss()
+    {
+        var armed = new DateTime(2026, 6, 30, 13, 0, 0, DateTimeKind.Utc);
+        var now = new DateTime(2026, 6, 30, 13, 50, 0, DateTimeKind.Utc);
+
+        bool close = CarryTradeClosePnlLogic.ShouldCloseWhenArmed(
+            armed, now, 50,
+            tradingPnl: -1.0m, tradingPnlKnown: true,
+            expectedNextFundingNet: -0.2m, nextFundingKnown: true,
+            deadlineDeferUntilUtc: DateTime.MinValue,
+            out string reason,
+            out bool deferred);
+
+        Assert.False(close);
+        Assert.True(deferred);
+        Assert.Contains("defer", reason);
+    }
+
+    [Fact]
+    public void ShouldCloseWhenArmed_Deadline_ClosesWhenCloseLossLessOrEqualFundingLoss()
+    {
+        var armed = new DateTime(2026, 6, 30, 13, 0, 0, DateTimeKind.Utc);
+        var now = new DateTime(2026, 6, 30, 13, 50, 0, DateTimeKind.Utc);
+
+        bool close = CarryTradeClosePnlLogic.ShouldCloseWhenArmed(
+            armed, now, 50,
+            tradingPnl: -0.1m, tradingPnlKnown: true,
+            expectedNextFundingNet: -0.5m, nextFundingKnown: true,
+            deadlineDeferUntilUtc: DateTime.MinValue,
+            out string reason,
+            out bool deferred);
+
+        Assert.True(close);
+        Assert.False(deferred);
+        Assert.Contains("closeLoss", reason);
+    }
+
+    [Fact]
+    public void ShouldCloseWhenArmed_Deadline_SuppressedUntilDeferUntil()
+    {
+        var armed = new DateTime(2026, 6, 30, 13, 0, 0, DateTimeKind.Utc);
+        var now = new DateTime(2026, 6, 30, 13, 55, 0, DateTimeKind.Utc);
+        var deferUntil = new DateTime(2026, 6, 30, 14, 50, 0, DateTimeKind.Utc);
+
+        Assert.False(CarryTradeClosePnlLogic.ShouldCloseWhenArmed(
+            armed, now, 50,
+            tradingPnl: -1m, tradingPnlKnown: true,
+            expectedNextFundingNet: -0.01m, nextFundingKnown: true,
+            deadlineDeferUntilUtc: deferUntil,
+            out _, out bool deferred));
+        Assert.False(deferred);
+    }
+
+    [Fact]
+    public void ArmedDeadlineHelpers_CloseAndFundingLoss()
+    {
+        Assert.Equal(1.5m, CarryTradeClosePnlLogic.CloseLossFromTradingPnl(-1.5m));
+        Assert.Equal(0m, CarryTradeClosePnlLogic.CloseLossFromTradingPnl(0.2m));
+        Assert.Equal(0.4m, CarryTradeClosePnlLogic.FundingLossFromExpectedNet(-0.4m));
+        Assert.Equal(0m, CarryTradeClosePnlLogic.FundingLossFromExpectedNet(0.3m));
+        Assert.True(CarryTradeClosePnlLogic.ShouldDeferArmedDeadlineForFunding(1m, 0.2m));
+        Assert.False(CarryTradeClosePnlLogic.ShouldDeferArmedDeadlineForFunding(0.1m, 0.5m));
+        Assert.False(CarryTradeClosePnlLogic.ShouldDeferArmedDeadlineForFunding(1m, 0m));
+        Assert.False(CarryTradeClosePnlLogic.ShouldDeferArmedDeadlineForFunding(0.5m, 0m));
+        Assert.Equal(
+            new DateTime(2026, 6, 30, 14, 50, 0, DateTimeKind.Utc),
+            CarryTradeClosePnlLogic.GetNextArmedDeadlineUtc(
+                new DateTime(2026, 6, 30, 13, 50, 0, DateTimeKind.Utc), 50));
+    }
+
+    [Fact]
+    public void ShouldCloseWhenArmed_Deadline_ClosesWhenFundLossZero_NoInfiniteDefer()
+    {
+        var armed = new DateTime(2026, 6, 30, 13, 0, 0, DateTimeKind.Utc);
+        var now = new DateTime(2026, 6, 30, 13, 50, 0, DateTimeKind.Utc);
+
+        bool close = CarryTradeClosePnlLogic.ShouldCloseWhenArmed(
+            armed, now, 50,
+            tradingPnl: -0.2393m, tradingPnlKnown: true,
+            expectedNextFundingNet: 0m, nextFundingKnown: true,
+            deadlineDeferUntilUtc: DateTime.MinValue,
+            out string reason,
+            out bool deferred);
+
+        Assert.True(close);
+        Assert.False(deferred);
+        Assert.Contains("fundLoss=0", reason);
+    }
+
+    [Fact]
+    public void ShouldCloseWhenArmed_Deadline_ClosesWhenExpectedFundingPositive()
+    {
+        var armed = new DateTime(2026, 6, 30, 13, 0, 0, DateTimeKind.Utc);
+        var now = new DateTime(2026, 6, 30, 13, 50, 0, DateTimeKind.Utc);
+
+        bool close = CarryTradeClosePnlLogic.ShouldCloseWhenArmed(
+            armed, now, 50,
+            tradingPnl: -1m, tradingPnlKnown: true,
+            expectedNextFundingNet: 0.05m, nextFundingKnown: true,
+            deadlineDeferUntilUtc: DateTime.MinValue,
+            out _,
+            out bool deferred);
+
+        Assert.True(close);
+        Assert.False(deferred);
+    }
+
+    [Fact]
+    public void TryResolveExitPrices_FallbackCenterAndEntryWhenBookEmpty()
+    {
+        bool ok = CarryTradeClosePnlLogic.TryResolveExitPrices(
+            bidLong: 0m,
+            askShort: 0m,
+            bidShort: 0m,
+            centerLong: 0.04m,
+            centerShort: 0m,
+            entryLong: 0.041m,
+            entryShort: 0.042m,
+            out decimal exitLong,
+            out decimal exitShort,
+            out bool usedFallback,
+            out string kind);
+
+        Assert.True(ok);
+        Assert.Equal(0.04m, exitLong);
+        Assert.Equal(0.042m, exitShort);
+        Assert.True(usedFallback);
+        Assert.Contains("long=center", kind);
+        Assert.Contains("short=entry", kind);
+    }
+
+    [Fact]
+    public void TryResolveFundingMarkPrices_UsesEntryWhenAskBidMissing()
+    {
+        bool ok = CarryTradeClosePnlLogic.TryResolveFundingMarkPrices(
+            askLong: 0m,
+            bidShort: 0m,
+            centerLong: 0m,
+            centerShort: 0m,
+            entryLong: 1.1m,
+            entryShort: 1.2m,
+            out decimal markLong,
+            out decimal markShort,
+            out string kind);
+
+        Assert.True(ok);
+        Assert.Equal(1.1m, markLong);
+        Assert.Equal(1.2m, markShort);
+        Assert.Contains("entry", kind);
     }
 
     [Fact]
@@ -2253,7 +2866,7 @@ public class FundingSignalCarryTradeSupportTests
             armed, now, exitBeforeMinuteOfHour: 50, tradingPnl: 0m, tradingPnlKnown: false, out string reason);
 
         Assert.True(close);
-        Assert.Contains("без учёта PNL_trading", reason);
+        Assert.Contains("нет оценки", reason);
     }
 
     [Fact]
@@ -2433,7 +3046,7 @@ public class FundingSignalCarryTradeSupportTests
     }
 
     [Fact]
-    public void ShouldCloseWhenArmed_ArmedAfterDeadline_ClosesImmediately()
+    public void ShouldCloseWhenArmed_ArmedAfterDeadline_ClosesWhenFundingUnknown()
     {
         var armed = new DateTime(2026, 6, 30, 13, 52, 0, DateTimeKind.Utc);
 
@@ -2441,7 +3054,20 @@ public class FundingSignalCarryTradeSupportTests
             armed, armed, exitBeforeMinuteOfHour: 50, tradingPnl: -100m, tradingPnlKnown: true, out string reason);
 
         Assert.True(close);
-        Assert.Contains("немедленное", reason);
+        Assert.Contains("нет оценки", reason);
+    }
+
+    [Fact]
+    public void ShouldCloseWhenArmed_PositiveTradingAtDeadline_PrefersArmedProfit()
+    {
+        var armed = new DateTime(2026, 6, 30, 13, 0, 0, DateTimeKind.Utc);
+        var now = new DateTime(2026, 6, 30, 13, 50, 0, DateTimeKind.Utc);
+
+        bool close = CarryTradeClosePnlLogic.ShouldCloseWhenArmed(
+            armed, now, 50, tradingPnl: 0.5m, tradingPnlKnown: true, out string reason);
+
+        Assert.True(close);
+        Assert.Contains("PNL_trading", reason);
     }
 
     [Fact]
@@ -2791,6 +3417,109 @@ public class FundingSignalCarryTradeSupportTests
     }
 
     [Fact]
+    public void PollTickPolicy_AbandonStuckPoll_ClearsRunningSlot()
+    {
+        int generation = 3;
+        int running = 1;
+        int newGen = CarryTradePollTickPolicy.AbandonStuckPollSlot(ref generation, ref running);
+        Assert.Equal(4, newGen);
+        Assert.Equal(4, generation);
+        Assert.Equal(0, running);
+    }
+
+    [Fact]
+    public void PollTickPolicy_ShouldAbandonStuckPoll_RespectsThresholdAndThrottle()
+    {
+        var lastWork = new DateTime(2026, 7, 15, 5, 39, 0, DateTimeKind.Utc);
+        var now = lastWork.AddMinutes(4);
+        Assert.True(CarryTradePollTickPolicy.ShouldAbandonStuckPoll(
+            lastWork, now, TimeSpan.FromMinutes(3), DateTime.MinValue, monitoringActive: true, disposed: false));
+        Assert.False(CarryTradePollTickPolicy.ShouldAbandonStuckPoll(
+            lastWork, now, TimeSpan.FromMinutes(3), now.AddMinutes(-1), monitoringActive: true, disposed: false));
+        Assert.False(CarryTradePollTickPolicy.ShouldAbandonStuckPoll(
+            lastWork, lastWork.AddMinutes(1), TimeSpan.FromMinutes(3), DateTime.MinValue, monitoringActive: true, disposed: false));
+    }
+
+    [Fact]
+    public void PollTickPolicy_ShouldAbortPollWork_OnStaleGenerationOrHardTimeout()
+    {
+        var started = new DateTime(2026, 7, 15, 5, 41, 0, DateTimeKind.Utc);
+        Assert.True(CarryTradePollTickPolicy.ShouldAbortPollWork(
+            workerGeneration: 1, currentGeneration: 2, started, started.AddSeconds(10), TimeSpan.FromMinutes(2)));
+        Assert.False(CarryTradePollTickPolicy.ShouldAbortPollWork(
+            workerGeneration: 2, currentGeneration: 2, started, started.AddSeconds(30), TimeSpan.FromMinutes(2)));
+        Assert.True(CarryTradePollTickPolicy.ShouldAbortPollWork(
+            workerGeneration: 2, currentGeneration: 2, started, started.AddMinutes(2), TimeSpan.FromMinutes(2)));
+    }
+
+    [Fact]
+    public void PollTickPolicy_ReleaseSlot_OnlyIfGenerationCurrent()
+    {
+        int running = 1;
+        CarryTradePollTickPolicy.ReleasePollSlotIfCurrent(ref running, workerGeneration: 1, currentGeneration: 2);
+        Assert.Equal(1, running);
+        CarryTradePollTickPolicy.ReleasePollSlotIfCurrent(ref running, workerGeneration: 2, currentGeneration: 2);
+        Assert.Equal(0, running);
+    }
+
+    [Fact]
+    public void PollTickPolicy_FormatAbandonLog_ContainsGeneration()
+    {
+        string log = CarryTradePollTickPolicy.FormatPollAbandonLog(12.5, "heartbeat", 7);
+        Assert.Contains("abandon gen=7", log);
+        Assert.Contains("12", log);
+    }
+
+    [Fact]
+    public void LimitCloseLogic_CalculatesSellBelowBid_AndBuyAboveAsk()
+    {
+        Assert.True(CarryTradeLimitCloseLogic.TryCalculateCloseLimitPrice(
+            isLongPosition: true, bestBid: 100m, bestAsk: 101m, closeSlippagePercent: 0.05m,
+            priceStep: 0.01m, priceDecimals: 2, out decimal sellPx));
+        Assert.Equal(99.95m, sellPx);
+
+        Assert.True(CarryTradeLimitCloseLogic.TryCalculateCloseLimitPrice(
+            isLongPosition: false, bestBid: 100m, bestAsk: 101m, closeSlippagePercent: 0.05m,
+            priceStep: 0.01m, priceDecimals: 2, out decimal buyPx));
+        Assert.Equal(101.05m, buyPx);
+
+        Assert.False(CarryTradeLimitCloseLogic.TryCalculateCloseLimitPrice(
+            isLongPosition: true, bestBid: 0m, bestAsk: 101m, closeSlippagePercent: 0.05m,
+            priceStep: 0.01m, priceDecimals: 2, out _));
+    }
+
+    [Fact]
+    public void LimitCloseLogic_ShouldReprice_RespectsIntervalAndPriceMove()
+    {
+        var last = new DateTime(2026, 7, 15, 11, 0, 0, DateTimeKind.Utc);
+        Assert.True(CarryTradeLimitCloseLogic.ShouldRepriceClose(
+            hasActiveCloseOrder: false, activeOrderPrice: 0m, newLimitPrice: 100m, priceStep: 0.01m,
+            lastRepriceUtc: last, nowUtc: last.AddSeconds(1), repriceInterval: TimeSpan.FromSeconds(3)));
+        Assert.False(CarryTradeLimitCloseLogic.ShouldRepriceClose(
+            hasActiveCloseOrder: true, activeOrderPrice: 100m, newLimitPrice: 100.01m, priceStep: 0.01m,
+            lastRepriceUtc: last, nowUtc: last.AddSeconds(1), repriceInterval: TimeSpan.FromSeconds(3)));
+        Assert.True(CarryTradeLimitCloseLogic.ShouldRepriceClose(
+            hasActiveCloseOrder: true, activeOrderPrice: 100m, newLimitPrice: 100.02m, priceStep: 0.01m,
+            lastRepriceUtc: last, nowUtc: last.AddSeconds(3), repriceInterval: TimeSpan.FromSeconds(3)));
+        Assert.False(CarryTradeLimitCloseLogic.ShouldRepriceClose(
+            hasActiveCloseOrder: true, activeOrderPrice: 100m, newLimitPrice: 100m, priceStep: 0.01m,
+            lastRepriceUtc: last, nowUtc: last.AddSeconds(10), repriceInterval: TimeSpan.FromSeconds(3)));
+    }
+
+    [Fact]
+    public void LimitCloseLogic_MarketFallback_OnlyForceOrChaseTimeout()
+    {
+        Assert.False(CarryTradeLimitCloseLogic.ShouldUseMarketClose(forceClose: false, chaseTimedOut: false, allowMarketFallback: true));
+        Assert.True(CarryTradeLimitCloseLogic.ShouldUseMarketClose(forceClose: true, chaseTimedOut: false, allowMarketFallback: true));
+        Assert.True(CarryTradeLimitCloseLogic.ShouldUseMarketClose(forceClose: false, chaseTimedOut: true, allowMarketFallback: true));
+        Assert.False(CarryTradeLimitCloseLogic.ShouldUseMarketClose(forceClose: false, chaseTimedOut: true, allowMarketFallback: false));
+        Assert.True(CarryTradeLimitCloseLogic.IsChaseTimedOut(
+            new DateTime(2026, 7, 15, 11, 0, 0, DateTimeKind.Utc),
+            new DateTime(2026, 7, 15, 11, 1, 30, DateTimeKind.Utc),
+            TimeSpan.FromSeconds(90)));
+    }
+
+    [Fact]
     public void TabCacheKey_SkipsNullOrEmptySecurityName()
     {
         Assert.False(CoinNameNormalizer.TryGetTabCacheKey(null, "USDT", out string nullKey));
@@ -3000,6 +3729,65 @@ public class FundingSignalCarryTradeSupportTests
     }
 
     [Fact]
+    public void OpeningConfirmLogic_ExtremeMismatch_WithinGrace_ImmediateRollback()
+    {
+        // 1000XEC-like 3210 vs 166 (≥2x) — grace не применяется.
+        var openStarted = new DateTime(2026, 7, 15, 3, 55, 10, DateTimeKind.Utc);
+        var now = openStarted.AddSeconds(9);
+
+        var status = CarryTradeOpeningConfirmLogic.Evaluate(
+            longFound: true,
+            longIsOpen: true,
+            longOpenVolume: 3210m,
+            shortFound: true,
+            shortIsOpen: true,
+            shortOpenVolume: 166m,
+            expectedAlignedVolume: 3210m,
+            out string reason,
+            longHasActiveOpenOrder: false,
+            shortHasActiveOpenOrder: false,
+            openInProgressUtc: openStarted,
+            nowUtc: now);
+
+        Assert.Equal(CarryTradeOpeningConfirmLogic.ConfirmStatus.VolumeMismatch, status);
+        Assert.True(CarryTradeOpeningRollbackLogic.IsExtremeOpenVolumeMismatch(3210m, 166m));
+        Assert.Contains("контрактов", reason);
+    }
+
+    [Fact]
+    public void BestPnlSettlementSlot_TakenAfterFirstFire()
+    {
+        var settlement = new DateTime(2026, 7, 15, 4, 0, 0, DateTimeKind.Utc);
+        Assert.False(CarryTradeOpeningRollbackLogic.IsBestPnlSettlementSlotTaken(DateTime.MinValue, settlement));
+        Assert.True(CarryTradeOpeningRollbackLogic.IsBestPnlSettlementSlotTaken(settlement, settlement));
+        Assert.False(CarryTradeOpeningRollbackLogic.IsBestPnlSettlementSlotTaken(
+            settlement,
+            settlement.AddHours(1)));
+    }
+
+    [Fact]
+    public void BestPnlSettlementSlotFull_RespectsMaxEntries()
+    {
+        var settlement = new DateTime(2026, 7, 15, 4, 0, 0, DateTimeKind.Utc);
+
+        // maxEntries = 1 → как прежде: после 1 входа слот заполнен.
+        Assert.False(CarryTradeOpeningRollbackLogic.IsBestPnlSettlementSlotFull(DateTime.MinValue, 0, settlement, 1));
+        Assert.True(CarryTradeOpeningRollbackLogic.IsBestPnlSettlementSlotFull(settlement, 1, settlement, 1));
+
+        // maxEntries = 3 → заполнен только при count >= 3.
+        Assert.False(CarryTradeOpeningRollbackLogic.IsBestPnlSettlementSlotFull(settlement, 1, settlement, 3));
+        Assert.False(CarryTradeOpeningRollbackLogic.IsBestPnlSettlementSlotFull(settlement, 2, settlement, 3));
+        Assert.True(CarryTradeOpeningRollbackLogic.IsBestPnlSettlementSlotFull(settlement, 3, settlement, 3));
+
+        // Другой settlement → счётчик неактуален, слот свободен независимо от count.
+        Assert.False(CarryTradeOpeningRollbackLogic.IsBestPnlSettlementSlotFull(
+            settlement, 5, settlement.AddHours(1), 3));
+
+        // maxEntries <= 0 нормализуется к 1.
+        Assert.True(CarryTradeOpeningRollbackLogic.IsBestPnlSettlementSlotFull(settlement, 1, settlement, 0));
+    }
+
+    [Fact]
     public void OpeningConfirmLogic_AnkrLikeMismatch_AfterGrace_TriggersRollback()
     {
         var openStarted = new DateTime(2026, 7, 11, 15, 55, 11, DateTimeKind.Utc);
@@ -3073,6 +3861,83 @@ public class FundingSignalCarryTradeSupportTests
     }
 
     [Fact]
+    public void OpeningRollback_ResolveRollbackCloseVolume_ProtectsForeignComment_UsesJournalOnly()
+    {
+        decimal volume = CarryTradeOpeningRollbackLogic.ResolveRollbackCloseVolume(
+            3832m,
+            7287m,
+            protectForeignPortfolioResidual: true);
+        Assert.Equal(3832m, volume);
+    }
+
+    [Fact]
+    public void OpeningRollback_ShouldSkipPortfolioResidualSweep_WhenForeignComment()
+    {
+        Assert.True(CarryTradeOpeningRollbackLogic.ShouldSkipPortfolioResidualSweep(true));
+        Assert.False(CarryTradeOpeningRollbackLogic.ShouldSkipPortfolioResidualSweep(false));
+    }
+
+    [Fact]
+    public void OpeningRollback_TryGetOtherOpenCommentOnCoin_FindsForeignPair()
+    {
+        var candidates = new List<(string UniqueComment, string Coin, bool HasOpenLegs)>
+        {
+            ("SKL_20260711_075812452_149", "SKL", true),
+            ("SKL_20260710_115704792_394", "SKL", true),
+        };
+
+        Assert.True(CarryTradeOpeningRollbackLogic.TryGetOtherOpenCommentOnCoin(
+            "SKL_20260711_075812452_149",
+            "SKL",
+            candidates,
+            out string foreign));
+        Assert.Equal("SKL_20260710_115704792_394", foreign);
+    }
+
+    [Fact]
+    public void OpeningRollback_TryGetOtherOpenCommentFromLegs_FindsForeignJournalLeg()
+    {
+        var legs = new List<(string SignalTypeOpen, bool IsLive)>
+        {
+            ("SKL_20260711_075812452_149", true),
+            ("SKL_20260710_115704792_394", true),
+            ("CarryTradeOpeningResidualSweep", true),
+        };
+
+        Assert.True(CarryTradeOpeningRollbackLogic.TryGetOtherOpenCommentFromLegs(
+            "SKL_20260711_075812452_149",
+            "SKL",
+            legs,
+            out string foreign));
+        Assert.Equal("SKL_20260710_115704792_394", foreign);
+    }
+
+    [Fact]
+    public void OpeningRollback_IsPortfolioJournalMismatch_DetectsStackedVolume()
+    {
+        Assert.True(CarryTradeOpeningRollbackLogic.IsPortfolioJournalMismatch(
+            longJournal: 3832m,
+            shortJournal: 3832m,
+            longPortfolio: 7287m,
+            shortPortfolio: 7287m));
+        Assert.False(CarryTradeOpeningRollbackLogic.IsPortfolioJournalMismatch(
+            3832m, 3832m, 3832m, 3832m));
+    }
+
+    [Fact]
+    public void OpeningRollback_FormatAlerts_ContainMismatchMarker()
+    {
+        string sweep = CarryTradeOpeningRollbackLogic.FormatResidualSweepBlockedAlert(
+            "SKL", "SKL_old", isLong: true, portfolioResidual: 7287m);
+        Assert.Contains("portfolio≠journal", sweep);
+        Assert.Contains("residual sweep пропущен", sweep);
+
+        string alert = CarryTradeOpeningRollbackLogic.FormatPortfolioJournalMismatchAlert(
+            "SKL", "SKL_new", 3832m, 3832m, 7287m, 7287m);
+        Assert.Contains("portfolio≠journal", alert);
+    }
+
+    [Fact]
     public void OpeningRollback_CanClearOpeningStateAfterRollback_RequiresZeroResidual()
     {
         Assert.True(CarryTradeOpeningRollbackLogic.CanClearOpeningStateAfterRollback(
@@ -3091,6 +3956,88 @@ public class FundingSignalCarryTradeSupportTests
 
         decimal residual = CarryTradeOpeningRollbackLogic.ReadPortfolioResidualVolume(rows, isLongLeg: true);
         Assert.Equal(40m, residual);
+    }
+
+    [Fact]
+    public void OpeningRollback_ReadPortfolioResidualVolume_BinanceShort_SignedOrAbsolute()
+    {
+        var signed = new List<PortfolioLegBoardRow>
+        {
+            new() { SecurityNameCode = "1000XECUSDT_SHORT", ValueCurrent = -2660m },
+            new() { SecurityNameCode = "1000XECUSDT_LONG", ValueCurrent = 100m }
+        };
+        Assert.Equal(
+            2660m,
+            CarryTradeOpeningRollbackLogic.ReadPortfolioResidualVolume(signed, isLongLeg: false, "1000XECUSDT"));
+        Assert.Equal(
+            100m,
+            CarryTradeOpeningRollbackLogic.ReadPortfolioResidualVolume(signed, isLongLeg: true, "1000XECUSDT"));
+
+        var absoluteShort = new List<PortfolioLegBoardRow>
+        {
+            new() { SecurityNameCode = "1000XECUSDT_SHORT", ValueCurrent = 2660m }
+        };
+        Assert.Equal(
+            2660m,
+            CarryTradeOpeningRollbackLogic.ReadPortfolioResidualVolume(
+                absoluteShort, isLongLeg: false, "1000XECUSDT"));
+    }
+
+    [Fact]
+    public void OpeningRollback_ReadPortfolioResidualVolume_IgnoresUnrelatedAssets()
+    {
+        var rows = new List<PortfolioLegBoardRow>
+        {
+            new() { SecurityNameCode = "USDT", ValueCurrent = 99m },
+            new() { SecurityNameCode = "1000XECUSDT_SHORT", ValueCurrent = -2660m }
+        };
+        Assert.Equal(
+            2660m,
+            CarryTradeOpeningRollbackLogic.ReadPortfolioResidualVolume(rows, isLongLeg: false, "1000XECUSDT"));
+        Assert.Equal(
+            0m,
+            CarryTradeOpeningRollbackLogic.ReadPortfolioResidualVolume(rows, isLongLeg: true, "1000XECUSDT"));
+    }
+
+    [Fact]
+    public void OpeningRollback_ShouldSkipPortfolioJournalAudit_WhenBoardUnavailable()
+    {
+        Assert.True(CarryTradeOpeningRollbackLogic.ShouldSkipPortfolioJournalAudit(true, false));
+        Assert.True(CarryTradeOpeningRollbackLogic.ShouldSkipPortfolioJournalAudit(false, true));
+        Assert.False(CarryTradeOpeningRollbackLogic.ShouldSkipPortfolioJournalAudit(true, true));
+    }
+
+    [Fact]
+    public void OpeningRollback_ShouldSkipPortfolioJournalAuditPostOpen_WithinGrace()
+    {
+        var entry = new DateTime(2026, 7, 20, 11, 55, 29, DateTimeKind.Utc);
+        Assert.True(CarryTradeOpeningRollbackLogic.ShouldSkipPortfolioJournalAuditPostOpen(
+            entry,
+            entry.AddSeconds(30)));
+        Assert.True(CarryTradeOpeningRollbackLogic.ShouldSkipPortfolioJournalAuditPostOpen(
+            entry,
+            entry.AddSeconds(59)));
+        Assert.False(CarryTradeOpeningRollbackLogic.ShouldSkipPortfolioJournalAuditPostOpen(
+            entry,
+            entry.AddSeconds(60)));
+        Assert.False(CarryTradeOpeningRollbackLogic.ShouldSkipPortfolioJournalAuditPostOpen(
+            entry,
+            entry.AddMinutes(5)));
+        Assert.True(CarryTradeOpeningRollbackLogic.ShouldSkipPortfolioJournalAuditPostOpen(
+            DateTime.MinValue,
+            entry));
+        Assert.False(CarryTradeOpeningRollbackLogic.ShouldSkipPortfolioJournalAuditPostOpen(
+            entry,
+            entry.AddSeconds(10),
+            TimeSpan.Zero));
+    }
+
+    [Fact]
+    public void OpeningRollback_IsBoardRowForSecurity_MatchesHedgeSuffixes()
+    {
+        Assert.True(CarryTradeOpeningRollbackLogic.IsBoardRowForSecurity("1000XECUSDT_SHORT", "1000XECUSDT"));
+        Assert.True(CarryTradeOpeningRollbackLogic.IsBoardRowForSecurity("1000XECUSDT.P_LONG", "1000XECUSDT.P"));
+        Assert.False(CarryTradeOpeningRollbackLogic.IsBoardRowForSecurity("USDT", "1000XECUSDT"));
     }
 
     [Fact]
@@ -3188,6 +4135,37 @@ public class FundingSignalCarryTradeSupportTests
         Assert.Equal(0, pair.PosShort);
         Assert.False(pair.HasOpenPosition);
         Assert.Equal(DateTime.MinValue, pair.OpenInProgressUtc);
+    }
+
+    [Fact]
+    public void ClearOpeningState_ClearsTradingExitArmed_SoRemapDoesNotStick()
+    {
+        var armedUtc = new DateTime(2026, 7, 20, 8, 0, 2, DateTimeKind.Utc);
+        var pair = new CarryTradePair
+        {
+            SecurityName = "HOME",
+            HasOpenPosition = true,
+            PosLong = 653,
+            PosShort = 654,
+            TradingExitArmed = true,
+            TradingExitArmedUtc = armedUtc,
+            ArmedDeadlineDeferUntilUtc = armedUtc.AddMinutes(50),
+            ClosingSinceUtc = armedUtc.AddMinutes(50)
+        };
+
+        Assert.True(OpenPositionConnectionPolicy.RequiresLegPreservationForConnection(pair));
+
+        CarryTradeOpeningInProgressLogic.ClearOpeningState(pair);
+
+        Assert.False(pair.HasOpenPosition);
+        Assert.Equal(0, pair.PosLong);
+        Assert.Equal(0, pair.PosShort);
+        Assert.False(pair.TradingExitArmed);
+        Assert.Equal(DateTime.MinValue, pair.TradingExitArmedUtc);
+        Assert.Equal(DateTime.MinValue, pair.ArmedDeadlineDeferUntilUtc);
+        Assert.Equal(DateTime.MinValue, pair.ClosingSinceUtc);
+        Assert.False(OpenPositionConnectionPolicy.PairHasOpenLegs(pair));
+        Assert.False(OpenPositionConnectionPolicy.RequiresLegPreservationForConnection(pair));
     }
 
     [Fact]
@@ -3668,6 +4646,183 @@ public class FundingSignalCarryTradeSupportTests
     }
 
     [Fact]
+    public void SmartMoneyExitLogic_Tp1_TriggersPartialBeforeTrailing()
+    {
+        SmartMoneyExitDecision decision = SmartMoneyExitLogic.Evaluate(
+            SmartMoneyDirection.Long,
+            pnlPct: 2.5m,
+            entryUtc: DateTime.UtcNow.AddHours(-1),
+            nowUtc: DateTime.UtcNow,
+            new SmartMoneyExitOptions
+            {
+                StopLossPct = 2m,
+                TakeProfitPct = 10m,
+                MaxHoldHours = 48,
+                Tp1VolumePct = 50m,
+                Tp1TriggerPct = 2m,
+                Tp2TrailingPct = 1m,
+                PeakPnlPct = 2.5m,
+                Tp1Done = false
+            });
+
+        Assert.NotNull(decision);
+        Assert.Equal(SmartMoneyExitKind.PartialTp1, decision.Kind);
+        Assert.Contains("TP1", decision.Reason);
+    }
+
+    [Fact]
+    public void SmartMoneyExitLogic_Tp2Trailing_TriggersAfterTp1()
+    {
+        SmartMoneyExitDecision decision = SmartMoneyExitLogic.Evaluate(
+            SmartMoneyDirection.Long,
+            pnlPct: 3.5m,
+            entryUtc: DateTime.UtcNow.AddHours(-1),
+            nowUtc: DateTime.UtcNow,
+            new SmartMoneyExitOptions
+            {
+                StopLossPct = 2m,
+                TakeProfitPct = 10m,
+                MaxHoldHours = 48,
+                Tp1VolumePct = 50m,
+                Tp1TriggerPct = 2m,
+                Tp2TrailingPct = 1m,
+                PeakPnlPct = 5m,
+                Tp1Done = true
+            });
+
+        Assert.NotNull(decision);
+        Assert.Equal(SmartMoneyExitKind.Full, decision.Kind);
+        Assert.Contains("TP2 trailing", decision.Reason);
+    }
+
+    [Fact]
+    public void SmartMoneyStagedExitLogic_ResolveTp1CloseVolume_LeavesRemainder()
+    {
+        decimal closed = SmartMoneyStagedExitLogic.ResolveTp1CloseVolume(
+            openVolume: 10m,
+            initialVolume: 10m,
+            tp1VolumePct: 50m,
+            volumeStep: 0.1m,
+            decimalsVolume: 1);
+
+        Assert.Equal(5m, closed);
+    }
+
+    [Fact]
+    public void SmartMoneyExitLogic_Tp1Disabled_UsesFullTakeProfit()
+    {
+        string reason = SmartMoneyExitLogic.TryGetExitReason(
+            SmartMoneyDirection.Long,
+            pnlPct: 4.5m,
+            entryUtc: DateTime.UtcNow.AddHours(-1),
+            nowUtc: DateTime.UtcNow,
+            new SmartMoneyExitOptions
+            {
+                StopLossPct = 2m,
+                TakeProfitPct = 4m,
+                MaxHoldHours = 48,
+                Tp1VolumePct = 0m,
+                Tp1TriggerPct = 2m,
+                Tp2TrailingPct = 1m
+            });
+
+        Assert.Contains("take profit", reason);
+    }
+
+    [Fact]
+    public void SmartMoneySmExitLogic_InvalidatesOnLiveDivergenceCollapse()
+    {
+        // Long: lsTop < 1.05 → collapse
+        string reason = SmartMoneySmExitLogic.TryGetInvalidationReason(
+            SmartMoneyDirection.Long,
+            liveLsTop: 1.02m,
+            liveLsAccounts: 1.0m,
+            liveComposite: 0.55m,
+            exitDivFactor: 0.5m,
+            minDivScoreEntry: 0.18m,
+            minCompositeExit: 0.30m);
+
+        Assert.Contains("SM exit: divergence collapse", reason);
+    }
+
+    [Fact]
+    public void SmartMoneySmExitLogic_InvalidatesOnLowComposite()
+    {
+        // Strong long div (lsTop >> accounts) but composite below floor
+        string reason = SmartMoneySmExitLogic.TryGetInvalidationReason(
+            SmartMoneyDirection.Long,
+            liveLsTop: 1.4m,
+            liveLsAccounts: 0.9m,
+            liveComposite: 0.20m,
+            exitDivFactor: 0.5m,
+            minDivScoreEntry: 0.18m,
+            minCompositeExit: 0.30m);
+
+        Assert.Contains("SM exit: composite", reason);
+    }
+
+    [Fact]
+    public void SmartMoneyExitLogic_SmExit_UsesLiveMetricsNotEntry()
+    {
+        var entrySignal = new SmartMoneySignalRecord
+        {
+            LsRatioTop = 1.5m,
+            LsRatioAccounts = 0.8m
+        };
+
+        SmartMoneyExitDecision decision = SmartMoneyExitLogic.Evaluate(
+            SmartMoneyDirection.Long,
+            pnlPct: 0.5m,
+            entryUtc: DateTime.UtcNow.AddHours(-1),
+            nowUtc: DateTime.UtcNow,
+            new SmartMoneyExitOptions
+            {
+                StopLossPct = 2m,
+                TakeProfitPct = 10m,
+                MaxHoldHours = 48,
+                SmExitEnabled = true,
+                LiveSmMetricsReady = true,
+                LiveLsRatioTop = 1.02m,
+                LiveLsRatioAccounts = 1.0m,
+                LiveCompositeScore = 0.55m,
+                SmExitDivFactor = 0.5m,
+                SmExitMinDivScore = 0.18m,
+                SmExitMinComposite = 0.30m
+            },
+            entrySignal);
+
+        Assert.NotNull(decision);
+        Assert.Equal(SmartMoneyExitKind.Full, decision.Kind);
+        Assert.Contains("SM exit", decision.Reason);
+    }
+
+    [Fact]
+    public void SmartMoneyExitLogic_SmExitDisabled_KeepsLegacyEntryCollapse()
+    {
+        var entrySignal = new SmartMoneySignalRecord
+        {
+            LsRatioTop = 1.02m,
+            LsRatioAccounts = 1.0m
+        };
+
+        string reason = SmartMoneyExitLogic.TryGetExitReason(
+            SmartMoneyDirection.Long,
+            pnlPct: 0.5m,
+            entryUtc: DateTime.UtcNow.AddHours(-1),
+            nowUtc: DateTime.UtcNow,
+            new SmartMoneyExitOptions
+            {
+                StopLossPct = 2m,
+                TakeProfitPct = 10m,
+                MaxHoldHours = 48,
+                SmExitEnabled = false
+            },
+            entrySignal);
+
+        Assert.Equal("divergence collapse", reason);
+    }
+
+    [Fact]
     public void SmartMoneyFundingFlipLogic_Long_ExitsWhenFundingTurnsPositive()
     {
         Assert.True(SmartMoneyFundingFlipLogic.ShouldExitOnFundingFlip(
@@ -3812,7 +4967,9 @@ public class FundingSignalCarryTradeSupportTests
                 ExchangeId = signal.ExchangeId,
                 Direction = SmartMoneyDirection.Long,
                 EntryPrice = 0.01041m,
-                Volume = 1m,
+                Volume = 0.5m,
+                InitialVolume = 1m,
+                Tp1Done = true,
                 EntryUtc = entryUtc,
                 EntrySignal = signal,
                 CompositeScoreAtEntry = 0.58m,
@@ -3823,6 +4980,9 @@ public class FundingSignalCarryTradeSupportTests
             Assert.True(SmartMoneyOpenPositionStore.TryLoad(botName, out SmartMoneyPaperPosition loaded, out decimal peakPnl));
             Assert.Equal(paper.UniqueComment, loaded.UniqueComment);
             Assert.Equal(paper.EntryPrice, loaded.EntryPrice);
+            Assert.Equal(0.5m, loaded.Volume);
+            Assert.Equal(1m, loaded.InitialVolume);
+            Assert.True(loaded.Tp1Done);
             Assert.Equal(1.5m, peakPnl);
             Assert.Equal(signal.LsRatioTop, loaded.EntrySignal.LsRatioTop);
         }
@@ -3838,12 +4998,21 @@ public class FundingSignalCarryTradeSupportTests
         var map = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         DateTime now = new DateTime(2026, 7, 11, 12, 0, 0, DateTimeKind.Utc);
 
-        SmartMoneyReentryGuard.RegisterClose(map, "ETH/USDT", now, cooldownMinutes: 60);
-        Assert.True(SmartMoneyReentryGuard.IsBlocked(map, "ETH/USDT", now.AddMinutes(30), out _));
-        Assert.False(SmartMoneyReentryGuard.IsBlocked(map, "ETH/USDT", now.AddMinutes(61), out _));
+        SmartMoneyReentryGuard.RegisterClose(map, "ETH/USDT", "binance", now, cooldownMinutes: 60);
+        Assert.True(SmartMoneyReentryGuard.IsBlocked(map, "ETH/USDT", "binance", now.AddMinutes(30), out _));
+        Assert.False(SmartMoneyReentryGuard.IsBlocked(map, "ETH/USDT", "binance", now.AddMinutes(61), out _));
+        Assert.False(SmartMoneyReentryGuard.IsBlocked(map, "ETH/USDT", "bybit", now.AddMinutes(30), out _));
 
         SmartMoneyReentryGuard.Prune(map, now.AddMinutes(61));
         Assert.Empty(map);
+    }
+
+    [Fact]
+    public void SmartMoneyOpenEntryGuard_BlocksDuplicateBaseCoinAcrossExchanges()
+    {
+        var openCoins = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "BTC" };
+        Assert.True(SmartMoneyOpenEntryGuard.CoinAlreadyHasOpenPosition("BTC/USDT", openCoins));
+        Assert.False(SmartMoneyOpenEntryGuard.CoinAlreadyHasOpenPosition("ETH/USDT", openCoins));
     }
 
     [Fact]
@@ -3979,6 +5148,52 @@ public class FundingSignalCarryTradeSupportTests
     }
 
     [Fact]
+    public void SmartMoneyOpenSelection_SelectToOpen_RespectsCoinLimitsAndMaxPositions()
+    {
+        var signals = new[]
+        {
+            new SmartMoneySignalRecord { Symbol = "BTC/USDT", ExchangeId = "binance", Direction = "Long", CompositeScore = 0.9m },
+            new SmartMoneySignalRecord { Symbol = "ETH/USDT", ExchangeId = "binance", Direction = "Long", CompositeScore = 0.8m },
+            new SmartMoneySignalRecord { Symbol = "SOL/USDT", ExchangeId = "bybit", Direction = "Long", CompositeScore = 0.7m }
+        };
+
+        var candidates = signals.Select((s, i) => new SmartMoneyOpenCandidate
+        {
+            Signal = s,
+            ExchangeIndex = i % 2,
+            CompositeScore = s.CompositeScore,
+            BaseCoin = FundingSymbolNormalizer.BaseCoinFromSymbol(s.Symbol),
+            Priority = new CarryTradeOpenPriorityResult { TotalScore = 0, Mode = CarryTradeOpenPriorityModes.Off }
+        }).ToList();
+
+        List<SmartMoneyOpenCandidate> selected = SmartMoneyOpenSelection.SelectToOpen(
+            candidates,
+            CarryTradeOpenPriorityModes.Off,
+            maxScoreExclusive: 6,
+            oneCoinPerExchange: false,
+            oneCoinGlobal: false,
+            maxOpenPositions: 2,
+            openPositionKeys: Array.Empty<string>());
+
+        Assert.Equal(2, selected.Count);
+    }
+
+    [Fact]
+    public void SmartMoneyVolumeLogic_Contracts_UsesVolumeStep()
+    {
+        decimal volume = SmartMoneyVolumeLogic.ResolveVolume(new SmartMoneyVolumeRequest
+        {
+            VolumeType = "Contracts",
+            VolumeValue = 1.23m,
+            PriceBestAsk = 100m,
+            VolumeStep = 0.1m,
+            DecimalsVolume = 1
+        });
+
+        Assert.Equal(1.2m, volume);
+    }
+
+    [Fact]
     public void SmartMoneyUniverseResolver_RequiresMinExchanges()
     {
         var tradable = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase)
@@ -4041,6 +5256,204 @@ public class FundingSignalCarryTradeSupportTests
         Assert.Equal("BTC/USDT", filtered[0]);
     }
 
+    [Theory]
+    [InlineData("SM_BTC_20260712_120000000_001", true)]
+    [InlineData("SmartMoneyDiv", true)]
+    [InlineData("carry_long", false)]
+    [InlineData("", false)]
+    public void SmartMoneyPositionCommentLogic_IsOwned_DetectsPrefixes(string comment, bool expected)
+    {
+        Assert.Equal(expected, SmartMoneyPositionCommentLogic.IsOwned(comment));
+    }
+
+    [Fact]
+    public void SmartMoneyOpeningInProgressLogic_TimesOutAfter120Seconds()
+    {
+        DateTime started = new DateTime(2026, 7, 13, 10, 0, 0, DateTimeKind.Utc);
+        Assert.False(SmartMoneyOpeningInProgressLogic.IsTimedOut(started, started.AddSeconds(119)));
+        Assert.True(SmartMoneyOpeningInProgressLogic.IsTimedOut(started, started.AddSeconds(120)));
+    }
+
+    [Fact]
+    public void SmartMoneyOpeningInProgressLogic_ShouldMonitorOpeningState()
+    {
+        Assert.True(SmartMoneyOpeningInProgressLogic.ShouldMonitorOpeningState("Opening"));
+        Assert.True(SmartMoneyOpeningInProgressLogic.ShouldMonitorOpeningState("OpeningFail"));
+        Assert.False(SmartMoneyOpeningInProgressLogic.ShouldMonitorOpeningState("Open"));
+    }
+
+    [Fact]
+    public void SmartMoneyExitOrderLogic_TryCalculateCloseLimitPrice_UsesCloseSlippage()
+    {
+        Assert.True(SmartMoneyExitOrderLogic.TryCalculateCloseLimitPrice(
+            isLongPosition: true,
+            bestBid: 100m,
+            bestAsk: 101m,
+            closeSlippagePercent: 0.5m,
+            priceStep: 0.1m,
+            priceDecimals: 1,
+            out decimal longClose));
+        Assert.Equal(99.5m, longClose);
+
+        Assert.True(SmartMoneyExitOrderLogic.TryCalculateCloseLimitPrice(
+            isLongPosition: false,
+            bestBid: 100m,
+            bestAsk: 101m,
+            closeSlippagePercent: 0.5m,
+            priceStep: 0.001m,
+            priceDecimals: 3,
+            out decimal shortClose));
+        Assert.Equal(101.505m, shortClose);
+    }
+
+    [Fact]
+    public void SmartMoneyExitOrderLogic_ShouldRepriceClose_RespectsIntervalAndPriceMove()
+    {
+        DateTime t0 = new DateTime(2026, 7, 16, 10, 0, 0, DateTimeKind.Utc);
+        Assert.True(SmartMoneyExitOrderLogic.ShouldRepriceClose(
+            hasActiveCloseOrder: false,
+            activeOrderPrice: 0m,
+            newLimitPrice: 100m,
+            priceStep: 0.1m,
+            lastRepriceUtc: DateTime.MinValue,
+            nowUtc: t0,
+            repriceInterval: TimeSpan.FromSeconds(3)));
+
+        Assert.False(SmartMoneyExitOrderLogic.ShouldRepriceClose(
+            hasActiveCloseOrder: true,
+            activeOrderPrice: 100m,
+            newLimitPrice: 100.05m,
+            priceStep: 0.1m,
+            lastRepriceUtc: t0,
+            nowUtc: t0.AddSeconds(1),
+            repriceInterval: TimeSpan.FromSeconds(3)));
+
+        Assert.True(SmartMoneyExitOrderLogic.ShouldRepriceClose(
+            hasActiveCloseOrder: true,
+            activeOrderPrice: 100m,
+            newLimitPrice: 99.8m,
+            priceStep: 0.1m,
+            lastRepriceUtc: t0,
+            nowUtc: t0.AddSeconds(3),
+            repriceInterval: TimeSpan.FromSeconds(3)));
+    }
+
+    [Fact]
+    public void SmartMoneyExitOrderLogic_ShouldUseMarketClose_OnlyForceOrChaseTimeout()
+    {
+        Assert.True(SmartMoneyExitOrderLogic.ShouldUseMarketClose(true, false, true));
+        Assert.True(SmartMoneyExitOrderLogic.ShouldUseMarketClose(false, true, true));
+        Assert.False(SmartMoneyExitOrderLogic.ShouldUseMarketClose(false, true, false));
+        Assert.False(SmartMoneyExitOrderLogic.ShouldUseMarketClose(false, false, true));
+
+        DateTime started = new DateTime(2026, 7, 16, 10, 0, 0, DateTimeKind.Utc);
+        Assert.False(SmartMoneyExitOrderLogic.IsChaseTimedOut(
+            started, started.AddSeconds(89), TimeSpan.FromSeconds(90)));
+        Assert.True(SmartMoneyExitOrderLogic.IsChaseTimedOut(
+            started, started.AddSeconds(90), TimeSpan.FromSeconds(90)));
+    }
+
+    [Fact]
+    public void SmartMoneyExitOrderLogic_IsLivePositionStillOpen()
+    {
+        Assert.True(SmartMoneyExitOrderLogic.IsLivePositionStillOpen("Open", 1m));
+        Assert.True(SmartMoneyExitOrderLogic.IsLivePositionStillOpen("Closing", 1m));
+        Assert.False(SmartMoneyExitOrderLogic.IsLivePositionStillOpen("Done", 1m));
+        Assert.False(SmartMoneyExitOrderLogic.IsLivePositionStillOpen("Open", 0m));
+    }
+
+    [Fact]
+    public void SmartMoneyLiveRestoreLogic_BuildSignalSymbol_FromSecurityName()
+    {
+        Assert.Equal("BTC/USDT", SmartMoneyLiveRestoreLogic.BuildSignalSymbol("BTCUSDT", ".P, USDT"));
+        Assert.Equal("ETH/USDT", SmartMoneyLiveRestoreLogic.BuildSignalSymbol("ETH-USDT-SWAP", ".P, -USDT-SWAP, USDT"));
+    }
+
+    [Fact]
+    public void SmartMoneyScreenerProvisionLogic_ScreenerAlreadyHasCoin_MatchesBinanceSymbol()
+    {
+        var names = new[] { "BTCUSDT", "ETHUSDT" };
+        Assert.True(SmartMoneyScreenerProvisionLogic.ScreenerAlreadyHasCoin(
+            names, "BTC", "binance", "BTCUSDT", ".P, USDT"));
+        Assert.False(SmartMoneyScreenerProvisionLogic.ScreenerAlreadyHasCoin(
+            names, "SOL", "binance", "BTCUSDT", ".P, USDT"));
+    }
+
+    [Fact]
+    public void SmartMoneyScreenerProvisionLogic_TryFindSecurityForCoin_RespectsClassFilter()
+    {
+        var catalog = new[]
+        {
+            ("BTCUSDT", "FUT"),
+            ("BTCUSDT", "SPOT")
+        };
+
+        var match = SmartMoneyScreenerProvisionLogic.TryFindSecurityForCoin(
+            catalog,
+            "BTC",
+            "binance",
+            "BTCUSDT",
+            ".P, USDT",
+            "FUT");
+
+        Assert.NotNull(match);
+        Assert.Equal("FUT", match.Value.NameClass);
+    }
+
+    [Fact]
+    public void SmartMoneyScreenerProvisionLogic_GetListedSecurityState_DetectsInactive()
+    {
+        var entries = new[]
+        {
+            ("BTCUSDT", true),
+            ("ZROUSDT", false)
+        };
+
+        Assert.Equal(
+            SmartMoneyScreenerProvisionLogic.ListedSecurityState.Inactive,
+            SmartMoneyScreenerProvisionLogic.GetListedSecurityState(
+                entries, "ZRO", "binance", "BTCUSDT", ".P, USDT"));
+        Assert.Equal(
+            SmartMoneyScreenerProvisionLogic.ListedSecurityState.Active,
+            SmartMoneyScreenerProvisionLogic.GetListedSecurityState(
+                entries, "BTC", "binance", "BTCUSDT", ".P, USDT"));
+        Assert.Equal(
+            SmartMoneyScreenerProvisionLogic.ListedSecurityState.Missing,
+            SmartMoneyScreenerProvisionLogic.GetListedSecurityState(
+                entries, "SOL", "binance", "BTCUSDT", ".P, USDT"));
+    }
+
+    [Fact]
+    public void SmartMoneyScreenerProvisionLogic_NeedsTabReload_AfterInactiveActivate()
+    {
+        Assert.True(SmartMoneyScreenerProvisionLogic.NeedsTabReloadAfterListChange(
+            securitiesChanged: 1,
+            SmartMoneyScreenerProvisionLogic.ListedSecurityState.Inactive,
+            tabExists: false));
+        Assert.True(SmartMoneyScreenerProvisionLogic.NeedsTabReloadAfterListChange(
+            securitiesChanged: 0,
+            SmartMoneyScreenerProvisionLogic.ListedSecurityState.Active,
+            tabExists: false));
+        Assert.False(SmartMoneyScreenerProvisionLogic.NeedsTabReloadAfterListChange(
+            securitiesChanged: 0,
+            SmartMoneyScreenerProvisionLogic.ListedSecurityState.Missing,
+            tabExists: false));
+    }
+
+    [Fact]
+    public void SmartMoneyScreenerProvisionLogic_ScreenerSupportsExchange_MatchesServerAndTabs()
+    {
+        Assert.True(SmartMoneyScreenerProvisionLogic.ScreenerSupportsExchange(
+            "Binance Futures", "Binance", Array.Empty<string>(), "binance"));
+        Assert.True(SmartMoneyScreenerProvisionLogic.ScreenerSupportsExchange(
+            string.Empty,
+            string.Empty,
+            new[] { "Bybit Futures" },
+            "bybit"));
+        Assert.False(SmartMoneyScreenerProvisionLogic.ScreenerSupportsExchange(
+            "Binance Futures", "Binance", Array.Empty<string>(), "bybit"));
+    }
+
     [Fact]
     public void CarryTradeOiCascadeExitLogic_ShouldForceExit_LongLeg()
     {
@@ -4051,11 +5464,12 @@ public class FundingSignalCarryTradeSupportTests
             oiChangeLongPct: -20m,
             shortKnown: false,
             oiChangeShortPct: 0m,
-            lookbackHours: 1,
+            lookbackLabel: "за 1h",
             out string reason);
 
         Assert.True(exit);
         Assert.Contains("OI long", reason);
+        Assert.Contains("за 1h", reason);
     }
 
     [Fact]
@@ -4068,11 +5482,12 @@ public class FundingSignalCarryTradeSupportTests
             oiChangeLongPct: 0m,
             shortKnown: true,
             oiChangeShortPct: -18m,
-            lookbackHours: 1,
+            lookbackLabel: "since entry",
             out string reason);
 
         Assert.True(exit);
         Assert.Contains("OI short", reason);
+        Assert.Contains("since entry", reason);
     }
 
     [Fact]
@@ -4085,11 +5500,626 @@ public class FundingSignalCarryTradeSupportTests
             oiChangeLongPct: 0m,
             shortKnown: false,
             oiChangeShortPct: 0m,
-            lookbackHours: 1,
+            lookbackLabel: "за 1h",
             out string reason);
 
         Assert.False(exit);
         Assert.Empty(reason);
+    }
+
+    [Fact]
+    public void CarryTradeDebugLogGate_LegacyIndependentOfDebug()
+    {
+        Assert.True(CarryTradeDebugLogGate.ShouldLogDebug(true));
+        Assert.False(CarryTradeDebugLogGate.ShouldLogDebug(false));
+        Assert.True(CarryTradeDebugLogGate.ShouldLogLegacyDebug(true));
+        Assert.False(CarryTradeDebugLogGate.ShouldLogLegacyDebug(false));
+        // Variant A: legacy does not require debug
+        Assert.True(CarryTradeDebugLogGate.ShouldLogLegacyDebug(true));
+        Assert.False(CarryTradeDebugLogGate.ShouldLogDebug(false));
+    }
+
+    [Fact]
+    public void CarryTradeOiCascadeExitLogic_IsWithinPostOpenGrace_OpeningOrFreshEntry()
+    {
+        DateTime now = new DateTime(2026, 7, 14, 3, 55, 11, DateTimeKind.Utc);
+        Assert.True(CarryTradeOiCascadeExitLogic.IsWithinPostOpenGrace(
+            openingInProgress: true,
+            entryTimeUtc: DateTime.MinValue,
+            nowUtc: now));
+        // Missing EntryTime → fail-safe grace (иначе OI рубит open в ту же секунду).
+        Assert.True(CarryTradeOiCascadeExitLogic.IsWithinPostOpenGrace(
+            openingInProgress: false,
+            entryTimeUtc: DateTime.MinValue,
+            nowUtc: now));
+        Assert.True(CarryTradeOiCascadeExitLogic.IsWithinPostOpenGrace(
+            openingInProgress: false,
+            entryTimeUtc: now.AddSeconds(-30),
+            nowUtc: now));
+        Assert.False(CarryTradeOiCascadeExitLogic.IsWithinPostOpenGrace(
+            openingInProgress: false,
+            entryTimeUtc: now.AddMinutes(-5),
+            nowUtc: now));
+    }
+
+    [Fact]
+    public void CarryTradeOiCascadeExitLogic_DefersUntilFirstSettlement()
+    {
+        Assert.True(CarryTradeOiCascadeExitLogic.ShouldDeferOiExitUntilFirstSettlement(
+            oiExitTriggered: true, fundingSettlementCount: 0));
+        Assert.False(CarryTradeOiCascadeExitLogic.ShouldDeferOiExitUntilFirstSettlement(
+            oiExitTriggered: true, fundingSettlementCount: 1));
+        Assert.False(CarryTradeOiCascadeExitLogic.ShouldApplyOiCascadeExit(
+            oiExitTriggered: true, fundingSettlementCount: 0));
+        Assert.True(CarryTradeOiCascadeExitLogic.ShouldApplyOiCascadeExit(
+            oiExitTriggered: true, fundingSettlementCount: 1));
+        Assert.False(CarryTradeOiCascadeExitLogic.ShouldApplyOiCascadeExit(
+            oiExitTriggered: false, fundingSettlementCount: 0));
+    }
+
+    [Fact]
+    public void CarryTradeOiCascade_EntryBaselineAndEntryFilter()
+    {
+        Assert.Null(CarryTradeOiCascadeExitLogic.ChangePctFromBaseline(100m, 0m));
+        Assert.Equal(-20m, CarryTradeOiCascadeExitLogic.ChangePctFromBaseline(80m, 100m));
+        Assert.Equal(0m, CarryTradeOiCascadeExitLogic.ChangePctFromBaseline(100m, 100m));
+
+        Assert.Equal("since entry", CarryTradeOiCascadeExitLogic.FormatLookbackLabel(true, 1));
+        Assert.Equal("за 1h", CarryTradeOiCascadeExitLogic.FormatLookbackLabel(false, 1));
+
+        Assert.True(CarryTradeOiCascadeExitLogic.ShouldBlockEntry(
+            filterEnabled: true,
+            dropThresholdPct: 15m,
+            longKnown: true,
+            oiChangeLongPct: -16.8m,
+            shortKnown: false,
+            oiChangeShortPct: 0m,
+            lookbackHours: 1,
+            out string entryReason));
+        Assert.Contains("OI long", entryReason);
+
+        Assert.False(CarryTradeOiCascadeExitLogic.ShouldForceExit(
+            filterEnabled: true,
+            dropThresholdPct: 15m,
+            longKnown: true,
+            oiChangeLongPct: 0m,
+            shortKnown: false,
+            oiChangeShortPct: 0m,
+            lookbackLabel: "since entry",
+            out _));
+    }
+
+    [Fact]
+    public void TradeHistoryArchiveLogic_ClassifiesOiCascade_NotUnknownOrHold()
+    {
+        Assert.Equal(
+            CarryTradeTradeHistoryArchiveLogic.ExitKindOiCascade,
+            CarryTradeTradeHistoryArchiveLogic.ClassifyExitKind(
+                "OI short -27.6% за 1h ≤ -15.0% (каскад)",
+                tradingExitArmed: false,
+                fundingSettlementCount: 0));
+        Assert.Equal(
+            CarryTradeTradeHistoryArchiveLogic.ExitKindOiCascade,
+            CarryTradeTradeHistoryArchiveLogic.ClassifyExitKind(
+                "OI long -15.4% за 1h ≤ -15.0% (каскад)",
+                tradingExitArmed: false,
+                fundingSettlementCount: 1));
+        Assert.Equal(
+            CarryTradeTradeHistoryArchiveLogic.ExitKindOrphanRecovery,
+            CarryTradeTradeHistoryArchiveLogic.ClassifyExitKind(
+                "recovery single-leg orphan",
+                tradingExitArmed: false,
+                fundingSettlementCount: 0));
+        Assert.Equal(
+            CarryTradeTradeHistoryArchiveLogic.ExitKindArmedProfit,
+            CarryTradeTradeHistoryArchiveLogic.ClassifyExitKind(
+                "PNL_trading=0.1450 USDT > 0 (armed, до :50 UTC)",
+                tradingExitArmed: true,
+                fundingSettlementCount: 9));
+    }
+
+    [Fact]
+    public void CarryTradeCoinCloseReentryLogic_CooldownAndMaxEntries()
+    {
+        var closes = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        var opens = new Dictionary<string, List<DateTime>>(StringComparer.OrdinalIgnoreCase);
+        DateTime t0 = new DateTime(2026, 7, 18, 8, 0, 0, DateTimeKind.Utc);
+
+        CarryTradeCoinCloseReentryLogic.RegisterOpen(opens, "VANRY", t0);
+        CarryTradeCoinCloseReentryLogic.RegisterOpen(opens, "VANRY", t0.AddHours(1));
+        Assert.True(CarryTradeCoinCloseReentryLogic.IsBlocked(
+            closes, opens, "VANRY", t0.AddHours(2),
+            cooldownMinutes: 90, maxEntriesPer24h: 2, out string reasonMax));
+        Assert.Contains("лимит", reasonMax, StringComparison.OrdinalIgnoreCase);
+
+        CarryTradeCoinCloseReentryLogic.RegisterClose(closes, "TLM", t0, cooldownMinutes: 90);
+        Assert.True(CarryTradeCoinCloseReentryLogic.IsBlocked(
+            closes, opens, "TLM", t0.AddMinutes(30),
+            cooldownMinutes: 90, maxEntriesPer24h: 2, out string reasonCd));
+        Assert.Contains("cooldown", reasonCd, StringComparison.OrdinalIgnoreCase);
+        Assert.False(CarryTradeCoinCloseReentryLogic.IsBlocked(
+            closes, opens, "TLM", t0.AddMinutes(91),
+            cooldownMinutes: 90, maxEntriesPer24h: 2, out _));
+    }
+
+    [Fact]
+    public void TradFiSessionClock_EquityRth_AndCommodityWeekday()
+    {
+        // Friday 2026-07-17 14:00 ET = 18:00 UTC — inside RTH with buffers 5/30.
+        DateTime friMid = new DateTime(2026, 7, 17, 18, 0, 0, DateTimeKind.Utc);
+        Assert.True(TradFiSessionClock.IsUsEquityRegularSession(friMid, 5, 30, out _));
+        Assert.True(TradFiSessionClock.IsCommodityWeekdaySession(friMid, out _));
+
+        // Near close: 15:40 ET = 19:40 UTC with buffer 30 → blocked.
+        DateTime nearClose = new DateTime(2026, 7, 17, 19, 40, 0, DateTimeKind.Utc);
+        Assert.False(TradFiSessionClock.IsUsEquityRegularSession(nearClose, 5, 30, out string nearReason));
+        Assert.Contains("close", nearReason, StringComparison.OrdinalIgnoreCase);
+
+        // Saturday — weekend for both.
+        DateTime sat = new DateTime(2026, 7, 18, 18, 0, 0, DateTimeKind.Utc);
+        Assert.False(TradFiSessionClock.IsUsEquityRegularSession(sat, 5, 30, out _));
+        Assert.False(TradFiSessionClock.IsCommodityWeekdaySession(sat, out _));
+
+        // US holiday 2026-07-03.
+        DateTime holiday = new DateTime(2026, 7, 3, 18, 0, 0, DateTimeKind.Utc);
+        Assert.False(TradFiSessionClock.IsUsEquityRegularSession(holiday, 5, 30, out string holReason));
+        Assert.Contains("holiday", holReason, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void TradFiTradabilityGate_CanEnter_AndHalt()
+    {
+        DateTime friMid = new DateTime(2026, 7, 17, 18, 0, 0, DateTimeKind.Utc);
+        Assert.True(TradFiTradabilityGate.CanEnterTradFi(
+            skipTradFiPerps: false,
+            isTradFiCoin: true,
+            isCommodity: false,
+            nowUtc: friMid,
+            bufferAfterOpenMinutes: 5,
+            bufferBeforeCloseMinutes: 30,
+            openTradFiCount: 0,
+            maxTradFiOpenPositions: 1,
+            otherOpenPairsCount: 0,
+            blockTradFiWhenAnyOpen: true,
+            longExchangeId: "binance",
+            shortExchangeId: "bybit",
+            out _));
+
+        Assert.False(TradFiTradabilityGate.CanEnterTradFi(
+            skipTradFiPerps: false,
+            isTradFiCoin: true,
+            isCommodity: false,
+            nowUtc: friMid,
+            bufferAfterOpenMinutes: 5,
+            bufferBeforeCloseMinutes: 30,
+            openTradFiCount: 1,
+            maxTradFiOpenPositions: 1,
+            otherOpenPairsCount: 0,
+            blockTradFiWhenAnyOpen: true,
+            longExchangeId: "binance",
+            shortExchangeId: "bybit",
+            out string maxReason));
+        Assert.Contains("max open", maxReason, StringComparison.OrdinalIgnoreCase);
+
+        Assert.False(TradFiTradabilityGate.CanEnterTradFi(
+            skipTradFiPerps: false,
+            isTradFiCoin: true,
+            isCommodity: false,
+            nowUtc: friMid,
+            bufferAfterOpenMinutes: 5,
+            bufferBeforeCloseMinutes: 30,
+            openTradFiCount: 0,
+            maxTradFiOpenPositions: 1,
+            otherOpenPairsCount: 1,
+            blockTradFiWhenAnyOpen: true,
+            longExchangeId: "binance",
+            shortExchangeId: "bybit",
+            out string otherReason));
+        Assert.Contains("other pairs", otherReason, StringComparison.OrdinalIgnoreCase);
+
+        // Live TradFi: blockTradFiWhenAnyOpen=false — crypto open не блокирует.
+        Assert.True(TradFiTradabilityGate.CanEnterTradFi(
+            skipTradFiPerps: false,
+            isTradFiCoin: true,
+            isCommodity: false,
+            nowUtc: friMid,
+            bufferAfterOpenMinutes: 5,
+            bufferBeforeCloseMinutes: 30,
+            openTradFiCount: 0,
+            maxTradFiOpenPositions: 1,
+            otherOpenPairsCount: 3,
+            blockTradFiWhenAnyOpen: false,
+            longExchangeId: "binance",
+            shortExchangeId: "bybit",
+            out _));
+
+        Assert.True(TradFiCoinRegistry.IsCommodityTradFi("XAU"));
+        Assert.False(TradFiCoinRegistry.IsCommodityTradFi("TSLA"));
+
+        DateTime haltSince = friMid.AddMinutes(-5);
+        Assert.True(TradFiTradabilityGate.ShouldForceCloseOnHalt(
+            isTradFiOpen: true,
+            haltForceCloseEnabled: true,
+            longBookOk: false,
+            shortBookOk: true,
+            haltSinceUtc: haltSince,
+            nowUtc: friMid,
+            haltForceCloseMinutes: 3,
+            out string haltReason));
+        Assert.Contains("tradfi-halt", haltReason, StringComparison.OrdinalIgnoreCase);
+
+        Assert.Equal(
+            CarryTradeTradeHistoryArchiveLogic.ExitKindTradFiHalt,
+            CarryTradeTradeHistoryArchiveLogic.ClassifyExitKind(
+                "tradfi-halt force-close: book/offline ≥3m",
+                tradingExitArmed: false,
+                fundingSettlementCount: 0));
+    }
+
+    [Fact]
+    public void TradFiExchangeSessionMap_AndActivBookGate()
+    {
+        DateTime friMid = new DateTime(2026, 7, 17, 18, 0, 0, DateTimeKind.Utc);
+        DateTime friNight = new DateTime(2026, 7, 18, 2, 0, 0, DateTimeKind.Utc); // Fri 22:00 ET
+
+        Assert.Equal("binance", TradFiExchangeSessionMap.NormalizeExchangeKey("BinanceFutures"));
+        Assert.Equal(
+            TradFiExchangeSessionKind.UsEquityRth,
+            TradFiExchangeSessionMap.ResolveKind("binance", isCommodity: false));
+        Assert.Equal(
+            TradFiExchangeSessionKind.AlwaysOpen,
+            TradFiExchangeSessionMap.ResolveKind("okx", isCommodity: false));
+
+        // Equity Fri mid: US RTH + both exchanges OK.
+        Assert.True(TradFiExchangeSessionMap.AreBothExchangesInSession(
+            "binance", "okx", isCommodity: false, friMid, 5, 30, out _));
+
+        // Commodity Fri night: US weekday OK, but binance commodity is WeekdayEt (OK);
+        // if long is UsEquityRth-only unknown exchange → block.
+        Assert.True(TradFiSessionClock.IsCommodityWeekdaySession(friNight, out _));
+        Assert.False(TradFiExchangeSessionMap.IsExchangeInSession(
+            "unknown-ex", isCommodity: true, friNight, 5, 30, out string unkReason));
+        Assert.Contains("tradfi-ex-session", unkReason, StringComparison.OrdinalIgnoreCase);
+
+        // Commodity Fri night on okx+bitget AlwaysOpen → OK after US weekday.
+        Assert.True(TradFiTradabilityGate.CanEnterTradFi(
+            skipTradFiPerps: false,
+            isTradFiCoin: true,
+            isCommodity: true,
+            nowUtc: friNight,
+            bufferAfterOpenMinutes: 5,
+            bufferBeforeCloseMinutes: 30,
+            openTradFiCount: 0,
+            maxTradFiOpenPositions: 1,
+            otherOpenPairsCount: 0,
+            blockTradFiWhenAnyOpen: true,
+            longExchangeId: "okx",
+            shortExchangeId: "bitget",
+            out _));
+
+        // Equity Fri night: US RTH fails first.
+        Assert.False(TradFiTradabilityGate.CanEnterTradFi(
+            skipTradFiPerps: false,
+            isTradFiCoin: true,
+            isCommodity: false,
+            nowUtc: friNight,
+            bufferAfterOpenMinutes: 5,
+            bufferBeforeCloseMinutes: 30,
+            openTradFiCount: 0,
+            maxTradFiOpenPositions: 1,
+            otherOpenPairsCount: 0,
+            blockTradFiWhenAnyOpen: true,
+            longExchangeId: "okx",
+            shortExchangeId: "bitget",
+            out string equityNightReason));
+        Assert.Contains("tradfi-session", equityNightReason, StringComparison.OrdinalIgnoreCase);
+
+        Assert.False(TradFiTradabilityGate.ShouldBlockByLegsNotActivAndBook(
+            isTradFiCoin: true,
+            longIsActiv: true,
+            shortIsActiv: true,
+            longStateUnknown: false,
+            shortStateUnknown: false,
+            longBookOk: true,
+            shortBookOk: true,
+            out _));
+        Assert.True(TradFiTradabilityGate.ShouldBlockByLegsNotActivAndBook(
+            isTradFiCoin: true,
+            longIsActiv: false,
+            shortIsActiv: true,
+            longStateUnknown: false,
+            shortStateUnknown: false,
+            longBookOk: true,
+            shortBookOk: true,
+            out string activReason));
+        Assert.Contains("Activ+book", activReason, StringComparison.OrdinalIgnoreCase);
+        Assert.False(TradFiTradabilityGate.ShouldBlockByLegsNotActivAndBook(
+            isTradFiCoin: true,
+            longIsActiv: false,
+            shortIsActiv: true,
+            longStateUnknown: true,
+            shortStateUnknown: false,
+            longBookOk: true,
+            shortBookOk: true,
+            out _));
+        Assert.True(TradFiTradabilityGate.IsTabBookOk(1m, 2m));
+        Assert.False(TradFiTradabilityGate.IsTabBookOk(0m, 2m));
+    }
+
+    [Fact]
+    public void TradFiSkipParamLogic_OnOff_AndLegacyTrueFalse()
+    {
+        Assert.True(TradFiSkipParamLogic.IsSkipOn("On"));
+        Assert.False(TradFiSkipParamLogic.IsSkipOn("Off"));
+        Assert.True(TradFiSkipParamLogic.IsSkipOn("True"));
+        Assert.False(TradFiSkipParamLogic.IsSkipOn("False"));
+        Assert.True(TradFiSkipParamLogic.IsSkipOn(null));
+        Assert.True(TradFiSkipParamLogic.IsSkipOn(""));
+    }
+
+    [Fact]
+    public void TradFiTradabilityGate_BlocksLegNotTrading()
+    {
+        Assert.False(TradFiTradabilityGate.ShouldBlockByLegNotTrading(
+            isTradFiCoin: true, longLegClosed: false, shortLegClosed: false, out _));
+        Assert.True(TradFiTradabilityGate.ShouldBlockByLegNotTrading(
+            isTradFiCoin: true, longLegClosed: true, shortLegClosed: false, out string reason));
+        Assert.Contains("long", reason, StringComparison.OrdinalIgnoreCase);
+        Assert.True(TradFiTradabilityGate.ShouldBlockByLegNotTrading(
+            isTradFiCoin: true, longLegClosed: false, shortLegClosed: true, out string reasonShort));
+        Assert.Contains("short", reasonShort, StringComparison.OrdinalIgnoreCase);
+        Assert.False(TradFiTradabilityGate.ShouldBlockByLegNotTrading(
+            isTradFiCoin: false, longLegClosed: true, shortLegClosed: true, out _));
+    }
+
+    [Fact]
+    public void TradFiPairPurgeLogic_PreservesOpenAndArmed()
+    {
+        var pairs = new List<CarryTradePair>
+        {
+            new CarryTradePair { SecurityName = "TSLA", HasOpenPosition = true, PosLong = 1 },
+            new CarryTradePair { SecurityName = "NVDA", TradingExitArmed = true },
+            new CarryTradePair { SecurityName = "AMAT" },
+            new CarryTradePair { SecurityName = "BTC" }
+        };
+        var tradFi = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "TSLA", "NVDA", "AMAT" };
+
+        int removed = TradFiPairPurgeLogic.RemoveTradFiPairsFromList(pairs, tradFi, out int preserved);
+        Assert.Equal(1, removed);
+        Assert.Equal(2, preserved);
+        Assert.Equal(3, pairs.Count);
+        Assert.Contains(pairs, p => p.SecurityName == "TSLA");
+        Assert.Contains(pairs, p => p.SecurityName == "NVDA");
+        Assert.Contains(pairs, p => p.SecurityName == "BTC");
+        Assert.DoesNotContain(pairs, p => p.SecurityName == "AMAT");
+    }
+
+    [Fact]
+    public void TradeHistoryStore_ParsesExtendedColumns_AndLegacy27()
+    {
+        string legacy =
+            "COIN_20260718_000000000_1,COIN,BINANCE,BYBIT," +
+            "2026-07-18T00:00:00.0000000Z,2026-07-18T01:00:00.0000000Z," +
+            "60,1,0.05,0.001,0.1,0,,1,1,1,1,1,0.1,0.2,0.3,0.4,2,1,ArmedProfit,ok,0";
+        Assert.True(CarryTradeTradeHistoryStore.TryParseRow(legacy, out CarryTradeTradeHistoryRow oldRow));
+        Assert.Equal(0.05m, oldRow.EntryPnlPct);
+        Assert.False(oldRow.IsTradFi);
+        Assert.Equal(DateTime.MinValue, oldRow.TimeArmedUtc);
+
+        var row = new CarryTradeTradeHistoryRow
+        {
+            UniqueComment = "COIN_20260718_000000000_2",
+            Coin = "COIN",
+            LongExchange = "BINANCE",
+            ShortExchange = "BYBIT",
+            OpenTimeUtc = new DateTime(2026, 7, 18, 0, 0, 0, DateTimeKind.Utc),
+            CloseTimeUtc = new DateTime(2026, 7, 18, 2, 0, 0, DateTimeKind.Utc),
+            HoldMinutes = 120,
+            Volume = 1,
+            EntryPnlPct = 0.12m,
+            SpreadFund = 0.001m,
+            PriceSpreadPct = 0.2m,
+            HasBookLiquidity = true,
+            EntryPriceLong = 1,
+            EntryPriceShort = 1,
+            ExitPriceLong = 1.01m,
+            ExitPriceShort = 0.99m,
+            PnlTradingUsdt = 0.01m,
+            PnlFundingUsdt = 0.02m,
+            PnlTotalUsdt = 0.03m,
+            RoiPercent = 0.5m,
+            FundingSettlementCount = 1,
+            TradingExitArmed = true,
+            ExitKind = "ArmedProfit",
+            ExitReasonDetail = "PNL_trading>0",
+            IsPaper = false,
+            TimeArmedUtc = new DateTime(2026, 7, 18, 1, 0, 0, DateTimeKind.Utc),
+            LsAccountsShort = 0.75m,
+            IsTradFi = true,
+            IsBestPnlEntry = true,
+            PriceSpreadClosePct = 1.5m
+        };
+
+        // Format via round-trip: write/parse using private Format through TryAppend in temp dir
+        string dir = Path.Combine(Path.GetTempPath(), "carry_th_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            Assert.True(CarryTradeTradeHistoryStore.TryAppend(row, dir));
+            var all = CarryTradeTradeHistoryStore.ReadAll(dir);
+            Assert.Single(all);
+            Assert.Equal(0.12m, all[0].EntryPnlPct);
+            Assert.Equal(0.75m, all[0].LsAccountsShort);
+            Assert.True(all[0].IsTradFi);
+            Assert.True(all[0].IsBestPnlEntry);
+            Assert.Equal(1.5m, all[0].PriceSpreadClosePct);
+            Assert.Equal(row.TimeArmedUtc, all[0].TimeArmedUtc.ToUniversalTime());
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { /* ignore */ }
+        }
+    }
+
+    [Fact]
+    public void TradeHistoryArchiveLogic_ResolveCloseTime_FixesZeroHoldWithSettlements()
+    {
+        var entry = new DateTime(2026, 7, 7, 23, 55, 7, DateTimeKind.Utc);
+        var bogusClose = entry;
+        var now = entry.AddHours(5);
+        DateTime resolved = CarryTradeTradeHistoryArchiveLogic.ResolveCloseTimeUtc(
+            entry,
+            bogusClose,
+            closingSinceUtc: entry.AddHours(4).AddMinutes(50),
+            nowUtc: now,
+            fundingSettlementCount: 5);
+        Assert.True(resolved > entry);
+        Assert.True(CarryTradeTradeHistoryArchiveLogic.CalculateHoldMinutes(entry, resolved) >= 290m);
+    }
+
+    [Fact]
+    public void TradeHistoryArchiveLogic_ResolveCloseTime_KeepsValidJournalClose()
+    {
+        var entry = new DateTime(2026, 7, 7, 15, 55, 6, DateTimeKind.Utc);
+        var close = new DateTime(2026, 7, 9, 8, 55, 9, DateTimeKind.Utc);
+        DateTime resolved = CarryTradeTradeHistoryArchiveLogic.ResolveCloseTimeUtc(
+            entry, close, DateTime.MinValue, close.AddMinutes(1), fundingSettlementCount: 10);
+        Assert.Equal(close, resolved);
+    }
+
+    [Fact]
+    public void CarryTradeRecoveryCloseLogic_ShouldForceCloseSingleLeg()
+    {
+        Assert.True(CarryTradeRecoveryCloseLogic.ShouldForceCloseSingleLeg(true, posLong: 551, posShort: 0));
+        Assert.True(CarryTradeRecoveryCloseLogic.ShouldForceCloseSingleLeg(true, posLong: 0, posShort: 552));
+        Assert.False(CarryTradeRecoveryCloseLogic.ShouldForceCloseSingleLeg(true, posLong: 551, posShort: 552));
+        Assert.False(CarryTradeRecoveryCloseLogic.ShouldForceCloseSingleLeg(false, posLong: 551, posShort: 0));
+    }
+
+    [Fact]
+    public void CarryTradeRecoveryCloseLogic_KeepOwnership_ResidualOrFreshBothLegs()
+    {
+        DateTime now = new DateTime(2026, 7, 14, 3, 55, 11, DateTimeKind.Utc);
+        Assert.True(CarryTradeRecoveryCloseLogic.ShouldKeepPairOwnershipAfterCloseAttempt(
+            closeOrdersSentOk: true,
+            residualLiveLegsFound: true,
+            expectBothLegs: true,
+            closingSinceUtc: now,
+            nowUtc: now));
+        Assert.True(CarryTradeRecoveryCloseLogic.ShouldKeepPairOwnershipAfterCloseAttempt(
+            closeOrdersSentOk: true,
+            residualLiveLegsFound: false,
+            expectBothLegs: true,
+            closingSinceUtc: now,
+            nowUtc: now.AddSeconds(5)));
+        Assert.False(CarryTradeRecoveryCloseLogic.ShouldKeepPairOwnershipAfterCloseAttempt(
+            closeOrdersSentOk: true,
+            residualLiveLegsFound: false,
+            expectBothLegs: true,
+            closingSinceUtc: now,
+            nowUtc: now.AddSeconds(20)));
+        Assert.False(CarryTradeRecoveryCloseLogic.ShouldKeepPairOwnershipAfterCloseAttempt(
+            closeOrdersSentOk: true,
+            residualLiveLegsFound: false,
+            expectBothLegs: false,
+            closingSinceUtc: now,
+            nowUtc: now));
+    }
+
+    [Fact]
+    public void TradFiTradabilityGate_CanEnter_SingleExchange_AndHalt()
+    {
+        DateTime friMid = new DateTime(2026, 7, 17, 18, 0, 0, DateTimeKind.Utc);
+        Assert.True(TradFiTradabilityGate.CanEnterTradFi(
+            skipTradFiPerps: false,
+            isTradFiCoin: true,
+            isCommodity: false,
+            nowUtc: friMid,
+            bufferAfterOpenMinutes: 5,
+            bufferBeforeCloseMinutes: 30,
+            openTradFiCount: 0,
+            maxTradFiOpenPositions: 1,
+            otherOpenPairsCount: 0,
+            blockTradFiWhenAnyOpen: false,
+            longExchangeId: "binance",
+            shortExchangeId: "binance",
+            out _));
+
+        Assert.False(TradFiTradabilityGate.CanEnterTradFi(
+            skipTradFiPerps: true,
+            isTradFiCoin: true,
+            isCommodity: false,
+            nowUtc: friMid,
+            bufferAfterOpenMinutes: 5,
+            bufferBeforeCloseMinutes: 30,
+            openTradFiCount: 0,
+            maxTradFiOpenPositions: 1,
+            otherOpenPairsCount: 0,
+            blockTradFiWhenAnyOpen: false,
+            longExchangeId: "binance",
+            shortExchangeId: "binance",
+            out string skipReason));
+        Assert.Contains("Skip", skipReason, StringComparison.OrdinalIgnoreCase);
+
+        Assert.True(TradFiTradabilityGate.ShouldForceCloseOnHalt(
+            isTradFiOpen: true,
+            haltForceCloseEnabled: true,
+            longBookOk: false,
+            shortBookOk: false,
+            haltSinceUtc: friMid.AddMinutes(-5),
+            nowUtc: friMid,
+            haltForceCloseMinutes: 3,
+            out _));
+    }
+
+    [Fact]
+    public void SmartMoneyTradFiLogic_CanEnter_AndFilterManual()
+    {
+        DateTime friMid = new DateTime(2026, 7, 17, 18, 0, 0, DateTimeKind.Utc);
+        Assert.True(SmartMoneyTradFiLogic.CanEnter(
+            skipTradFi: false,
+            isTradFiCoin: true,
+            baseCoin: "AAPL",
+            exchangeId: "binance",
+            nowUtc: friMid,
+            bufferAfterOpenMinutes: 5,
+            bufferBeforeCloseMinutes: 30,
+            openTradFiCount: 0,
+            maxTradFiOpenPositions: 1,
+            out _));
+
+        Assert.False(SmartMoneyTradFiLogic.CanEnter(
+            skipTradFi: false,
+            isTradFiCoin: true,
+            baseCoin: "AAPL",
+            exchangeId: "binance",
+            nowUtc: friMid,
+            bufferAfterOpenMinutes: 5,
+            bufferBeforeCloseMinutes: 30,
+            openTradFiCount: 1,
+            maxTradFiOpenPositions: 1,
+            out string maxReason));
+        Assert.Contains("max open", maxReason, StringComparison.OrdinalIgnoreCase);
+
+        List<string> filtered = SmartMoneyTradFiLogic.FilterOutTradFiCoins(
+            new[] { "BTC/USDT", "AAPL/USDT", "ETH/USDT" },
+            skipTradFi: true,
+            TradFiCoinRegistry.DefaultTradFiCoins,
+            null);
+        Assert.Contains("BTC/USDT", filtered);
+        Assert.Contains("ETH/USDT", filtered);
+        Assert.DoesNotContain(filtered, s => s.StartsWith("AAPL", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void TradFiCoinRegistry_BuildAutoUpdateCsv_IncludesUnhAndSorted()
+    {
+        string csv = TradFiCoinRegistry.BuildAutoUpdateCsv("UNH", new[] { "APP" });
+        Assert.Contains("UNH", csv, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("APP", csv, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("AAPL", csv, StringComparison.OrdinalIgnoreCase);
+        Assert.True(TradFiCoinRegistry.IsCommodityTradFi("XAU"));
+        Assert.False(TradFiCoinRegistry.IsCommodityTradFi("AAPL"));
     }
 
     [Fact]
@@ -4098,7 +6128,10 @@ public class FundingSignalCarryTradeSupportTests
         string tmp = Path.Combine(Path.GetTempPath(), "oi_test_" + Guid.NewGuid().ToString("N") + ".csv");
         try
         {
-            DateTime now = new DateTime(2026, 7, 11, 12, 0, 0, DateTimeKind.Utc);
+            // Дата берётся от текущего момента (а не жёстко зашита): CommitRows делает
+            // PruneOld относительно DateTime.UtcNow (retention 2 дня), поэтому фиксированная
+            // прошлая дата отсекала baseline при коммите и тест падал спустя ~2 суток.
+            DateTime now = DateTime.UtcNow;
             DateTime baseline = now.AddHours(-2);
 
             using (OiSnapshotBatchSession batch = OiSnapshotStore.BeginBatch(tmp))

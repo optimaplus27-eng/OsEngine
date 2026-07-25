@@ -1,0 +1,13 @@
+# Pump/Dump Leading — Executor
+
+## Version
+- Module / Executor: **0.5.1** (`PumpDumpLeadingExecutorBot`) — offline-connector close hardening (FundingSignal v1.6.125 / Fix B)
+- Scanner: **0.4.0** — writes `pump_dump_signals.csv`
+
+See `README_PumpDumpLeading.md` and `VERSION_PumpDumpLeading.txt`.
+
+## Wire (paper)
+1. Start TEST: `scripts\Start-TestOsEngine.ps1`
+2. `PumpDumpLeadingScannerBot` → Regime On
+3. `PumpDumpLeadingExecutorBot` → Paper Trading = true, Regime On, screener + Exchange Mapping
+4. Logs: `[PAPER] LONG/SHORT`, `[PAPER] CLOSED`
