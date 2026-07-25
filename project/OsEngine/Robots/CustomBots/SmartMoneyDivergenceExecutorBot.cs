@@ -747,12 +747,16 @@ namespace OsEngine.Robots.Arbitrage
                     RequestDelayMs = _apiRequestDelayMs.ValueInt
                 };
 
-                FundingRestFetchResult fetchResult = await FundingRestFetcher.FetchAllExchangesAsync(
-                    new[] { exchangeId },
-                    new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase) { { exchangeId, 0m } },
-                    new[] { signal.Symbol },
-                    options,
-                    _refetchCts?.Token ?? CancellationToken.None).ConfigureAwait(false);
+                FundingRestFetchResult fetchResult;
+                using (ExchangeRestThrottle.BeginSource("sm-exit-metrics"))
+                {
+                    fetchResult = await FundingRestFetcher.FetchAllExchangesAsync(
+                        new[] { exchangeId },
+                        new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase) { { exchangeId, 0m } },
+                        new[] { signal.Symbol },
+                        options,
+                        _refetchCts?.Token ?? CancellationToken.None).ConfigureAwait(false);
+                }
 
                 if (_isDisposed)
                 {
@@ -1239,12 +1243,22 @@ namespace OsEngine.Robots.Arbitrage
                     RequestDelayMs = _apiRequestDelayMs.ValueInt
                 };
 
-                FundingRestFetchResult fetchResult = await FundingRestFetcher.FetchAllExchangesAsync(
-                    new[] { exchangeId },
-                    new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase) { { exchangeId, 0m } },
-                    new[] { csvSignal.Symbol },
-                    options,
-                    _refetchCts?.Token ?? CancellationToken.None).ConfigureAwait(false);
+                // Общий каталог процесса (сканеры уже прогрели SharedTradableInstrumentsRegistry) —
+                // без snapshot ValidateTradableInstruments=true тянет exchangeInfo на каждый refetch.
+                IReadOnlyDictionary<string, HashSet<string>> tradableSnapshot =
+                    SharedTradableInstrumentsRegistry.Global.Snapshot();
+
+                FundingRestFetchResult fetchResult;
+                using (ExchangeRestThrottle.BeginSource("sm-entry-refetch"))
+                {
+                    fetchResult = await FundingRestFetcher.FetchAllExchangesAsync(
+                        new[] { exchangeId },
+                        new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase) { { exchangeId, 0m } },
+                        new[] { csvSignal.Symbol },
+                        options,
+                        _refetchCts?.Token ?? CancellationToken.None,
+                        tradableSnapshot).ConfigureAwait(false);
+                }
 
                 if (_isDisposed)
                 {

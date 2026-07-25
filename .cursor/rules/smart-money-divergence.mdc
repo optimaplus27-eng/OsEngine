@@ -70,6 +70,7 @@ alwaysApply: false
 - **Funding Flip Exit**: sign flip vs entry funding, live `tab.Funding.CurrentValue`.
 - Divergence collapse (legacy entry L/S): только если SM Exit выключен.
 - PNL%: `SmartMoneyPnlLogic.CalculatePnlPct`.
+- **API load P2 (v1.7.3 / 1.4.1):** 429-теги `sm-scan-light`/`sm-scan-deep`/`sm-entry-refetch`/`sm-exit-metrics`; entry-refetch передаёт `SharedTradableInstrumentsRegistry.Global.Snapshot()`. Память: без новых коллекций.
 - **MarketDataHub single-instance (v1.7.2):** `BackgroundQuietFactor` 4.0→2.0; доки/шапка без TEST↔live. Память: без новых коллекций.
 - **Offline-connector close hardening (v1.7.1, порт FundingSignal v1.6.125 / Fix B):** `SubmitCloseOrder` перед отправкой ордера проверяет `tab.IsConnected`; на офлайн-вкладке `CloseAtMarket`/`CloseAtLimit` не вызываем (даёт лишь «Подключение к торговой площадке отсутствует» + спам), возвращаем `false` (retry на следующем poll), ждём reconnect. Лог троттлится 1/мин на вкладку (`MaybeLogOfflineCloseSkip`, `_lastOfflineCloseWarnUtc`). **Анти-паттерн:** слать close/market на вкладку с `IsConnected==false`.
 

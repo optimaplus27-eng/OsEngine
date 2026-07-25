@@ -17,8 +17,8 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class SmartMoneyDivergenceVersion
     {
-        public const string ScannerVersion = "1.4.0";
-        public const string ExecutorVersion = "1.7.2";
+        public const string ScannerVersion = "1.4.1";
+        public const string ExecutorVersion = "1.7.3";
         public const string ScannerBotName = "SmartMoneyDivergenceScannerBot";
         public const string ExecutorBotName = "SmartMoneyDivergenceExecutorBot";
     }
@@ -1406,9 +1406,13 @@ namespace OsEngine.Robots.Arbitrage
                     RequestDelayMs = 0
                 };
 
-                Dictionary<string, SmartMoneyLightSnapshot> light =
-                    await SmartMoneyLightMetricsFetcher.FetchMergedAsync(exchangeIds, lightOptions, cancellationToken)
+                Dictionary<string, SmartMoneyLightSnapshot> light;
+                using (ExchangeRestThrottle.BeginSource("sm-scan-light"))
+                {
+                    light = await SmartMoneyLightMetricsFetcher.FetchMergedAsync(
+                            exchangeIds, lightOptions, cancellationToken)
                         .ConfigureAwait(false);
+                }
 
                 deepCoins = SmartMoneyLightMetricsFetcher.FilterUniverse(
                     universe,
@@ -1434,22 +1438,26 @@ namespace OsEngine.Robots.Arbitrage
                 TimeoutSeconds = options.TimeoutSeconds
             };
 
-            FundingRestFetchResult restResult = options.ParallelExchanges > 1
-                ? await FundingRestFetcher.FetchAllExchangesParallelAsync(
-                    exchangeIds,
-                    commissions,
-                    deepCoins,
-                    restOptions,
-                    cancellationToken,
-                    options.TradableByExchange,
-                    options.ParallelExchanges).ConfigureAwait(false)
-                : await FundingRestFetcher.FetchAllExchangesAsync(
-                    exchangeIds,
-                    commissions,
-                    deepCoins,
-                    restOptions,
-                    cancellationToken,
-                    options.TradableByExchange).ConfigureAwait(false);
+            FundingRestFetchResult restResult;
+            using (ExchangeRestThrottle.BeginSource("sm-scan-deep"))
+            {
+                restResult = options.ParallelExchanges > 1
+                    ? await FundingRestFetcher.FetchAllExchangesParallelAsync(
+                        exchangeIds,
+                        commissions,
+                        deepCoins,
+                        restOptions,
+                        cancellationToken,
+                        options.TradableByExchange,
+                        options.ParallelExchanges).ConfigureAwait(false)
+                    : await FundingRestFetcher.FetchAllExchangesAsync(
+                        exchangeIds,
+                        commissions,
+                        deepCoins,
+                        restOptions,
+                        cancellationToken,
+                        options.TradableByExchange).ConfigureAwait(false);
+            }
 
             foreach (FundingMetricsRow row in restResult.Metrics)
             {

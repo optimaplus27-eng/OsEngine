@@ -222,12 +222,20 @@ namespace OsEngine.Robots.Arbitrage
                     ValidateTradableInstruments = true
                 };
 
-                FundingRestFetchResult restResult = await FundingRestFetcher.FetchAllExchangesAsync(
-                    exchangeIds,
-                    commissions,
-                    coins,
-                    restOptions,
-                    cancellationToken).ConfigureAwait(false);
+                IReadOnlyDictionary<string, HashSet<string>> tradableSnapshot =
+                    SharedTradableInstrumentsRegistry.Global.Snapshot();
+
+                FundingRestFetchResult restResult;
+                using (ExchangeRestThrottle.BeginSource("pd-snapshot"))
+                {
+                    restResult = await FundingRestFetcher.FetchAllExchangesAsync(
+                        exchangeIds,
+                        commissions,
+                        coins,
+                        restOptions,
+                        cancellationToken,
+                        tradableSnapshot).ConfigureAwait(false);
+                }
 
                 DateTime observedAt = DateTime.UtcNow;
                 decimal minOi = _minOpenInterestUsdt.ValueDecimal;

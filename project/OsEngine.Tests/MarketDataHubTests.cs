@@ -222,6 +222,27 @@ public class MarketDataHubTests
         Assert.True(string.IsNullOrEmpty(ExchangeRestThrottle.CurrentSourceTag));
     }
 
+    [Theory]
+    [InlineData("sm-scan-light")]
+    [InlineData("sm-scan-deep")]
+    [InlineData("sm-entry-refetch")]
+    [InlineData("sm-exit-metrics")]
+    [InlineData("pd-scan-light")]
+    [InlineData("pd-scan-deep")]
+    [InlineData("pd-snapshot")]
+    public void Throttle_SourceTag_SupportsSmartMoneyAndPumpDumpTags(string tag)
+    {
+        ExchangeRestThrottle.DrainThrottleReport();
+        using (ExchangeRestThrottle.BeginSource(tag))
+        {
+            Assert.Equal(tag, ExchangeRestThrottle.CurrentSourceTag);
+            ExchangeRestThrottle.NotifyThrottled("https://fapi.binance.com/fapi/v1/premiumIndex", null);
+        }
+
+        string report = ExchangeRestThrottle.DrainThrottleReport();
+        Assert.Contains(tag + "|binance|/fapi/v1/premiumIndex=1", report);
+    }
+
     [Fact]
     public void Throttle_DrainReport_AggregatesByTagHostEndpoint_ThenClears()
     {

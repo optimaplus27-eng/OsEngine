@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.8`, **Executor PNL `v1.3.116`** (CarryTradeCore `v1.6.129`), FundingSignals `v1.3.2`, **Smart Money Scanner `v1.4.0` / Executor `v1.7.2`**, **ManagerBot `v1.0.7`**. MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.8`, **Executor PNL `v1.3.116`** (CarryTradeCore `v1.6.129`), FundingSignals `v1.3.2`, **Smart Money Scanner `v1.4.1` / Executor `v1.7.3`**, **ManagerBot `v1.0.7`**. MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -800,7 +800,7 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.129** |
 | FundingSignalCarryTradePNLBot | **1.3.116** |
 | FundingSignalsService | **1.3.2** |
-| SmartMoneyDivergenceScannerBot / ExecutorBot | **1.4.0 / 1.7.2** |
+| SmartMoneyDivergenceScannerBot / ExecutorBot | **1.4.1 / 1.7.3** |
 | Microsoft.Playwright | 1.50.0 |
 
 ### Carry v1.6.129 / PNL v1.3.116 (2026-07-25) — MarketDataHub single-instance
