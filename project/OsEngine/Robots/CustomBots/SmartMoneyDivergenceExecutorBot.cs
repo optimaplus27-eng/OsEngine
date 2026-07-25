@@ -102,6 +102,12 @@ namespace OsEngine.Robots.Arbitrage
         private readonly Dictionary<string, DateTime> _lastCloseRepriceUtc =
             new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         private static readonly TimeSpan CloseThrottleMapRetention = TimeSpan.FromMinutes(10);
+        // Offline-connector close hardening (перенос FundingSignal v1.6.125 / Fix B):
+        // на офлайн-вкладке close-ордер лишь порождает "Подключение к торговой площадке
+        // отсутствует" и спамит лог. Троттлим предупреждение (1/мин на вкладку).
+        private readonly Dictionary<string, DateTime> _lastOfflineCloseWarnUtc =
+            new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        private static readonly TimeSpan OfflineCloseWarnThrottle = TimeSpan.FromMinutes(1);
         private readonly Dictionary<int, DateTime> _lastReloadSecuritiesUtc = new Dictionary<int, DateTime>();
         private static readonly TimeSpan ReloadSecuritiesThrottle =
             CarryTradeCoinProvisionLogic.DefaultReloadSecuritiesThrottle;
@@ -1985,6 +1991,29 @@ namespace OsEngine.Robots.Arbitrage
         }
 
         /// <summary>
+        /// Offline-connector close hardening (перенос FundingSignal v1.6.125 / Fix B):
+        /// троттлим предупреждение о пропуске закрытия на офлайн-вкладке (1/мин на вкладку),
+        /// чтобы не спамить лог, пока идёт reconnect.
+        /// </summary>
+        private void MaybeLogOfflineCloseSkip(BotTabSimple tab, Position pos, string signalType)
+        {
+            string key = tab?.TabName ?? pos?.SecurityName ?? "?";
+            DateTime now = DateTime.UtcNow;
+            if (_lastOfflineCloseWarnUtc.TryGetValue(key, out DateTime last)
+                && (now - last) < OfflineCloseWarnThrottle)
+            {
+                return;
+            }
+
+            _lastOfflineCloseWarnUtc[key] = now;
+            SendNewLogMessage(
+                $"⏸️ Закрытие отложено: вкладка {tab?.Connector?.SecurityName ?? pos?.SecurityName ?? key} " +
+                $"offline (IsConnected=false) — order-канал недоступен, market не отправляем, " +
+                $"ждём reconnect [{signalType}]",
+                LogMessageType.System);
+        }
+
+        /// <summary>
         /// Как PricePNL SubmitCloseOrder: limit + reprice; market — force или chase-timeout.
         /// </summary>
         private bool SubmitCloseOrder(
@@ -1998,6 +2027,16 @@ namespace OsEngine.Robots.Arbitrage
             if (tab == null || pos == null || volume <= 0m || pos.OpenVolume <= 0m)
             {
                 return true;
+            }
+
+            // Offline-connector close hardening (перенос FundingSignal v1.6.125 / Fix B):
+            // на офлайн-вкладке CloseAtMarket/CloseAtLimit лишь даёт "Подключение к торговой
+            // площадке отсутствует" и спамит лог — ордер НЕ отправляем, ждём reconnect и
+            // повторяем на следующем poll (как при пустом стакане ниже).
+            if (!tab.IsConnected)
+            {
+                MaybeLogOfflineCloseSkip(tab, pos, signalType);
+                return false;
             }
 
             if (volume > pos.OpenVolume)
@@ -3469,6 +3508,7 @@ namespace OsEngine.Robots.Arbitrage
             _sessionExcludedCoinKeys.Clear();
             _lastReloadSecuritiesUtc.Clear();
             _lastCloseRepriceUtc.Clear();
+            _lastOfflineCloseWarnUtc.Clear();
             _reentryBlockedUntilByCoin.Clear();
             _lastConfirmLogKeys.Clear();
             _lastConfirmReadyLogKeys.Clear();

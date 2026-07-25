@@ -5832,7 +5832,10 @@ public class FundingSignalCarryTradeSupportTests
         string tmp = Path.Combine(Path.GetTempPath(), "oi_test_" + Guid.NewGuid().ToString("N") + ".csv");
         try
         {
-            DateTime now = new DateTime(2026, 7, 11, 12, 0, 0, DateTimeKind.Utc);
+            // Дата берётся от текущего момента (а не жёстко зашита): CommitRows делает
+            // PruneOld относительно DateTime.UtcNow (retention 2 дня), поэтому фиксированная
+            // прошлая дата отсекала baseline при коммите и тест падал спустя ~2 суток.
+            DateTime now = DateTime.UtcNow;
             DateTime baseline = now.AddHours(-2);
 
             using (OiSnapshotBatchSession batch = OiSnapshotStore.BeginBatch(tmp))

@@ -1,8 +1,8 @@
 # Pump/Dump Leading — Executor
 
 ## Version
-- Module / Executor: **0.3.0** (`PumpDumpLeadingExecutorBot`)
-- Scanner: **0.3.0** — writes `pump_dump_signals.csv`
+- Module / Executor: **0.5.1** (`PumpDumpLeadingExecutorBot`) — offline-connector close hardening (FundingSignal v1.6.125 / Fix B)
+- Scanner: **0.4.0** — writes `pump_dump_signals.csv`
 
 See `README_PumpDumpLeading.md` and `VERSION_PumpDumpLeading.txt`.
 

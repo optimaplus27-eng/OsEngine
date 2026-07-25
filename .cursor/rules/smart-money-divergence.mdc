@@ -70,6 +70,7 @@ alwaysApply: false
 - **Funding Flip Exit**: sign flip vs entry funding, live `tab.Funding.CurrentValue`.
 - Divergence collapse (legacy entry L/S): только если SM Exit выключен.
 - PNL%: `SmartMoneyPnlLogic.CalculatePnlPct`.
+- **Offline-connector close hardening (v1.7.1, порт FundingSignal v1.6.125 / Fix B):** `SubmitCloseOrder` перед отправкой ордера проверяет `tab.IsConnected`; на офлайн-вкладке `CloseAtMarket`/`CloseAtLimit` не вызываем (даёт лишь «Подключение к торговой площадке отсутствует» + спам), возвращаем `false` (retry на следующем poll), ждём reconnect. Лог троттлится 1/мин на вкладку (`MaybeLogOfflineCloseSkip`, `_lastOfflineCloseWarnUtc`). **Анти-паттерн:** слать close/market на вкладку с `IsConnected==false`.
 
 ## 5. Paper mode (v1.1.0+)
 
@@ -156,10 +157,11 @@ alwaysApply: false
 - **Фаза 3 (межпроцессно, TEST↔live, один IP):** разнести расписания сканов (SmartMoney :00/:20/:40, PumpDump :07/:27/:47, carry :35). Без прокси.
 - **«Все монеты» = filtered:** deep-L/S только по прошедшим `Min OI`/`Min Volume`; executor открывает вкладки on-demand под сигналы, не все ~1500 инструментов.
 
-## 12. Память (аудит v1.7.0)
+## 12. Память (аудит v1.7.1)
 
 | Компонент | OK |
 |-----------|-----|
+| `_lastOfflineCloseWarnUtc` (v1.7.1) | `Dictionary<tabName,DateTime>` — bounded числом вкладок; Clear в DeleteBot |
 | Scanner `_pollTimer` | Dispose в DeleteBot |
 | Scanner `_catalogRefreshCts` | Cancel + Dispose |
 | `TradableInstrumentsCache` | **общий на процесс** (`SharedTradableInstrumentsRegistry`); **не** Clear в DeleteBot (мал, живёт с процессом) |

@@ -71,6 +71,7 @@ Collect: `PriceChangePct=0`, `VolumeSpikeRatio=1.0` (нет short-window volume 
 - Paper Trading default **true**; логи `[PAPER] LONG/SHORT`, `[PAPER] CLOSED`.
 - Confirm cycles, max signal age, reentry cooldown + `Prune` каждый poll.
 - Exit: SL / TP / max hold / bias collapse (`PumpDumpExitLogic`).
+- **Offline-connector close hardening (v0.5.1, порт FundingSignal v1.6.125 / Fix B):** перед `CloseAtMarket` во всех путях (exit L660, TradFi halt, paper-sync чужих `PD_`-позиций) — проверка `tab.IsConnected`; на офлайн-вкладке ордер не шлём (даёт лишь «Подключение к торговой площадке отсутствует» + спам), пропускаем close **и** связанный `ClearOpenState` (иначе потеряем позицию), ждём reconnect. Лог 1/мин на вкладку (`MaybeLogOfflineCloseSkip`, `_lastOfflineCloseWarnUtc`).
 - Persist paper: `PumpDumpOpenPositionStore` (файл на экземпляр бота).
 - Volume: `PumpDumpVolumeLogic` (Contracts / Contract currency / Deposit percent).
 - Multi-screener: `Exchange Id N` ↔ screener N; `EnsureCoinProvisioned` per index.
@@ -99,6 +100,7 @@ Collect: `PriceChangePct=0`, `VolumeSpikeRatio=1.0` (нет short-window volume 
 | `_confirmStates` | prune stale keys + Clear DeleteBot |
 | `_loggedMissingTabSymbols` / `_lastConfirmLogKeys` | Clear DeleteBot |
 | `_sessionExcludedCoinKeys` / `_lastReloadSecuritiesUtc` | Clear DeleteBot |
+| `_lastOfflineCloseWarnUtc` (v0.5.1) | `Dictionary<tabName,DateTime>` — bounded числом вкладок; Clear DeleteBot |
 | `_openSlots` | bounded Max Open Positions; Clear DeleteBot; `TradFiHaltSinceUtc` на слоте |
 | Static `FileSync` | только archive/store I/O |
 | TradFi static (shared) | holidays / session-kind maps — fixed size |
@@ -109,7 +111,7 @@ Collect: `PriceChangePct=0`, `VolumeSpikeRatio=1.0` (нет short-window volume 
 
 ## 7. Версии и тесты
 
-- `PumpDumpLeadingSignalVersion` (**Executor 0.5.0 / Scanner 0.4.0**) + `VERSION_PumpDumpLeading.txt`
+- `PumpDumpLeadingSignalVersion` (**Executor 0.5.1 / Scanner 0.4.0**) + `VERSION_PumpDumpLeading.txt`
 - Snapshot: `PumpDumpSnapshotArchiveVersion` + `VERSION_PumpDumpSnapshot.txt`
 - Тесты: `OsEngine.Tests` — `PumpDumpLeadingSignalTests`, `PumpDumpExecutorSupportTests`, `PumpDumpCalibrationTests`
 - После правок: `dotnet test ... --filter FullyQualifiedName~PumpDump` и rebuild TEST OsEngine (`Stop-TestOsEngine.ps1` перед copy exe).

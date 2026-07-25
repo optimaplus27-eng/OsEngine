@@ -5,10 +5,11 @@
 | Роль | Бот | CSV |
 |------|-----|-----|
 | **Scanner (writer)** | `SmartMoneyDivergenceScannerBot` v1.4.0 | `smart_money_signals.csv` |
-| **Executor (reader)** | `SmartMoneyDivergenceExecutorBot` v1.7.0 | читает тот же файл |
+| **Executor (reader)** | `SmartMoneyDivergenceExecutorBot` v1.7.1 | читает тот же файл |
 
 Связь — только через CSV. Не смешивать с `FundingSignalCarryTradeBot` / `current.csv`.
 
+> **v1.7.1** — Offline-connector close hardening (порт FundingSignal v1.6.125 / Fix B): `SubmitCloseOrder` не шлёт `CloseAtMarket`/`CloseAtLimit` на офлайн-вкладку (`tab.IsConnected==false`), ждёт reconnect, лог 1/мин. Плюс обновлён общий REST-слой (`MarketDataHub`/`FundingRestFetcher`: open-batch smoothing 429 + инструментирование) и фреймворк `BotTabSimple.Delete()` (anti-race, фикс NRE).  
 > **v1.6.1** — `_screeners.Clear` + BotTabScreener null-safe (гонка Delete→TryCreateTab при provision).  
 > **v1.6.0** — Executor создаёт **один `BotTabScreener` на биржу** (N = `Exchange Count`, паттерн PricePNL / FundingSignalCarryTradeBot). Нельзя смешивать Binance+Bybit в одном screener. On-demand provision монет из CSV идёт на `_screeners[exchangeIndex]`.
 
@@ -106,6 +107,8 @@ Staged exit (v1.5.7): при `TP1 Volume %` ∈ (0; 100) сначала част
 SM Exit (v1.5.8, фаза A): при `SM Exit Enabled` — периодический REST L/S по открытым слотам; Full exit если live div collapse или live composite &lt; Min Composite. Приоритет: SL → SM Exit → TP1/TP2.
 
 `Regime = OnlyClose` — закрыть открытую позицию без новых входов.
+
+Offline-connector close hardening (v1.7.1): если вкладка биржи offline (`tab.IsConnected==false`), `SubmitCloseOrder` не отправляет ордер (иначе только «Подключение к торговой площадке отсутствует» + спам в лог), а ждёт reconnect и повторяет закрытие на следующем poll. Предупреждение троттлится 1/мин на вкладку.
 
 ---
 
@@ -299,7 +302,7 @@ SM Exit (v1.5.8, фаза A): при `SM Exit Enabled` — периодичес�
 - Phase 4 runbook: [`RUNBOOK_SmartMoneyDivergence_Phase4.md`](RUNBOOK_SmartMoneyDivergence_Phase4.md)
 - Сборка: `dotnet build OsEngine.sln`
 
-### Память (аудит v1.7.0 executor / v1.4.0 scanner)
+### Память (аудит v1.7.1 executor / v1.4.0 scanner)
 
 | Компонент | Политика |
 |-----------|----------|
@@ -313,11 +316,12 @@ SM Exit (v1.5.8, фаза A): при `SM Exit Enabled` — периодичес�
 | Executor | один `_pollTimer`; **`DeleteEvent` + `ParametrsChangeByUser` unsubscribe**; все instance Dictionary/Queue **Clear** в `DeleteBot` |
 | `_screeners` | List N; **Clear** в `DeleteBot` (v1.6.1) |
 | `_lastReloadSecuritiesUtc` | `Dictionary<int,DateTime>` per screener; **Clear** в `DeleteBot` |
+| `_lastOfflineCloseWarnUtc` (v1.7.1) | `Dictionary<tabName,DateTime>` — bounded числом вкладок; **Clear** в `DeleteBot` |
 | Confirm-log / refetch / SM-exit queues | Clear в `DeleteBot`; `_isDisposed` guard |
 | `_openSlots` / `TradFiHaltSinceUtc` | Clear в `DeleteBot` — halt-таймер живёт только на слоте |
 | Telegram / UI / tooltips | Dispose / GC с ботом |
 
-Аудит v1.7.0: утечек не найдено (TradFiHalt на слоте; `_dynamicTradFiBaseCoins=null`; shared TradFi maps fixed; `_screeners` Clear).
+Аудит v1.7.1: утечек не найдено (`_lastOfflineCloseWarnUtc` bounded числом вкладок + Clear; TradFiHalt на слоте; `_dynamicTradFiBaseCoins=null`; shared TradFi maps fixed; `_screeners` Clear). Общий throttle-агрегат `_throttleHits` в `MarketDataHub` ограничен конечным набором ключей `tag|host|endpoint` (даже без `DrainThrottleReport`).
 
 ---
 

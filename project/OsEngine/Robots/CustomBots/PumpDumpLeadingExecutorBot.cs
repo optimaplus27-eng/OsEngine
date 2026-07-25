@@ -67,6 +67,12 @@ namespace OsEngine.Robots.Arbitrage
         private readonly Dictionary<int, DateTime> _lastReloadSecuritiesUtc = new Dictionary<int, DateTime>();
         private static readonly TimeSpan ReloadSecuritiesThrottle =
             CarryTradeCoinProvisionLogic.DefaultReloadSecuritiesThrottle;
+        // Offline-connector close hardening (перенос FundingSignal v1.6.125 / Fix B):
+        // на офлайн-вкладке CloseAtMarket лишь порождает "Подключение к торговой площадке
+        // отсутствует" и спамит лог. Троттлим предупреждение (1/мин на вкладку).
+        private readonly Dictionary<string, DateTime> _lastOfflineCloseWarnUtc =
+            new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        private static readonly TimeSpan OfflineCloseWarnThrottle = TimeSpan.FromMinutes(1);
         private readonly Dictionary<string, string> _lastConfirmLogKeys =
             new Dictionary<string, string>(StringComparer.Ordinal);
         private readonly string _botInstanceName;
@@ -657,6 +663,15 @@ namespace OsEngine.Robots.Arbitrage
             }
             else if (livePosition != null)
             {
+                // Offline-connector close hardening (Fix B): вкладка offline — CloseAtMarket
+                // лишь даст Error; пропускаем и close, и ClearOpenState (иначе потеряем позицию),
+                // повторим на следующем poll после reconnect.
+                if (!tab.IsConnected)
+                {
+                    MaybeLogOfflineCloseSkip(tab, signal?.Symbol, "PumpDumpExit");
+                    return;
+                }
+
                 tab.CloseAtMarket(livePosition, livePosition.OpenVolume, "PumpDumpExit");
                 ClearOpenState(uniqueComment, signal?.Symbol, signal?.ExchangeId);
                 SendNewLogMessage(
@@ -712,10 +727,40 @@ namespace OsEngine.Robots.Arbitrage
             ClearOpenState(paper.UniqueComment, paper.Symbol, paper.ExchangeId);
         }
 
+        /// <summary>
+        /// Offline-connector close hardening (перенос FundingSignal v1.6.125 / Fix B):
+        /// троттлим предупреждение о пропуске закрытия на офлайн-вкладке (1/мин на вкладку),
+        /// чтобы не спамить лог, пока идёт reconnect.
+        /// </summary>
+        private void MaybeLogOfflineCloseSkip(BotTabSimple tab, string symbol, string signalType)
+        {
+            string key = tab?.TabName ?? symbol ?? "?";
+            DateTime now = DateTime.UtcNow;
+            if (_lastOfflineCloseWarnUtc.TryGetValue(key, out DateTime last)
+                && (now - last) < OfflineCloseWarnThrottle)
+            {
+                return;
+            }
+
+            _lastOfflineCloseWarnUtc[key] = now;
+            SendNewLogMessage(
+                $"⏸️ Закрытие отложено: вкладка {symbol ?? tab?.TabName ?? key} offline " +
+                $"(IsConnected=false) — order-канал недоступен, market не отправляем, " +
+                $"ждём reconnect [{signalType}]",
+                LogMessageType.System);
+        }
+
         private void TryCloseOwnedLivePositionsOnTab(BotTabSimple tab)
         {
             if (tab?.PositionsOpenAll == null)
             {
+                return;
+            }
+
+            // Offline-connector close hardening (Fix B): на офлайн-вкладке ордер не отправляем.
+            if (!tab.IsConnected)
+            {
+                MaybeLogOfflineCloseSkip(tab, null, "PumpDumpPaperSyncClose");
                 return;
             }
 
@@ -1576,7 +1621,15 @@ namespace OsEngine.Robots.Arbitrage
 
             if (livePosition != null && livePosition.State == PositionStateType.Open)
             {
-                tab?.CloseAtMarket(livePosition, livePosition.OpenVolume, "PumpDumpTradFiHalt");
+                // Offline-connector close hardening (Fix B): на офлайн-вкладке ордер не отправляем,
+                // пропускаем close+ClearOpenState и повторим после reconnect.
+                if (tab == null || !tab.IsConnected)
+                {
+                    MaybeLogOfflineCloseSkip(tab, signal.Symbol, "PumpDumpTradFiHalt");
+                    return false;
+                }
+
+                tab.CloseAtMarket(livePosition, livePosition.OpenVolume, "PumpDumpTradFiHalt");
                 ClearOpenState(uniqueComment, signal.Symbol, signal.ExchangeId);
             }
 
@@ -1592,6 +1645,7 @@ namespace OsEngine.Robots.Arbitrage
             _loggedMissingTabSymbols.Clear();
             _sessionExcludedCoinKeys.Clear();
             _lastReloadSecuritiesUtc.Clear();
+            _lastOfflineCloseWarnUtc.Clear();
             _reentryBlockedUntilByCoin.Clear();
             _lastConfirmLogKeys.Clear();
             lock (_sync)
