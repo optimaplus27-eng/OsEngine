@@ -2,12 +2,12 @@
 
 ## Version
 - Module / Executor: **0.5.1** (`PumpDumpLeadingExecutorBot`) — offline-connector close hardening (FundingSignal v1.6.125 / Fix B)
-- Scanner: **0.4.0** — writes `pump_dump_signals.csv`
+- Scanner: **0.4.3** — writes `pump_dump_signals.csv`; N screener tabs (v140 pattern) for Server mapping
 
 See `README_PumpDumpLeading.md` and `VERSION_PumpDumpLeading.txt`.
 
 ## Wire (paper)
-Version note: Executor 0.5.3 / Scanner 0.4.1 — API load P2 (429 tags + shared catalog in collector).
+Version note: Executor 0.5.4 / Scanner 0.4.3 — scanner UI screener tabs (v140); API load P3.
 
 1. Start OsEngine (single-instance guard): `scripts\Start-TestOsEngine.ps1`
 2. `PumpDumpLeadingScannerBot` → Regime On

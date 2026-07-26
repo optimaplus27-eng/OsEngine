@@ -89,7 +89,7 @@ namespace OsEngine.Robots.Arbitrage
 
             void T(string name, string tip) => settings.SetParameterTooltip(name, tip);
 
-            T("Exchange Count", "Число бирж для скана и Exchange Mapping.");
+            T("Exchange Count", "Число бирж / screener-вкладок (1 на биржу, как v140). Задать до первого Accept. Скан монет — REST Catalog, не Select All.");
             T("Regime", "Off — сканер не пишет сигналы; On — периодический скан в CSV.");
             T("Signals Output Path", "Куда писать smart_money_signals.csv (этот же путь читает Executor).");
             T("Scan Interval (min)", "Интервал полного скана в минутах.");

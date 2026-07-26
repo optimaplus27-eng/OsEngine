@@ -2,12 +2,13 @@ PumpDump Leading Signals
 Platform: OsEngine 2.0.1.8
 Date: 2026-07-25
 
-Scanner: PumpDumpLeadingScannerBot 0.4.2
+Scanner: PumpDumpLeadingScannerBot 0.4.3
 Executor: PumpDumpLeadingExecutorBot 0.5.4
 Support: PumpDumpLeadingSignalSupport / PumpDumpExecutorSupport
 
 CSV: C:\FundingArbitrageSignalsBot\data\signals\pump_dump_signals.csv
 
+v0.4.3 Scanner: N `BotTabScreener` = Exchange Count (паттерн v140 / PricePNL) — вкладки Server на биржу в UI сканера. Скан монет по-прежнему REST Catalog; Select All не нужен. MaxExchanges слотов Exchange Id/Commission (как SM). Память: `_screeners` Clear в DeleteBot.
 v0.5.4/0.4.2 API load P3: `Throttle429LogReporter` в scanner (`🔬 429 sources`); интеграционные hub-тесты (shared). Память: +1 DateTime на scanner.
 v0.5.3/0.4.1 API load P2: 429-source теги `pd-scan-light`/`pd-scan-deep` (scanner) + `pd-snapshot` (collector + shared catalog Snapshot). Executor REST не делает (order book via connector). Память: без новых коллекций.
 v0.5.2 Executor: общий слой `MarketDataHub` — single-instance актуализация (`BackgroundQuietFactor` 4.0→2.0; убрана модель TEST↔live из шапки/доков). Память: без новых коллекций.

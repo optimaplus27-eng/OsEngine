@@ -97,7 +97,7 @@ C:\FundingArbitrageSignalsBot\data\snapshots\
 | Параметр | Значение Phase 4 | Комментарий |
 |----------|------------------|-------------|
 | **Regime** | `On` | |
-| **Exchange Count** | `4` | REST only, без screener |
+| **Exchange Count** | `4` | N screener-вкладок (Server mapping, как v140); скан — REST Catalog |
 | **Signals Output Path** | `C:\FundingArbitrageSignalsBot\data\signals\smart_money_signals.csv` | |
 | **Scan Interval (min)** | `15` | CSV обновляется ≤15 мин |
 | **API Request Delay (ms)** | `300` | 4 биржи × N монет |

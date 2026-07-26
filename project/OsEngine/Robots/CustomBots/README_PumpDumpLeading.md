@@ -4,10 +4,11 @@
 
 | Роль | Бот | Версия | Данные |
 |------|-----|--------|--------|
-| **Scanner (writer)** | `PumpDumpLeadingScannerBot` | **0.4.2** | `pump_dump_signals.csv` |
+| **Scanner (writer)** | `PumpDumpLeadingScannerBot` | **0.4.3** | `pump_dump_signals.csv` |
 | **Executor (reader)** | `PumpDumpLeadingExecutorBot` | **0.5.4** | читает тот же CSV |
 | **Snapshot collector** | `PumpDumpSnapshotCollectorBot` | **0.1.1** | `snapshots_yyyyMMdd.csv` |
 
+> **v0.4.3** — Scanner: N `BotTabScreener` = Exchange Count (паттерн v140) — вкладки Server в UI; скан монет по REST Catalog, Select All не нужен. Память: `_screeners` Clear в DeleteBot.  
 > **v0.5.4 / 0.4.2** — API load P3: `🔬 429 sources` в лог scanner + интеграционные hub-тесты.  
 > **v0.5.3 / 0.4.1** — API load P2: 429-теги `pd-scan-light`/`pd-scan-deep`/`pd-snapshot` + shared catalog Snapshot в collector.  
 > **v0.5.2** — `MarketDataHub` single-instance: `BackgroundQuietFactor` 4.0→2.0; доки без TEST↔live. Память: без новых коллекций.  
@@ -148,18 +149,25 @@ dotnet test project/OsEngine.Tests/OsEngine.Tests.csproj --filter "FullyQualifie
 
 ---
 
-## Память (v0.5.2)
+## Память (v0.5.4 / scanner 0.4.3)
 
 - Scanner/Collector/Executor: один poll timer; CTS cancel+Dispose; maps Clear в `DeleteBot`.
-- Executor: `PumpDumpReentryGuard.Prune`, prune `_confirmStates`; `_openSlots.Clear` (включая `TradFiHaltSinceUtc`).
+- Scanner **v0.4.3**: N `_screeners` = Exchange Count (паттерн v140) — **Clear** в `DeleteBot`; скан REST Catalog.
+- Executor: `PumpDumpReentryGuard.Prune`, prune `_confirmStates`; `_openSlots.Clear` (включая `TradFiHaltSinceUtc`); `_screeners.Clear`.
 - Executor: `_lastOfflineCloseWarnUtc` (v0.5.1) — `Dictionary<tabName,DateTime>`, bounded числом вкладок, Clear в `DeleteBot`.
 - Scanner: `_dynamicTradFiBaseCoins = null`; TradFi static maps — fixed size.
 - Нет static Dictionary метрик; `FileSync` только I/O. Общий `_throttleHits` в `MarketDataHub` ограничен конечным набором ключей `tag|host|endpoint`.
-- Аудит v0.5.2: утечек не найдено — bounds v0.5.1 сохранены; v0.5.2 только статический `BackgroundQuietFactor`, без новых коллекций.
+- Аудит v0.4.3 scanner: утечек не найдено — `_screeners` ≤ Exchange Count, Clear в DeleteBot. Аудит v0.5.2 executor: bounds v0.5.1 сохранены.
 
 ---
 
 ## Changelog
+
+### 0.4.3 (2026-07-26) — Scanner UI screener tabs (v140)
+
+- N `BotTabScreener` = Exchange Count; MaxExchanges слотов Exchange Id/Commission
+- Скан монет — REST Catalog; Select All не нужен
+- Память: `_screeners` Clear в DeleteBot
 
 ### 0.5.3 / 0.4.1 (2026-07-25) — API load P2
 

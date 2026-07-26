@@ -26,7 +26,7 @@
 
 | Бот | Screener? | Пишет | Читает |
 |-----|-----------|-------|--------|
-| `PumpDumpLeadingScannerBot` | нет (REST) | `pump_dump_signals.csv` | — |
+| `PumpDumpLeadingScannerBot` | да (N=Exchange Count, только Server mapping как v140; скан REST) | `pump_dump_signals.csv` | — |
 | `PumpDumpLeadingExecutorBot` | **да** | paper open store | тот же CSV |
 | `PumpDumpSnapshotCollectorBot` | нет (REST) | `snapshots_yyyyMMdd.csv` | — |
 

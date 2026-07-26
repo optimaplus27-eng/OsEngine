@@ -30,8 +30,8 @@ alwaysApply: false
 - Atomic write: `PumpDumpSignalCsvWriter` (`File.Replace`).
 - Reload executor по fingerprint (`PumpDumpSignalCsvParser.BuildFingerprint`).
 - Один `_pollTimer` на бот; `Dispose` + CTS `Cancel`/`Dispose` в `DeleteBot`.
-- Scanner / Collector — REST-only (без screener). Executor — **N `BotTabScreener`** = `Exchange Count` (1 на биржу, паттерн PricePNL); нельзя смешивать биржи в одном screener UI.
-- Монеты из CSV — on-demand `EnsureCoinProvisioned` на `_screeners[exchangeIndex]` (Select All не нужен).
+- Scanner — REST + **N `BotTabScreener`** = `Exchange Count` (паттерн v140: только Server/Exchange mapping; universe из Catalog, Select All не нужен). Collector — REST-only. Executor — **N `BotTabScreener`** = `Exchange Count` (1 на биржу, паттерн PricePNL); нельзя смешивать биржи в одном screener UI.
+- Монеты из CSV (executor) — on-demand `EnsureCoinProvisioned` на `_screeners[exchangeIndex]` (Select All не нужен).
 - Без static `Dictionary` без prune; `FileSync` только для I/O store.
 
 ## 2. Паттерны и скоринг
@@ -71,6 +71,7 @@ Collect: `PriceChangePct=0`, `VolumeSpikeRatio=1.0` (нет short-window volume 
 - Paper Trading default **true**; логи `[PAPER] LONG/SHORT`, `[PAPER] CLOSED`.
 - Confirm cycles, max signal age, reentry cooldown + `Prune` каждый poll.
 - Exit: SL / TP / max hold / bias collapse (`PumpDumpExitLogic`).
+- **Scanner UI screener tabs (v0.4.3):** `TabCreate` N=`Exchange Count` как v140; `_screeners.Clear` в DeleteBot; MaxExchanges слотов Exchange Id. Память: List N bounded Exchange Count.
 - **API load P3 (v0.5.4 / 0.4.2):** `Throttle429LogReporter` → `🔬 429 sources` в scanner; hub-интеграционные тесты. Память: +1 DateTime.
 - **API load P2 (v0.5.3 / 0.4.1):** 429-теги `pd-scan-light`/`pd-scan-deep`/`pd-snapshot`; collector + shared catalog Snapshot. Память: без новых коллекций.
 - **MarketDataHub single-instance (v0.5.2):** `BackgroundQuietFactor` 4.0→2.0; доки без TEST↔live. Память: без новых коллекций.
@@ -99,6 +100,7 @@ Collect: `PriceChangePct=0`, `VolumeSpikeRatio=1.0` (нет short-window volume 
 | Collector `_pollTimer` / `_scanCts` | Dispose в DeleteBot |
 | Executor `_pollTimer` | Dispose в DeleteBot |
 | Executor `_screeners` | Clear в DeleteBot |
+| Scanner `_screeners` (v0.4.3) | List N ≤ Exchange Count (v140 UI); Clear в DeleteBot |
 | `_reentryBlockedUntilByCoin` | Prune каждый poll + Clear DeleteBot |
 | `_confirmStates` | prune stale keys + Clear DeleteBot |
 | `_loggedMissingTabSymbols` / `_lastConfirmLogKeys` | Clear DeleteBot |
@@ -110,11 +112,11 @@ Collect: `PriceChangePct=0`, `VolumeSpikeRatio=1.0` (нет short-window volume 
 | `PumpDumpUniqueComment._sequence` | int counter OK |
 | BotTabScreener (core) | null-safe TryCreateTab; purge зомби Connector==null даже в safe mode |
 
-Без второго poll timer; без screener на scanner/collector.
+Без второго poll timer; collector без screener; scanner v0.4.3 — N UI-screener'ов (не для REST-скана). Аудит v0.4.3: утечек не найдено.
 
 ## 7. Версии и тесты
 
-- `PumpDumpLeadingSignalVersion` (**Executor 0.5.4 / Scanner 0.4.2**) + `VERSION_PumpDumpLeading.txt`
+- `PumpDumpLeadingSignalVersion` (**Executor 0.5.4 / Scanner 0.4.3**) + `VERSION_PumpDumpLeading.txt`
 - Snapshot: `PumpDumpSnapshotArchiveVersion` + `VERSION_PumpDumpSnapshot.txt`
 - Тесты: `OsEngine.Tests` — `PumpDumpLeadingSignalTests`, `PumpDumpExecutorSupportTests`, `PumpDumpCalibrationTests`
 - После правок: `dotnet test ... --filter FullyQualifiedName~PumpDump` и rebuild OsEngine (`Stop-TestOsEngine.ps1` перед copy exe).

@@ -11,6 +11,7 @@ using OsEngine.Entity;
 using OsEngine.Logging;
 using OsEngine.OsTrader.Panels;
 using OsEngine.OsTrader.Panels.Attributes;
+using OsEngine.OsTrader.Panels.Tab;
 using OsEngine.Robots.Arbitrage.FundingSignals;
 
 namespace OsEngine.Robots.Arbitrage
@@ -21,6 +22,9 @@ namespace OsEngine.Robots.Arbitrage
         private const int MaxExchanges = 8;
         private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(10);
 
+        // Как v140: N screener'ов = Exchange Count (1 на биржу) — только Server/Exchange mapping.
+        // Скан монет идёт через REST Catalog, не через Select All в screener UI.
+        private readonly List<BotTabScreener> _screeners = new List<BotTabScreener>();
         private readonly List<StrategyParameterString> _exchangeIds = new List<StrategyParameterString>();
         private readonly List<StrategyParameterDecimal> _commissionPercents = new List<StrategyParameterDecimal>();
         // Общий на процесс кэш инструментов: каталоги тянутся 1×, а не по разу на каждого сканера.
@@ -76,6 +80,15 @@ namespace OsEngine.Robots.Arbitrage
 
             InitializeParameters();
 
+            // Паттерн v140 / PricePNL: TabCreate сразу после Exchange Count.
+            // Один BotTabScreener = один Server; смешивать Binance+Bybit в одном screener нельзя.
+            int screenerCount = Math.Min(Math.Max(_exchangeCount.ValueInt, 1), MaxExchanges);
+            for (int i = 0; i < screenerCount; i++)
+            {
+                TabCreate(BotTabType.Screener);
+                _screeners.Add(TabsScreener[i]);
+            }
+
             // Всегда создаём MaxExchanges слотов: смена Exchange Count в GUI не умеет
             // досоздавать CreateParameter — иначе в окне остаются только уже созданные Id.
             for (int i = 0; i < MaxExchanges; i++)
@@ -87,7 +100,12 @@ namespace OsEngine.Robots.Arbitrage
             SmartMoneyUiParameterHints.ApplyScanner(ParamGuiSettings, MaxExchanges);
 
             SendLog(
-                $"✅ {SmartMoneyDivergenceVersion.ScannerBotName} v{SmartMoneyDivergenceVersion.ScannerVersion} инициализирован",
+                $"✅ {SmartMoneyDivergenceVersion.ScannerBotName} v{SmartMoneyDivergenceVersion.ScannerVersion} инициализирован " +
+                $"({_screeners.Count} screener'ов, 1 на биржу)",
+                LogMessageType.System);
+            SendLog(
+                "ℹ️ Screener не используется для сканирования — только Server / Exchange Id (как v140). " +
+                "Universe монет: Coin Source / Exchange Catalog. Select All не нужен.",
                 LogMessageType.System);
             DeleteEvent += DeleteBot;
             StartPollTimer();
@@ -572,6 +590,7 @@ namespace OsEngine.Robots.Arbitrage
             // _tradableCache — общий на процесс (SharedTradableInstrumentsRegistry): не чистим при удалении
             // одного бота, иначе другие сканеры вынуждены заново тянуть каталоги. Кэш мал и живёт с процессом.
             _dynamicTradFiBaseCoins = null;
+            _screeners.Clear();
         }
 
         public override string GetNameStrategyType() => SmartMoneyDivergenceVersion.ScannerBotName;

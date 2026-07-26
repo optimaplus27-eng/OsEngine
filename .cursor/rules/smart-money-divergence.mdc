@@ -29,8 +29,8 @@ alwaysApply: false
 - Atomic write: `SmartMoneySignalCsvWriter` (`File.Replace`).
 - Reload executor по fingerprint (`SmartMoneySignalCsvParser.BuildFingerprint`).
 - Один `_pollTimer` на бот; `Dispose` в `DeleteBot`.
-- Scanner **без screener** — только REST (`FundingRestFetcher`); executor — **N `BotTabScreener`** = `Exchange Count` (1 на биржу, паттерн PricePNL). Нельзя смешивать Binance+Bybit в одном screener UI.
-- Монеты из CSV — on-demand `EnsureCoinProvisioned` на `_screeners[exchangeIndex]` (Select All не нужен).
+- Scanner — REST (`FundingRestFetcher`) + **N `BotTabScreener`** = `Exchange Count` (паттерн v140: только Server/Exchange mapping; universe из Catalog, Select All не нужен). Executor — **N `BotTabScreener`** = `Exchange Count` (1 на биржу, паттерн PricePNL). Нельзя смешивать Binance+Bybit в одном screener UI.
+- Монеты из CSV (executor) — on-demand `EnsureCoinProvisioned` на `_screeners[exchangeIndex]` (Select All не нужен).
 - Без static `Dictionary` без prune; без лишних event-подписок.
 
 ## 2. Скоринг и сигналы
@@ -70,6 +70,7 @@ alwaysApply: false
 - **Funding Flip Exit**: sign flip vs entry funding, live `tab.Funding.CurrentValue`.
 - Divergence collapse (legacy entry L/S): только если SM Exit выключен.
 - PNL%: `SmartMoneyPnlLogic.CalculatePnlPct`.
+- **Scanner UI screener tabs (v1.4.3):** `TabCreate` N=`Exchange Count` как v140; лог «Screener не для скана»; `_screeners.Clear` в DeleteBot. Память: List N bounded Exchange Count.
 - **API load P3 (v1.7.4 / 1.4.2):** `Throttle429LogReporter` → лог `🔬 429 sources` (scanner+executor); интеграционные тесты enrich↔hub. Память: +1 DateTime/бот.
 - **API load P2 (v1.7.3 / 1.4.1):** 429-теги `sm-scan-light`/`sm-scan-deep`/`sm-entry-refetch`/`sm-exit-metrics`; entry-refetch передаёт `SharedTradableInstrumentsRegistry.Global.Snapshot()`. Память: без новых коллекций.
 - **MarketDataHub single-instance (v1.7.2):** `BackgroundQuietFactor` 4.0→2.0; доки/шапка без TEST↔live. Память: без новых коллекций.
@@ -180,7 +181,8 @@ alwaysApply: false
 | `_loggedMissingTabSymbols` | instance HashSet; **Clear** в DeleteBot; bounded по числу символов |
 | `_sessionExcludedCoinKeys` | instance HashSet (provision delist); **Clear** в DeleteBot (v1.5.4) |
 | `_lastReloadSecuritiesUtc` | `Dictionary<int,DateTime>` per screener; **Clear** в DeleteBot (v1.6.0+) |
-| `_screeners` | List N; **Clear** в DeleteBot (v1.6.1) |
+| `_screeners` (executor) | List N; **Clear** в DeleteBot (v1.6.1) |
+| `_screeners` (scanner v1.4.3) | List N ≤ Exchange Count (v140 UI); **Clear** в DeleteBot; скан не через Select All |
 | BotTabScreener core (v1.6.1) | null-safe TryCreateTab; purge зомби Connector==null даже в safe mode |
 | `TradFiHaltSinceUtc` (v1.7.0) | на open slot; GC с Clear `_openSlots` |
 | Provision IsOn activate (v1.5.5) | мутация существующего `ActivatedSecurity`; без новых коллекций |
@@ -192,7 +194,7 @@ alwaysApply: false
 | `ParamGuiSettings.ParameterTooltips` | фиксированный Dictionary на бот (~десятки строк); GC с ботом (v1.5.9) |
 | `ParameterTooltipPopup` | один static Form; `CloseOpen` в `ParamTabPainter.Dispose` при закрытии Parameters |
 
-Без static Dictionary роста; без второго poll timer. Аудит v1.7.0: утечек не найдено (TradFiHalt на слоте; `_dynamicTradFiBaseCoins=null`; shared TradFi maps fixed; `_screeners` Clear).
+Без static Dictionary роста; без второго poll timer. Аудит v1.4.3 scanner: утечек не найдено (`_screeners` Clear, N≤Exchange Count). Аудит v1.7.0 executor: утечек не найдено (TradFiHalt на слоте; `_dynamicTradFiBaseCoins=null`; shared TradFi maps fixed; `_screeners` Clear).
 
 ## 13. Phase 4 ops (v1.4.4)
 

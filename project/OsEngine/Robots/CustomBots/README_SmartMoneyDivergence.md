@@ -4,11 +4,12 @@
 
 | Роль | Бот | CSV |
 |------|-----|-----|
-| **Scanner (writer)** | `SmartMoneyDivergenceScannerBot` v1.4.2 | `smart_money_signals.csv` |
+| **Scanner (writer)** | `SmartMoneyDivergenceScannerBot` v1.4.3 | `smart_money_signals.csv` |
 | **Executor (reader)** | `SmartMoneyDivergenceExecutorBot` v1.7.4 | читает тот же файл |
 
 Связь — только через CSV. Не смешивать с `FundingSignalCarryTradeBot` / `current.csv`.
 
+> **v1.4.3** — Scanner: N `BotTabScreener` = Exchange Count (паттерн v140) — вкладки Server в UI; скан монет по REST Catalog, Select All не нужен. Память: `_screeners` Clear в DeleteBot.  
 > **v1.7.4 / 1.4.2** — API load P3: `🔬 429 sources` в лог (Throttle429LogReporter) + интеграционные тесты enrich↔hub.  
 > **v1.7.3 / 1.4.1** — API load P2: 429-теги `sm-scan-light`/`sm-scan-deep`/`sm-entry-refetch`/`sm-exit-metrics`; entry-refetch использует shared catalog Snapshot (без лишнего exchangeInfo).  
 > **v1.7.2** — `MarketDataHub` single-instance: `BackgroundQuietFactor` 4.0→2.0; доки без TEST↔live. Память: без новых коллекций.  
@@ -305,11 +306,11 @@ Offline-connector close hardening (v1.7.1): если вкладка биржи o
 - Phase 4 runbook: [`RUNBOOK_SmartMoneyDivergence_Phase4.md`](RUNBOOK_SmartMoneyDivergence_Phase4.md)
 - Сборка: `dotnet build OsEngine.sln`
 
-### Память (аудит v1.7.2 executor / v1.4.0 scanner)
+### Память (аудит v1.7.4 executor / v1.4.3 scanner)
 
 | Компонент | Политика |
 |-----------|----------|
-| Scanner | один `_pollTimer`; `_scanCts` + `_catalogRefreshCts` cancel+Dispose; **`DeleteEvent` unsubscribe**; **без screener** |
+| Scanner | один `_pollTimer`; `_scanCts` + `_catalogRefreshCts` cancel+Dispose; **`DeleteEvent` unsubscribe**; **N `_screeners`** = Exchange Count (v1.4.3, паттерн v140) — **Clear** в `DeleteBot` |
 | `TradableInstrumentsCache` (v1.3.1) | **общий на процесс** (`SharedTradableInstrumentsRegistry.Global`); **не** чистится при `DeleteBot` |
 | `MarketMetricsHub` / `ExchangeRestThrottle` | static; Hub prune + cap 20000; throttle ≤5 хостов |
 | `_dynamicTradFiBaseCoins` | instance `HashSet`; **null** в `DeleteBot` |
@@ -317,14 +318,14 @@ Offline-connector close hardening (v1.7.1): если вкладка биржи o
 | `SmartMoneyTradFiLogic` | stateless; `BuildMergedSet` — эфемерный HashSet на вызов |
 | Light / pipeline | stateless; эфемерные `Dictionary`/`Task` на цикл скана |
 | Executor | один `_pollTimer`; **`DeleteEvent` + `ParametrsChangeByUser` unsubscribe**; все instance Dictionary/Queue **Clear** в `DeleteBot` |
-| `_screeners` | List N; **Clear** в `DeleteBot` (v1.6.1) |
+| `_screeners` (executor + scanner) | List N ≤ Exchange Count; **Clear** в `DeleteBot` (executor v1.6.1 / scanner v1.4.3) |
 | `_lastReloadSecuritiesUtc` | `Dictionary<int,DateTime>` per screener; **Clear** в `DeleteBot` |
 | `_lastOfflineCloseWarnUtc` (v1.7.1) | `Dictionary<tabName,DateTime>` — bounded числом вкладок; **Clear** в `DeleteBot` |
 | Confirm-log / refetch / SM-exit queues | Clear в `DeleteBot`; `_isDisposed` guard |
 | `_openSlots` / `TradFiHaltSinceUtc` | Clear в `DeleteBot` — halt-таймер живёт только на слоте |
 | Telegram / UI / tooltips | Dispose / GC с ботом |
 
-Аудит v1.7.2: утечек не найдено (v1.7.1 bounds сохранены; v1.7.2 — только статический `BackgroundQuietFactor`, без новых коллекций). Общий throttle-агрегат `_throttleHits` в `MarketDataHub` ограничен конечным набором ключей `tag|host|endpoint` (даже без `DrainThrottleReport`).
+Аудит v1.4.3 scanner: утечек не найдено — `_screeners` bounded Exchange Count (≤8), Clear в DeleteBot; TabCreate без новых таймеров/подписок; скан по-прежнему REST Catalog. Аудит v1.7.2 executor: утечек не найдено (v1.7.1 bounds сохранены; v1.7.2 — только статический `BackgroundQuietFactor`). Общий throttle-агрегат `_throttleHits` в `MarketDataHub` ограничен конечным набором ключей `tag|host|endpoint` (даже без `DrainThrottleReport`).
 
 ---
 
@@ -359,6 +360,12 @@ Offline-connector close hardening (v1.7.1): если вкладка биржи o
 ---
 
 ## Changelog
+
+### Scanner v1.4.3 (2026-07-26) — UI screener tabs (v140)
+
+- N `BotTabScreener` = `Exchange Count` (1 на биржу) — Server mapping в UI сканера
+- Скан монет — REST Catalog; Select All не нужен
+- Память: `_screeners` Clear в DeleteBot; List N ≤ Exchange Count; без новых таймеров
 
 ### Scanner v1.4.1 / Executor v1.7.3 (2026-07-25) — API load P2
 
