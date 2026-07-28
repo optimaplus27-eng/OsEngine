@@ -3805,15 +3805,18 @@ namespace OsEngine.Market.Servers.Bybit
                     }
                     else
                     {
-                        SendLogMessage($"SendOrder>. Order error. {jsonPayload}.\n" +
-                            $" Code:{responseOrder.retCode}. Message: {responseOrder.retMsg}", LogMessageType.Error);
-                        CreateOrderFail(order);
+                        string failReason =
+                            $"Code:{responseOrder?.retCode}. Message: {responseOrder?.retMsg}";
+                        SendLogMessage($"SendOrder>. Order error. {jsonPayload}.\n {failReason}", LogMessageType.Error);
+                        CreateOrderFail(order, failReason);
                     }
                 }
                 else
                 {
+                    string failReason =
+                        $"HTTP {(int)responseMessage.StatusCode} {responseMessage.StatusCode}";
                     SendLogMessage($"Order Fail. Status: {responseMessage.StatusCode} || {responseMessage.Content}", LogMessageType.Error);
-                    CreateOrderFail(order);
+                    CreateOrderFail(order, failReason);
                 }
             }
             catch (Exception ex)
@@ -3822,9 +3825,15 @@ namespace OsEngine.Market.Servers.Bybit
             }
         }
 
-        private void CreateOrderFail(Order order)
+        private void CreateOrderFail(Order order, string reason = null)
         {
             order.State = OrderStateType.Fail;
+            // Пробрасываем retCode/retMsg в Comment — executor читает его при OpeningFail
+            // (диагностика 110126 «sign the required agreement» и блоклист ноги).
+            if (!string.IsNullOrWhiteSpace(reason))
+            {
+                order.Comment = reason.Trim();
+            }
 
             MyOrderEvent?.Invoke(order);
         }

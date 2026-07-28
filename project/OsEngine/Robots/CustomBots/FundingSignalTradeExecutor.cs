@@ -1756,6 +1756,23 @@ namespace OsEngine.Robots.Arbitrage
                 return false;
             }
 
+            CarryTradeExchangeLegBlockLogic.Prune(
+                _shared.ExchangeLegBlockedUntilUtc,
+                _shared.ExchangeLegBlockReason,
+                DateTime.UtcNow);
+            if (CarryTradeExchangeLegBlockLogic.IsPairBlocked(
+                    _shared.ExchangeLegBlockedUntilUtc,
+                    _shared.ExchangeLegBlockReason,
+                    _bot.ResolveExchangeIdByScreenerIndex(pair.LongExIdx),
+                    _bot.ResolveExchangeIdByScreenerIndex(pair.ShortExIdx),
+                    coin,
+                    DateTime.UtcNow,
+                    out string exchangeBlockReason))
+            {
+                skipReason = exchangeBlockReason;
+                return false;
+            }
+
             bool longReady = _connections.IsPairLegReady(pair, isLong: true);
             bool shortReady = _connections.IsPairLegReady(pair, isLong: false);
             if (!longReady || !shortReady)

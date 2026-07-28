@@ -45,6 +45,17 @@ namespace OsEngine.Robots.Arbitrage
         public DateTime LastBestPnlBatchOpenSettlementUtc = DateTime.MinValue;
         /// <summary>Сколько relaxed Best-PNL входов уже выполнено в LastBestPnlBatchOpenSettlementUtc (для лимита >1).</summary>
         public int BestPnlOpenCountInSettlement = 0;
+
+        /// <summary>
+        /// Блоклист ноги exchange|coin до UTC (напр. Bybit 110126 — нет signed agreement).
+        /// Ключ: <c>bybit|AMC</c> (OrdinalIgnoreCase).
+        /// </summary>
+        public readonly Dictionary<string, DateTime> ExchangeLegBlockedUntilUtc =
+            new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>Причина блоклиста по тому же ключу (для лога skip).</summary>
+        public readonly Dictionary<string, string> ExchangeLegBlockReason =
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
     }
 
     internal sealed class PendingCoinConnect

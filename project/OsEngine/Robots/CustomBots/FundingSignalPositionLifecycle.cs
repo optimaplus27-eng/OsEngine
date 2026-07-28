@@ -1756,6 +1756,8 @@ namespace OsEngine.Robots.Arbitrage
                         LogMessageType.Error);
                 }
 
+                MaybeRegisterAgreementBlock(pair, position, failedLong, exchangeReason);
+
                 _bot.SendBotLog(
                     $"↩️ {pair.SecurityName}: OpeningFail #{position.Number} — откат противоположной ноги " +
                     $"(фейлов {pair.OpenFailCount}/{CarryTradeReentryGuard.MaxFailsPerSettlement}" +
@@ -1766,25 +1768,72 @@ namespace OsEngine.Robots.Arbitrage
             }
         }
 
+        /// <summary>
+        /// Bybit 110126 / «sign the required agreement»: блоклист ноги exchange×coin на 24ч,
+        /// чтобы не жечь short-ногу откатами каждый poll/settlement.
+        /// </summary>
+        private void MaybeRegisterAgreementBlock(
+            CarryTradePair pair,
+            Position position,
+            bool failedLong,
+            string exchangeReason)
+        {
+            if (!CarryTradeExchangeLegBlockLogic.IsAgreementRequiredReject(exchangeReason))
+            {
+                return;
+            }
+
+            int exIdx = failedLong ? pair.LongExIdx : pair.ShortExIdx;
+            string exchangeId = _bot.ResolveExchangeIdByScreenerIndex(exIdx);
+
+            if (!CarryTradePairCoinGuard.TryGetCoin(pair, out string coin))
+            {
+                coin = pair.SecurityName ?? string.Empty;
+            }
+
+            DateTime nowUtc = DateTime.UtcNow;
+            CarryTradeExchangeLegBlockLogic.RegisterAgreementBlock(
+                _shared.ExchangeLegBlockedUntilUtc,
+                _shared.ExchangeLegBlockReason,
+                exchangeId,
+                coin,
+                exchangeReason,
+                nowUtc);
+
+            _bot.SendBotLog(
+                $"🚫 {coin}@{CarryTradeExchangeLegBlockLogic.NormalizeExchangeId(exchangeId)}: " +
+                $"блоклист {CarryTradeExchangeLegBlockLogic.AgreementBlockDuration.TotalHours:F0}ч — {exchangeReason}",
+                LogMessageType.Error);
+        }
+
         private static string TryGetOpeningFailReason(Position position)
         {
-            if (position?.OpenOrders == null)
+            if (position == null)
             {
                 return string.Empty;
             }
 
-            for (int i = 0; i < position.OpenOrders.Count; i++)
+            if (position.OpenOrders != null)
             {
-                Order order = position.OpenOrders[i];
-                if (order == null || order.State != OrderStateType.Fail)
+                for (int i = 0; i < position.OpenOrders.Count; i++)
                 {
-                    continue;
-                }
+                    Order order = position.OpenOrders[i];
+                    if (order == null || order.State != OrderStateType.Fail)
+                    {
+                        continue;
+                    }
 
-                if (!string.IsNullOrWhiteSpace(order.Comment))
-                {
-                    return order.Comment.Trim();
+                    if (!string.IsNullOrWhiteSpace(order.Comment))
+                    {
+                        return order.Comment.Trim();
+                    }
                 }
+            }
+
+            // На некоторых путях Fail приходит без OpenOrders, но Comment уже на Position.
+            if (!string.IsNullOrWhiteSpace(position.Comment))
+            {
+                return position.Comment.Trim();
             }
 
             return string.Empty;

@@ -18,14 +18,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.131", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.134", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.119", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.122", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -4001,6 +4001,44 @@ public class FundingSignalCarryTradeSupportTests
 
         // maxEntries <= 0 нормализуется к 1.
         Assert.True(CarryTradeOpeningRollbackLogic.IsBestPnlSettlementSlotFull(settlement, 1, settlement, 0));
+    }
+
+    [Fact]
+    public void ExchangeLegBlock_DetectsBybitAgreementRequired()
+    {
+        Assert.True(CarryTradeExchangeLegBlockLogic.IsAgreementRequiredReject(
+            "Code:110126. Message: You must sign the required agreement before trading this contract."));
+        Assert.True(CarryTradeExchangeLegBlockLogic.IsAgreementRequiredReject(
+            "required agreement missing"));
+        Assert.False(CarryTradeExchangeLegBlockLogic.IsAgreementRequiredReject("insufficient margin"));
+        Assert.False(CarryTradeExchangeLegBlockLogic.IsAgreementRequiredReject(null));
+    }
+
+    [Fact]
+    public void ExchangeLegBlock_RegisterAndBlocksPairFor24h()
+    {
+        var until = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        var reasons = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var now = new DateTime(2026, 7, 28, 8, 0, 0, DateTimeKind.Utc);
+
+        CarryTradeExchangeLegBlockLogic.RegisterAgreementBlock(
+            until, reasons, "Bybit", "amc",
+            "Code:110126. Message: You must sign the required agreement before trading this contract.",
+            now);
+
+        Assert.True(CarryTradeExchangeLegBlockLogic.IsPairBlocked(
+            until, reasons, "bybit", "bitget", "AMC", now.AddHours(1), out string reason));
+        Assert.Contains("bybit", reason, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("110126", reason);
+
+        // Другая биржа той же монеты — не блокируется этим ключом на long=okx.
+        Assert.False(CarryTradeExchangeLegBlockLogic.IsPairBlocked(
+            until, reasons, "okx", "bitget", "AMC", now.AddHours(1), out _));
+
+        // После истечения — prune снимает.
+        Assert.False(CarryTradeExchangeLegBlockLogic.IsBlocked(
+            until, reasons, "bybit", "AMC", now.AddHours(25), out _));
+        Assert.Empty(until);
     }
 
     [Fact]

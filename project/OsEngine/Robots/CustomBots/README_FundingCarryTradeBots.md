@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.9`, **Executor PNL `v1.3.121`** (CarryTradeCore `v1.6.133`), FundingSignals `v1.3.2`, **Smart Money Scanner `v1.4.2` / Executor `v1.7.4`**, **ManagerBot `v1.0.8`**. MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.9`, **Executor PNL `v1.3.122`** (CarryTradeCore `v1.6.134`), FundingSignals `v1.3.2`, **Smart Money Scanner `v1.4.2` / Executor `v1.7.4`**, **ManagerBot `v1.0.8`**. MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -800,11 +800,22 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.9** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.130** |
-| FundingSignalCarryTradePNLBot | **1.3.118** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.134** |
+| FundingSignalCarryTradePNLBot | **1.3.122** |
 | FundingSignalsService | **1.3.2** |
 | SmartMoneyDivergenceScannerBot / ExecutorBot | **1.4.2 / 1.7.4** |
 | Microsoft.Playwright | 1.50.0 |
+
+### Carry v1.6.134 / PNL v1.3.122 (2026-07-28) — Bybit OpeningFail: диагностика + блоклист agreement
+
+Разбор логов 08:00 UTC: AMC/POET OpeningFail на Bybit long — `Code:110126. Message: You must sign the required agreement before trading this contract.` (не Volume/slip). Short BitGet открывался → откат.
+
+- `BybitServer.CreateOrderFail`: `Order.Comment = "Code:… Message:…"`
+- PricePNL: `❌ отказ биржи (…): Code:110126…` + `🚫 COIN@bybit: блоклист 24ч — …`
+- `CarryTradeExchangeLegBlockLogic`: детект 110126/agreement → блоклист `exchange|coin` 24ч; `TryBuildOpenCandidate` skip `exchange-block bybit: …`
+- Unit-тесты детекта/блоклиста
+
+> **Память:** +2 Dictionary на shared (`ExchangeLegBlockedUntilUtc` / `ExchangeLegBlockReason`), prune по expiry.
 
 ### Carry v1.6.130 / PNL v1.3.118 (2026-07-25) — skip live L/S в open-window / backoff
 

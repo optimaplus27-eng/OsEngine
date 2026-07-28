@@ -1,10 +1,11 @@
 FundingSignalCarryTradePNLBot (production executor)
-Version: 1.3.121
+Version: 1.3.122
 Platform: OsEngine 2.0.1.8
 Date: 2026-07-28
 
-Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.133
+Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.134
 
+Changes: v1.3.122 — core v1.6.134: явная диагностика Bybit OpeningFail (Comment←retMsg) + блоклист ноги 24ч при 110126 agreement. Память: +2 Dictionary на shared (prune).
 Changes: v1.3.121 — core v1.6.133: safeMode orphan-delete без TryReLoadTabs (open-leg tabs keep). Память: эфемерный HashSet на вызов.
 Changes: v1.3.120 — core v1.6.132: periodic safeMode trim при open legs (tabs>500, 30 мин) без TryReLoadTabs; preflight coin↔connector; binding-drift abort/re-wire. Память: без новых коллекций.
 Changes: v1.3.119 — core v1.6.131: Basis Shadow Log (E→C Phase 0) при блоке Max Entry Price Spread → Engine/Log/BasisShadow + counterfactual price-orient net. Память: +1 throttle Dictionary prune 6h.

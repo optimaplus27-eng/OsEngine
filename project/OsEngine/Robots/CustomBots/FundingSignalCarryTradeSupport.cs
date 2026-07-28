@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.133";
+        public const string Version = "1.6.134";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -46,7 +46,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.121";
+        public const string Version = "1.3.122";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -8465,6 +8465,183 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return false;
+        }
+    }
+
+    /// <summary>
+    /// Блоклист ноги (биржа×монета) после отказа биржи, который не лечится повтором
+    /// (Bybit 110126: «sign the required agreement»). Чистая логика — unit-тесты.
+    /// </summary>
+    public static class CarryTradeExchangeLegBlockLogic
+    {
+        public static readonly TimeSpan AgreementBlockDuration = TimeSpan.FromHours(24);
+
+        public static string NormalizeExchangeId(string exchangeId) =>
+            string.IsNullOrWhiteSpace(exchangeId) ? string.Empty : exchangeId.Trim().ToLowerInvariant();
+
+        public static string NormalizeCoin(string coin) =>
+            string.IsNullOrWhiteSpace(coin) ? string.Empty : coin.Trim().ToUpperInvariant();
+
+        public static string BuildKey(string exchangeId, string coin)
+        {
+            string ex = NormalizeExchangeId(exchangeId);
+            string c = NormalizeCoin(coin);
+            if (ex.Length == 0 || c.Length == 0)
+            {
+                return string.Empty;
+            }
+
+            return ex + "|" + c;
+        }
+
+        /// <summary>
+        /// true если отказ биржи — «нужно подписать agreement» (Bybit 110126 и аналоги).
+        /// </summary>
+        public static bool IsAgreementRequiredReject(string reason)
+        {
+            if (string.IsNullOrWhiteSpace(reason))
+            {
+                return false;
+            }
+
+            if (reason.IndexOf("110126", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return true;
+            }
+
+            if (reason.IndexOf("required agreement", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return true;
+            }
+
+            if (reason.IndexOf("sign the required agreement", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return true;
+            }
+
+            return false;
+        }
+
+        public static void RegisterAgreementBlock(
+            IDictionary<string, DateTime> blockedUntilUtcByExCoin,
+            IDictionary<string, string> reasonByExCoin,
+            string exchangeId,
+            string coin,
+            string rejectReason,
+            DateTime nowUtc)
+        {
+            if (blockedUntilUtcByExCoin == null)
+            {
+                return;
+            }
+
+            string key = BuildKey(exchangeId, coin);
+            if (key.Length == 0)
+            {
+                return;
+            }
+
+            DateTime until = nowUtc.ToUniversalTime() + AgreementBlockDuration;
+            if (blockedUntilUtcByExCoin.TryGetValue(key, out DateTime existing) &&
+                existing.ToUniversalTime() > until)
+            {
+                until = existing.ToUniversalTime();
+            }
+
+            blockedUntilUtcByExCoin[key] = until;
+            if (reasonByExCoin != null)
+            {
+                reasonByExCoin[key] = string.IsNullOrWhiteSpace(rejectReason)
+                    ? "exchange agreement required"
+                    : rejectReason.Trim();
+            }
+        }
+
+        public static bool IsBlocked(
+            IDictionary<string, DateTime> blockedUntilUtcByExCoin,
+            IDictionary<string, string> reasonByExCoin,
+            string exchangeId,
+            string coin,
+            DateTime nowUtc,
+            out string reason)
+        {
+            reason = string.Empty;
+            if (blockedUntilUtcByExCoin == null || blockedUntilUtcByExCoin.Count == 0)
+            {
+                return false;
+            }
+
+            string key = BuildKey(exchangeId, coin);
+            if (key.Length == 0 ||
+                !blockedUntilUtcByExCoin.TryGetValue(key, out DateTime until))
+            {
+                return false;
+            }
+
+            if (until.ToUniversalTime() <= nowUtc.ToUniversalTime())
+            {
+                blockedUntilUtcByExCoin.Remove(key);
+                reasonByExCoin?.Remove(key);
+                return false;
+            }
+
+            string detail = null;
+            reasonByExCoin?.TryGetValue(key, out detail);
+            double hoursLeft = (until.ToUniversalTime() - nowUtc.ToUniversalTime()).TotalHours;
+            reason = string.IsNullOrWhiteSpace(detail)
+                ? $"exchange-block {NormalizeExchangeId(exchangeId)} ({hoursLeft:F1}h left)"
+                : $"exchange-block {NormalizeExchangeId(exchangeId)}: {detail} ({hoursLeft:F1}h left)";
+            return true;
+        }
+
+        public static bool IsPairBlocked(
+            IDictionary<string, DateTime> blockedUntilUtcByExCoin,
+            IDictionary<string, string> reasonByExCoin,
+            string longExchangeId,
+            string shortExchangeId,
+            string coin,
+            DateTime nowUtc,
+            out string reason)
+        {
+            if (IsBlocked(blockedUntilUtcByExCoin, reasonByExCoin, longExchangeId, coin, nowUtc, out reason))
+            {
+                return true;
+            }
+
+            if (IsBlocked(blockedUntilUtcByExCoin, reasonByExCoin, shortExchangeId, coin, nowUtc, out reason))
+            {
+                return true;
+            }
+
+            reason = string.Empty;
+            return false;
+        }
+
+        public static void Prune(
+            IDictionary<string, DateTime> blockedUntilUtcByExCoin,
+            IDictionary<string, string> reasonByExCoin,
+            DateTime nowUtc)
+        {
+            if (blockedUntilUtcByExCoin == null || blockedUntilUtcByExCoin.Count == 0)
+            {
+                return;
+            }
+
+            DateTime now = nowUtc.ToUniversalTime();
+            var stale = new List<string>();
+            foreach (var kv in blockedUntilUtcByExCoin)
+            {
+                if (kv.Value.ToUniversalTime() <= now)
+                {
+                    stale.Add(kv.Key);
+                }
+            }
+
+            for (int i = 0; i < stale.Count; i++)
+            {
+                blockedUntilUtcByExCoin.Remove(stale[i]);
+                reasonByExCoin?.Remove(stale[i]);
+            }
         }
     }
 
