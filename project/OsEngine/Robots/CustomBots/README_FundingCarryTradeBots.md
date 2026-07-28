@@ -816,6 +816,14 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 
 > **Память:** чисто — 2 StrategyParameter + stateless `CarryTradeBookDepthGateLogic` / `CarryTradeAutoVolumeLogic`; `MeasurePairDepth`/`TryGetFreeUsdt` — эфемерные списки на вызов; без новых коллекций/таймеров/event-подписок. **Проверка памяти (finalize): чисто.**
 
+### Carry v1.6.137 / PNL v1.3.125 (2026-07-28) — Dead Book prune fix
+
+`PruneArmedExitDiagnostics` оставлял только `TradingExitArmed` → в HOLD таймер `PriceUnknownSinceUtc` для **Dead Book Force Close** сбрасывался каждый poll (фича не копила 60 мин).
+
+**Fix:** keep keys = armed **или** `HasOpenPosition`.
+
+> **Память:** чисто — тот же `_armedExitDiagnostics`; эфемерный `HashSet` keep на prune; `Clear` в `DeleteBot`; без новых коллекций/таймеров. **Проверка памяти (finalize): чисто.**
+
 ### Carry v1.6.135 / PNL v1.3.123 (2026-07-28) — Max Hold + Dead Book force-close
 
 Залипший HOLD (TLM 25–28.07): funding ≥0 → вечное держание. UI `Max Hold (hours)` default **24** (0=off) от `EntryTime`; `Dead Book Force Close (min)` default **60** (0=off) при пустом ask/bid в HOLD.

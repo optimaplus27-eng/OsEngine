@@ -1272,18 +1272,25 @@ namespace OsEngine.Robots.Arbitrage
 
         private void PruneArmedExitDiagnostics()
         {
-            var armedCoins = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            // Keep armed + open HOLD (Dead Book Force Close tracks PriceUnknownSinceUtc
+            // on the same map; pruning only-armed wiped the timer every poll).
+            var keepCoins = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var pair in Connections.GetActiveTradePairsSnapshot())
             {
-                if (pair.TradingExitArmed && !string.IsNullOrWhiteSpace(pair.SecurityName))
+                if (string.IsNullOrWhiteSpace(pair.SecurityName))
                 {
-                    armedCoins.Add(pair.SecurityName);
+                    continue;
+                }
+
+                if (pair.TradingExitArmed || pair.HasOpenPosition)
+                {
+                    keepCoins.Add(pair.SecurityName);
                 }
             }
 
             foreach (string key in _armedExitDiagnostics.Keys.ToList())
             {
-                if (!armedCoins.Contains(key))
+                if (!keepCoins.Contains(key))
                 {
                     _armedExitDiagnostics.Remove(key);
                 }
