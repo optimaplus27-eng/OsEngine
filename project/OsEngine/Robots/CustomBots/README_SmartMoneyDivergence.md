@@ -4,11 +4,12 @@
 
 | Роль | Бот | CSV |
 |------|-----|-----|
-| **Scanner (writer)** | `SmartMoneyDivergenceScannerBot` v1.4.3 | `smart_money_signals.csv` |
+| **Scanner (writer)** | `SmartMoneyDivergenceScannerBot` v1.4.4 | `smart_money_signals.csv` |
 | **Executor (reader)** | `SmartMoneyDivergenceExecutorBot` v1.7.4 | читает тот же файл |
 
 Связь — только через CSV. Не смешивать с `FundingSignalCarryTradeBot` / `current.csv`.
 
+> **v1.4.4** — Scanner: `Scan Phase Offset (min)` default 0 (:00/:15/:30/:45 UTC); разнос deep-L/S с PD (+7) / Snapshot (+10).  
 > **v1.4.3** — Scanner: N `BotTabScreener` = Exchange Count (паттерн v140) — вкладки Server в UI; скан монет по REST Catalog, Select All не нужен. Память: `_screeners` Clear в DeleteBot.  
 > **v1.7.4 / 1.4.2** — API load P3: `🔬 429 sources` в лог (Throttle429LogReporter) + интеграционные тесты enrich↔hub.  
 > **v1.7.3 / 1.4.1** — API load P2: 429-теги `sm-scan-light`/`sm-scan-deep`/`sm-entry-refetch`/`sm-exit-metrics`; entry-refetch использует shared catalog Snapshot (без лишнего exchangeInfo).  
@@ -345,12 +346,12 @@ Offline-connector close hardening (v1.7.1): если вкладка биржи o
 
 Рекомендуемые смещения (UTC), чтобы deep-L/S окна сканеров не пересекались:
 
-| Бот / сканер | Scan Interval | Смещение окна скана |
-|---------------|---------------|----------------------|
-| SmartMoney Scanner | 15–20 мин | :00 / :20 / :40 |
-| PumpDump Scanner | 15–20 мин | :07 / :27 / :47 |
-| Carry Scanner | 1 час | :35 |
-| Catalog refresh (все) | 3×/день | разные минуты (00:45 / 08:45 / 16:45) |
+| Бот / сканер | Scan Interval | Scan Phase Offset | Слоты UTC |
+|---------------|---------------|-------------------|-----------|
+| SmartMoney Scanner | 15 мин | **0** (default) | :00 / :15 / :30 / :45 |
+| PumpDump Scanner | 15 мин | **7** (default) | :07 / :22 / :37 / :52 |
+| PD Snapshot | 15 мин | **10** (default) | :10 / :25 / :40 / :55 |
+| Carry Scanner | 1 час | — | :35 |
 
 ### «Все монеты на 4 биржах» — согласованный режим (filtered)
 
@@ -360,6 +361,13 @@ Offline-connector close hardening (v1.7.1): если вкладка биржи o
 ---
 
 ## Changelog
+
+### Scanner v1.4.4 (2026-07-28) — Scan Phase Offset
+
+- Параметр **Scan Phase Offset (min)** + `ScannerScheduleLogic` (wall-clock UTC slots)
+- Default SM=0 → :00/:15/:30/:45; PD Scanner default 7; Snapshot default 10
+- Цель: не совмещать deep-L/S BitGet с PD в одном процессе
+- Память: чисто — один `StrategyParameterInt` на бота; `ScannerScheduleLogic` stateless; без новых коллекций/таймеров/event-подписок
 
 ### Scanner v1.4.3 (2026-07-26) — UI screener tabs (v140)
 

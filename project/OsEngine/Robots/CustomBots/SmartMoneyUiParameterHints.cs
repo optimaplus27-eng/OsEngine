@@ -93,6 +93,9 @@ namespace OsEngine.Robots.Arbitrage
             T("Regime", "Off — сканер не пишет сигналы; On — периодический скан в CSV.");
             T("Signals Output Path", "Куда писать smart_money_signals.csv (этот же путь читает Executor).");
             T("Scan Interval (min)", "Интервал полного скана в минутах.");
+            T("Scan Phase Offset (min)",
+                "Смещение UTC-слота скана внутри часа (0→:00/:15/:30/:45). " +
+                "PD Scanner default 7 (:07/:22/…). Разносит deep-L/S с PumpDump/Snapshot.");
             T("Coin Source", "Источник вселенной монет: Exchange Catalog / Manual / CoinGlass (legacy).");
             T("Coin List (CSV)", "Ручной список монет через запятую (режим Manual).");
             T("Catalog Min Exchanges", "Минимум бирж, на которых монета должна быть в каталоге.");

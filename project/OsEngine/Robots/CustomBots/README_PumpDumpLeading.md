@@ -4,10 +4,11 @@
 
 | Роль | Бот | Версия | Данные |
 |------|-----|--------|--------|
-| **Scanner (writer)** | `PumpDumpLeadingScannerBot` | **0.4.3** | `pump_dump_signals.csv` |
+| **Scanner (writer)** | `PumpDumpLeadingScannerBot` | **0.4.4** | `pump_dump_signals.csv` |
 | **Executor (reader)** | `PumpDumpLeadingExecutorBot` | **0.5.4** | читает тот же CSV |
 | **Snapshot collector** | `PumpDumpSnapshotCollectorBot` | **0.1.1** | `snapshots_yyyyMMdd.csv` |
 
+> **v0.4.4** — Scanner: `Scan Phase Offset (min)` default **7** (UTC :07/:22/…) — разнос deep-L/S с SmartMoney (:00/:15). Snapshot offset **10**.
 > **v0.4.3** — Scanner: N `BotTabScreener` = Exchange Count (паттерн v140) — вкладки Server в UI; скан монет по REST Catalog, Select All не нужен. Память: `_screeners` Clear в DeleteBot.  
 > **v0.5.4 / 0.4.2** — API load P3: `🔬 429 sources` в лог scanner + интеграционные hub-тесты.  
 > **v0.5.3 / 0.4.1** — API load P2: 429-теги `pd-scan-light`/`pd-scan-deep`/`pd-snapshot` + shared catalog Snapshot в collector.  
@@ -162,6 +163,12 @@ dotnet test project/OsEngine.Tests/OsEngine.Tests.csproj --filter "FullyQualifie
 ---
 
 ## Changelog
+
+### 0.4.4 (2026-07-28) — Scan Phase Offset
+
+- Параметр **Scan Phase Offset (min)** default 7; wall-clock UTC slots через `ScannerScheduleLogic`
+- Цель: не совмещать BitGet deep-L/S с SmartMoney Scanner
+- Память: чисто — один int-параметр; без новых коллекций/таймеров/event-подписок
 
 ### 0.4.3 (2026-07-26) — Scanner UI screener tabs (v140)
 

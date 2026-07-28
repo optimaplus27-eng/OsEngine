@@ -447,4 +447,34 @@ public class PumpDumpLeadingSignalTests
         Assert.Equal("Short", PumpDumpSignalRecordBuilder.BiasToDirection(PumpDumpBias.DumpLeading));
         Assert.Equal(string.Empty, PumpDumpSignalRecordBuilder.BiasToDirection(PumpDumpBias.WeakMove));
     }
+
+    [Fact]
+    public void ScannerSchedule_StaggersSmAndPdSlots()
+    {
+        var now = new DateTime(2026, 7, 28, 10, 0, 5, DateTimeKind.Utc);
+        Assert.True(ScannerScheduleLogic.IsScanSlotDue(
+            now, DateTime.MinValue, 15, ScannerScheduleLogic.DefaultSmartMoneyPhaseOffsetMin));
+        Assert.False(ScannerScheduleLogic.IsScanSlotDue(
+            now, DateTime.MinValue, 15, ScannerScheduleLogic.DefaultPumpDumpPhaseOffsetMin));
+
+        var pdSlot = new DateTime(2026, 7, 28, 10, 7, 5, DateTimeKind.Utc);
+        Assert.False(ScannerScheduleLogic.IsScanSlotDue(
+            pdSlot, DateTime.MinValue, 15, ScannerScheduleLogic.DefaultSmartMoneyPhaseOffsetMin));
+        Assert.True(ScannerScheduleLogic.IsScanSlotDue(
+            pdSlot, DateTime.MinValue, 15, ScannerScheduleLogic.DefaultPumpDumpPhaseOffsetMin));
+
+        var snapSlot = new DateTime(2026, 7, 28, 10, 10, 5, DateTimeKind.Utc);
+        Assert.True(ScannerScheduleLogic.IsScanSlotDue(
+            snapSlot, DateTime.MinValue, 15, ScannerScheduleLogic.DefaultPumpDumpSnapshotPhaseOffsetMin));
+
+        // Анти-дребезг: раньше interval — нельзя; ровно на следующем слоте — можно
+        Assert.False(ScannerScheduleLogic.IsScanSlotDue(
+            now.AddMinutes(14), now, 15, 0));
+        Assert.True(ScannerScheduleLogic.IsScanSlotDue(
+            now.AddMinutes(15), now, 15, 0));
+
+        Assert.Equal(7, ScannerScheduleLogic.NormalizePhaseOffset(22, 15));
+        Assert.Contains(":00", ScannerScheduleLogic.FormatSlotHint(15, 0));
+        Assert.Contains(":07", ScannerScheduleLogic.FormatSlotHint(15, 7));
+    }
 }

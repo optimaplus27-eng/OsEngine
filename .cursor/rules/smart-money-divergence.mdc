@@ -70,6 +70,7 @@ alwaysApply: false
 - **Funding Flip Exit**: sign flip vs entry funding, live `tab.Funding.CurrentValue`.
 - Divergence collapse (legacy entry L/S): только если SM Exit выключен.
 - PNL%: `SmartMoneyPnlLogic.CalculatePnlPct`.
+- **Scanner Scan Phase Offset (v1.4.4):** `ScannerScheduleLogic` wall-clock UTC; SM default 0, PD 7, Snapshot 10. Память: один int-параметр / бот.
 - **Scanner UI screener tabs (v1.4.3):** `TabCreate` N=`Exchange Count` как v140; лог «Screener не для скана»; `_screeners.Clear` в DeleteBot. Память: List N bounded Exchange Count.
 - **API load P3 (v1.7.4 / 1.4.2):** `Throttle429LogReporter` → лог `🔬 429 sources` (scanner+executor); интеграционные тесты enrich↔hub. Память: +1 DateTime/бот.
 - **API load P2 (v1.7.3 / 1.4.1):** 429-теги `sm-scan-light`/`sm-scan-deep`/`sm-entry-refetch`/`sm-exit-metrics`; entry-refetch передаёт `SharedTradableInstrumentsRegistry.Global.Snapshot()`. Память: без новых коллекций.
@@ -158,7 +159,7 @@ alwaysApply: false
 - **`ExchangeRestThrottle`** — глобальный per-host троттл в единой точке `FundingRestFetcher.GetJsonDocumentAsync` + backoff на 429/418. Интервалы: binance 40мс / bybit 50мс / **okx 130мс (узкое место, лимит 10/s IP)** / bitget 60мс. Не менять на более агрессивные без проверки лимитов.
 - **`MarketMetricsHub`** — общий кэш L/S/OI/volume с TTL = гранулярности биржи (L/S 300с, OI/vol 120с). Read/write-through в `EnrichRowAsync` + `TryFetchLsRatioAccounts`/`TryFetchOpenInterestContracts`. Кэшировать метрику **нельзя дольше** её биржевой гранулярности.
 - **`SharedTradableInstrumentsRegistry.Global`** — один общий `TradableInstrumentsCache`; сканеры **не** чистят его в `DeleteBot`.
-- **Разнесение расписаний сканов (single-instance):** окна сканеров одного процесса не пересекаются (SmartMoney :00/:20/:40, PumpDump :07/:27/:47, carry :35); суммарный бюджет держит per-host троттл.
+- **Разнесение расписаний сканов (single-instance / v1.4.4):** параметр `Scan Phase Offset` — SM :00/:15/:30/:45, PD :07/:22/:37/:52, Snapshot :10/:25/:40/:55; carry :35; суммарный бюджет — per-host троттл.
 - **«Все монеты» = filtered:** deep-L/S только по прошедшим `Min OI`/`Min Volume`; executor открывает вкладки on-demand под сигналы, не все ~1500 инструментов.
 
 ## 12. Память (аудит v1.7.2)

@@ -32,6 +32,7 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterString _regime;
         private StrategyParameterString _signalsOutputPath;
         private StrategyParameterInt _scanIntervalMin;
+        private StrategyParameterInt _scanPhaseOffsetMin;
         private StrategyParameterString _coinSource;
         private StrategyParameterString _coinList;
         private StrategyParameterInt _catalogMinExchanges;
@@ -100,6 +101,10 @@ namespace OsEngine.Robots.Arbitrage
                 "ℹ️ Screener не используется для сканирования — только Server / Exchange Id (как v140). " +
                 "Universe монет: Coin Source / Exchange Catalog. Select All не нужен.",
                 LogMessageType.System);
+            SendLog(
+                $"🗓️ Deep-scan slots UTC: {ScannerScheduleLogic.FormatSlotHint(15, ScannerScheduleLogic.DefaultPumpDumpPhaseOffsetMin)} " +
+                $"(param Scan Phase Offset; SM default :00)",
+                LogMessageType.System);
             DeleteEvent += DeleteBot;
             StartPollTimer();
         }
@@ -114,6 +119,13 @@ namespace OsEngine.Robots.Arbitrage
                 @"C:\FundingArbitrageSignalsBot\data\signals\pump_dump_signals.csv",
                 "Settings");
             _scanIntervalMin = CreateParameter("Scan Interval (min)", 15, 1, 240, 1, "Settings");
+            _scanPhaseOffsetMin = CreateParameter(
+                "Scan Phase Offset (min)",
+                ScannerScheduleLogic.DefaultPumpDumpPhaseOffsetMin,
+                0,
+                59,
+                1,
+                "Settings");
             _coinSource = CreateParameter(
                 "Coin Source",
                 "Exchange Catalog",
@@ -184,7 +196,11 @@ namespace OsEngine.Robots.Arbitrage
                     TryAbortHungScan();
                     return;
                 }
-                if ((now - _lastScanUtc).TotalMinutes < _scanIntervalMin.ValueInt)
+                if (!ScannerScheduleLogic.IsScanSlotDue(
+                        now,
+                        _lastScanUtc,
+                        _scanIntervalMin.ValueInt,
+                        _scanPhaseOffsetMin.ValueInt))
                 {
                     return;
                 }

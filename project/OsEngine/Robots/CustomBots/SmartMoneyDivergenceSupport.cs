@@ -17,10 +17,81 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class SmartMoneyDivergenceVersion
     {
-        public const string ScannerVersion = "1.4.3";
+        public const string ScannerVersion = "1.4.4";
         public const string ExecutorVersion = "1.7.4";
         public const string ScannerBotName = "SmartMoneyDivergenceScannerBot";
         public const string ExecutorBotName = "SmartMoneyDivergenceExecutorBot";
+    }
+
+    /// <summary>
+    /// Wall-clock слоты скана: разносит deep-L/S окна SM/PD внутри одного OsEngine-процесса.
+    /// interval=15, offset=0 → :00/:15/:30/:45; offset=7 → :07/:22/:37/:52.
+    /// </summary>
+    public static class ScannerScheduleLogic
+    {
+        public const int DefaultSmartMoneyPhaseOffsetMin = 0;
+        public const int DefaultPumpDumpPhaseOffsetMin = 7;
+        public const int DefaultPumpDumpSnapshotPhaseOffsetMin = 10;
+
+        public static int NormalizePhaseOffset(int phaseOffsetMin, int intervalMin)
+        {
+            int interval = Math.Max(1, intervalMin);
+            int offset = phaseOffsetMin % interval;
+            return offset < 0 ? offset + interval : offset;
+        }
+
+        public static bool IsScanSlotDue(
+            DateTime nowUtc,
+            DateTime lastScanUtc,
+            int intervalMin,
+            int phaseOffsetMin)
+        {
+            int interval = Math.Max(1, intervalMin);
+            int offset = NormalizePhaseOffset(phaseOffsetMin, interval);
+            DateTime now = nowUtc.Kind == DateTimeKind.Utc ? nowUtc : nowUtc.ToUniversalTime();
+
+            if (lastScanUtc.Year > 1970)
+            {
+                DateTime last = lastScanUtc.Kind == DateTimeKind.Utc
+                    ? lastScanUtc
+                    : lastScanUtc.ToUniversalTime();
+
+                // Не чаще одного раза за интервал (защита от дребезга poll).
+                if ((now - last).TotalMinutes + 1e-6 < interval)
+                {
+                    return false;
+                }
+
+                // Уже стреляли в эту UTC-минуту.
+                if (last.Year == now.Year
+                    && last.Month == now.Month
+                    && last.Day == now.Day
+                    && last.Hour == now.Hour
+                    && last.Minute == now.Minute)
+                {
+                    return false;
+                }
+            }
+
+            int minuteOfDay = now.Hour * 60 + now.Minute;
+            int delta = minuteOfDay - offset;
+            return delta >= 0 && delta % interval == 0;
+        }
+
+        public static string FormatSlotHint(int intervalMin, int phaseOffsetMin)
+        {
+            int interval = Math.Max(1, intervalMin);
+            int offset = NormalizePhaseOffset(phaseOffsetMin, interval);
+            var parts = new List<string>(4);
+            for (int m = offset; m < 60 && parts.Count < 4; m += interval)
+            {
+                parts.Add($":{m:D2}");
+            }
+
+            return parts.Count == 0
+                ? $":{offset:D2} / {interval}m"
+                : string.Join("/", parts) + $" (every {interval}m)";
+        }
     }
 
     public enum SmartMoneyDirection

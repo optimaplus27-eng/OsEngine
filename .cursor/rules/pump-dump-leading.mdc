@@ -71,6 +71,7 @@ Collect: `PriceChangePct=0`, `VolumeSpikeRatio=1.0` (нет short-window volume 
 - Paper Trading default **true**; логи `[PAPER] LONG/SHORT`, `[PAPER] CLOSED`.
 - Confirm cycles, max signal age, reentry cooldown + `Prune` каждый poll.
 - Exit: SL / TP / max hold / bias collapse (`PumpDumpExitLogic`).
+- **Scanner Scan Phase Offset (v0.4.4):** default 7 (:07/:22/…); `ScannerScheduleLogic` shared с SM. Память: один int-параметр.
 - **Scanner UI screener tabs (v0.4.3):** `TabCreate` N=`Exchange Count` как v140; `_screeners.Clear` в DeleteBot; MaxExchanges слотов Exchange Id. Память: List N bounded Exchange Count.
 - **API load P3 (v0.5.4 / 0.4.2):** `Throttle429LogReporter` → `🔬 429 sources` в scanner; hub-интеграционные тесты. Память: +1 DateTime.
 - **API load P2 (v0.5.3 / 0.4.1):** 429-теги `pd-scan-light`/`pd-scan-deep`/`pd-snapshot`; collector + shared catalog Snapshot. Память: без новых коллекций.
@@ -116,7 +117,7 @@ Collect: `PriceChangePct=0`, `VolumeSpikeRatio=1.0` (нет short-window volume 
 
 ## 7. Версии и тесты
 
-- `PumpDumpLeadingSignalVersion` (**Executor 0.5.4 / Scanner 0.4.3**) + `VERSION_PumpDumpLeading.txt`
+- `PumpDumpLeadingSignalVersion` (**Executor 0.5.4 / Scanner 0.4.4**) + `VERSION_PumpDumpLeading.txt`
 - Snapshot: `PumpDumpSnapshotArchiveVersion` + `VERSION_PumpDumpSnapshot.txt`
 - Тесты: `OsEngine.Tests` — `PumpDumpLeadingSignalTests`, `PumpDumpExecutorSupportTests`, `PumpDumpCalibrationTests`
 - После правок: `dotnet test ... --filter FullyQualifiedName~PumpDump` и rebuild OsEngine (`Stop-TestOsEngine.ps1` перед copy exe).

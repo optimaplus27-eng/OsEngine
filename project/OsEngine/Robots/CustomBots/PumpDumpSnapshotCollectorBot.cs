@@ -38,6 +38,7 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterString _regime;
         private StrategyParameterString _snapshotOutputDir;
         private StrategyParameterInt _scanIntervalMin;
+        private StrategyParameterInt _scanPhaseOffsetMin;
         private StrategyParameterString _coinList;
         private StrategyParameterDecimal _minOpenInterestUsdt;
         private StrategyParameterInt _apiRequestDelayMs;
@@ -84,6 +85,13 @@ namespace OsEngine.Robots.Arbitrage
                 PumpDumpSnapshotArchive.DefaultDirectory,
                 "Settings");
             _scanIntervalMin = CreateParameter("Scan Interval (min)", 15, 1, 240, 1, "Settings");
+            _scanPhaseOffsetMin = CreateParameter(
+                "Scan Phase Offset (min)",
+                ScannerScheduleLogic.DefaultPumpDumpSnapshotPhaseOffsetMin,
+                0,
+                59,
+                1,
+                "Settings");
             _coinList = CreateParameter("Coin List (CSV)", "BTC,ETH,SOL", "Coin Universe");
             _minOpenInterestUsdt = CreateParameter(
                 "Min OI USDT (store filter, 0=off)",
@@ -139,7 +147,11 @@ namespace OsEngine.Robots.Arbitrage
                 }
 
                 DateTime now = DateTime.UtcNow;
-                if ((now - _lastScanUtc).TotalMinutes < _scanIntervalMin.ValueInt)
+                if (!ScannerScheduleLogic.IsScanSlotDue(
+                        now,
+                        _lastScanUtc,
+                        _scanIntervalMin.ValueInt,
+                        _scanPhaseOffsetMin.ValueInt))
                 {
                     return;
                 }

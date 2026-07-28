@@ -1,8 +1,9 @@
 SmartMoneyDivergenceScannerBot / SmartMoneyDivergenceExecutorBot
-Version: Scanner 1.4.3 / Executor 1.7.4
+Version: Scanner 1.4.4 / Executor 1.7.4
 Platform: OsEngine 2.0.1.8
-Date: 2026-07-26
+Date: 2026-07-28
 
+v1.4.4 Scanner: `Scan Phase Offset (min)` — wall-clock UTC-слоты deep-скана (default 0 → :00/:15/:30/:45). Разносит BitGet L/S с PD Scanner (+7) и Snapshot (+10). Память: один int-параметр; `ScannerScheduleLogic` stateless.
 v1.4.3 Scanner: N `BotTabScreener` = Exchange Count (паттерн v140 / PricePNL) — вкладки Server на биржу в UI сканера. Скан монет по-прежнему REST Catalog; Select All не нужен. Память: `_screeners` Clear в DeleteBot.
 v1.7.4/1.4.2 API load P3: интеграционные тесты EnrichRowAsync/TryFetch*↔MarketMetricsHub; `Throttle429LogReporter` — периодический `🔬 429 sources` в лог scanner+executor (process-wide Drain). Память: +1 DateTime на бота.
 v1.7.3/1.4.1 API load P2: 429-source теги `sm-scan-light`/`sm-scan-deep` (scanner pipeline) + `sm-entry-refetch`/`sm-exit-metrics` (executor); entry-refetch передаёт `SharedTradableInstrumentsRegistry.Global.Snapshot()` — без лишнего exchangeInfo на каждый live-refetch. Память: без новых коллекций (BeginSource = AsyncLocal; Snapshot — эфемерный Dictionary на вызов).
