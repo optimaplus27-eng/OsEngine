@@ -1,10 +1,12 @@
 FundingSignalCarryTradePNLBot (production executor)
-Version: 1.3.122
+Version: 1.3.124
 Platform: OsEngine 2.0.1.8
 Date: 2026-07-28
 
-Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.134
+Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.136
 
+Changes: v1.3.124 — core v1.6.136: open-window L/S только CSV/hub; soft depth-gate `Min Book Depth Cover (×)`; auto-volume `Auto Volume Free %`. Память: чисто — StrategyParameter + helpers, без новых коллекций.
+Changes: v1.3.123 — core v1.6.135: Max Hold (hours, default 24, 0=off) + Dead Book Force Close (min, default 60, 0=off) в HOLD/open — защита от вечного HOLD при плюсовом funding / мёртвом стакане (кейс TLM 25–28.07). ExitKind MaxHold / ForcePriceUnknown. Память: reuse `_armedExitDiagnostics.PriceUnknownSinceUtc` в HOLD; без новых коллекций/таймеров.
 Changes: v1.3.122 — core v1.6.134: явная диагностика Bybit OpeningFail (Comment←retMsg) + блоклист ноги 24ч при 110126 agreement. [Проверка памяти: чисто — +2 Dictionary на shared, prune по expiry; без неограниченного роста.]
 Changes: v1.3.121 — core v1.6.133: safeMode orphan-delete без TryReLoadTabs (open-leg tabs keep). Память: эфемерный HashSet на вызов.
 Changes: v1.3.120 — core v1.6.132: periodic safeMode trim при open legs (tabs>500, 30 мин) без TryReLoadTabs; preflight coin↔connector; binding-drift abort/re-wire. Память: без новых коллекций.
@@ -12,18 +14,6 @@ Changes: v1.3.119 — core v1.6.131: Basis Shadow Log (E→C Phase 0) при б�
 Changes: v1.3.118 — core v1.6.130: entry-squeeze/OI live skip при backoff + open-window CSV (`CarryTradeLiveMetricFetchGate`). Память: чисто.
 Changes: v1.3.117 — API load P3: `ReportThrottle429Sources` через общий `Throttle429LogReporter` (тот же `🔬 429 sources`); интеграционные тесты enrich↔hub. Память: без новых коллекций.
 Changes: v1.3.116 — core v1.6.129: `BackgroundQuietFactor` 4.0→2.0 (single-instance калибровка тихого окна) + актуализация доков MarketDataHub. Память: чисто — новых коллекций нет.
-Changes: v1.3.115 — settlement gate fallback fix (both-legs-zero): убрано требование (longRateOk || shortRateOk) в TryProcessFundingSettlementGate — теперь после grace (+10м) fallback срабатывает и когда ОБЕ ноги дают нулевой settled rate (RDDT-кейс: токенизированная акция, funding=0 на обеих биржах, long=False+short=False каждый poll). Ранее gate висел вечно, settlement не записывался, позиция не арм-илась, лог спамился «ждём до fallback +10м». Текст ⚠️-предупреждения теперь корректно указывает пропавшие ноги (long+short / long / short). [Проверка памяти: чисто — новых коллекций/подписок/таймеров нет; _armedExitDiagnostics чистится PruneArmedExitDiagnostics, _pendingSettlementSnapshots очищается на flush.]
-Changes: v1.3.114 — core v1.6.128 multi-entry per settlement. Параметр «Max Best-PNL Entries With Open» (default 1 = как раньше). Опт-ин ослабление лимита одного relaxed Best-PNL входа за settlement, чтобы ловить больше окон при свободном капитале. Реальный потолок ограничен balance-filter. [Проверка памяти: чисто — новых растущих коллекций нет; _throttleHits ограничен и чистится 1/60с.]
-Changes: v1.3.113 — core v1.6.127 429-source instrumentation: PNL-бот раз в 60с сбрасывает агрегат источников 429 в лог («🔬 429 sources: tag|host|endpoint=N»). Теги: scan-p1/scan-p2-enrich, catalog, entry-squeeze-ls, oi-exit. Цель — точно локализовать live-REST в окне открытия (v1.6.126 не сработал: 429 не от скана/фона), затем чинить прицельно.
-Changes: v1.3.112 — core v1.6.126 open-batch smoothing (ExchangeRestThrottle A+B+C): джиттер слотов + «тихое окно» у funding-границы (фон ×4 / сигнал ×1.5) + фоновый scope для планового refresh каталогов. Меньше 429 в момент settlement → open-gate реже отсеивает монеты, ловим больше окон открытия. Funding-скан не паузится.
-Changes: v1.3.111 — core v1.6.125 offline-leg close hardening: don't submit market close on an offline leg (kills "Подключение отсутствует" Error spam), wait for reconnect; escalate stuck single illiquid leg to server-level reconnect (15m grace, throttled).
-Changes: v1.3.110 — core v1.6.124 offline-leg diag throttle: close-deadline "🎯 … закрытие" 1/min per pair + armed "funding mark fallback" / "armed exit — fallback" 1/5min per coin. Stops RDDT-offline spam; close still runs each poll.
-Changes: v1.3.109 — settlement gate throttle + fallback: stop RDDT-style "settled rate не получен" spam (throttle 5 min/pair) and unstick funding-gate when one leg never settles (10 min grace → available-leg rate, missing=0, record settlement).
-Changes: v1.3.108 — core v1.6.122 realized close slippage log per leg (ClosePrice vs close-start touch + UI Close Slippage% tolerance) on PositionClosingSuccesEvent.
-Changes: v1.3.107 — core v1.6.121 realized open slippage log (fill vs ask/bid + UI tolerance) on confirm.
-Changes: v1.3.106 — core v1.6.120 portfolio≠journal post-open grace 60s.
-Changes: v1.3.105 — core v1.6.119 clear TradingExitArmed on pair close (CSV remap stuck).
-Changes: v1.3.104 — core v1.6.118 book depth USDT @slip on open.
-Changes: v1.3.103 — core v1.6.117 incomplete close gate (half-close / reconnect residual).
-Changes: v1.3.102 — core v1.6.116 ops harden (orphan/open-gate/OI log/429).
-Changes: v1.3.101–v1.3.73 — prior inherits.
+Changes: v1.3.115 — settlement gate fallback fix (both-legs-zero): убрано требование (longRateOk || shortRateOk) в TryProcessFundingSettlementGate — теперь после grace (+10м) fallback срабатывает и когда ОБЕ ноги дают нулевой settled rate (RDDT-кейс). Память: чисто.
+Changes: v1.3.114 — core v1.6.128 multi-entry per settlement. Параметр «Max Best-PNL Entries With Open» (default 1).
+Changes: v1.3.113–v1.3.73 — prior inherits.

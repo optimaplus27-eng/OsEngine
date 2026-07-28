@@ -2287,6 +2287,28 @@ namespace OsEngine.Robots.Arbitrage
                         volume = longLegVolume;
                     }
 
+                    // Soft depth-gate: AvailableUsdt @slip ≥ k×order на обеих ногах (0 = выкл).
+                    decimal minCover = _bot.MinBookDepthCover?.ValueDecimal ?? 0m;
+                    if (minCover > 0m)
+                    {
+                        OrderBookPairDepth depthProbe = OrderBookLiquidityAdapter.MeasurePairDepth(
+                            askLong,
+                            bidShort,
+                            _bot.SlippagePct.ValueDecimal,
+                            volume,
+                            tLong,
+                            tShort);
+
+                        if (CarryTradeBookDepthGateLogic.ShouldBlockEntry(
+                                minCover,
+                                depthProbe,
+                                out string depthReason))
+                        {
+                            LogOpenSkip(pair.SecurityName, depthReason);
+                            continue;
+                        }
+                    }
+
                     pair.EntryPriceLong = askLong;
                     pair.EntryPriceShort = bidShort;
                     pair.OpenVolume = volume;

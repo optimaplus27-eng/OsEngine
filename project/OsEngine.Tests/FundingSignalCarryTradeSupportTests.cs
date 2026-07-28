@@ -3119,6 +3119,36 @@ public class FundingSignalCarryTradeSupportTests
     }
 
     [Fact]
+    public void ShouldForceCloseHoldPriceUnknown_AfterTimeout()
+    {
+        var since = new DateTime(2026, 7, 25, 16, 0, 0, DateTimeKind.Utc);
+        Assert.False(CarryTradeClosePnlLogic.ShouldForceCloseHoldPriceUnknown(
+            since, since.AddMinutes(60), timeoutMinutes: 60, out _));
+        Assert.True(CarryTradeClosePnlLogic.ShouldForceCloseHoldPriceUnknown(
+            since, since.AddMinutes(60).AddSeconds(1), timeoutMinutes: 60, out string reason));
+        Assert.Contains("dead book", reason);
+        Assert.Equal(
+            CarryTradeTradeHistoryArchiveLogic.ExitKindForcePriceUnknown,
+            CarryTradeTradeHistoryArchiveLogic.ClassifyExitKind(reason, tradingExitArmed: false, fundingSettlementCount: 3));
+    }
+
+    [Fact]
+    public void ShouldForceCloseMaxHoldHours_FromEntry()
+    {
+        var entry = new DateTime(2026, 7, 25, 19, 55, 0, DateTimeKind.Utc);
+        Assert.False(CarryTradeClosePnlLogic.ShouldForceCloseMaxHoldHours(
+            entry, entry.AddHours(24).AddSeconds(-1), maxHoldHours: 24, out _));
+        Assert.True(CarryTradeClosePnlLogic.ShouldForceCloseMaxHoldHours(
+            entry, entry.AddHours(24), maxHoldHours: 24, out string reason));
+        Assert.Contains("Max Hold", reason);
+        Assert.False(CarryTradeClosePnlLogic.ShouldForceCloseMaxHoldHours(
+            entry, entry.AddHours(100), maxHoldHours: 0, out _));
+        Assert.Equal(
+            CarryTradeTradeHistoryArchiveLogic.ExitKindMaxHold,
+            CarryTradeTradeHistoryArchiveLogic.ClassifyExitKind(reason, tradingExitArmed: false, fundingSettlementCount: 5));
+    }
+
+    [Fact]
     public void ShouldLogArmedStuck_AfterFiveMinutes_Throttled()
     {
         var since = new DateTime(2026, 7, 1, 21, 32, 0, DateTimeKind.Utc);
@@ -4720,7 +4750,7 @@ public class FundingSignalCarryTradeSupportTests
     [InlineData(true, false, false, false, true)]   // hub hit
     [InlineData(false, true, false, true, true)]    // backoff
     [InlineData(false, false, true, true, true)]    // open-window + CSV
-    [InlineData(false, false, true, false, false)]  // open-window, no CSV → live ok
+    [InlineData(false, false, true, false, true)]   // open-window, no CSV → всё равно skip (без BitGet 429)
     [InlineData(false, false, false, true, false)]  // outside window + CSV → live ok
     public void LiveMetricFetchGate_SkipsRestOnHubBackoffOrOpenWindowCsv(
         bool hubHit,
@@ -4736,6 +4766,63 @@ public class FundingSignalCarryTradeSupportTests
             hasCsvFallback);
 
         Assert.Equal(expectedSkip, skip);
+    }
+
+    [Fact]
+    public void BookDepthGate_BlocksWhenCoverBelowMin()
+    {
+        var depth = new OrderBookPairDepth
+        {
+            OrderLongUsdt = 45m,
+            OrderShortUsdt = 45m,
+            Long = new OrderBookDepthSide { AvailableUsdt = 90m },
+            Short = new OrderBookDepthSide { AvailableUsdt = 200m }
+        };
+
+        bool blocked = CarryTradeBookDepthGateLogic.ShouldBlockEntry(3m, depth, out string reason);
+
+        Assert.True(blocked);
+        Assert.Contains("depth-gate long", reason);
+    }
+
+    [Fact]
+    public void BookDepthGate_FailOpenWhenNoBookData()
+    {
+        var depth = new OrderBookPairDepth
+        {
+            OrderLongUsdt = 45m,
+            OrderShortUsdt = 45m
+        };
+
+        Assert.False(CarryTradeBookDepthGateLogic.ShouldBlockEntry(3m, depth, out _));
+    }
+
+    [Fact]
+    public void BookDepthGate_OffWhenMinCoverZero()
+    {
+        var depth = new OrderBookPairDepth
+        {
+            OrderLongUsdt = 45m,
+            Long = new OrderBookDepthSide { AvailableUsdt = 1m }
+        };
+
+        Assert.False(CarryTradeBookDepthGateLogic.ShouldBlockEntry(0m, depth, out _));
+    }
+
+    [Theory]
+    [InlineData(45, 100, 80, 0.4, 32)]   // floor(min(100,80)*0.4)=32 < 45
+    [InlineData(45, 200, 200, 0.4, 45)]  // floor(80)=80 → min(45,80)=45
+    [InlineData(45, 50, 50, 0, 45)]      // fraction 0 → UI
+    [InlineData(45, 0, 100, 0.4, 0)]     // no free → 0
+    public void AutoVolume_CapsNotionalByPoorerLeg(
+        decimal ui,
+        decimal freeLong,
+        decimal freeShort,
+        decimal frac,
+        decimal expected)
+    {
+        decimal capped = CarryTradeAutoVolumeLogic.CapNotionalUsdt(ui, freeLong, freeShort, frac);
+        Assert.Equal(expected, capped);
     }
 
     [Fact]

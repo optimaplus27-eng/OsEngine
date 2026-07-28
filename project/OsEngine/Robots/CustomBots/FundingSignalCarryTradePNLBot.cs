@@ -38,6 +38,8 @@ namespace OsEngine.Robots.Arbitrage
             $"{FundingSignalPnlBotVersion.Version} ({FundingSignalBotVersion.LogName} {FundingSignalBotVersion.Version})";
 
         private StrategyParameterInt _pnlExitBeforeMinuteOfHour;
+        private StrategyParameterInt _maxHoldHours;
+        private StrategyParameterInt _deadBookForceCloseMinutes;
         private StrategyParameterBool _enableOiCascadeExit;
         private StrategyParameterBool _enableOiCascadeEntryFilter;
         private StrategyParameterDecimal _oiCascadeDropPct;
@@ -99,6 +101,10 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             _pnlExitBeforeMinuteOfHour = CreateParameter("PNL Exit Before Minute Of Hour", 50, 1, 59, 1, "Settings");
+            // 0 = off. Caps HOLD while funding stays green (TLM 25–28.07 hung without this).
+            _maxHoldHours = CreateParameter("Max Hold (hours)", 24, 0, 168, 1, "Settings");
+            // 0 = off. Dead ask/bid while open (HOLD) longer than N min → force close.
+            _deadBookForceCloseMinutes = CreateParameter("Dead Book Force Close (min)", 60, 0, 1440, 5, "Settings");
             _enableOiCascadeExit = CreateParameter("Enable OI Cascade Exit", true, "Exit");
             _enableOiCascadeEntryFilter = CreateParameter(
                 "Enable OI Cascade Entry Filter", true, "Open Filters");
@@ -111,8 +117,9 @@ namespace OsEngine.Robots.Arbitrage
             SendBotLog(
                 $"✅ {FundingSignalPnlBotVersion.BotName} v{FundingSignalPnlBotVersion.Version} инициализирован — " +
                 $"двухфазный выход: PNL_funding gate после settlement, затем PNL_trading>0 " +
-                $"(дедлайн :{_pnlExitBeforeMinuteOfHour.ValueInt:D2} UTC); OI cascade exit " +
-                $"({_oiCascadeDropPct.ValueDecimal:F0}% since entry / entry-filter " +
+                $"(дедлайн :{_pnlExitBeforeMinuteOfHour.ValueInt:D2} UTC); " +
+                $"Max Hold={_maxHoldHours.ValueInt}h; DeadBook={_deadBookForceCloseMinutes.ValueInt}m; " +
+                $"OI cascade exit ({_oiCascadeDropPct.ValueDecimal:F0}% since entry / entry-filter " +
                 $"{(_enableOiCascadeEntryFilter.ValueBool ? "On" : "Off")}); post-settlement отчёт в Telegram; " +
                 $"funding ledger {CarryTradeFundingLedgerStore.DefaultDirectory}; " +
                 $"CSV/connect: {FundingSignalBotVersion.LogName} v{FundingSignalBotVersion.Version} (diff-only warm)",
@@ -276,6 +283,26 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             int exitBeforeMinute = _pnlExitBeforeMinuteOfHour?.ValueInt ?? 50;
+
+            if (CarryTradeClosePnlLogic.ShouldForceCloseMaxHoldHours(
+                    pair.EntryTime,
+                    now,
+                    _maxHoldHours?.ValueInt ?? 0,
+                    out string maxHoldReason))
+            {
+                reason = maxHoldReason;
+                SendBotLog($"⏰ {pair.SecurityName}: {maxHoldReason}", LogMessageType.System);
+                pair.FundingOpenWindowMissed = true;
+                return true;
+            }
+
+            if (TryForceCloseDeadBookWhileOpen(pair, now, out string deadBookReason))
+            {
+                reason = deadBookReason;
+                SendBotLog($"⏰ {pair.SecurityName}: {deadBookReason}", LogMessageType.System);
+                pair.FundingOpenWindowMissed = true;
+                return true;
+            }
 
             if (!pair.TradingExitArmed)
             {
@@ -1132,6 +1159,69 @@ namespace OsEngine.Robots.Arbitrage
             SendBotLog($"🛑 {pair.SecurityName}: {reason}", LogMessageType.System);
             pair.FundingOpenWindowMissed = true;
             return true;
+        }
+
+        /// <summary>
+        /// Open/HOLD: пустой стакан дольше Dead Book Force Close → force close.
+        /// Трекает PriceUnknownSinceUtc в тех же diagnostics, что armed.
+        /// </summary>
+        private bool TryForceCloseDeadBookWhileOpen(
+            CarryTradePair pair,
+            DateTime now,
+            out string reason)
+        {
+            reason = string.Empty;
+            int timeoutMin = _deadBookForceCloseMinutes?.ValueInt ?? 0;
+            if (timeoutMin <= 0 || pair == null)
+            {
+                return false;
+            }
+
+            if (IsPairBookAlive(pair))
+            {
+                if (!string.IsNullOrWhiteSpace(pair.SecurityName) &&
+                    _armedExitDiagnostics.TryGetValue(pair.SecurityName, out ArmedExitDiagnostics liveDiag) &&
+                    !pair.TradingExitArmed)
+                {
+                    // Clear dead-book timer only while still in HOLD (armed keeps its own clock).
+                    liveDiag.PriceUnknownSinceUtc = DateTime.MinValue;
+                }
+
+                return false;
+            }
+
+            ArmedExitDiagnostics diag = GetArmedDiag(pair);
+            if (diag.PriceUnknownSinceUtc.Year <= 1970)
+            {
+                diag.PriceUnknownSinceUtc = now;
+            }
+
+            // While ARMED, dedicated armed timeout (5m) already covers this path later.
+            if (pair.TradingExitArmed)
+            {
+                return false;
+            }
+
+            return CarryTradeClosePnlLogic.ShouldForceCloseHoldPriceUnknown(
+                diag.PriceUnknownSinceUtc,
+                now,
+                timeoutMin,
+                out reason);
+        }
+
+        private bool IsPairBookAlive(CarryTradePair pair)
+        {
+            Connections.ResolvePairTabs(pair, out BotTabSimple tLong, out BotTabSimple tShort);
+            if (tLong == null || tShort == null)
+            {
+                return false;
+            }
+
+            decimal askLong = tLong.PriceBestAsk;
+            decimal bidLong = tLong.PriceBestBid;
+            decimal askShort = tShort.PriceBestAsk;
+            decimal bidShort = tShort.PriceBestBid;
+            return askLong > 0m && bidLong > 0m && askShort > 0m && bidShort > 0m;
         }
 
         private void LogArmedStuckIfNeeded(

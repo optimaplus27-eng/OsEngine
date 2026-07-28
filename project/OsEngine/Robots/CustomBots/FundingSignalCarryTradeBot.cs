@@ -71,6 +71,8 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterInt _staleCycleRecoveryMinutes;
         private StrategyParameterString _volumeType;
         private StrategyParameterDecimal _volume;
+        private StrategyParameterDecimal _autoVolumeFreeFractionPct;
+        private StrategyParameterDecimal _minBookDepthCover;
         private StrategyParameterString _tradeAssetInPortfolio;
         private StrategyParameterDecimal _slippagePct;
         private StrategyParameterDecimal _closeSlippagePct;
@@ -191,6 +193,8 @@ namespace OsEngine.Robots.Arbitrage
         internal StrategyParameterDecimal MinPnlPercent => _minPnlPercent;
         internal StrategyParameterString VolumeType => _volumeType;
         internal StrategyParameterDecimal Volume => _volume;
+        internal StrategyParameterDecimal AutoVolumeFreeFractionPct => _autoVolumeFreeFractionPct;
+        internal StrategyParameterDecimal MinBookDepthCover => _minBookDepthCover;
         internal StrategyParameterDecimal SlippagePct => _slippagePct;
         internal StrategyParameterDecimal CloseSlippagePct => _closeSlippagePct;
         internal StrategyParameterInt CloseRepriceIntervalSec => _closeRepriceIntervalSec;
@@ -478,6 +482,9 @@ namespace OsEngine.Robots.Arbitrage
             _staleCycleRecoveryMinutes = CreateParameter("Stale Cycle Recovery (min)", 30, 5, 120, 5, tab);
             _volumeType = CreateParameter("Volume Type", "Contract currency", new[] { "Contracts", "Contract currency", "Deposit percent" }, tab);
             _volume = CreateParameter("Volume", 100m, 0.0001m, 1000000m, 0.0001m, tab);
+            // Auto-volume: notional = min(UI Volume, floor(min(freeLong,freeShort)×N/100)). 0 = выкл.
+            // При перекосе бирж (~$86 BitGet vs ~$109 OKX) не ловить balance-filter skip.
+            _autoVolumeFreeFractionPct = CreateParameter("Auto Volume Free %", 40m, 0m, 80m, 5m, tab);
             _tradeAssetInPortfolio = CreateParameter("Asset in portfolio", "Prime", tab);
             _slippagePct = CreateParameter("Slippage %", 0.05m, 0.01m, 1m, 0.01m, tab);
             _closeSlippagePct = CreateParameter("Close Slippage %", 0.05m, 0.01m, 1m, 0.01m, tab);
@@ -496,6 +503,8 @@ namespace OsEngine.Robots.Arbitrage
             _enableDebugLogs = CreateParameter("Enable Debug Logs", false, tab);
             _enableLegacyDebugLogs = CreateParameter("Enable Legacy Debug Logs", false, tab);
             const string openFilters = "Open Filters";
+            // Soft depth-gate: AvailableUsdt @slip ≥ k×order notional на обеих ногах. 0 = выкл.
+            _minBookDepthCover = CreateParameter("Min Book Depth Cover (×)", 3m, 0m, 20m, 0.5m, openFilters);
             _priorityMode = CreateParameter(
                 "Priority Mode",
                 "Score",
@@ -2798,8 +2807,8 @@ namespace OsEngine.Robots.Arbitrage
         }
 
         /// <summary>
-        /// Объём carry-пары: расчёт по long-вкладке + нормализация под VolumeStep обеих бирж.
-        /// VolumeStep приходит из коннектора (Binance stepSize, OKX lotSz/minSz, Bybit qtyStep, Bitget minTradeNum…).
+        /// Объём carry-пары: расчёт по long-вкладке + auto-cap от свободного USDT обеих ног
+        /// + нормализация под VolumeStep обеих бирж.
         /// </summary>
         internal bool TryGetPairVolume(
             BotTabSimple tLong,
@@ -2821,6 +2830,54 @@ namespace OsEngine.Robots.Arbitrage
             {
                 reason = "volume=0";
                 return false;
+            }
+
+            // Auto-volume (Contract currency): notional UI → min(UI, floor(min(free)×frac)).
+            // Если free не читается (0/0) — fail-open на UI Volume (не блокируем весь open-path).
+            if (_volumeType.ValueString == "Contract currency" &&
+                _autoVolumeFreeFractionPct != null &&
+                _autoVolumeFreeFractionPct.ValueDecimal > 0m)
+            {
+                decimal ask = tLong.PriceBestAsk;
+                if (ask > 0m)
+                {
+                    decimal freeLong = TryGetFreeUsdt(tLong);
+                    decimal freeShort = TryGetFreeUsdt(tShort);
+                    if (freeLong > 0m || freeShort > 0m)
+                    {
+                        decimal uiNotional = _volume.ValueDecimal;
+                        decimal cappedNotional = CarryTradeAutoVolumeLogic.CapNotionalUsdt(
+                            uiNotional,
+                            freeLong,
+                            freeShort,
+                            _autoVolumeFreeFractionPct.ValueDecimal / 100m);
+
+                        if (cappedNotional <= 0m)
+                        {
+                            reason =
+                                $"auto-volume: free USDT недостаточно " +
+                                $"(long={freeLong:F1} short={freeShort:F1}, frac={_autoVolumeFreeFractionPct.ValueDecimal:F0}%)";
+                            volume = 0;
+                            return false;
+                        }
+
+                        if (cappedNotional < uiNotional - 0.01m)
+                        {
+                            decimal cappedContracts = cappedNotional / ask;
+                            if (StartProgram == StartProgram.IsOsTrader &&
+                                tLong.Security?.Lot > 1)
+                            {
+                                cappedContracts = cappedNotional / (ask * tLong.Security.Lot);
+                            }
+
+                            volume = ApplyVolumeStep(tLong, cappedContracts);
+                            SendBotLog(
+                                $"📉 auto-volume notional {uiNotional:F0}→{cappedNotional:F0} USDT " +
+                                $"(free min={Math.Min(freeLong, freeShort):F1}, frac={_autoVolumeFreeFractionPct.ValueDecimal:F0}%)",
+                                LogMessageType.System);
+                        }
+                    }
+                }
             }
 
             decimal rawVolume = volume;
@@ -2845,6 +2902,33 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return volume > 0;
+        }
+
+        /// <summary>Свободный USDT на вкладке (ValueCurrent − ValueBlocked), 0 если нет данных.</summary>
+        internal static decimal TryGetFreeUsdt(BotTabSimple tab)
+        {
+            if (tab?.Portfolio == null)
+            {
+                return 0m;
+            }
+
+            try
+            {
+                List<PositionOnBoard> poses = tab.Portfolio.GetPositionOnBoard();
+                PositionOnBoard usdt = poses?.Find(p =>
+                    string.Equals(p.SecurityNameCode, "USDT", StringComparison.OrdinalIgnoreCase));
+                if (usdt == null)
+                {
+                    return 0m;
+                }
+
+                decimal free = usdt.ValueCurrent - usdt.ValueBlocked;
+                return free > 0m ? free : 0m;
+            }
+            catch
+            {
+                return 0m;
+            }
         }
 
         private static decimal ApplyVolumeStep(BotTabSimple tab, decimal volume)

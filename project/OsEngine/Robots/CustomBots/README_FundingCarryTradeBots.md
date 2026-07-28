@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.9`, **Executor PNL `v1.3.122`** (CarryTradeCore `v1.6.134`), FundingSignals `v1.3.2`, **Smart Money Scanner `v1.4.4` / Executor `v1.7.4`**, **PumpDump Scanner `v0.4.4`**, **ManagerBot `v1.0.8`**. MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.9`, **Executor PNL `v1.3.124`** (CarryTradeCore `v1.6.136`), FundingSignals `v1.3.2`, **Smart Money Scanner `v1.4.4` / Executor `v1.7.4`**, **PumpDump Scanner `v0.4.4`**, **ManagerBot `v1.0.8`**. MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -269,7 +269,7 @@ timestamp_utc;exchange;balance_usd
 
 | Фаза | Условие |
 |------|---------|
-| **HOLD** | После каждого funding settlement считаем `PNL_funding`. Если ≥ 0 — держим (может пережить несколько часов). |
+| **HOLD** | После каждого funding settlement считаем `PNL_funding`. Если ≥ 0 — держим (может пережить несколько часов), пока не сработает **Max Hold** / **Dead Book Force Close**. |
 | **ARMED** | Если `PNL_funding < 0` — охота за выходом: `PNL_trading > 0` или дедлайн `PNL Exit Before Minute Of Hour` UTC (**:50** по умолчанию) |
 
 | Бот | Условие закрытия |
@@ -302,7 +302,7 @@ PNL_trading = (BidЛонг − ВходЛонг)·qty + (ВходШорт − As
 3. при закрытии пара помечается `FundingOpenWindowMissed`;
 4. если цены/объём недоступны — расчёт/gate откладывается до следующего poll.
 
-**Параметры:** `PNL Exit Before Minute Of Hour` (Settings, default **50** — закрыть до :50 UTC-часа). `Exit After Hour` унаследован, но **не используется**.
+**Параметры:** `PNL Exit Before Minute Of Hour` (Settings, default **50** — закрыть до :50 UTC-часа). `Max Hold (hours)` (default **24**, **0=off**) — force close от EntryTime даже при плюсовом funding. `Dead Book Force Close (min)` (default **60**, **0=off**) — force close в HOLD при пустом стакане. `Exit After Hour` унаследован, но **не используется**.
 
 **Чистая логика** — `CarryTradeClosePnlLogic` в `FundingSignalCarryTradeSupport.cs` (`CalculateFundingPnl`, `ShouldCloseWhenArmed`, `IsSettlementReadyForFundingGate`, …), покрыта unit-тестами в `OsEngine.Tests`.
 
@@ -800,11 +800,21 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.9** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.134** |
-| FundingSignalCarryTradePNLBot | **1.3.122** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.136** |
+| FundingSignalCarryTradePNLBot | **1.3.124** |
 | FundingSignalsService | **1.3.2** |
 | SmartMoneyDivergenceScannerBot / ExecutorBot | **1.4.2 / 1.7.4** |
 | Microsoft.Playwright | 1.50.0 |
+
+### Carry v1.6.136 / PNL v1.3.124 (2026-07-28) — open-path: L/S CSV, depth-gate, auto-volume
+
+Цель: чуть больше успешных входов и меньше «номинально плюс / реально минус» при Volume↑ / балансе ~$390.
+
+1. **Live L/S в open-window → только CSV/hub:** `CarryTradeLiveMetricFetchGate.ShouldSkipLiveRest` теперь всегда skip при `inOpenWindow` (даже CSV=0 → fail-open squeeze). Убирает BitGet `entry-squeeze-ls` 429 storm → open-gate.
+2. **Soft depth-gate:** UI `Min Book Depth Cover (×)` default **3** (0=выкл). Перед ордером `MeasurePairDepth` → skip если cover &lt; k на любой ноге с данными стакана; нет стакана → fail-open.
+3. **Auto-volume:** UI `Auto Volume Free %` default **40** (0=выкл). `notional = min(UI Volume, floor(min(freeLong,freeShort)×frac))` — бедная нога; лог `📉 auto-volume notional …`.
+
+> **Память:** чисто — 2 StrategyParameter + stateless `CarryTradeBookDepthGateLogic` / `CarryTradeAutoVolumeLogic`; без новых коллекций/таймеров.
 
 ### Carry v1.6.134 / PNL v1.3.122 (2026-07-28) — Bybit OpeningFail: диагностика + блоклист agreement
 

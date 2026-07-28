@@ -32,6 +32,10 @@ namespace OsEngine.Robots.Arbitrage
             Hint("Stale Cycle Recovery (min)", "Если цикл без входа дольше N мин — сброс и перечитывание CSV.");
             Hint("Volume Type", "Как считать объём: контракты / валюта контракта / % депозита.");
             Hint("Volume", "Размер позиции в единицах Volume Type.");
+            Hint("Auto Volume Free %",
+                "Cap notional = min(Volume, floor(min(freeLong,freeShort)×N/100)). 0=выкл. При перекосе бирж снижает skip balance-filter.");
+            Hint("Min Book Depth Cover (×)",
+                "Не открывать, если AvailableUsdt @slip < k×order на любой ноге. 0=выкл. Режет тонкие альты при Volume↑.");
             Hint("Asset in portfolio", "Имя актива в портфеле для расчёта Deposit percent (часто USDT/Prime).");
             Hint("Slippage %", "Допуск цены лимитного входа относительно ask/bid.");
             Hint("Close Slippage %", "Допуск цены лимитного закрытия + chase.");
@@ -138,6 +142,10 @@ namespace OsEngine.Robots.Arbitrage
             // PNL / Exit
             Hint("PNL Exit Before Minute Of Hour",
                 "Минута часа UTC дедлайна armed-выхода (по умолчанию :50). После funding-gate.");
+            Hint("Max Hold (hours)",
+                "Принудительно закрыть пару через N часов с EntryTime (0=выкл). Защита от вечного HOLD при плюсовом funding.");
+            Hint("Dead Book Force Close (min)",
+                "Если ask/bid обеих ног нули дольше N мин в HOLD — force close (0=выкл). Не путать с armed timeout 5м.");
             Hint("Enable OI Cascade Exit",
                 "Закрывать пару при резком падении OI после входа (since entry). Без EntryOi — rolling lookback.");
             Hint("OI Cascade Drop %",

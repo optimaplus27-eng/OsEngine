@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.134";
+        public const string Version = "1.6.136";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -46,7 +46,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.122";
+        public const string Version = "1.3.124";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -4578,13 +4578,11 @@ namespace OsEngine.Robots.Arbitrage
         {
             reason = string.Empty;
 
-            if (priceUnknownSinceUtc.Year <= 1970 || timeoutMinutes <= 0)
-            {
-                return false;
-            }
-
-            double unknownMin = (nowUtc.ToUniversalTime() - priceUnknownSinceUtc.ToUniversalTime()).TotalMinutes;
-            if (unknownMin <= timeoutMinutes)
+            if (!ShouldForceClosePriceUnknown(
+                    priceUnknownSinceUtc,
+                    nowUtc,
+                    timeoutMinutes,
+                    out double unknownMin))
             {
                 return false;
             }
@@ -4593,9 +4591,85 @@ namespace OsEngine.Robots.Arbitrage
             return true;
         }
 
+        /// <summary>
+        /// HOLD/open: стакан мёртв дольше timeoutMinutes — force close
+        /// (иначе при PNL_funding≥0 пара висит сутками, как TLM 25–28.07).
+        /// timeoutMinutes ≤ 0 → выкл.
+        /// </summary>
+        public static bool ShouldForceCloseHoldPriceUnknown(
+            DateTime priceUnknownSinceUtc,
+            DateTime nowUtc,
+            int timeoutMinutes,
+            out string reason)
+        {
+            reason = string.Empty;
+
+            if (!ShouldForceClosePriceUnknown(
+                    priceUnknownSinceUtc,
+                    nowUtc,
+                    timeoutMinutes,
+                    out double unknownMin))
+            {
+                return false;
+            }
+
+            reason = FormatHoldDeadBookForceCloseReason(unknownMin);
+            return true;
+        }
+
+        /// <summary>
+        /// Max Hold с EntryTime: hours ≤ 0 → выкл. Закрытие без учёта PNL_funding/armed.
+        /// </summary>
+        public static bool ShouldForceCloseMaxHoldHours(
+            DateTime entryTimeUtc,
+            DateTime nowUtc,
+            int maxHoldHours,
+            out string reason)
+        {
+            reason = string.Empty;
+
+            if (maxHoldHours <= 0 || entryTimeUtc.Year <= 1970)
+            {
+                return false;
+            }
+
+            double heldHours =
+                (nowUtc.ToUniversalTime() - entryTimeUtc.ToUniversalTime()).TotalHours;
+            if (heldHours < maxHoldHours)
+            {
+                return false;
+            }
+
+            reason = FormatMaxHoldForceCloseReason(heldHours, maxHoldHours);
+            return true;
+        }
+
+        public static bool ShouldForceClosePriceUnknown(
+            DateTime priceUnknownSinceUtc,
+            DateTime nowUtc,
+            int timeoutMinutes,
+            out double unknownMinutes)
+        {
+            unknownMinutes = 0;
+
+            if (priceUnknownSinceUtc.Year <= 1970 || timeoutMinutes <= 0)
+            {
+                return false;
+            }
+
+            unknownMinutes =
+                (nowUtc.ToUniversalTime() - priceUnknownSinceUtc.ToUniversalTime()).TotalMinutes;
+            return unknownMinutes > timeoutMinutes;
+        }
+
         public static string FormatArmedTimeoutForceCloseReason(double unknownMinutes) =>
             $"armed timeout — force close (PNL_trading неизвестен {unknownMinutes:F0} мин)";
 
+        public static string FormatHoldDeadBookForceCloseReason(double unknownMinutes) =>
+            $"dead book — force close (стакан пуст {unknownMinutes:F0} мин в HOLD/open)";
+
+        public static string FormatMaxHoldForceCloseReason(double heldHours, int maxHoldHours) =>
+            $"Max Hold — force close (держим {heldHours:F1}h ≥ {maxHoldHours}h)";
         /// <summary>
         /// Цены выхода для PNL_trading: long по bid; short по ask, при ask=0 — fallback на bid
         /// (консервативная оценка, чтобы armed не зависал без PNL при пустом ask).
@@ -9634,8 +9708,9 @@ namespace OsEngine.Robots.Arbitrage
     }
 
     /// <summary>
-    /// Гейт live-REST для метрик входа: не добивать биржу при 429-backoff и в funding open-window,
-    /// если уже есть CSV/hub. Чистая функция — unit-тесты.
+    /// Гейт live-REST для метрик входа: не добивать биржу при 429-backoff и в funding open-window.
+    /// В окне открытия live L/S не зовём — только hub/CSV (убрать storm entry-squeeze-ls → open-gate).
+    /// Чистая функция — unit-тесты.
     /// </summary>
     public static class CarryTradeLiveMetricFetchGate
     {
@@ -9658,8 +9733,93 @@ namespace OsEngine.Robots.Arbitrage
                 return true;
             }
 
-            // Open-window + CSV: entry-squeeze-ls|bitget был главным источником 429 → open-gate.
-            return inOpenWindow && hasCsvFallback;
+            // В funding open-window — никогда не live-fetch L/S (даже если CSV=0 → fail-open squeeze).
+            // Раньше: skip только при CSV>0; без CSV всё равно били BitGet → 429 → open-gate.
+            _ = hasCsvFallback;
+            return inOpenWindow;
+        }
+    }
+
+    /// <summary>
+    /// Soft depth-gate: не открывать, если глубина стакана @slip &lt; k×notional ордера на любой ноге.
+    /// </summary>
+    public static class CarryTradeBookDepthGateLogic
+    {
+        /// <param name="minCoverRatio">0 = выкл. Иначе требуем AvailableUsdt/OrderUsdt ≥ k на обеих ногах.</param>
+        public static bool ShouldBlockEntry(
+            decimal minCoverRatio,
+            OrderBookPairDepth depth,
+            out string blockReason)
+        {
+            blockReason = string.Empty;
+            if (minCoverRatio <= 0m || depth == null)
+            {
+                return false;
+            }
+
+            // Нет данных стакана — fail-open (не режем вход вслепую).
+            if (!depth.Long.HasDepth && !depth.Short.HasDepth)
+            {
+                return false;
+            }
+
+            if (depth.OrderLongUsdt > 0m && depth.Long.HasDepth &&
+                depth.LongCoverRatio < minCoverRatio)
+            {
+                blockReason =
+                    $"depth-gate long cover {depth.LongCoverRatio:F2}× < {minCoverRatio:F2}× " +
+                    $"(avail={depth.Long.AvailableUsdt:F1} order={depth.OrderLongUsdt:F1} USDT)";
+                return true;
+            }
+
+            if (depth.OrderShortUsdt > 0m && depth.Short.HasDepth &&
+                depth.ShortCoverRatio < minCoverRatio)
+            {
+                blockReason =
+                    $"depth-gate short cover {depth.ShortCoverRatio:F2}× < {minCoverRatio:F2}× " +
+                    $"(avail={depth.Short.AvailableUsdt:F1} order={depth.OrderShortUsdt:F1} USDT)";
+                return true;
+            }
+
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Auto-volume: notional = min(UI, floor(min(freeLong,freeShort)×fraction)).
+    /// fraction=0 → выкл (вернуть UI).
+    /// </summary>
+    public static class CarryTradeAutoVolumeLogic
+    {
+        public static decimal CapNotionalUsdt(
+            decimal uiNotionalUsdt,
+            decimal freeLongUsdt,
+            decimal freeShortUsdt,
+            decimal freeFraction)
+        {
+            if (uiNotionalUsdt <= 0m)
+            {
+                return 0m;
+            }
+
+            if (freeFraction <= 0m)
+            {
+                return uiNotionalUsdt;
+            }
+
+            decimal freeMin = Math.Min(freeLongUsdt, freeShortUsdt);
+            if (freeMin <= 0m)
+            {
+                return 0m;
+            }
+
+            decimal cap = Math.Floor(freeMin * freeFraction);
+            if (cap <= 0m)
+            {
+                return 0m;
+            }
+
+            return Math.Min(uiNotionalUsdt, cap);
         }
     }
 
@@ -9852,6 +10012,7 @@ namespace OsEngine.Robots.Arbitrage
         public const string ExitKindArmedProfit = "ArmedProfit";
         public const string ExitKindArmedDeadline = "ArmedDeadline";
         public const string ExitKindForcePriceUnknown = "ForcePriceUnknown";
+        public const string ExitKindMaxHold = "MaxHold";
         public const string ExitKindHedge = "Hedge";
         public const string ExitKindTimeExit = "TimeExit";
         public const string ExitKindArmedOther = "ArmedOther";
@@ -9901,8 +10062,17 @@ namespace OsEngine.Robots.Arbitrage
                 return ExitKindArmedDeadline;
             }
 
+            if (detail.IndexOf("Max Hold", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                (detail.IndexOf("истекло", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                 detail.IndexOf("удержания", StringComparison.OrdinalIgnoreCase) >= 0))
+            {
+                return ExitKindMaxHold;
+            }
+
             if (detail.IndexOf("price unknown", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                detail.IndexOf("неизвестен", StringComparison.OrdinalIgnoreCase) >= 0)
+                detail.IndexOf("неизвестен", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                detail.IndexOf("dead book", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                detail.IndexOf("стакан пуст", StringComparison.OrdinalIgnoreCase) >= 0)
             {
                 return ExitKindForcePriceUnknown;
             }
@@ -9912,7 +10082,6 @@ namespace OsEngine.Robots.Arbitrage
             {
                 return ExitKindTimeExit;
             }
-
             if (tradingExitArmed)
             {
                 return ExitKindArmedOther;
