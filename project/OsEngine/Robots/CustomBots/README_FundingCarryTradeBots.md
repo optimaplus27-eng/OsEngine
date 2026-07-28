@@ -815,7 +815,7 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 - `CarryTradeExchangeLegBlockLogic`: детект 110126/agreement → блоклист `exchange|coin` 24ч; `TryBuildOpenCandidate` skip `exchange-block bybit: …`
 - Unit-тесты детекта/блоклиста
 
-> **Память:** +2 Dictionary на shared (`ExchangeLegBlockedUntilUtc` / `ExchangeLegBlockReason`), prune по expiry.
+> **Память:** чисто — +2 Dictionary на shared (`ExchangeLegBlockedUntilUtc` / `ExchangeLegBlockReason`), ключи ограничены монетами с 110126 (~десятки), prune по expiry 24ч; `Order.Comment` эфемерен; без таймеров/event-подписок.
 
 ### Carry v1.6.130 / PNL v1.3.118 (2026-07-25) — skip live L/S в open-window / backoff
 
