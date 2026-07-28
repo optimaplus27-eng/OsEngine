@@ -1,10 +1,13 @@
 FundingSignalCarryTradePNLBot (production executor)
-Version: 1.3.118
+Version: 1.3.121
 Platform: OsEngine 2.0.1.8
-Date: 2026-07-25
+Date: 2026-07-28
 
-Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.130
+Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.133
 
+Changes: v1.3.121 — core v1.6.133: safeMode orphan-delete без TryReLoadTabs (open-leg tabs keep). Память: эфемерный HashSet на вызов.
+Changes: v1.3.120 — core v1.6.132: periodic safeMode trim при open legs (tabs>500, 30 мин) без TryReLoadTabs; preflight coin↔connector; binding-drift abort/re-wire. Память: без новых коллекций.
+Changes: v1.3.119 — core v1.6.131: Basis Shadow Log (E→C Phase 0) при блоке Max Entry Price Spread → Engine/Log/BasisShadow + counterfactual price-orient net. Память: +1 throttle Dictionary prune 6h.
 Changes: v1.3.118 — core v1.6.130: entry-squeeze/OI live skip при backoff + open-window CSV (`CarryTradeLiveMetricFetchGate`). Память: чисто.
 Changes: v1.3.117 — API load P3: `ReportThrottle429Sources` через общий `Throttle429LogReporter` (тот же `🔬 429 sources`); интеграционные тесты enrich↔hub. Память: без новых коллекций.
 Changes: v1.3.116 — core v1.6.129: `BackgroundQuietFactor` 4.0→2.0 (single-instance калибровка тихого окна) + актуализация доков MarketDataHub. Память: чисто — новых коллекций нет.

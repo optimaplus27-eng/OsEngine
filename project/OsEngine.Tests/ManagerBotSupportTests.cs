@@ -10,8 +10,145 @@ public class ManagerBotSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.0.7", ManagerBotVersion.Version);
+        Assert.Equal("1.0.8", ManagerBotVersion.Version);
         Assert.Equal("ManagerBot", ManagerBotVersion.BotName);
+    }
+
+    [Fact]
+    public void PlannedRestart_MemorySustain_Triggers()
+    {
+        DateTime now = new DateTime(2026, 7, 28, 5, 0, 0, DateTimeKind.Utc);
+        DateTime breachSince = now.AddMinutes(-10);
+
+        ManagerPlannedRestartReason reason = ManagerPlannedRestartLogic.Evaluate(
+            regimeOn: true,
+            watchdogOn: true,
+            actionInProgress: false,
+            processUptime: TimeSpan.FromMinutes(60),
+            minUptimeMinutes: 20,
+            workingSetMb: 2100,
+            memoryThresholdMb: 2000,
+            memoryBreachSinceUtc: breachSince,
+            nowUtc: now,
+            memorySustainMinutes: 10,
+            zombieHardCountInWindow: 0,
+            zombieHardThreshold: 6);
+
+        Assert.Equal(ManagerPlannedRestartReason.Memory, reason);
+    }
+
+    [Fact]
+    public void PlannedRestart_MemoryBelowThreshold_NoTrigger()
+    {
+        DateTime now = DateTime.UtcNow;
+        ManagerPlannedRestartReason reason = ManagerPlannedRestartLogic.Evaluate(
+            regimeOn: true,
+            watchdogOn: true,
+            actionInProgress: false,
+            processUptime: TimeSpan.FromHours(2),
+            minUptimeMinutes: 20,
+            workingSetMb: 800,
+            memoryThresholdMb: 2000,
+            memoryBreachSinceUtc: DateTime.MinValue,
+            nowUtc: now,
+            memorySustainMinutes: 10,
+            zombieHardCountInWindow: 0,
+            zombieHardThreshold: 6);
+
+        Assert.Equal(ManagerPlannedRestartReason.None, reason);
+    }
+
+    [Fact]
+    public void PlannedRestart_ZombieHardCount_Triggers()
+    {
+        ManagerPlannedRestartReason reason = ManagerPlannedRestartLogic.Evaluate(
+            regimeOn: true,
+            watchdogOn: true,
+            actionInProgress: false,
+            processUptime: TimeSpan.FromHours(1),
+            minUptimeMinutes: 20,
+            workingSetMb: 900,
+            memoryThresholdMb: 2000,
+            memoryBreachSinceUtc: DateTime.MinValue,
+            nowUtc: DateTime.UtcNow,
+            memorySustainMinutes: 10,
+            zombieHardCountInWindow: 6,
+            zombieHardThreshold: 6);
+
+        Assert.Equal(ManagerPlannedRestartReason.ZombieConnect, reason);
+    }
+
+    [Fact]
+    public void PlannedRestart_BlockedWhenRegimeOffOrYoungUptime()
+    {
+        Assert.Equal(
+            ManagerPlannedRestartReason.None,
+            ManagerPlannedRestartLogic.Evaluate(
+                regimeOn: false,
+                watchdogOn: true,
+                actionInProgress: false,
+                processUptime: TimeSpan.FromHours(2),
+                minUptimeMinutes: 20,
+                workingSetMb: 5000,
+                memoryThresholdMb: 2000,
+                memoryBreachSinceUtc: DateTime.UtcNow.AddMinutes(-30),
+                nowUtc: DateTime.UtcNow,
+                memorySustainMinutes: 10,
+                zombieHardCountInWindow: 20,
+                zombieHardThreshold: 6));
+
+        Assert.Equal(
+            ManagerPlannedRestartReason.None,
+            ManagerPlannedRestartLogic.Evaluate(
+                regimeOn: true,
+                watchdogOn: true,
+                actionInProgress: false,
+                processUptime: TimeSpan.FromMinutes(5),
+                minUptimeMinutes: 20,
+                workingSetMb: 5000,
+                memoryThresholdMb: 2000,
+                memoryBreachSinceUtc: DateTime.UtcNow.AddMinutes(-30),
+                nowUtc: DateTime.UtcNow,
+                memorySustainMinutes: 10,
+                zombieHardCountInWindow: 20,
+                zombieHardThreshold: 6));
+    }
+
+    [Fact]
+    public void PlannedRestart_CountsZombieHardLinesInWindow()
+    {
+        string[] lines =
+        {
+            "28.07.2026 4:00:00;System;🩺 Exchange health [bybit]: HARD StopServer→StartServer (zombie Connect, stale=2/2);",
+            "28.07.2026 4:05:00;User;🩺 Exchange health [binance]: HARD reconnect (zombie Connect, stale warm 1/1);",
+            "28.07.2026 4:06:00;System;⏰ Wake stale tabs (all): ReconnectHard ×4;",
+            "28.07.2026 3:00:00;System;🩺 Exchange health [okx]: HARD StopServer→StartServer (zombie Connect, stale=1/1);"
+        };
+
+        int count = ManagerPlannedRestartLogic.CountZombieHardInWindow(
+            lines,
+            maxAgeMinutes: 90,
+            getAgeMinutes: line =>
+            {
+                // Fixed ages for unit test (do not depend on wall clock).
+                if (line.Contains("4:00:00")) return 10;
+                if (line.Contains("4:05:00")) return 5;
+                if (line.Contains("3:00:00")) return 120;
+                return 1;
+            });
+
+        Assert.Equal(2, count);
+        Assert.True(ManagerPlannedRestartLogic.IsZombieHardReconnectLine(lines[0]));
+        Assert.False(ManagerPlannedRestartLogic.IsZombieHardReconnectLine(lines[2]));
+    }
+
+    [Fact]
+    public void PlannedRestart_UpdateBreachSince_ResetsWhenBelow()
+    {
+        DateTime now = DateTime.UtcNow;
+        DateTime since = ManagerPlannedRestartLogic.UpdateBreachSinceUtc(true, DateTime.MinValue, now);
+        Assert.Equal(now, since);
+        Assert.Equal(DateTime.MinValue, ManagerPlannedRestartLogic.UpdateBreachSinceUtc(false, since, now));
     }
 
     [Fact]

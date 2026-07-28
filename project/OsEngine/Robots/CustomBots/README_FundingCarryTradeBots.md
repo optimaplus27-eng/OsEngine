@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.9`, **Executor PNL `v1.3.118`** (CarryTradeCore `v1.6.130`), FundingSignals `v1.3.2`, **Smart Money Scanner `v1.4.2` / Executor `v1.7.4`**, **ManagerBot `v1.0.7`**. MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.9`, **Executor PNL `v1.3.121`** (CarryTradeCore `v1.6.133`), FundingSignals `v1.3.2`, **Smart Money Scanner `v1.4.2` / Executor `v1.7.4`**, **ManagerBot `v1.0.8`**. MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -228,6 +228,9 @@ timestamp_utc;exchange;balance_usd
 | Allow Best PNL With Open Position | вкл./выкл. | При открытых позициях — 1 доп. вход / settlement (Best PNL) |
 | **Max Entry Price Spread Filter** | вкл./выкл. (чекбокс) | Блокировать вход, если long-нога дороже short (`askLong > bidShort`) и спред цены ног превышает порог — даже при хорошем funding PNL |
 | **Max Entry Price Spread %** | 0.1–20 (по умолч. **1.5**) | Порог спреда цены ног: `|askLong − bidShort| / mid × 100`; действует только при включённом фильтре |
+| **Basis Shadow Log** | вкл. (default On) | При блоке Max Entry Price Spread писать skip + counterfactual (price-orient net) в `Engine/Log/BasisShadow/basis_shadow.csv` (E→C Phase 0) |
+| **Basis Shadow Max Sanity %** | 1–50 (default **8**) | Помечать garbage basis (разные инструменты и т.п.), если \|spread\| выше порога |
+| **FundingSignalBasisSpreadBot** | отдельный бот v1.0 | Зеркало: long дешёвая / short дорогая биржа; edge = basis − fees ± funding; paper first |
 
 **Score (0–15):** PNL после комиссий (0–5, выше PNL → ниже score) + spread цены ног (0–5) + ликвидность стакана (0 или 15). Ликвидность — объём в `MarketDepth` до цены с **Slippage %** vs `GetVolume()`. При равном PNL/spread/score — tie-breaker по CSV `liquidity_score` (v1.6.82).
 
@@ -1201,6 +1204,23 @@ Fallback из v1.3.109 требовал `(longRateOk || shortRateOk)` — хот
 
 **Память (аудит v1.6.97):**
 - `ArmedExitDiagnostics.LastBookReconnectUtc`; без новых коллекций/таймеров.
+
+### Carry v1.6.133 / PNL v1.3.121 (2026-07-28) — safeMode trim (orphan-delete)
+
+**Задача:** при open legs резать screener и память без потери контроля ног / путаницы символов.
+
+**Executor Core (v1.6.133 / 1.6.132):**
+- `TryRunPeriodicSafeModeTrim` на poll: tabs&gt;500 + open/unowned + throttle 30 мин.
+- safeMode: pin open legs → SecuritiesNames remove/dedup → tabs dedup → **`RemoveOrphanScreenerTabsSafeMode`** (drop только вкладки без open legs и без security в актуальном списке).
+- **Без** `TryReLoadTabs` в safeMode (платформа иначе чистит Connector=null и может сорвать open-ногу).
+- Preflight: comment-coin ↔ connector; mismatch/`?` → abort. Postflight binding drift → Error + re-wire.
+- Full auto-trim — только когда нет open/unowned.
+
+**Память (аудит v1.6.133):** чисто.
+- эфемерный `HashSet` keepKeys + leg snapshots на вызов; reuse `_lastAutoTrimUtc` / `_autoTrimPending`;
+- orphan `Delete()` уменьшает `Tabs[]` (основной драйвер RAM при Select All);
+- без новых instance Dictionary / таймеров / event-подписок;
+- full trim после закрытия ног по-прежнему чистит остаток.
 
 ### Carry v1.6.96 / PNL v1.3.82 (2026-07-15) — auto-trim after all legs closed
 

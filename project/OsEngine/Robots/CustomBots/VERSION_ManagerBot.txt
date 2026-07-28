@@ -1,6 +1,8 @@
 Bot: ManagerBot
-Version: 1.0.7
-Role: Управление платформой OsEngine и Windows-сервером (не торгует). Команды из Telegram и UI: стоп/рестарт OsEngine, перезагрузка сервера, статус, краткий отчёт по ботам.
+Version: 1.0.8
+Role: Управление платформой OsEngine и Windows-сервером (не торгует). Команды из Telegram и UI: стоп/рестарт OsEngine, перезагрузка сервера, статус, краткий отчёт по ботам. Плановый рестарт по RAM / zombie Connect.
+
+Changes: v1.0.8 — Planned Restart Watchdog (вкладка Watchdog): контроль WorkingSet (порог MB + sustain мин) и частота HARD zombie Connect в логах PricePNL/BasisSpread; при срабатывании — штатный РЕ-СТАРТ + Telegram/лог. Defaults: RAM 2000 MB × 10 мин; zombie HARD ≥6 / 30 мин; min uptime 20 мин; probe 60 сек. Требует Regime=On. Логика в ManagerPlannedRestartLogic (unit-тесты). Память: один Timer Dispose в DeleteBot; без static-коллекций; чтение логов TakeLast без накопления.
 
 Changes: v1.0.7 — краткий отчёт БОТЫ: возраст Heartbeat/сканера по raw-строке лога (timestamp до ExtractMessage); версии PNL/core — поиск init по всему дневному логу (вне tail 2500); SmartMoney SmScanner/SmExecutor в ResolveVersion + compiled fallback; ManagerBotLogMatch эфемерен на команду. Память: без static-коллекций/таймеров/event-подписок; File.ReadLines без накопления; DeleteBot/Dispose без изменений.
 

@@ -17,6 +17,7 @@ namespace OsEngine.Robots.Arbitrage
         private static readonly TimeSpan LegNotReadyLogThrottle = TimeSpan.FromMinutes(1);
         private static readonly TimeSpan PortfolioJournalMismatchLogThrottle = TimeSpan.FromMinutes(5);
         private static readonly TimeSpan OiEntrySkipLogThrottle = TimeSpan.FromMinutes(30);
+        private static readonly TimeSpan BasisShadowLogThrottle = TimeSpan.FromMinutes(5);
         private static readonly TimeSpan ThrottleMapRetention = TimeSpan.FromHours(6);
 
         private readonly FundingSignalCarryTradeBot _bot;
@@ -24,11 +25,14 @@ namespace OsEngine.Robots.Arbitrage
         private readonly FundingSignalConnectionManager _connections;
         private readonly FundingSignalPositionLifecycle _lifecycle;
         private readonly object _oiEntrySkipLogSync = new object();
+        private readonly object _basisShadowLogSync = new object();
         private readonly Dictionary<string, DateTime> _lastLegNotReadyLog =
             new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, DateTime> _lastPortfolioJournalMismatchLog =
             new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, DateTime> _lastOiEntrySkipLog =
+            new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, DateTime> _lastBasisShadowLog =
             new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
 
         public FundingSignalTradeExecutor(
@@ -794,6 +798,11 @@ namespace OsEngine.Robots.Arbitrage
             lock (_oiEntrySkipLogSync)
             {
                 PruneOlderThan(_lastOiEntrySkipLog, nowUtc, ThrottleMapRetention);
+            }
+
+            lock (_basisShadowLogSync)
+            {
+                PruneOlderThan(_lastBasisShadowLog, nowUtc, ThrottleMapRetention);
             }
         }
 
@@ -1785,21 +1794,66 @@ namespace OsEngine.Robots.Arbitrage
                 return false;
             }
 
-            decimal fundingLong = _shared.FundingCaches[pair.LongExIdx].TryGetValue(coin, out var fl)
+            decimal fundingOnLongLeg = _shared.FundingCaches[pair.LongExIdx].TryGetValue(coin, out var fl)
                 ? fl.CurrentValue
                 : pair.FundingLong;
-            decimal fundingShort = _shared.FundingCaches[pair.ShortExIdx].TryGetValue(coin, out var fs)
+            decimal fundingOnShortLeg = _shared.FundingCaches[pair.ShortExIdx].TryGetValue(coin, out var fs)
                 ? fs.CurrentValue
                 : pair.FundingShort;
 
-            CarryTradeLegResolver.EnsureFundingOrientation(
-                pair,
-                fundingLong,
-                fundingShort,
-                _bot.Screeners.Select(s => s.TabName).ToList());
+            bool basisThesis = _bot.EntryThesis == CarryTradeEntryThesis.BasisMeanReversion;
+            var screenerTabNames = _bot.Screeners.Select(s => s.TabName).ToList();
+
+            decimal fundingLong = fundingOnLongLeg;
+            decimal fundingShort = fundingOnShortLeg;
+            if (!basisThesis)
+            {
+                CarryTradeLegResolver.EnsureFundingOrientation(
+                    pair,
+                    fundingOnLongLeg,
+                    fundingOnShortLeg,
+                    screenerTabNames);
+                fundingLong = pair.FundingLong;
+                fundingShort = pair.FundingShort;
+            }
+
+            _connections.ResolvePairTabs(pair, out BotTabSimple tLong, out BotTabSimple tShort);
+            if (!TryGetEntryPrices(tLong, tShort, out decimal askLong, out decimal bidShort, out string priceReason))
+            {
+                LogOpenSkip(pair.SecurityName, priceReason);
+                skipReason = priceReason;
+                return false;
+            }
+
+            if (basisThesis)
+            {
+                decimal bidLongPre = tLong?.PriceBestBid ?? 0m;
+                decimal askShortPre = tShort?.PriceBestAsk ?? 0m;
+                bool swapped = CarryTradePriceBasisOrientation.EnsurePriceBasisOrientation(
+                    pair,
+                    askLong,
+                    bidLongPre,
+                    tShort?.PriceBestAsk ?? 0m,
+                    bidShort,
+                    fundingOnLongLeg,
+                    fundingOnShortLeg,
+                    screenerTabNames);
+                if (swapped)
+                {
+                    _connections.ResolvePairTabs(pair, out tLong, out tShort);
+                    if (!TryGetEntryPrices(tLong, tShort, out askLong, out bidShort, out priceReason))
+                    {
+                        LogOpenSkip(pair.SecurityName, priceReason);
+                        skipReason = priceReason;
+                        return false;
+                    }
+                }
+
+                fundingLong = pair.FundingLong;
+                fundingShort = pair.FundingShort;
+            }
 
             decimal shortLegLs = ResolveShortLegLsAccountsForSqueeze(pair, coin);
-
             if (CarryTradeShortLegSqueezeFilterLogic.ShouldBlockEntry(
                     _bot.EnableShortLegSqueezeFilter.ValueBool,
                     _bot.ShortLegSqueezeMinLsAccounts.ValueDecimal,
@@ -1812,14 +1866,6 @@ namespace OsEngine.Robots.Arbitrage
                     $"⛔ {pair.SecurityName}: фильтр Short Leg Squeeze — {squeezeReason}",
                     LogMessageType.System);
                 skipReason = "short squeeze risk";
-                return false;
-            }
-
-            _connections.ResolvePairTabs(pair, out BotTabSimple tLong, out BotTabSimple tShort);
-            if (!TryGetEntryPrices(tLong, tShort, out decimal askLong, out decimal bidShort, out string priceReason))
-            {
-                LogOpenSkip(pair.SecurityName, priceReason);
-                skipReason = priceReason;
                 return false;
             }
 
@@ -1841,7 +1887,33 @@ namespace OsEngine.Robots.Arbitrage
                 return false;
             }
 
-            if (CarryTradeEntrySpreadFilterLogic.ShouldBlockEntry(
+            if (basisThesis)
+            {
+                decimal minBasis = _bot.BasisMinEntryPct;
+                decimal maxSanity = _bot.BasisMaxSanityPct;
+                if (!CarryTradeBasisSpreadLogic.ShouldEnterBasis(
+                        askLong,
+                        bidShort,
+                        minBasis,
+                        maxSanity,
+                        out decimal signedBasis,
+                        out string basisBlockReason))
+                {
+                    _bot.SendBotLog(
+                        $"⛔ {pair.SecurityName}: basis entry — {basisBlockReason}",
+                        LogMessageType.System);
+                    skipReason = basisBlockReason;
+                    return false;
+                }
+
+                if (_bot.ShouldLogDebug)
+                {
+                    _bot.SendBotLog(
+                        $"📐 {pair.SecurityName}: basis signed={signedBasis:F3}% (min={minBasis:F3})",
+                        LogMessageType.System);
+                }
+            }
+            else if (CarryTradeEntrySpreadFilterLogic.ShouldBlockEntry(
                     _bot.EnableMaxEntryPriceSpreadFilter.ValueBool,
                     _bot.MaxEntryPriceSpreadPct.ValueDecimal,
                     askLong,
@@ -1849,6 +1921,17 @@ namespace OsEngine.Robots.Arbitrage
                     out decimal entrySpreadPct,
                     out string spreadBlockReason))
             {
+                TryLogBasisShadowSkip(
+                    pair,
+                    coin,
+                    askLong,
+                    bidShort,
+                    tLong,
+                    tShort,
+                    fundingLong,
+                    fundingShort,
+                    entrySpreadPct,
+                    spreadBlockReason);
                 _bot.SendBotLog(
                     $"⛔ {pair.SecurityName}: фильтр Max Entry Price Spread — {spreadBlockReason}",
                     LogMessageType.System);
@@ -1991,7 +2074,9 @@ namespace OsEngine.Robots.Arbitrage
                 volume = longLegVolume;
             }
 
-            var pnl = CalculatePairPnlWithFees(pair, volume, tLong, tShort);
+            decimal pnl = basisThesis
+                ? CalculateBasisNetEdgePct(pair, volume, tLong, tShort, fundingLong, fundingShort)
+                : CalculatePairPnlWithFees(pair, volume, tLong, tShort);
             pair.EstimatedPnl = pnl;
             pair.EntryForecastPnlPct = pnl;
             pair.EntryLsAccountsShort = pair.LsRatioAccountsShort;
@@ -2008,8 +2093,11 @@ namespace OsEngine.Robots.Arbitrage
 
             if (pnl < _bot.MinPnlPercent.ValueDecimal)
             {
-                _bot.SendBotLog($"❌ {pair.SecurityName} PNL {pnl:F3}% < {_bot.MinPnlPercent.ValueDecimal}%", LogMessageType.System);
-                skipReason = "PNL ниже минимума";
+                string edgeLabel = basisThesis ? "BasisNet" : "PNL";
+                _bot.SendBotLog(
+                    $"❌ {pair.SecurityName} {edgeLabel} {pnl:F3}% < {_bot.MinPnlPercent.ValueDecimal}%",
+                    LogMessageType.System);
+                skipReason = basisThesis ? "BasisNet ниже минимума" : "PNL ниже минимума";
                 return false;
             }
 
@@ -2338,6 +2426,129 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return null;
+        }
+
+        private void TryLogBasisShadowSkip(
+            CarryTradePair pair,
+            string coin,
+            decimal askLong,
+            decimal bidShort,
+            BotTabSimple tLong,
+            BotTabSimple tShort,
+            decimal fundingLong,
+            decimal fundingShort,
+            decimal entrySpreadPct,
+            string spreadBlockReason)
+        {
+            if (_bot.EnableBasisShadowLog == null || !_bot.EnableBasisShadowLog.ValueBool)
+            {
+                return;
+            }
+
+            DateTime nowUtc = DateTime.UtcNow;
+            if (!CarryTradeBasisShadowThrottle.ShouldLog(
+                    _lastBasisShadowLog,
+                    _basisShadowLogSync,
+                    coin,
+                    BasisShadowLogThrottle,
+                    nowUtc,
+                    ThrottleMapRetention))
+            {
+                return;
+            }
+
+            decimal bidLong = tLong?.PriceBestBid ?? 0m;
+            decimal askShort = tShort?.PriceBestAsk ?? 0m;
+            decimal commissionLong = pair.LongExIdx >= 0 && pair.LongExIdx < _bot.CommissionPercents.Count
+                ? _bot.CommissionPercents[pair.LongExIdx].ValueDecimal / 100m
+                : 0.001m;
+            decimal commissionShort = pair.ShortExIdx >= 0 && pair.ShortExIdx < _bot.CommissionPercents.Count
+                ? _bot.CommissionPercents[pair.ShortExIdx].ValueDecimal / 100m
+                : 0.001m;
+            bool includeShort = CarryTradePnlLogic.ShouldSubtractShortLegFunding(
+                pair.NextFundingTimeLong,
+                pair.NextFundingTimeShort,
+                _bot.FundingLegToleranceMinutes.ValueInt);
+            string targetUtc = pair.TargetFundingUtc.Year > 1970
+                ? pair.TargetFundingUtc.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss")
+                : string.Empty;
+
+            var row = CarryTradeBasisShadowStore.BuildSkipRow(
+                coin,
+                pair.LongExName,
+                pair.ShortExName,
+                askLong,
+                bidShort,
+                bidLong,
+                askShort,
+                fundingLong,
+                fundingShort,
+                volume: 1m,
+                commissionLong,
+                commissionShort,
+                includeShort,
+                _bot.MaxEntryPriceSpreadPct.ValueDecimal,
+                _bot.BasisShadowMaxSanityPct.ValueDecimal,
+                targetUtc,
+                nowUtc);
+
+            if (CarryTradeBasisShadowStore.TryAppend(row))
+            {
+                _bot.SendBotLog(
+                    $"👻 {coin}: basis-shadow skip abs={entrySpreadPct:F3}% " +
+                    $"priceOrientNet={row.PriceOrientNetPct:F3}% garbage={row.IsGarbage} " +
+                    $"({spreadBlockReason})",
+                    LogMessageType.System);
+            }
+        }
+
+        private decimal CalculateBasisNetEdgePct(
+            CarryTradePair pair,
+            decimal volume,
+            BotTabSimple tLong,
+            BotTabSimple tShort,
+            decimal fundingLong,
+            decimal fundingShort)
+        {
+            if (tLong == null || tShort == null || volume <= 0m)
+            {
+                return 0m;
+            }
+
+            decimal askLong = tLong.PriceBestAsk;
+            decimal bidShort = tShort.PriceBestBid;
+            decimal bidLong = tLong.PriceBestBid;
+            decimal askShort = tShort.PriceBestAsk;
+            if (askLong <= 0m || bidShort <= 0m || bidLong <= 0m || askShort <= 0m)
+            {
+                return 0m;
+            }
+
+            decimal commissionLong = _bot.CommissionPercents[pair.LongExIdx].ValueDecimal / 100m;
+            decimal commissionShort = _bot.CommissionPercents[pair.ShortExIdx].ValueDecimal / 100m;
+            bool includeShort = CarryTradePnlLogic.ShouldSubtractShortLegFunding(
+                pair.NextFundingTimeLong,
+                pair.NextFundingTimeShort,
+                _bot.FundingLegToleranceMinutes.ValueInt);
+
+            decimal signedBasis = CarryTradeBasisSpreadLogic.CalculateSignedBasisPct(askLong, bidShort);
+            decimal fundingPct = CarryTradeBasisSpreadLogic.EstimateFundingComponentPct(
+                fundingLong,
+                fundingShort,
+                volume,
+                askLong,
+                bidShort,
+                includeShort);
+            decimal feesPct = CarryTradeBasisSpreadLogic.EstimateRoundTripFeesPct(
+                volume,
+                askLong,
+                bidShort,
+                bidLong,
+                askShort,
+                commissionLong,
+                commissionShort);
+
+            return CarryTradeBasisSpreadLogic.CalculateNetBasisEdgePct(signedBasis, fundingPct, feesPct);
         }
 
         private static bool TryGetEntryPrices(

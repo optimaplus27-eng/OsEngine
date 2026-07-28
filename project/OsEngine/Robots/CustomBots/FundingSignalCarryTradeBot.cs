@@ -106,6 +106,8 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterBool _autoUpdateTradFiCoins;
         private StrategyParameterBool _enableMaxEntryPriceSpreadFilter;
         private StrategyParameterDecimal _maxEntryPriceSpreadPct;
+        private StrategyParameterBool _enableBasisShadowLog;
+        private StrategyParameterDecimal _basisShadowMaxSanityPct;
         private StrategyParameterBool _enableShortLegSqueezeFilter;
         private StrategyParameterDecimal _shortLegSqueezeMinLsAccounts;
         private StrategyParameterDecimal _shortLegSqueezeMaxFundingPct;
@@ -235,6 +237,20 @@ namespace OsEngine.Robots.Arbitrage
         internal StrategyParameterInt TradFiHaltForceCloseMin => _tradFiHaltForceCloseMin;
         internal StrategyParameterBool EnableMaxEntryPriceSpreadFilter => _enableMaxEntryPriceSpreadFilter;
         internal StrategyParameterDecimal MaxEntryPriceSpreadPct => _maxEntryPriceSpreadPct;
+        internal StrategyParameterBool EnableBasisShadowLog => _enableBasisShadowLog;
+        internal StrategyParameterDecimal BasisShadowMaxSanityPct => _basisShadowMaxSanityPct;
+
+        /// <summary>
+        /// Thesis входа. FundingCarry = PricePNL; BasisMeanReversion = зеркальный basis-bot.
+        /// </summary>
+        internal virtual CarryTradeEntryThesis EntryThesis => CarryTradeEntryThesis.FundingCarry;
+
+        /// <summary>Min favorable signed basis % для BasisMeanReversion (наследник переопределяет).</summary>
+        internal virtual decimal BasisMinEntryPct => 0.15m;
+
+        /// <summary>Max |basis| sanity % для BasisMeanReversion (наследник переопределяет).</summary>
+        internal virtual decimal BasisMaxSanityPct =>
+            _basisShadowMaxSanityPct?.ValueDecimal ?? 8m;
         internal StrategyParameterBool EnableShortLegSqueezeFilter => _enableShortLegSqueezeFilter;
         internal StrategyParameterDecimal ShortLegSqueezeMinLsAccounts => _shortLegSqueezeMinLsAccounts;
         internal StrategyParameterDecimal ShortLegSqueezeMaxFundingPct => _shortLegSqueezeMaxFundingPct;
@@ -535,6 +551,9 @@ namespace OsEngine.Robots.Arbitrage
             _maxTabsPerExchange = CreateParameter("Max Tabs Per Exchange (0=off)", 6, 0, 50, 1, openFilters);
             _enableMaxEntryPriceSpreadFilter = CreateParameter("Max Entry Price Spread Filter", false, openFilters);
             _maxEntryPriceSpreadPct = CreateParameter("Max Entry Price Spread %", 1.5m, 0.1m, 20m, 0.1m, openFilters);
+            // E→C Phase 0: при блоке Max Entry Price Spread пишем counterfactual (price-orient) в BasisShadow CSV.
+            _enableBasisShadowLog = CreateParameter("Basis Shadow Log", true, openFilters);
+            _basisShadowMaxSanityPct = CreateParameter("Basis Shadow Max Sanity %", 8m, 1m, 50m, 0.5m, openFilters);
             _enableShortLegSqueezeFilter = CreateParameter("Short Leg Squeeze Filter", true, openFilters);
             _shortLegSqueezeMinLsAccounts = CreateParameter("Short Leg Squeeze Min L/S Accounts", 0.8m, 0.1m, 3m, 0.05m, openFilters);
             _shortLegSqueezeMaxFundingPct = CreateParameter("Short Leg Squeeze Max Funding %", 0.1m, 0.01m, 1m, 0.01m, openFilters);
@@ -1401,6 +1420,7 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             Connections.TryRunPendingAutoTrim();
+            Connections.TryRunPeriodicSafeModeTrim();
             Connections.TrimFundingCaches();
             LogWatchdogHeartbeat();
         }

@@ -18,6 +18,7 @@
     <Compile Include="..\OsEngine\Robots\CustomBots\FundingSignalCarryTradeSupport.cs" Link="FundingSignalCarryTradeSupport.cs" />
     <Compile Include="..\OsEngine\Robots\CustomBots\ManagerBotSupportCore.cs" Link="ManagerBotSupportCore.cs" />
     <Compile Include="..\OsEngine\Robots\CustomBots\CarryTradeOpenPriority.cs" Link="CarryTradeOpenPriority.cs" />
+    <Compile Include="..\OsEngine\Robots\CustomBots\CarryTradeBasisSpreadLogic.cs" Link="CarryTradeBasisSpreadLogic.cs" />
     <Compile Include="..\OsEngine\Robots\CustomBots\FundingSignals\FundingSignalsService.cs" Link="FundingSignals\FundingSignalsService.cs" />
     <Compile Include="..\OsEngine\Robots\CustomBots\FundingSignals\CoinGlassShortlistClient.cs" Link="FundingSignals\CoinGlassShortlistClient.cs" />
     <Compile Include="..\OsEngine\Robots\CustomBots\FundingSignals\CoinGlassPlaywrightScraper.cs" Link="FundingSignals\CoinGlassPlaywrightScraper.cs" />

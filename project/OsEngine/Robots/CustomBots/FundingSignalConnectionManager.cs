@@ -70,6 +70,8 @@ namespace OsEngine.Robots.Arbitrage
         private string _autoTrimReason = string.Empty;
         private DateTime _lastAutoTrimUtc = DateTime.MinValue;
         private static readonly TimeSpan AutoTrimThrottle = CarryTradeScreenerTrimLogic.DefaultAutoTrimThrottle;
+        private static readonly TimeSpan PeriodicSafeModeTrimInterval =
+            CarryTradeScreenerTrimLogic.DefaultPeriodicSafeModeTrimInterval;
         private DateTime _lastStaleTabWakeUtc = DateTime.MinValue;
         private static readonly TimeSpan StaleTabWakeThrottle = CarryTradeStaleTabWakeLogic.DefaultWakeThrottle;
         private DateTime _lastExchangeHealthProbeUtc = DateTime.MinValue;
@@ -2073,8 +2075,12 @@ namespace OsEngine.Robots.Arbitrage
                 RemoveDuplicateScreenerTabs(i, screener);
 
                 EnsureScreenerTabsLoaded(i);
-                screener.NeedToReloadTabs = true;
-                screener.TryReLoadTabs(allowDeleteOrphanTabs: !safeMode);
+                if (CarryTradeScreenerTrimLogic.ShouldReloadTabsDuringTrim(safeMode))
+                {
+                    screener.NeedToReloadTabs = true;
+                    screener.TryReLoadTabs(allowDeleteOrphanTabs: true);
+                }
+
                 screener.SaveSettings();
                 screenersTouched++;
             }
@@ -2119,23 +2125,40 @@ namespace OsEngine.Robots.Arbitrage
                     }
 
                     ScreenerTrimSummary summary = PerformTrimScreenerToActiveCoins();
+                    if (summary.Aborted)
+                    {
+                        _bot.SendBotLog(
+                            $"🛑 Trim screener aborted ({(summary.SafeMode ? "safe" : "full")}): {summary.AbortReason}",
+                            LogMessageType.Error);
+                        _bot.SendUserLog($"🛑 Trim screener aborted: {summary.AbortReason}");
+                        return;
+                    }
+
                     if (summary.ScreenersTouched <= 0)
                     {
                         return;
                     }
 
                     _lastAutoTrimUtc = DateTime.UtcNow;
+                    string driftSuffix = summary.BindingDrift
+                        ? " ⚠️ BINDING DRIFT — проверьте open legs"
+                        : string.Empty;
                     _bot.SendUserLog(
                         $"🧹 Trim screener: SecuritiesNames −{summary.SecuritiesRemoved}" +
                         (summary.SecuritiesDeduped > 0 ? $", dedup −{summary.SecuritiesDeduped}" : string.Empty) +
                         (summary.TabsDeduped > 0 ? $", tabs dedup −{summary.TabsDeduped}" : string.Empty) +
+                        (summary.OrphanTabsRemoved > 0 ? $", orphan −{summary.OrphanTabsRemoved}" : string.Empty) +
                         $", вкладок {summary.TabsBefore} → {summary.TabsAfter} " +
-                        $"(активных монет {summary.ActiveCoins}, pin {summary.PinnedSecurities})");
+                        $"(активных монет {summary.ActiveCoins}, pin {summary.PinnedSecurities})" +
+                        driftSuffix);
                     _bot.SendBotLog(
                         $"🧹 Trim screener ({(summary.SafeMode ? "safe" : "full")}): " +
                         $"SecuritiesNames −{summary.SecuritiesRemoved}, dedup −{summary.SecuritiesDeduped}, " +
-                        $"tabs dedup −{summary.TabsDeduped}, tabs {summary.TabsBefore}→{summary.TabsAfter}",
-                        LogMessageType.System);
+                        $"tabs dedup −{summary.TabsDeduped}, orphan −{summary.OrphanTabsRemoved}, " +
+                        $"tabs {summary.TabsBefore}→{summary.TabsAfter}" +
+                        (summary.SkippedTabReload ? ", no TryReLoadTabs" : string.Empty) +
+                        driftSuffix,
+                        summary.BindingDrift ? LogMessageType.Error : LogMessageType.System);
                 }
                 catch (Exception ex)
                 {
@@ -2193,6 +2216,37 @@ namespace OsEngine.Robots.Arbitrage
             TrimScreenerToActiveCoins();
         }
 
+        /// <summary>
+        /// Периодический safeMode trim при open legs и раздутом screener (память),
+        /// без orphan-delete / TryReLoadTabs.
+        /// </summary>
+        public void TryRunPeriodicSafeModeTrim()
+        {
+            if (_shared.IsDisposed)
+            {
+                return;
+            }
+
+            bool hasOpen = _bot.PositionLifecycle?.HasOpenCarryLegs() ?? false;
+            bool hasUnowned = _bot.PositionLifecycle?.HasUnownedCarryLegs() ?? false;
+            DateTime now = DateTime.UtcNow;
+            if (!CarryTradeScreenerTrimLogic.ShouldRunPeriodicSafeModeTrim(
+                    CountScreenerTabs(),
+                    hasOpen,
+                    hasUnowned,
+                    _lastAutoTrimUtc,
+                    now,
+                    PeriodicSafeModeTrimInterval))
+            {
+                return;
+            }
+
+            _bot.SendBotLog(
+                $"🧹 Periodic safeMode trim queued (tabs={CountScreenerTabs()}, open legs)",
+                LogMessageType.System);
+            TrimScreenerToActiveCoins();
+        }
+
         public void MaybeWarnLargeScreener()
         {
             if (_shared.IsDisposed || _largeScreenerTrimWarningSent)
@@ -2223,7 +2277,12 @@ namespace OsEngine.Robots.Arbitrage
                 int activeCoins,
                 int pinnedSecurities,
                 int screenersTouched,
-                bool safeMode)
+                bool safeMode,
+                bool skippedTabReload = false,
+                bool bindingDrift = false,
+                bool aborted = false,
+                string abortReason = null,
+                int orphanTabsRemoved = 0)
             {
                 SecuritiesRemoved = securitiesRemoved;
                 SecuritiesDeduped = securitiesDeduped;
@@ -2234,6 +2293,11 @@ namespace OsEngine.Robots.Arbitrage
                 PinnedSecurities = pinnedSecurities;
                 ScreenersTouched = screenersTouched;
                 SafeMode = safeMode;
+                SkippedTabReload = skippedTabReload;
+                BindingDrift = bindingDrift;
+                Aborted = aborted;
+                AbortReason = abortReason ?? string.Empty;
+                OrphanTabsRemoved = orphanTabsRemoved;
             }
 
             public int SecuritiesRemoved { get; }
@@ -2245,6 +2309,11 @@ namespace OsEngine.Robots.Arbitrage
             public int PinnedSecurities { get; }
             public int ScreenersTouched { get; }
             public bool SafeMode { get; }
+            public bool SkippedTabReload { get; }
+            public bool BindingDrift { get; }
+            public bool Aborted { get; }
+            public string AbortReason { get; }
+            public int OrphanTabsRemoved { get; }
         }
 
         private ScreenerTrimSummary PerformTrimScreenerToActiveCoins()
@@ -2259,11 +2328,28 @@ namespace OsEngine.Robots.Arbitrage
 
             int tabsBefore = CountScreenerTabs();
             bool hasOpenLegs = _bot.PositionLifecycle?.HasOpenCarryLegs() ?? false;
-            bool safeMode = hasOpenLegs;
+            bool hasUnowned = _bot.PositionLifecycle?.HasUnownedCarryLegs() ?? false;
+            bool safeMode = hasOpenLegs || hasUnowned || legsBefore.Count > 0;
+            bool skipTabReload = !CarryTradeScreenerTrimLogic.ShouldReloadTabsDuringTrim(safeMode);
+
+            if (safeMode
+                && !CarryTradeTrimLegSnapshotLogic.IsSafeModeTrimPreflightOk(
+                    legsBefore,
+                    out string preflightBlock))
+            {
+                return new ScreenerTrimSummary(
+                    0, 0, 0, tabsBefore, tabsBefore, 0, 0, 0,
+                    safeMode,
+                    skippedTabReload: true,
+                    aborted: true,
+                    abortReason: "preflight: " + preflightBlock);
+            }
+
             HashSet<string> activeCoins = CollectCoinsForScreenerRefresh();
             int securitiesRemoved = 0;
             int securitiesDeduped = 0;
             int tabsDeduped = 0;
+            int orphanTabsRemoved = 0;
             int pinnedSecurities = 0;
             int screenersTouched = 0;
 
@@ -2275,11 +2361,13 @@ namespace OsEngine.Robots.Arbitrage
                     continue;
                 }
 
-                HashSet<string> pinnedKeys = CollectPinnedSecurityKeysForScreener(i);
+                // Сначала pin open legs в SecuritiesNames, затем ключи для Keep.
                 if (safeMode)
                 {
                     pinnedSecurities += PinOpenLegSecurities(i, screener);
                 }
+
+                HashSet<string> pinnedKeys = CollectPinnedSecurityKeysForScreener(i);
 
                 securitiesRemoved += RemoveInactiveSecuritiesFromScreener(
                     i,
@@ -2291,8 +2379,18 @@ namespace OsEngine.Robots.Arbitrage
                 tabsDeduped += RemoveDuplicateScreenerTabs(i, screener);
 
                 EnsureScreenerTabsLoaded(i);
-                screener.NeedToReloadTabs = true;
-                screener.TryReLoadTabs(allowDeleteOrphanTabs: !safeMode);
+                if (safeMode)
+                {
+                    // Без TryReLoadTabs: сами удаляем только вкладки без open legs
+                    // и без security в актуальном SecuritiesNames.
+                    orphanTabsRemoved += RemoveOrphanScreenerTabsSafeMode(i, screener);
+                }
+                else if (!skipTabReload)
+                {
+                    screener.NeedToReloadTabs = true;
+                    screener.TryReLoadTabs(allowDeleteOrphanTabs: true);
+                }
+
                 screener.SaveSettings();
                 screenersTouched++;
             }
@@ -2310,6 +2408,7 @@ namespace OsEngine.Robots.Arbitrage
             _lastFullEnforceScanUtc = DateTime.UtcNow;
             _bot.Ui.UpdateConnectionsTableIfDue();
 
+            bool bindingDrift = false;
             List<CarryTradeTrimLegSnapshotEntry> legsAfter = CollectTrimOpenLegSnapshots();
             if (legsBefore.Count > 0 || legsAfter.Count > 0)
             {
@@ -2321,12 +2420,14 @@ namespace OsEngine.Robots.Arbitrage
                         legsBefore,
                         legsAfter,
                         out string diffLog,
-                        out bool hasBindingDrift))
+                        out bindingDrift))
                 {
-                    _bot.SendBotLog(diffLog, hasBindingDrift ? LogMessageType.Error : LogMessageType.System);
-                    if (hasBindingDrift)
+                    _bot.SendBotLog(diffLog, bindingDrift ? LogMessageType.Error : LogMessageType.System);
+                    if (bindingDrift)
                     {
                         _bot.SendUserLog(diffLog);
+                        EnsureJournalLegTabsConnected();
+                        _bot.PositionLifecycle?.WireSignalTabs();
                     }
                 }
             }
@@ -2340,7 +2441,76 @@ namespace OsEngine.Robots.Arbitrage
                 activeCoins.Count,
                 pinnedSecurities,
                 screenersTouched,
-                safeMode);
+                safeMode,
+                skippedTabReload: skipTabReload,
+                bindingDrift: bindingDrift,
+                orphanTabsRemoved: orphanTabsRemoved);
+        }
+
+        /// <summary>
+        /// safeMode orphan cleanup: удаляет вкладки без open carry-ног, чьих security
+        /// уже нет в SecuritiesNames. Не трогает journal/open-leg вкладки.
+        /// </summary>
+        private int RemoveOrphanScreenerTabsSafeMode(int screenerIdx, BotTabScreener screener)
+        {
+            if (screener?.Tabs == null || screener.SecuritiesNames == null)
+            {
+                return 0;
+            }
+
+            var keepKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < screener.SecuritiesNames.Count; i++)
+            {
+                ActivatedSecurity entry = screener.SecuritiesNames[i];
+                if (entry == null || string.IsNullOrWhiteSpace(entry.SecurityName))
+                {
+                    continue;
+                }
+
+                keepKeys.Add(CarryTradeScreenerTrimLogic.BuildActivatedSecurityKey(
+                    entry.SecurityName,
+                    entry.SecurityClass));
+            }
+
+            int removed = 0;
+            List<BotTabSimple> snapshot = SnapshotScreenerTabs(screenerIdx);
+            for (int i = 0; i < snapshot.Count; i++)
+            {
+                BotTabSimple tab = snapshot[i];
+                if (tab == null)
+                {
+                    continue;
+                }
+
+                bool hasOpenLegs = TabHasOpenCarryLegs(tab);
+                bool connectorMissing = tab.Connector == null
+                    || string.IsNullOrWhiteSpace(tab.Connector.SecurityName);
+                bool inSecurities = false;
+                if (!connectorMissing)
+                {
+                    string key = CarryTradeScreenerTrimLogic.BuildActivatedSecurityKey(
+                        tab.Connector.SecurityName,
+                        tab.Connector.SecurityClass);
+                    inSecurities = keepKeys.Contains(key);
+                }
+
+                if (CarryTradeScreenerTrimLogic.ShouldKeepTabDuringSafeModeTrim(
+                        hasOpenLegs,
+                        inSecurities,
+                        connectorMissing))
+                {
+                    continue;
+                }
+
+                if (!TryDeleteScreenerTab(screener, tab))
+                {
+                    continue;
+                }
+
+                removed++;
+            }
+
+            return removed;
         }
 
         private static int DeduplicateScreenerSecurities(BotTabScreener screener)

@@ -5,6 +5,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.IO;
 using System.Threading;
 using System.Windows.Forms;
 using System.Windows.Forms.Integration;
@@ -30,6 +31,19 @@ namespace OsEngine.Robots.CustomBots
         private StrategyParameterString _startLightBatPath;
         private StrategyParameterInt _rebootDelaySec;
         private StrategyParameterInt _restartStartDelaySec;
+
+        private StrategyParameterString _plannedRestartWatchdog;
+        private StrategyParameterInt _memoryRestartThresholdMb;
+        private StrategyParameterInt _memorySustainMin;
+        private StrategyParameterInt _zombieHardThreshold;
+        private StrategyParameterInt _zombieWindowMin;
+        private StrategyParameterInt _minUptimeBeforeRestartMin;
+        private StrategyParameterInt _watchdogProbeSec;
+
+        private System.Threading.Timer _watchdogTimer;
+        private DateTime _memoryBreachSinceUtc = DateTime.MinValue;
+        private DateTime _lastWatchdogLogUtc = DateTime.MinValue;
+        private volatile bool _plannedRestartTriggered;
 
         private StrategyParameterBool _secondTgEnabled;
         private StrategyParameterString _secondTgBotToken;
@@ -76,10 +90,16 @@ namespace OsEngine.Robots.CustomBots
 
             ParametrsChangeByUser += OnParametersChangedByUser;
             DeleteEvent += DeleteBot;
+            StartWatchdogTimer();
 
             SendLog($"✅ {ManagerBotVersion.LogName} v{ManagerBotVersion.Version} инициализирован (управление OsEngine / Windows)", LogMessageType.System);
             SendLog($"⏹ Stop: {_stopBatPath.ValueString}", LogMessageType.System);
             SendLog($"🔄 Restart: {_restartBatPath.ValueString}", LogMessageType.System);
+            SendLog(
+                $"🩺 Planned restart watchdog: {_plannedRestartWatchdog.ValueString} " +
+                $"(RAM≥{_memoryRestartThresholdMb.ValueInt} MB × {_memorySustainMin.ValueInt} мин; " +
+                $"zombie HARD≥{_zombieHardThreshold.ValueInt}/{_zombieWindowMin.ValueInt} мин)",
+                LogMessageType.System);
         }
 
         private void InitializeParameters()
@@ -94,12 +114,62 @@ namespace OsEngine.Robots.CustomBots
             const string mainTelegramTab = "Telegram (осн.)";
             const string securityTab = "Security";
 
+            const string watchdogTab = "Watchdog";
+
             _regime = CreateParameter("Regime", "Off", new[] { "Off", "On" }, settingsTab);
             _stopBatPath = CreateParameter("Stop OsEngine Bat", ManagerBotPaths.DefaultStopBat, pathsTab);
             _restartBatPath = CreateParameter("Restart OsEngine Bat", ManagerBotPaths.DefaultRestartBat, pathsTab);
             _startLightBatPath = CreateParameter("Start OsEngine Light Bat", ManagerBotPaths.DefaultStartLightBat, pathsTab);
             _rebootDelaySec = CreateParameter("Reboot Delay Sec", 60, 15, 600, 5, settingsTab);
             _restartStartDelaySec = CreateParameter("Restart Start Delay Sec", 15, 3, 120, 5, settingsTab);
+
+            _plannedRestartWatchdog = CreateParameter(
+                "Planned Restart Watchdog",
+                "On",
+                new[] { "Off", "On" },
+                watchdogTab);
+            _memoryRestartThresholdMb = CreateParameter(
+                "Memory Restart Threshold MB",
+                ManagerPlannedRestartLogic.DefaultMemoryThresholdMb,
+                512,
+                16384,
+                128,
+                watchdogTab);
+            _memorySustainMin = CreateParameter(
+                "Memory Sustain (min)",
+                ManagerPlannedRestartLogic.DefaultMemorySustainMin,
+                1,
+                180,
+                1,
+                watchdogTab);
+            _zombieHardThreshold = CreateParameter(
+                "Zombie HARD Restart Count",
+                ManagerPlannedRestartLogic.DefaultZombieHardThreshold,
+                1,
+                100,
+                1,
+                watchdogTab);
+            _zombieWindowMin = CreateParameter(
+                "Zombie Window (min)",
+                ManagerPlannedRestartLogic.DefaultZombieWindowMin,
+                5,
+                240,
+                5,
+                watchdogTab);
+            _minUptimeBeforeRestartMin = CreateParameter(
+                "Min Uptime Before Restart (min)",
+                ManagerPlannedRestartLogic.DefaultMinUptimeMin,
+                5,
+                360,
+                5,
+                watchdogTab);
+            _watchdogProbeSec = CreateParameter(
+                "Watchdog Probe (sec)",
+                ManagerPlannedRestartLogic.DefaultProbeIntervalSec,
+                30,
+                600,
+                10,
+                watchdogTab);
 
             _secondTgEnabled = CreateParameter("Доп. Telegram вкл.", false, telegramTab);
             _secondTgBotToken = CreateParameter("Доп. Telegram Bot Token", string.Empty, telegramTab);
@@ -243,6 +313,185 @@ namespace OsEngine.Robots.CustomBots
             RefreshScriptExecutor();
             ConfigureSecondaryTelegram();
             UpdateControlButtons();
+            StartWatchdogTimer();
+        }
+
+        private void StartWatchdogTimer()
+        {
+            int probeSec = Math.Max(30, _watchdogProbeSec?.ValueInt ?? ManagerPlannedRestartLogic.DefaultProbeIntervalSec);
+            int dueMs = probeSec * 1000;
+            _watchdogTimer?.Dispose();
+            _watchdogTimer = new System.Threading.Timer(_ => WatchdogTick(), null, dueMs, dueMs);
+        }
+
+        private void WatchdogTick()
+        {
+            if (_isDisposed || _plannedRestartTriggered)
+            {
+                return;
+            }
+
+            try
+            {
+                bool regimeOn = string.Equals(_regime?.ValueString, "On", StringComparison.OrdinalIgnoreCase);
+                bool watchdogOn = string.Equals(
+                    _plannedRestartWatchdog?.ValueString,
+                    "On",
+                    StringComparison.OrdinalIgnoreCase);
+
+                ManagerStatusSnapshot status = ManagerStatusCollector.Collect();
+                long workingSetMb = status.CurrentWorkingSetMb > 0
+                    ? status.CurrentWorkingSetMb
+                    : status.OsEngineWorkingSetMb;
+
+                DateTime nowUtc = DateTime.UtcNow;
+                bool memoryBreached = ManagerPlannedRestartLogic.IsMemoryBreached(
+                    workingSetMb,
+                    _memoryRestartThresholdMb.ValueInt);
+                _memoryBreachSinceUtc = ManagerPlannedRestartLogic.UpdateBreachSinceUtc(
+                    memoryBreached,
+                    _memoryBreachSinceUtc,
+                    nowUtc);
+
+                TimeSpan uptime = TimeSpan.Zero;
+                if (status.OsEngineStartTimeLocal.HasValue)
+                {
+                    uptime = DateTime.Now - status.OsEngineStartTimeLocal.Value;
+                    if (uptime < TimeSpan.Zero)
+                    {
+                        uptime = TimeSpan.Zero;
+                    }
+                }
+
+                string logDir = Path.Combine(Environment.CurrentDirectory, "Engine", "Log");
+                int zombieCount = ManagerPlannedRestartLogic.CountZombieHardInLogDirectory(
+                    logDir,
+                    DateTime.Now,
+                    ManagerPlannedRestartLogic.DefaultLogTailLines,
+                    _zombieWindowMin.ValueInt);
+
+                ManagerPlannedRestartReason reason = ManagerPlannedRestartLogic.Evaluate(
+                    regimeOn,
+                    watchdogOn,
+                    _actionInProgress,
+                    uptime,
+                    _minUptimeBeforeRestartMin.ValueInt,
+                    workingSetMb,
+                    _memoryRestartThresholdMb.ValueInt,
+                    _memoryBreachSinceUtc,
+                    nowUtc,
+                    _memorySustainMin.ValueInt,
+                    zombieCount,
+                    _zombieHardThreshold.ValueInt);
+
+                MaybeLogWatchdogProbe(workingSetMb, zombieCount, memoryBreached, watchdogOn, regimeOn);
+
+                if (reason == ManagerPlannedRestartReason.None)
+                {
+                    return;
+                }
+
+                TriggerPlannedRestart(reason, workingSetMb, zombieCount);
+            }
+            catch (Exception ex)
+            {
+                if (!_isDisposed)
+                {
+                    SendLog($"⚠️ Planned restart watchdog: {ex.Message}", LogMessageType.Error);
+                }
+            }
+        }
+
+        private void MaybeLogWatchdogProbe(
+            long workingSetMb,
+            int zombieCount,
+            bool memoryBreached,
+            bool watchdogOn,
+            bool regimeOn)
+        {
+            DateTime nowUtc = DateTime.UtcNow;
+            if (_lastWatchdogLogUtc.Year > 1970 && (nowUtc - _lastWatchdogLogUtc).TotalMinutes < 15)
+            {
+                return;
+            }
+
+            if (!watchdogOn || !regimeOn)
+            {
+                return;
+            }
+
+            if (!memoryBreached && zombieCount <= 0)
+            {
+                return;
+            }
+
+            _lastWatchdogLogUtc = nowUtc;
+            SendLog(
+                $"🩺 Watchdog probe: WS={workingSetMb} MB" +
+                (memoryBreached
+                    ? $" (breach since {_memoryBreachSinceUtc:HH:mm:ss} UTC)"
+                    : string.Empty) +
+                $", zombie HARD×{zombieCount}/{_zombieWindowMin.ValueInt}м",
+                LogMessageType.System);
+        }
+
+        private void TriggerPlannedRestart(
+            ManagerPlannedRestartReason reason,
+            long workingSetMb,
+            int zombieCount)
+        {
+            lock (_actionSync)
+            {
+                if (_plannedRestartTriggered || _actionInProgress || _isDisposed)
+                {
+                    return;
+                }
+
+                _plannedRestartTriggered = true;
+                _actionInProgress = true;
+            }
+
+            string message = ManagerPlannedRestartLogic.FormatTriggerMessage(
+                reason,
+                workingSetMb,
+                _memoryRestartThresholdMb.ValueInt,
+                _memorySustainMin.ValueInt,
+                zombieCount,
+                _zombieHardThreshold.ValueInt,
+                _zombieWindowMin.ValueInt);
+
+            SendLog(message, LogMessageType.User);
+            NotifyUser(message, fromTelegram: _secondaryTelegram.IsConfigured);
+
+            Thread worker = new Thread(() =>
+            {
+                try
+                {
+                    DeliverResult(
+                        _scriptExecutor.RestartOsEngineGraceful(
+                            RequestGracefulOsEngineShutdown,
+                            _restartStartDelaySec.ValueInt),
+                        fromTelegram: _secondaryTelegram.IsConfigured);
+                }
+                catch (Exception ex)
+                {
+                    _plannedRestartTriggered = false;
+                    SendLog($"❌ Planned restart failed: {ex.Message}", LogMessageType.Error);
+                }
+                finally
+                {
+                    _actionInProgress = false;
+                    if (!_isDisposed)
+                    {
+                        UpdateControlButtons();
+                    }
+                }
+            })
+            {
+                IsBackground = true,
+                Name = "ManagerBotPlannedRestart"
+            };
+            worker.Start();
         }
 
         private void OnUnauthorizedTelegramCommand(string command, string chatId)
@@ -641,6 +890,9 @@ namespace OsEngine.Robots.CustomBots
             ParametrsChangeByUser -= OnParametersChangedByUser;
             _secondaryTelegram.CommandReceived -= OnTelegramCommand;
             _secondaryTelegram.UnauthorizedCommandReceived -= OnUnauthorizedTelegramCommand;
+
+            _watchdogTimer?.Dispose();
+            _watchdogTimer = null;
 
             DisposeControlUi();
             _secondaryTelegram.Dispose();

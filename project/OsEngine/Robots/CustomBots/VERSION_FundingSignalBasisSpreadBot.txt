@@ -1,0 +1,12 @@
+FundingSignalBasisSpreadBot (basis mean-reversion / mirror of PricePNL)
+Version: 1.0.0
+Platform: OsEngine 2.0.1.8
+Date: 2026-07-26
+
+Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.133
+
+Changes: v1.0.0 — E→C Phase 2: price-basis orientation (long cheap / short expensive),
+  entry net = signed basis + funding component − fees; exit by basis converge / trading TP /
+  abs stop / max hold. Funding = tax in model, not HOLD-gate.
+  Requires Phase 0 shadow on PricePNL (Basis Shadow Log → Engine/Log/BasisShadow).
+  Memory: no new unbounded collections (params only; reuse core executor maps).

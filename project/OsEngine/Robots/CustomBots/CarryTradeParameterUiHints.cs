@@ -93,6 +93,10 @@ namespace OsEngine.Robots.Arbitrage
                 "Блокировать вход, если long дороже short и спред цены ног выше порога.");
             Hint("Max Entry Price Spread %",
                 "Порог спреда цены ног: |askLong−bidShort|/mid×100. Действует при включённом фильтре.");
+            Hint("Basis Shadow Log",
+                "При блоке Max Entry Price Spread писать skip + counterfactual price-orient в Engine/Log/BasisShadow.");
+            Hint("Basis Shadow Max Sanity %",
+                "Помечать garbage basis (разные инструменты и т.п.), если |spread| выше порога. Default 8.");
             Hint("Short Leg Squeeze Filter",
                 "Блок входа при слабом L/S short-ноги и высоком положительном funding short.");
             Hint("Short Leg Squeeze Min L/S Accounts",

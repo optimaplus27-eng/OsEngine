@@ -23,7 +23,7 @@ alwaysApply: false
 | Market metrics (OI/L/S) | `FundingSignals/ExchangeMarketMetricsFetcher.cs`, `OiSnapshotStore.cs` |
 | Smart Money (отдельно) | `SmartMoneyDivergenceSupport.cs`, `SmartMoneyDivergenceScannerBot.cs`, `SmartMoneyDivergenceExecutorBot.cs`, `FundingSignals/SmartMoneyLightMetricsFetcher.cs` |
 | Pump/Dump Leading (отдельно) | `PumpDumpLeadingSignalSupport.cs`, `PumpDumpExecutorSupport.cs`, `PumpDumpLeadingScannerBot.cs`, `PumpDumpLeadingExecutorBot.cs`, `PumpDumpSnapshot*` — см. `README_PumpDumpLeading.md` / `.cursor/rules/pump-dump-leading.mdc` |
-| Manager (platform) | `ManagerBot.cs`, `ManagerBotSupportCore.cs` (+ `ManagerBotSupport.cs` OsTrader adapter) — OsEngine/сервер, **не торгует**; Telegram СТОП/РЕ-СТАРТ/СЕРВЕР/СТАТУС/**БОТЫ** |
+| Manager (platform) | `ManagerBot.cs`, `ManagerBotSupportCore.cs` (+ `ManagerBotSupport.cs` OsTrader adapter) — OsEngine/сервер, **не торгует**; Telegram СТОП/РЕ-СТАРТ/СЕРВЕР/СТАТУС/**БОТЫ**; **v1.0.8** Planned Restart Watchdog (RAM sustain + zombie HARD → штатный РЕ-СТАРТ) |
 
 ---
 
@@ -80,6 +80,7 @@ alwaysApply: false
 - **Clear TradingExitArmed on close (v1.6.119 / PNL v1.3.105):** `ClearOpeningState` сбрасывает armed/defer/ClosingSince вместе с Pos — иначе CSV remap «с позициями» залипает после `:50` close. Память: без новых коллекций.
 - **portfolio≠journal post-open grace (v1.6.120 / PNL v1.3.106):** audit skip 60s после `EntryTime` + while OpeningInProgress (journal раньше board). Память: без новых коллекций.
 - **Realized open-slippage log (v1.6.121 / PNL v1.3.107):** на `ConfirmStatus.Confirmed` → `LogRealizedOpenSlippage` пишет 1 строку System `📉 slippage реализ …% | long/short (ref→fill) | толеранс UI Slippage%`. Реализ = `Position.EntryPrice` vs `EntryPriceLong`(ask)/`EntryPriceShort`(bid); adverse `+` = хуже. Хелпер `CarryTradeOpenSlippageLog.Measure/Format` (InvariantCulture) в `CarryTradeOpenPriority.cs`; 1 раз на пару (`SlippageLogged`, reset в `ClearOpeningState`); paper пропущен. Память: только `bool` на паре.
+- **Basis Shadow + BasisSpreadBot (v1.6.131 / PNL v1.3.119 / Basis v1.0.0):** E→C — при блоке Max Entry Price Spread (FundingCarry) пишем shadow CSV + counterfactual price-orient (`CarryTradeBasisShadowStore`, throttle 5м/coin). `FundingSignalBasisSpreadBot`: EntryThesis=BasisMeanReversion, orientation long cheap/short expensive, net=basis+funding−fees, exit converge/TP/stop/time. Память: +1 throttle Dictionary prune 6h; shadow file-only.
 - **Live L/S/OI fetch gate (v1.6.130 / PNL v1.3.118):** hotspot логов — `entry-squeeze-ls|bitget|/account-long-short` ставил host-backoff → open-gate отсеивал десятки монет. `CarryTradeLiveMetricFetchGate.ShouldSkipLiveRest`: hub hit / host 429-backoff / (funding open-window ∧ CSV L/S>0) → live REST не шлём, squeeze использует hub/CSV. `TryFetchLsRatioAccounts`/`TryFetchOpenInterestContracts` тоже early-return 0 при `IsInBackoff`. Память: чисто (stateless helper).
 - **MarketDataHub single-instance recalibration (v1.6.129 / PNL v1.3.116):** `ExchangeRestThrottle.BackgroundQuietFactor` **4.0→2.0** (тихое окно у funding-границы мягче — второго процесса на IP больше нет); шапка/доки `MarketDataHub` и ops-скрипты актуализированы под single-instance (staggering TEST↔live убран из актуальной доки). Память: чисто — смена статического `double`, без новых коллекций/таймеров/подписок. Существующие bounds: `Gates`≤5 хостов, `MarketMetricsHub` cap 20000+prune, `_throttleHits` Drain 1/60с.
 - **Multi-entry per settlement (v1.6.128 / PNL v1.3.114):** разбор 25 дней (474 окна, `.cursor/log_extract/analyze_windows.py`): открытий 178 (0.38/окно, 31% окон); гистограмма отсева — `pnl_low` 58.4% (из отсеянных порогом 98% реально убыточны, медиана −0.085% → снижать `Min PNL %` НЕЛЬЗЯ), `rate429` 10.1% (маргинально, дубли убыточных + BitGet L/S backoff), `one_entry_block` 0.8% (37 случаев/25дн). Вывод: узкое место — капитал/рынок, не пороги/429. Единственный резерв окон — лимит «1 вход в settlement» при открытых позициях (`relaxAgainstOpen`). Реализация: параметр `Max Best-PNL Entries With Open` (default **1** = прежнее поведение, опт-ин, 1..10); `_shared.BestPnlOpenCountInSettlement` + `IsBestPnlSettlementSlotFull(last,count,settlement,maxEntries)` заменяют булев `IsBestPnlSettlementSlotTaken`; `RegisterBestPnlOpen(settlementUtc)` сбрасывает счётчик на новом settlement / инкрементирует. Доп. монеты открываются на последующих поллингах (уже открытые исключаются из `passed/ranked` в caller, строки ~329-334), каждая со свежими guard'ами; `ExecuteOpenPositions` → `TryGetBalanceFilterReason` ограничивает реальным свободным капиталом (лишние входы безопасно скипаются, не падают). Unit-тест `BestPnlSettlementSlotFull_RespectsMaxEntries`. Проверка памяти (v1.6.128): чисто — `_throttleHits` ограничен ключами `tag|host|endpoint` (≤ пары сотен) + очистка 1/60с в `DrainThrottleReport`; `Gates` ≤ 5 хостов; multi-entry добавил только скаляры. Новых неограниченно растущих коллекций нет.
@@ -97,7 +98,7 @@ alwaysApply: false
 - **OI cascade (v1.6.94):** не форсить OI-exit до `FundingSettlementCount ≥ 1`; TradeHistory `exit_kind=OiCascade` (не Unknown/Hold); `ResolveCloseTimeUtc` чинит hold_minutes=0 при bogus journal TimeClose.
 - **Armed :50 (v1.6.95 / v1.6.97 / v1.6.117 / v1.6.119):** на дедлайне сравнить closeLoss (−PNL_trading) vs fundLoss (−expected next funding); если fundLoss&gt;0 и closeLoss &gt; fundLoss — defer hunting б/у до след. :50; иначе limit-close. **v1.6.97:** fundLoss=0 больше не defer (иначе :50 вечно). PNL_trading&gt;0 имеет приоритет. Empty book: EnsureOpenLegTabsConnected + mid/entry fallback + ForceReconnect throttle 60s. **v1.6.117:** `ClosingSinceUtc` + open legs → `ShouldContinueIncompleteClose` (bypass armed PnL/:50) — half-close/reconnect residual не ждёт `:50`. **v1.6.119:** `ClearOpeningState` сбрасывает `TradingExitArmed` (+ defer/ClosingSince) — иначе CSV remap «с позициями» после close. Память: без новых полей/static/коллекций/таймеров/event-подписок.
 - **Wake stale tabs (v1.6.98 / v1.6.99):** `ForceReconnectTab` → `Connector.ReconnectHard`; poll `WakeStaleWarmTabs` + UI **Wake Tabs** (`forceWake`, все биржи, без filter) — после WS reconnect (Connect зелёный, стакан пуст). Память: `_lastStaleTabWakeUtc` (DateTime); throttle 2 мин / max 25 (force max 80); без новых коллекций/таймеров/event-подписок.
-- **Auto-trim screener (v1.6.96):** после полного закрытия ног — `RequestAutoTrimScreener` (pending); `TryRunPendingAutoTrim` на poll, когда нет open/unowned (full trim, не safe). Throttle 2 мин. Триггер также: integrity both-gone / hedge clear / OpeningFail clear.
+- **Auto-trim screener (v1.6.96 / v1.6.133):** после полного закрытия ног — `RequestAutoTrimScreener` (pending); `TryRunPendingAutoTrim` на poll, когда нет open/unowned (full trim). Throttle 2 мин. **v1.6.133:** при open/unowned + tabs&gt;500 — `TryRunPeriodicSafeModeTrim` (30 мин): pin → SecuritiesNames/dedup → `RemoveOrphanScreenerTabsSafeMode` (drop только вкладки без open legs); **без** `TryReLoadTabs`; preflight coin↔connector; binding-drift → Error + re-wire. Триггер full: integrity both-gone / hedge clear / OpeningFail clear.
 - Journal-heavy шаги откладывать при screener refresh.
 
 ## 4. Спред / базис
@@ -198,7 +199,7 @@ alwaysApply: false
 - OpeningFail → rollback opposite leg by comment/pos#.
 - Open legs всегда в allowed + journal-pin; disconnect ≠ hedge.
 - Hedge только при исчезновении ноги из **journal** (`PositionsAll`), не по `IsConnected`.
-- Safe trim: `allowDeleteOrphanTabs: false` при open legs.
+- Safe trim (v1.6.133): при open/unowned — **без** `TryReLoadTabs`; pin open legs → SecuritiesNames/dedup → `RemoveOrphanScreenerTabsSafeMode` (drop только вкладки без open legs); preflight coin↔connector; binding-drift → re-wire. Periodic: tabs&gt;500 / 30 мин.
 - Force orphan close: offline **≥3 min** при bot-initiated close.
 
 ## 17. Фильтрация сигналов / спредов
@@ -262,8 +263,10 @@ alwaysApply: false
 - **PNL UI (v1.3.66):** `Exit After Hour (min)` не создаётся для `FundingSignalCarryTradePNLBot`; init-лог без misleading time-exit.
 - **Settlement summary (v1.3.66):** `FormatSettlementSummaryMessage` — 🟢/🔴 на «Текущий settlement» по Net (`PnlEmoji`).
 - **Phase 4 check script:** HEDGE critical — только `🚨 HEDGE` / `⚠️ HEDGE`; ORPHAN — `🛑 ORPHAN` (не матчить `hedge only` info).
+- **ManagerBot (v1.0.8):** Planned Restart Watchdog — RAM sustain + zombie HARD → штатный РЕ-СТАРТ; параметры на вкладке Watchdog; без unbounded коллекций.
 - **ManagerBot (v1.0.7):** отчёт БОТЫ — `ManagerBotLogMatch` (raw line + age); Heartbeat/сканер age по timestamp в raw-строке; версии PNL/SmScanner/SmExecutor — init по всему дневному логу + compiled fallback; эфемерный snapshot на команду; `File.ReadLines` без накопления; без static-коллекций/таймеров/event-подписок.
 - **ManagerBot (v1.0.6):** testable-логика в `ManagerBotSupportCore.cs` (unit-тесты без OsTrader); `ManagerBotSupport.cs` — только `ManagerBotsReportCollector` + `ServerMaster`/`BotPanel`; эфемерный `List` на Collect.
+- **safeMode trim память (v1.6.133):** `keepKeys` / leg snapshots — эфемерны на вызов; reuse `_lastAutoTrimUtc`; orphan `Delete()` освобождает вкладки без open legs; без новых instance Dictionary/таймеров/event-подписок.
 
 ### Антипаттерны (из production-инцидентов)
 
@@ -277,7 +280,7 @@ alwaysApply: false
 
 ## 19. Фаза 4 — paper-валидация (24 ч)
 
-Целевые версии: Scanner **v1.8.8**, PNL **v1.3.75**, Core **v1.6.89**, FundingSignals **v1.3.2**. Полный чеклист: `README_FundingCarryTradeBots.md` → «Фаза 4».
+Целевые версии: Scanner **v1.8.9**, PNL **v1.3.121**, Core **v1.6.133**, FundingSignals **v1.3.2**, ManagerBot **v1.0.8**. Полный чеклист: `README_FundingCarryTradeBots.md` → «Фаза 4».
 
 Скрипты: `Start-Phase4Validation.ps1` → `Run-Phase4HourlyMonitor.ps1` → `Invoke-Phase4FinalSummary.ps1`; чек: `Invoke-Phase4Check.ps1 -WriteReport` (tail **3000**, CSV **1 h**, `Find-LogMatch` init/settlement, heartbeat **<5 m**).
 

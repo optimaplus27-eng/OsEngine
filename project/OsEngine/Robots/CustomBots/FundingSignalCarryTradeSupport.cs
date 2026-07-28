@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.130";
+        public const string Version = "1.6.133";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -46,7 +46,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.118";
+        public const string Version = "1.3.121";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -1018,6 +1018,12 @@ namespace OsEngine.Robots.Arbitrage
 
         public static readonly TimeSpan DefaultAutoTrimThrottle = TimeSpan.FromMinutes(2);
 
+        /// <summary>
+        /// Periodic safeMode trim при open legs: pin + SecuritiesNames + безопасный orphan-delete
+        /// (без платформенного TryReLoadTabs).
+        /// </summary>
+        public static readonly TimeSpan DefaultPeriodicSafeModeTrimInterval = TimeSpan.FromMinutes(30);
+
         public static bool ShouldRunPendingAutoTrim(
             bool pending,
             bool hasOpenCarryLegs,
@@ -1044,6 +1050,68 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return true;
+        }
+
+        /// <summary>
+        /// Пока есть open/unowned ноги — full trim нельзя; при раздутом screener
+        /// разрешаем периодический safeMode (pin + SecuritiesNames + safe orphan-delete).
+        /// </summary>
+        public static bool ShouldRunPeriodicSafeModeTrim(
+            int screenerTabCount,
+            bool hasOpenCarryLegs,
+            bool hasUnownedCarryLegs,
+            DateTime lastTrimUtc,
+            DateTime nowUtc,
+            TimeSpan interval,
+            int tabThreshold = DefaultLargeScreenerTabThreshold)
+        {
+            if (!hasOpenCarryLegs && !hasUnownedCarryLegs)
+            {
+                return false;
+            }
+
+            if (screenerTabCount <= tabThreshold)
+            {
+                return false;
+            }
+
+            if (interval > TimeSpan.Zero
+                && lastTrimUtc.Year > 1970
+                && (nowUtc - lastTrimUtc) < interval)
+            {
+                return false;
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// safeMode: не вызывать TryReLoadTabs — платформа всегда чистит Connector=null вкладки,
+        /// что при race может сорвать контроль open-ноги.
+        /// </summary>
+        public static bool ShouldReloadTabsDuringTrim(bool safeMode) => !safeMode;
+
+        /// <summary>
+        /// Решение: оставить вкладку при safeMode orphan-trim.
+        /// Open legs всегда keep; иначе keep только если security ещё в SecuritiesNames.
+        /// Connector=null без open legs — удаляем (мёртвая вкладка).
+        /// </summary>
+        public static bool ShouldKeepTabDuringSafeModeTrim(
+            bool tabHasOpenCarryLegs,
+            bool securityStillInSecuritiesNames,
+            bool connectorMissing)
+        {
+            if (tabHasOpenCarryLegs)
+            {
+                return true;
+            }
+
+            if (connectorMissing)
+            {
+                return false;
+            }
+
+            return securityStillInSecuritiesNames;
         }
     }
 
@@ -1104,6 +1172,92 @@ namespace OsEngine.Robots.Arbitrage
         public static string BuildLegKey(string uniqueComment, int positionNumber, bool isLong) =>
             (uniqueComment ?? string.Empty).Trim() + "|" + positionNumber + "|" + (isLong ? "L" : "S");
 
+        /// <summary>
+        /// Connector symbol относится к монете из comment (защита от путаницы цен/символов).
+        /// </summary>
+        public static bool ConnectorMatchesPairCoin(string pairCoin, string connectorSymbol)
+        {
+            if (string.IsNullOrWhiteSpace(pairCoin) || string.IsNullOrWhiteSpace(connectorSymbol))
+            {
+                return false;
+            }
+
+            string coin = pairCoin.Trim();
+            string symbol = connectorSymbol.Trim();
+            if (symbol == "?" || coin == "?")
+            {
+                return false;
+            }
+
+            string baseFromSymbol = CoinNameNormalizer.GetBaseCoinName(symbol, string.Empty);
+            if (string.Equals(coin, baseFromSymbol, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            // PERP/SWAP суффиксы без списка: TLMUSDT_UMCBL / TLM-USDT-SWAP
+            return symbol.StartsWith(coin, StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static bool TryGetUnsafeOpenLegReason(
+            CarryTradeTrimLegSnapshotEntry entry,
+            out string reason)
+        {
+            reason = string.Empty;
+            if (string.IsNullOrWhiteSpace(entry.ConnectorSymbol) || entry.ConnectorSymbol == "?")
+            {
+                reason = $"{entry.PairCoin} pos#{entry.PositionNumber}: connector missing";
+                return true;
+            }
+
+            if (!ConnectorMatchesPairCoin(entry.PairCoin, entry.ConnectorSymbol))
+            {
+                reason =
+                    $"{entry.PairCoin} pos#{entry.PositionNumber}: coin≠conn ({entry.ConnectorSymbol})";
+                return true;
+            }
+
+            if (string.IsNullOrWhiteSpace(entry.UniqueComment))
+            {
+                reason = $"{entry.PairCoin} pos#{entry.PositionNumber}: empty comment";
+                return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Preflight для safeMode/periodic trim: все open legs должны иметь валидный
+        /// comment↔connector, иначе trim может усугубить путаницу символов/цен.
+        /// </summary>
+        public static bool IsSafeModeTrimPreflightOk(
+            IReadOnlyList<CarryTradeTrimLegSnapshotEntry> entries,
+            out string blockReason)
+        {
+            blockReason = string.Empty;
+            if (entries == null || entries.Count == 0)
+            {
+                return true;
+            }
+
+            var problems = new List<string>();
+            for (int i = 0; i < entries.Count; i++)
+            {
+                if (TryGetUnsafeOpenLegReason(entries[i], out string reason))
+                {
+                    problems.Add(reason);
+                }
+            }
+
+            if (problems.Count == 0)
+            {
+                return true;
+            }
+
+            blockReason = string.Join("; ", problems);
+            return false;
+        }
+
         public static bool HasBindingDrift(
             CarryTradeTrimLegSnapshotEntry before,
             CarryTradeTrimLegSnapshotEntry after)
@@ -1113,7 +1267,8 @@ namespace OsEngine.Robots.Arbitrage
                 || !string.Equals(before.UniqueComment, after.UniqueComment, StringComparison.Ordinal)
                 || before.PositionNumber != after.PositionNumber
                 || before.IsLong != after.IsLong
-                || !string.Equals(before.ScreenerName, after.ScreenerName, StringComparison.OrdinalIgnoreCase);
+                || !string.Equals(before.ScreenerName, after.ScreenerName, StringComparison.OrdinalIgnoreCase)
+                || !ConnectorMatchesPairCoin(after.PairCoin, after.ConnectorSymbol);
         }
 
         public static string FormatPhaseLog(string phase, IReadOnlyList<CarryTradeTrimLegSnapshotEntry> entries)

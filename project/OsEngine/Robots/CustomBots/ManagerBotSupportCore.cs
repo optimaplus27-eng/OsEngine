@@ -14,7 +14,7 @@ namespace OsEngine.Robots.Management
 {
     public static class ManagerBotVersion
     {
-        public const string Version = "1.0.7";
+        public const string Version = "1.0.8";
         public const string BotName = "ManagerBot";
         public const string LogName = "ManagerBot";
     }
@@ -1553,6 +1553,229 @@ namespace OsEngine.Robots.Management
             }
 
             return string.Join(", ", parts);
+        }
+    }
+
+    /// <summary>
+    /// Причина планового рестарта OsEngine (память / zombie Connect).
+    /// </summary>
+    public enum ManagerPlannedRestartReason
+    {
+        None = 0,
+        Memory = 1,
+        ZombieConnect = 2
+    }
+
+    /// <summary>
+    /// Чистая логика watchdog планового рестарта: порог RAM (sustain) и частота HARD zombie Connect.
+    /// </summary>
+    public static class ManagerPlannedRestartLogic
+    {
+        public const int DefaultMemoryThresholdMb = 2000;
+        public const int DefaultMemorySustainMin = 10;
+        public const int DefaultZombieHardThreshold = 6;
+        public const int DefaultZombieWindowMin = 30;
+        public const int DefaultMinUptimeMin = 20;
+        public const int DefaultProbeIntervalSec = 60;
+        public const int DefaultLogTailLines = 4000;
+
+        public static bool IsMemoryBreached(long workingSetMb, int thresholdMb) =>
+            thresholdMb > 0 && workingSetMb >= thresholdMb;
+
+        public static DateTime UpdateBreachSinceUtc(
+            bool currentlyBreached,
+            DateTime previousSinceUtc,
+            DateTime nowUtc)
+        {
+            if (!currentlyBreached)
+            {
+                return DateTime.MinValue;
+            }
+
+            return previousSinceUtc.Year > 1970 ? previousSinceUtc : nowUtc;
+        }
+
+        public static bool IsMemorySustainExceeded(
+            DateTime breachSinceUtc,
+            DateTime nowUtc,
+            int sustainMinutes)
+        {
+            if (breachSinceUtc.Year <= 1970 || sustainMinutes <= 0)
+            {
+                return false;
+            }
+
+            return (nowUtc - breachSinceUtc).TotalMinutes >= sustainMinutes;
+        }
+
+        public static bool CanConsiderRestart(
+            bool regimeOn,
+            bool watchdogOn,
+            bool actionInProgress,
+            TimeSpan processUptime,
+            int minUptimeMinutes)
+        {
+            if (!regimeOn || !watchdogOn || actionInProgress)
+            {
+                return false;
+            }
+
+            if (minUptimeMinutes > 0 && processUptime.TotalMinutes < minUptimeMinutes)
+            {
+                return false;
+            }
+
+            return true;
+        }
+
+        public static ManagerPlannedRestartReason Evaluate(
+            bool regimeOn,
+            bool watchdogOn,
+            bool actionInProgress,
+            TimeSpan processUptime,
+            int minUptimeMinutes,
+            long workingSetMb,
+            int memoryThresholdMb,
+            DateTime memoryBreachSinceUtc,
+            DateTime nowUtc,
+            int memorySustainMinutes,
+            int zombieHardCountInWindow,
+            int zombieHardThreshold)
+        {
+            if (!CanConsiderRestart(
+                    regimeOn,
+                    watchdogOn,
+                    actionInProgress,
+                    processUptime,
+                    minUptimeMinutes))
+            {
+                return ManagerPlannedRestartReason.None;
+            }
+
+            if (IsMemoryBreached(workingSetMb, memoryThresholdMb)
+                && IsMemorySustainExceeded(memoryBreachSinceUtc, nowUtc, memorySustainMinutes))
+            {
+                return ManagerPlannedRestartReason.Memory;
+            }
+
+            if (zombieHardThreshold > 0 && zombieHardCountInWindow >= zombieHardThreshold)
+            {
+                return ManagerPlannedRestartReason.ZombieConnect;
+            }
+
+            return ManagerPlannedRestartReason.None;
+        }
+
+        public static bool IsZombieHardReconnectLine(string line)
+        {
+            if (string.IsNullOrWhiteSpace(line))
+            {
+                return false;
+            }
+
+            if (line.IndexOf("zombie Connect", StringComparison.OrdinalIgnoreCase) < 0)
+            {
+                return false;
+            }
+
+            return line.IndexOf("HARD", StringComparison.OrdinalIgnoreCase) >= 0
+                   || line.IndexOf("StopServer", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        public static int CountZombieHardInWindow(
+            IEnumerable<string> lines,
+            double maxAgeMinutes,
+            Func<string, double?> getAgeMinutes)
+        {
+            if (lines == null || getAgeMinutes == null || maxAgeMinutes < 0)
+            {
+                return 0;
+            }
+
+            int count = 0;
+            foreach (string line in lines)
+            {
+                if (!IsZombieHardReconnectLine(line))
+                {
+                    continue;
+                }
+
+                double? age = getAgeMinutes(line);
+                if (age.HasValue && age.Value >= 0 && age.Value <= maxAgeMinutes)
+                {
+                    count++;
+                }
+            }
+
+            return count;
+        }
+
+        public static int CountZombieHardInLogFile(string logPath, int tailLines, double maxAgeMinutes)
+        {
+            if (string.IsNullOrWhiteSpace(logPath) || !File.Exists(logPath))
+            {
+                return 0;
+            }
+
+            try
+            {
+                int take = Math.Max(100, tailLines);
+                IEnumerable<string> lines = File.ReadLines(logPath).TakeLast(take);
+                return CountZombieHardInWindow(lines, maxAgeMinutes, ManagerBotLogProbe.GetLineAgeMinutes);
+            }
+            catch
+            {
+                return 0;
+            }
+        }
+
+        public static int CountZombieHardInLogDirectory(
+            string logDirectory,
+            DateTime nowLocal,
+            int tailLinesPerFile,
+            double maxAgeMinutes)
+        {
+            if (string.IsNullOrWhiteSpace(logDirectory) || !Directory.Exists(logDirectory))
+            {
+                return 0;
+            }
+
+            string dayStamp = $"{nowLocal.Year}_{nowLocal.Month}_{nowLocal.Day}";
+            string[] patterns =
+            {
+                $"PricePNLLog_{dayStamp}.txt",
+                $"BasisSpreadBotLog_{dayStamp}.txt"
+            };
+
+            int total = 0;
+            for (int i = 0; i < patterns.Length; i++)
+            {
+                string path = Path.Combine(logDirectory, patterns[i]);
+                total += CountZombieHardInLogFile(path, tailLinesPerFile, maxAgeMinutes);
+            }
+
+            return total;
+        }
+
+        public static string FormatTriggerMessage(
+            ManagerPlannedRestartReason reason,
+            long workingSetMb,
+            int memoryThresholdMb,
+            int memorySustainMinutes,
+            int zombieHardCount,
+            int zombieHardThreshold,
+            int zombieWindowMinutes)
+        {
+            return reason switch
+            {
+                ManagerPlannedRestartReason.Memory =>
+                    $"🩺 Плановый рестарт: память WorkingSet {workingSetMb} MB ≥ {memoryThresholdMb} MB " +
+                    $"уже ≥ {memorySustainMinutes} мин",
+                ManagerPlannedRestartReason.ZombieConnect =>
+                    $"🩺 Плановый рестарт: zombie Connect HARD ×{zombieHardCount} " +
+                    $"(порог {zombieHardThreshold} за {zombieWindowMinutes} мин)",
+                _ => "🩺 Плановый рестарт"
+            };
         }
     }
 }

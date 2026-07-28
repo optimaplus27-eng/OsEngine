@@ -18,15 +18,131 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.130", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.131", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.118", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.119", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
+    }
+
+    [Fact]
+    public void BasisBotVersion_IsSet()
+    {
+        Assert.Equal("1.0.0", FundingSignalBasisBotVersion.Version);
+        Assert.Equal("FundingSignalBasisSpreadBot", FundingSignalBasisBotVersion.BotName);
+    }
+
+    [Fact]
+    public void BasisSpread_SignedAndGarbage()
+    {
+        // ask 101, bid 100 → adverse signed ≈ -0.995%
+        decimal signed = CarryTradeBasisSpreadLogic.CalculateSignedBasisPct(101m, 100m);
+        Assert.True(signed < 0m);
+        Assert.True(CarryTradeBasisSpreadLogic.IsAdverseBasis(101m, 100m));
+        Assert.False(CarryTradeBasisSpreadLogic.IsGarbageBasis(Math.Abs(signed), 8m));
+        Assert.True(CarryTradeBasisSpreadLogic.IsGarbageBasis(199m, 8m));
+    }
+
+    [Fact]
+    public void BasisSpread_ShouldEnter_RequiresFavorableMin()
+    {
+        Assert.False(CarryTradeBasisSpreadLogic.ShouldEnterBasis(
+            askLong: 101m, bidShort: 100m, minBasisPct: 0.15m, maxSanityPct: 8m,
+            out _, out string blockAdv));
+        Assert.Contains("Min Basis", blockAdv, StringComparison.OrdinalIgnoreCase);
+
+        // favorable ~0.995%
+        Assert.True(CarryTradeBasisSpreadLogic.ShouldEnterBasis(
+            askLong: 100m, bidShort: 101m, minBasisPct: 0.15m, maxSanityPct: 8m,
+            out decimal signed, out _));
+        Assert.True(signed > 0.15m);
+
+        Assert.False(CarryTradeBasisSpreadLogic.ShouldEnterBasis(
+            askLong: 100m, bidShort: 300m, minBasisPct: 0.15m, maxSanityPct: 8m,
+            out _, out string garbage));
+        Assert.Contains("garbage", garbage, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void BasisSpread_NetEdge_FundingAsTax()
+    {
+        // basis +1%, funding −0.3%, fees 0.2% → net 0.5%
+        decimal net = CarryTradeBasisSpreadLogic.CalculateNetBasisEdgePct(1.0m, -0.3m, 0.2m);
+        Assert.Equal(0.5m, net);
+    }
+
+    [Fact]
+    public void BasisSpread_ShouldClose_OnConvergenceAndStop()
+    {
+        Assert.True(CarryTradeBasisSpreadLogic.ShouldCloseBasisPosition(
+            signedBasisPctNow: 0.02m,
+            exitBasisPct: 0.05m,
+            pnlTradingUsdt: 0m,
+            minTradingProfitUsdt: 0.01m,
+            holdMinutes: 10m,
+            maxHoldMinutes: 120m,
+            stopAbsBasisPct: 3m,
+            out string reasonConv));
+        Assert.Contains("converged", reasonConv, StringComparison.OrdinalIgnoreCase);
+
+        Assert.True(CarryTradeBasisSpreadLogic.ShouldCloseBasisPosition(
+            signedBasisPctNow: -3.5m,
+            exitBasisPct: 0.05m,
+            pnlTradingUsdt: 0m,
+            minTradingProfitUsdt: 0.01m,
+            holdMinutes: 10m,
+            maxHoldMinutes: 120m,
+            stopAbsBasisPct: 3m,
+            out string reasonStop));
+        Assert.Contains("stop", reasonStop, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void BasisShadow_BuildSkipRow_CounterfactualPriceOrient()
+    {
+        var row = CarryTradeBasisShadowStore.BuildSkipRow(
+            coin: "GWEI",
+            longEx: "bybit",
+            shortEx: "bitget",
+            askLong: 0.024m,
+            bidShort: 0.0237m,
+            bidLong: 0.02395m,
+            askShort: 0.02375m,
+            fundingLongOsEngine: 0.0001m,
+            fundingShortOsEngine: 0.0005m,
+            volume: 1m,
+            commissionLongFraction: 0.001m,
+            commissionShortFraction: 0.001m,
+            includeShortFunding: true,
+            filterLimitPct: 1.0m,
+            maxSanityPct: 8m,
+            targetFundingUtc: "2026-07-26 04:00:00",
+            eventUtc: DateTime.UtcNow);
+
+        Assert.Equal("GWEI", row.Coin);
+        Assert.True(row.PriceSpreadAbsPct > 1.0m);
+        Assert.True(row.SignedBasisPct < 0m);
+        // After swap, price-orient basis should flip toward favorable
+        Assert.True(row.PriceOrientBasisPct > row.SignedBasisPct);
+        Assert.False(row.IsGarbage);
+    }
+
+    [Fact]
+    public void BasisShadow_Throttle_RespectsInterval()
+    {
+        var map = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        var sync = new object();
+        DateTime t0 = DateTime.UtcNow;
+        Assert.True(CarryTradeBasisShadowThrottle.ShouldLog(
+            map, sync, "AAA", TimeSpan.FromMinutes(5), t0, TimeSpan.FromHours(6)));
+        Assert.False(CarryTradeBasisShadowThrottle.ShouldLog(
+            map, sync, "AAA", TimeSpan.FromMinutes(5), t0.AddMinutes(1), TimeSpan.FromHours(6)));
+        Assert.True(CarryTradeBasisShadowThrottle.ShouldLog(
+            map, sync, "AAA", TimeSpan.FromMinutes(5), t0.AddMinutes(6), TimeSpan.FromHours(6)));
     }
 
     [Fact]
@@ -1199,6 +1315,106 @@ public class FundingSignalCarryTradeSupportTests
             lastAutoTrimUtc: now.AddMinutes(-3),
             nowUtc: now,
             throttle: TimeSpan.FromMinutes(2)));
+    }
+
+    [Fact]
+    public void ScreenerTrim_PeriodicSafeMode_OnlyWithOpenLegsAndLargeScreener()
+    {
+        DateTime now = new DateTime(2026, 7, 28, 4, 0, 0, DateTimeKind.Utc);
+        Assert.False(CarryTradeScreenerTrimLogic.ShouldRunPeriodicSafeModeTrim(
+            screenerTabCount: 800,
+            hasOpenCarryLegs: false,
+            hasUnownedCarryLegs: false,
+            lastTrimUtc: DateTime.MinValue,
+            nowUtc: now,
+            interval: TimeSpan.FromMinutes(30)));
+        Assert.False(CarryTradeScreenerTrimLogic.ShouldRunPeriodicSafeModeTrim(
+            screenerTabCount: 400,
+            hasOpenCarryLegs: true,
+            hasUnownedCarryLegs: false,
+            lastTrimUtc: DateTime.MinValue,
+            nowUtc: now,
+            interval: TimeSpan.FromMinutes(30)));
+        Assert.True(CarryTradeScreenerTrimLogic.ShouldRunPeriodicSafeModeTrim(
+            screenerTabCount: 800,
+            hasOpenCarryLegs: true,
+            hasUnownedCarryLegs: false,
+            lastTrimUtc: DateTime.MinValue,
+            nowUtc: now,
+            interval: TimeSpan.FromMinutes(30)));
+        Assert.False(CarryTradeScreenerTrimLogic.ShouldRunPeriodicSafeModeTrim(
+            screenerTabCount: 800,
+            hasOpenCarryLegs: true,
+            hasUnownedCarryLegs: false,
+            lastTrimUtc: now.AddMinutes(-10),
+            nowUtc: now,
+            interval: TimeSpan.FromMinutes(30)));
+        Assert.True(CarryTradeScreenerTrimLogic.ShouldRunPeriodicSafeModeTrim(
+            screenerTabCount: 800,
+            hasOpenCarryLegs: false,
+            hasUnownedCarryLegs: true,
+            lastTrimUtc: now.AddMinutes(-45),
+            nowUtc: now,
+            interval: TimeSpan.FromMinutes(30)));
+        Assert.False(CarryTradeScreenerTrimLogic.ShouldReloadTabsDuringTrim(safeMode: true));
+        Assert.True(CarryTradeScreenerTrimLogic.ShouldReloadTabsDuringTrim(safeMode: false));
+    }
+
+    [Fact]
+    public void ScreenerTrim_SafeMode_KeepsOpenLegsDropsOrphans()
+    {
+        // open leg — всегда keep
+        Assert.True(CarryTradeScreenerTrimLogic.ShouldKeepTabDuringSafeModeTrim(
+            tabHasOpenCarryLegs: true,
+            securityStillInSecuritiesNames: false,
+            connectorMissing: false));
+        Assert.True(CarryTradeScreenerTrimLogic.ShouldKeepTabDuringSafeModeTrim(
+            tabHasOpenCarryLegs: true,
+            securityStillInSecuritiesNames: false,
+            connectorMissing: true));
+
+        // active security без ног — keep
+        Assert.True(CarryTradeScreenerTrimLogic.ShouldKeepTabDuringSafeModeTrim(
+            tabHasOpenCarryLegs: false,
+            securityStillInSecuritiesNames: true,
+            connectorMissing: false));
+
+        // orphan (security уже вырезан) — drop
+        Assert.False(CarryTradeScreenerTrimLogic.ShouldKeepTabDuringSafeModeTrim(
+            tabHasOpenCarryLegs: false,
+            securityStillInSecuritiesNames: false,
+            connectorMissing: false));
+
+        // мёртвая вкладка Connector=null без ног — drop
+        Assert.False(CarryTradeScreenerTrimLogic.ShouldKeepTabDuringSafeModeTrim(
+            tabHasOpenCarryLegs: false,
+            securityStillInSecuritiesNames: false,
+            connectorMissing: true));
+    }
+
+    [Fact]
+    public void TrimLegSnapshot_Preflight_BlocksCoinConnectorMismatch()
+    {
+        var ok = new CarryTradeTrimLegSnapshotEntry(
+            "TLM_1|1|L", "tab0", 1, "TLM", 1, true,
+            "TLM_1", "TLMUSDT", 1m, 1.1m, 1m, true);
+        var badConn = new CarryTradeTrimLegSnapshotEntry(
+            "TLM_1|1|L", "tab0", 1, "TLM", 1, true,
+            "TLM_1", "BTCUSDT", 1m, 1.1m, 1m, true);
+        var missing = new CarryTradeTrimLegSnapshotEntry(
+            "TLM_1|1|L", "tab0", 1, "TLM", 1, true,
+            "TLM_1", "?", 0m, 0m, 0m, false);
+
+        Assert.True(CarryTradeTrimLegSnapshotLogic.ConnectorMatchesPairCoin("TLM", "TLMUSDT"));
+        Assert.False(CarryTradeTrimLegSnapshotLogic.ConnectorMatchesPairCoin("TLM", "BTCUSDT"));
+        Assert.True(CarryTradeTrimLegSnapshotLogic.IsSafeModeTrimPreflightOk(new[] { ok }, out _));
+        Assert.False(CarryTradeTrimLegSnapshotLogic.IsSafeModeTrimPreflightOk(
+            new[] { badConn }, out string reasonMismatch));
+        Assert.Contains("coin≠conn", reasonMismatch);
+        Assert.False(CarryTradeTrimLegSnapshotLogic.IsSafeModeTrimPreflightOk(
+            new[] { missing }, out string reasonMissing));
+        Assert.Contains("connector missing", reasonMissing);
+        Assert.True(CarryTradeTrimLegSnapshotLogic.HasBindingDrift(ok, badConn));
     }
 
     [Fact]
