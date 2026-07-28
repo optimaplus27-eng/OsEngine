@@ -5,8 +5,8 @@ Date: 2026-07-28
 
 Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.136
 
-Changes: v1.3.124 — core v1.6.136: open-window L/S только CSV/hub; soft depth-gate `Min Book Depth Cover (×)`; auto-volume `Auto Volume Free %`. Память: чисто — StrategyParameter + helpers, без новых коллекций.
-Changes: v1.3.123 — core v1.6.135: Max Hold (hours, default 24, 0=off) + Dead Book Force Close (min, default 60, 0=off) в HOLD/open — защита от вечного HOLD при плюсовом funding / мёртвом стакане (кейс TLM 25–28.07). ExitKind MaxHold / ForcePriceUnknown. Память: reuse `_armedExitDiagnostics.PriceUnknownSinceUtc` в HOLD; без новых коллекций/таймеров.
+Changes: v1.3.124 — core v1.6.136: open-window L/S только CSV/hub; soft depth-gate `Min Book Depth Cover (×)`; auto-volume `Auto Volume Free %`. [Проверка памяти: чисто — StrategyParameter + helpers; без новых коллекций.]
+Changes: v1.3.123 — core v1.6.135: Max Hold (hours, default 24, 0=off) + Dead Book Force Close (min, default 60, 0=off) в HOLD/open — защита от вечного HOLD при плюсовом funding / мёртвом стакане (кейс TLM 25–28.07). ExitKind MaxHold / ForcePriceUnknown. [Проверка памяти: чисто — reuse `_armedExitDiagnostics.PriceUnknownSinceUtc` в HOLD; без новых коллекций/таймеров.]
 Changes: v1.3.122 — core v1.6.134: явная диагностика Bybit OpeningFail (Comment←retMsg) + блоклист ноги 24ч при 110126 agreement. [Проверка памяти: чисто — +2 Dictionary на shared, prune по expiry; без неограниченного роста.]
 Changes: v1.3.121 — core v1.6.133: safeMode orphan-delete без TryReLoadTabs (open-leg tabs keep). Память: эфемерный HashSet на вызов.
 Changes: v1.3.120 — core v1.6.132: periodic safeMode trim при open legs (tabs>500, 30 мин) без TryReLoadTabs; preflight coin↔connector; binding-drift abort/re-wire. Память: без новых коллекций.

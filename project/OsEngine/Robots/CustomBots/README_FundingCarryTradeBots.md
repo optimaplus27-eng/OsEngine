@@ -814,7 +814,13 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 2. **Soft depth-gate:** UI `Min Book Depth Cover (×)` default **3** (0=выкл). Перед ордером `MeasurePairDepth` → skip если cover &lt; k на любой ноге с данными стакана; нет стакана → fail-open.
 3. **Auto-volume:** UI `Auto Volume Free %` default **40** (0=выкл). `notional = min(UI Volume, floor(min(freeLong,freeShort)×frac))` — бедная нога; лог `📉 auto-volume notional …`.
 
-> **Память:** чисто — 2 StrategyParameter + stateless `CarryTradeBookDepthGateLogic` / `CarryTradeAutoVolumeLogic`; без новых коллекций/таймеров.
+> **Память:** чисто — 2 StrategyParameter + stateless `CarryTradeBookDepthGateLogic` / `CarryTradeAutoVolumeLogic`; `MeasurePairDepth`/`TryGetFreeUsdt` — эфемерные списки на вызов; без новых коллекций/таймеров/event-подписок. **Проверка памяти (finalize): чисто.**
+
+### Carry v1.6.135 / PNL v1.3.123 (2026-07-28) — Max Hold + Dead Book force-close
+
+Залипший HOLD (TLM 25–28.07): funding ≥0 → вечное держание. UI `Max Hold (hours)` default **24** (0=off) от `EntryTime`; `Dead Book Force Close (min)` default **60** (0=off) при пустом ask/bid в HOLD.
+
+> **Память:** чисто — reuse `_armedExitDiagnostics.PriceUnknownSinceUtc` + prune; без новых коллекций/таймеров.
 
 ### Carry v1.6.134 / PNL v1.3.122 (2026-07-28) — Bybit OpeningFail: диагностика + блоклист agreement
 
