@@ -145,6 +145,7 @@ namespace OsEngine.Market.Servers.BitGet.BitGetFutures
                 RestRequest requestRest = new RestRequest(requestStr, Method.GET);
 
                 RestClient client = new RestClient(BaseUrl);
+                client.Timeout = 15000;
 
                 if (_myProxy != null)
                 {
@@ -1315,8 +1316,18 @@ namespace OsEngine.Market.Servers.BitGet.BitGetFutures
             lock (_socketActivateLocker)
             {
 
-                if (_webSocketPrivate == null
-                    || _webSocketPrivate.ReadyState != WebSocketState.Open)
+                if (_webSocketPrivate == null)
+                {
+                    // Private ещё создаётся — не рвём сессию (гонка Opened public до Open private).
+                    return;
+                }
+
+                if (_webSocketPrivate.ReadyState == WebSocketState.Connecting)
+                {
+                    return;
+                }
+
+                if (_webSocketPrivate.ReadyState != WebSocketState.Open)
                 {
                     Disconnect();
                     return;
@@ -1324,14 +1335,22 @@ namespace OsEngine.Market.Servers.BitGet.BitGetFutures
 
                 if (_webSocketPublic.Count == 0)
                 {
-                    Disconnect();
                     return;
                 }
 
                 WebSocket webSocketPublic = _webSocketPublic[0];
 
-                if (webSocketPublic == null
-                    || webSocketPublic?.ReadyState != WebSocketState.Open)
+                if (webSocketPublic == null)
+                {
+                    return;
+                }
+
+                if (webSocketPublic.ReadyState == WebSocketState.Connecting)
+                {
+                    return;
+                }
+
+                if (webSocketPublic.ReadyState != WebSocketState.Open)
                 {
                     Disconnect();
                     return;

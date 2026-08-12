@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.137";
+        public const string Version = "1.6.138";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -46,7 +46,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.126";
+        public const string Version = "1.3.127";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -7274,6 +7274,12 @@ namespace OsEngine.Robots.Arbitrage
         public static readonly TimeSpan SoftToHardGrace = TimeSpan.FromMinutes(3);
         public static readonly TimeSpan HardReconnectThrottle = TimeSpan.FromMinutes(10);
         public static readonly TimeSpan StartServerThrottle = TimeSpan.FromMinutes(2);
+        /// <summary>
+        /// Сколько Disconnect держать после soft StartServer, прежде чем эскалировать в
+        /// Stop→Start. Soft StartServer при уже `_serverStatusNeed=Connect` был no-op —
+        /// hung reconnect (BitGet 09.08) не поднимался сутками.
+        /// </summary>
+        public static readonly TimeSpan DisconnectHardGrace = TimeSpan.FromMinutes(5);
         public static readonly TimeSpan UserAlertThrottle = TimeSpan.FromMinutes(30);
         public const int DefaultMinStaleWarmTabs = 2;
 
@@ -7342,6 +7348,21 @@ namespace OsEngine.Robots.Arbitrage
             return (nowUtc - lastProbeUtc) >= throttle;
         }
 
+        public static DateTime UpdateDisconnectSince(
+            bool serverConnected,
+            DateTime previousDisconnectSinceUtc,
+            DateTime nowUtc)
+        {
+            if (serverConnected)
+            {
+                return DateTime.MinValue;
+            }
+
+            return previousDisconnectSinceUtc.Year > 1970
+                ? previousDisconnectSinceUtc
+                : nowUtc;
+        }
+
         public static ExchangeHealthAction DecideAction(
             bool watchdogEnabled,
             bool serverConnected,
@@ -7354,7 +7375,9 @@ namespace OsEngine.Robots.Arbitrage
             TimeSpan unhealthyBeforeSoft,
             TimeSpan softToHardGrace,
             TimeSpan hardReconnectThrottle,
-            TimeSpan startServerThrottle)
+            TimeSpan startServerThrottle,
+            DateTime disconnectSinceUtc = default,
+            TimeSpan disconnectHardGrace = default)
         {
             if (!watchdogEnabled)
             {
@@ -7363,6 +7386,22 @@ namespace OsEngine.Robots.Arbitrage
 
             if (!serverConnected)
             {
+                if (disconnectHardGrace <= TimeSpan.Zero)
+                {
+                    disconnectHardGrace = DisconnectHardGrace;
+                }
+
+                bool hardThrottleOk = lastHardReconnectUtc.Year <= 1970
+                    || hardReconnectThrottle <= TimeSpan.Zero
+                    || (nowUtc - lastHardReconnectUtc) >= hardReconnectThrottle;
+
+                if (hardThrottleOk
+                    && disconnectSinceUtc.Year > 1970
+                    && (nowUtc - disconnectSinceUtc) >= disconnectHardGrace)
+                {
+                    return ExchangeHealthAction.HardReconnectServer;
+                }
+
                 if (lastStartServerUtc.Year > 1970
                     && startServerThrottle > TimeSpan.Zero
                     && (nowUtc - lastStartServerUtc) < startServerThrottle)

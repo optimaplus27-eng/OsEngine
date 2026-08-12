@@ -1308,6 +1308,16 @@ namespace OsEngine.OsTrader.Panels.Tab
             newTab.CommissionValue = CommissionValue;
             newTab.IsCreatedByScreener = true;
 
+            if (StartProgram == StartProgram.IsOsTrader
+                && newTab._journal != null
+                && !string.IsNullOrWhiteSpace(sec.SecurityName))
+            {
+                OsEngine.Journal.Internal.ScreenerJournalArchive.TryRestoreIntoJournal(
+                    newTab._journal,
+                    nameStart,
+                    sec.SecurityName);
+            }
+
             curTabs.Add(newTab);
 
             SubscribeOnTab(newTab);

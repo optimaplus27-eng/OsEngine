@@ -83,6 +83,8 @@ namespace OsEngine.Robots.Arbitrage
             new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, DateTime> _exchangeLastStartServerUtc =
             new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, DateTime> _exchangeDisconnectSinceUtc =
+            new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, DateTime> _exchangeLastHealthAlertUtc =
             new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<BotTabSimple, string> _tabWarmReasons = new Dictionary<BotTabSimple, string>();
@@ -4036,6 +4038,20 @@ namespace OsEngine.Robots.Arbitrage
                     _exchangeUnhealthySinceUtc.Remove(exchangeId);
                 }
 
+                _exchangeDisconnectSinceUtc.TryGetValue(exchangeId, out DateTime prevDisconnectSince);
+                DateTime disconnectSince = CarryTradeExchangeHealthLogic.UpdateDisconnectSince(
+                    connected,
+                    prevDisconnectSince,
+                    now);
+                if (disconnectSince.Year > 1970)
+                {
+                    _exchangeDisconnectSinceUtc[exchangeId] = disconnectSince;
+                }
+                else
+                {
+                    _exchangeDisconnectSinceUtc.Remove(exchangeId);
+                }
+
                 _exchangeLastSoftWakeUtc.TryGetValue(exchangeId, out DateTime lastSoft);
                 _exchangeLastHardReconnectUtc.TryGetValue(exchangeId, out DateTime lastHard);
                 _exchangeLastStartServerUtc.TryGetValue(exchangeId, out DateTime lastStart);
@@ -4052,7 +4068,9 @@ namespace OsEngine.Robots.Arbitrage
                     unhealthyBeforeSoft: CarryTradeExchangeHealthLogic.UnhealthyBeforeSoft,
                     softToHardGrace: CarryTradeExchangeHealthLogic.SoftToHardGrace,
                     hardReconnectThrottle: CarryTradeExchangeHealthLogic.HardReconnectThrottle,
-                    startServerThrottle: CarryTradeExchangeHealthLogic.StartServerThrottle);
+                    startServerThrottle: CarryTradeExchangeHealthLogic.StartServerThrottle,
+                    disconnectSinceUtc: disconnectSince,
+                    disconnectHardGrace: CarryTradeExchangeHealthLogic.DisconnectHardGrace);
 
                 if (action == ExchangeHealthAction.None)
                 {
@@ -4093,15 +4111,19 @@ namespace OsEngine.Robots.Arbitrage
                             // Следующий soft снова возможен после нового unhealthy-цикла.
                             _exchangeLastSoftWakeUtc.Remove(exchangeId);
                             _exchangeUnhealthySinceUtc[exchangeId] = now;
+                            // Сброс disconnect-таймера: иначе HardReconnect спамится каждые HardThrottle.
+                            _exchangeDisconnectSinceUtc[exchangeId] = now;
+                            string hardReason = connected
+                                ? $"zombie Connect, stale={staleWarm}/{eventsOn}"
+                                : $"prolonged Disconnect ≥{CarryTradeExchangeHealthLogic.DisconnectHardGrace.TotalMinutes:F0}м";
                             _bot.SendBotLog(
                                 $"🩺 Exchange health [{exchangeId}]: HARD StopServer→StartServer" +
-                                $" (zombie Connect, stale={staleWarm}/{eventsOn})",
+                                $" ({hardReason})",
                                 LogMessageType.System);
                             MaybeAlertExchangeHealth(
                                 exchangeId,
                                 now,
-                                $"Exchange health [{exchangeId}]: HARD reconnect " +
-                                $"(zombie Connect, stale warm {staleWarm}/{eventsOn})");
+                                $"Exchange health [{exchangeId}]: HARD reconnect ({hardReason})");
                             break;
                     }
                 }
@@ -4224,6 +4246,8 @@ namespace OsEngine.Robots.Arbitrage
             Prune(_exchangeLastHealthAlertUtc, nowUtc);
             // unhealthySince очищается при healthy; prune остаток.
             Prune(_exchangeUnhealthySinceUtc, nowUtc);
+            // disconnectSince НЕ age-prune: иначе после 24ч Disconnect снова soft StartServer
+            // вместо HardReconnect. Карта ограничена ~числом бирж; сброс при Connect.
         }
 
         public void RebuildTabCaches()

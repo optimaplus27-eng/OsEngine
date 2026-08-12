@@ -1137,6 +1137,44 @@ public class FundingSignalCarryTradeSupportTests
             hardReconnectThrottle: TimeSpan.FromMinutes(10),
             startServerThrottle: TimeSpan.FromMinutes(2)));
 
+        // Prolonged Disconnect: soft StartServer already tried → escalate Stop→Start
+        Assert.Equal(ExchangeHealthAction.HardReconnectServer, CarryTradeExchangeHealthLogic.DecideAction(
+            watchdogEnabled: true,
+            serverConnected: false,
+            isUnhealthy: false,
+            unhealthySinceUtc: DateTime.MinValue,
+            lastSoftWakeUtc: DateTime.MinValue,
+            lastHardReconnectUtc: DateTime.MinValue,
+            lastStartServerUtc: t0,
+            nowUtc: t0.AddMinutes(5),
+            unhealthyBeforeSoft: TimeSpan.FromMinutes(2),
+            softToHardGrace: TimeSpan.FromMinutes(3),
+            hardReconnectThrottle: TimeSpan.FromMinutes(10),
+            startServerThrottle: TimeSpan.FromMinutes(2),
+            disconnectSinceUtc: t0,
+            disconnectHardGrace: TimeSpan.FromMinutes(5)));
+
+        Assert.Equal(ExchangeHealthAction.StartServer, CarryTradeExchangeHealthLogic.DecideAction(
+            watchdogEnabled: true,
+            serverConnected: false,
+            isUnhealthy: false,
+            unhealthySinceUtc: DateTime.MinValue,
+            lastSoftWakeUtc: DateTime.MinValue,
+            lastHardReconnectUtc: DateTime.MinValue,
+            lastStartServerUtc: DateTime.MinValue,
+            nowUtc: t0.AddMinutes(2),
+            unhealthyBeforeSoft: TimeSpan.FromMinutes(2),
+            softToHardGrace: TimeSpan.FromMinutes(3),
+            hardReconnectThrottle: TimeSpan.FromMinutes(10),
+            startServerThrottle: TimeSpan.FromMinutes(2),
+            disconnectSinceUtc: t0,
+            disconnectHardGrace: TimeSpan.FromMinutes(5)));
+
+        Assert.Equal(DateTime.MinValue, CarryTradeExchangeHealthLogic.UpdateDisconnectSince(
+            serverConnected: true, previousDisconnectSinceUtc: t0, nowUtc: t0.AddMinutes(1)));
+        Assert.Equal(t0, CarryTradeExchangeHealthLogic.UpdateDisconnectSince(
+            serverConnected: false, previousDisconnectSinceUtc: t0, nowUtc: t0.AddMinutes(1)));
+
         Assert.Equal(t0, CarryTradeExchangeHealthLogic.UpdateUnhealthySince(true, t0, t0.AddMinutes(5)));
         Assert.Equal(DateTime.MinValue, CarryTradeExchangeHealthLogic.UpdateUnhealthySince(false, t0, t0.AddMinutes(5)));
 

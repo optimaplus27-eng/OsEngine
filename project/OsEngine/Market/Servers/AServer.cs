@@ -877,6 +877,16 @@ namespace OsEngine.Market.Servers
 
             if (_serverStatusNeed == ServerConnectStatus.Connect)
             {
+                // Soft StartServer раньше был no-op, если need уже Connect. После WS-обрыва
+                // (BitGet 09.08 20:30) PrimeThreadArea мог зависнуть в Dispose/Connect — тогда
+                // Message8 больше не писался сутками, а watchdog слал StartServer впустую.
+                // Если факт Disconnect и прошло ≥120с с последней попытки — поторапливаем цикл.
+                if (ServerStatus != ServerConnectStatus.Connect
+                    && LastStartServerTime.AddSeconds(120) < DateTime.Now)
+                {
+                    LastStartServerTime = DateTime.Now.AddSeconds(-300);
+                }
+
                 return;
             }
 
@@ -1235,32 +1245,58 @@ namespace OsEngine.Market.Servers
                         }
 
                         SendLogMessage(OsLocalization.Market.Message8, LogMessageType.System);
-                        ServerRealization.Dispose();
-                        _subscribeSecurities.Clear();
 
-                        if (Portfolios != null &&
-                            Portfolios.Count != 0)
-                        {
-                            Portfolios.Clear();
-                        }
-
-                        DeleteCandleManager();
-
+                        // Dispose/Connect синхронно на reconnect-потоке. Если REST/WS CloseAsync
+                        // зависает (кейс BitGet 09.08), цикл молчит сутками без Message8.
+                        // Выносим в Task + timeout: поток PrimeThreadArea продолжает жить и ретраит.
+                        WebProxy connectProxy = null;
                         if (ServerPermission != null
                             && ServerPermission.IsSupports_ProxyFor_MultipleInstances)
                         {
-                            WebProxy proxy = GetProxy();
-
-                            if (proxy != null)
+                            connectProxy = GetProxy();
+                            if (connectProxy != null)
                             {
-                                SendLogMessage(OsLocalization.Market.Label173 + "\n" + proxy.Address, LogMessageType.System);
+                                SendLogMessage(OsLocalization.Market.Label173 + "\n" + connectProxy.Address, LogMessageType.System);
                             }
-
-                            ServerRealization.Connect(proxy);
                         }
-                        else
+
+                        Exception reconnectError = null;
+                        Task reconnectWork = Task.Run(() =>
                         {
-                            ServerRealization.Connect(null);
+                            try
+                            {
+                                ServerRealization.Dispose();
+                                _subscribeSecurities.Clear();
+
+                                if (Portfolios != null &&
+                                    Portfolios.Count != 0)
+                                {
+                                    Portfolios.Clear();
+                                }
+
+                                DeleteCandleManager();
+                                ServerRealization.Connect(connectProxy);
+                            }
+                            catch (Exception ex)
+                            {
+                                reconnectError = ex;
+                            }
+                        });
+
+                        if (!reconnectWork.Wait(TimeSpan.FromSeconds(60)))
+                        {
+                            SendLogMessage(
+                                "Reconnect Dispose/Connect timed out after 60s — will retry",
+                                LogMessageType.Error);
+                            LastStartServerTime = DateTime.Now;
+                            continue;
+                        }
+
+                        if (reconnectError != null)
+                        {
+                            SendLogMessage(
+                                "Reconnect Dispose/Connect error: " + reconnectError,
+                                LogMessageType.Error);
                         }
 
                         LastStartServerTime = DateTime.Now;

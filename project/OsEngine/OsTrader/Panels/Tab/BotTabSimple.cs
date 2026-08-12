@@ -335,6 +335,21 @@ namespace OsEngine.OsTrader.Panels.Tab
 
                 SellAtStopCancel();
 
+                // Screener trim делает Clear()→Delete(): Clear обнуляет сделки в памяти и
+                // может сохранить пустой DealController до File.Delete. Архивируем Done
+                // позиции до очистки, чтобы история пережила смену номера вкладки.
+                if (IsCreatedByScreener && _journal != null)
+                {
+                    string secName = _connector?.SecurityName;
+                    if (!string.IsNullOrWhiteSpace(secName))
+                    {
+                        OsEngine.Journal.Internal.ScreenerJournalArchive.TryArchiveClosedPositions(
+                            TabName,
+                            secName,
+                            _journal.AllPosition);
+                    }
+                }
+
                 if (_journal != null)
                 {
                     _journal.Clear();

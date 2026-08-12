@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.9`, **Executor PNL `v1.3.126`** (CarryTradeCore `v1.6.137`), FundingSignals `v1.3.3`, **Smart Money Scanner `v1.4.5` / Executor `v1.7.4`**, **PumpDump Scanner `v0.4.5`**, **ManagerBot `v1.0.8`**. MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.9`, **Executor PNL `v1.3.127`** (CarryTradeCore `v1.6.138`), FundingSignals `v1.3.3`, **Smart Money Scanner `v1.4.5` / Executor `v1.7.4`**, **PumpDump Scanner `v0.4.5`**, **ManagerBot `v1.0.8`**. MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -815,6 +815,20 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 3. **Auto-volume:** UI `Auto Volume Free %` default **40** (0=выкл). `notional = min(UI Volume, floor(min(freeLong,freeShort)×frac))` — бедная нога; лог `📉 auto-volume notional …`.
 
 > **Память:** чисто — 2 StrategyParameter + stateless `CarryTradeBookDepthGateLogic` / `CarryTradeAutoVolumeLogic`; `MeasurePairDepth`/`TryGetFreeUsdt` — эфемерные списки на вызов; без новых коллекций/таймеров/event-подписок. **Проверка памяти (finalize): чисто.**
+
+### Carry v1.6.138 / PNL v1.3.127 (2026-08-12) — BitGet reconnect harden + screener journal archive
+
+**Инцидент 09.08 (доп. к Log 15000):** (A) BitGet WS closed 20:30 UTC → Message101/102 → Disconnect → **тишина 2.7 суток** без Message8 (reconnect loop), soft `StartServer` watchdog был no-op при уже `_serverStatusNeed=Connect`. ELSA short на BitGet остался без хеджа (Bybit-нога закрыта в 20:31). (B) История Done-сделок «пропадала» в UI: screener trim `Clear()`→`Delete()` стирает `N TabNameDealController.txt`, новая вкладка получает другой номер и пустой журнал.
+
+**Fix reconnect (#2):**
+1. `AServer.PrimeThreadArea`: `Dispose`+`Connect` в `Task.Run` + **timeout 60s** — hung REST/CloseAsync больше не убивает reconnect-цикл навсегда.
+2. `AServer.StartServer`: при need=Connect но факт Disconnect ≥120с — poke `LastStartServerTime` (раньше полный no-op).
+3. Exchange health: track `disconnectSince` → после **5м** Disconnect эскалация **HARD Stop→Start** (не soft StartServer).
+4. BitGet: `CheckSocketsActivate` не `Disconnect()` пока сокет `Connecting`/null; REST `/time` timeout 15s.
+
+**Fix journal (#3):** `ScreenerJournalArchive` — перед `Clear()` у `IsCreatedByScreener` архивирует Done в `Engine/JournalArchive/{screener}__{security}.deal.txt`; `TryCreateTab` восстанавливает в новый журнал (+ scan orphan `*DealController.txt`).
+
+> **Память:** +1 Dictionary `_exchangeDisconnectSinceUtc` (~4 биржи, без age-prune пока Disconnect); archive files на диске bounded по security; без новых таймеров/подписок. **Проверка памяти (finalize): чисто.**
 
 ### Framework / PNL v1.3.126 (2026-08-12) — Log file persistence unhooked from UI grid cap (лог «слепнет» после 15000 строк)
 
