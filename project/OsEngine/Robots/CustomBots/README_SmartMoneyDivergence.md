@@ -4,13 +4,16 @@
 
 | Роль | Бот | CSV |
 |------|-----|-----|
-| **Scanner (writer)** | `SmartMoneyDivergenceScannerBot` v1.4.4 | `smart_money_signals.csv` |
-| **Executor (reader)** | `SmartMoneyDivergenceExecutorBot` v1.7.4 | читает тот же файл |
+| **Scanner (writer)** | `SmartMoneyDivergenceScannerBot` v1.4.6 | `smart_money_signals.csv` |
+| **Executor (reader)** | `SmartMoneyDivergenceExecutorBot` v1.7.5 | читает тот же файл |
 
 Связь — только через CSV. Не смешивать с `FundingSignalCarryTradeBot` / `current.csv`.
 
-> **v1.4.4** — Scanner: `Scan Phase Offset (min)` default 0 (:00/:15/:30/:45 UTC); разнос deep-L/S с PD (+7) / Snapshot (+10).  
+> **v1.4.6** — Scanner: Min Composite **0.55**, Top Min L/S **1.3**, catalog `00:20,12:20`; Snapshot offset default **8**. Память: только defaults.  
+> **v1.4.5** — FundingSignals 1.3.3: partial hub enrich (не дублировать BitGet L/S); catalog default `00:20,12:20` + shared Refresh debounce.  
+> **v1.4.4** — Scanner: `Scan Phase Offset (min)` default 0 (:00/:15/:30/:45 UTC); разнос deep-L/S с PD (+7) / Snapshot (+8).  
 > **v1.4.3** — Scanner: N `BotTabScreener` = Exchange Count (паттерн v140) — вкладки Server в UI; скан монет по REST Catalog, Select All не нужен. Память: `_screeners` Clear в DeleteBot.  
+> **v1.7.5** — ужесточение entry defaults (меньше массовых SL): Max Open 1, Composite ≥0.70, Confirm 3, Age 5, Cooldown 120, Priority `< 4`, Global One coin, Volume 25, Exposure 25%. **Память: чисто.**
 > **v1.7.4 / 1.4.2** — API load P3: `🔬 429 sources` в лог (Throttle429LogReporter) + интеграционные тесты enrich↔hub.  
 > **v1.7.3 / 1.4.1** — API load P2: 429-теги `sm-scan-light`/`sm-scan-deep`/`sm-entry-refetch`/`sm-exit-metrics`; entry-refetch использует shared catalog Snapshot (без лишнего exchangeInfo).  
 > **v1.7.2** — `MarketDataHub` single-instance: `BackgroundQuietFactor` 4.0→2.0; доки без TEST↔live. Память: без новых коллекций.  
@@ -189,34 +192,36 @@ Offline-connector close hardening (v1.7.1): если вкладка биржи o
 | Параметр | Default |
 |----------|---------|
 | Paper Trading | **true** |
-| Max Open Positions | 4 (0 = без лимита) |
+| Max Open Positions | **1** (0 = без лимита) |
 | Re-fetch L/S Before Entry | **true** |
-| Max Signal Age (min) | 10 |
-| Confirm Cycles | 2 |
-| Reentry Cooldown (min) | 60 |
+| Max Signal Age (min) | **5** |
+| Confirm Cycles | **3** |
+| Reentry Cooldown (min) | **120** |
 | Priority Mode | Score |
-| Max Open Priority Score | < 6 |
+| Max Open Priority Score | **< 4** |
 | Per Exchange Coin Mode | Any coins |
-| Global Coin Mode | Any coins |
+| Global Coin Mode | **One coin only** |
 | API Request Delay (ms) | 300 |
 | Exchange Count | 4 |
 | Exchange Id 1–4 | binance / bybit / okx / bitget |
 | Symbol Example Ex 1–4 | BTCUSDT / BTCUSDT / BTC-USDT-SWAP / BTCUSDT |
 | Suffixes to Strip | .P, -USDT-SWAP, USDT, /USDT |
 | Regime | Off / On / OnlyClose |
-| Min Composite Score | 0.45 |
-| Stop Loss % | 2 |
-| Take Profit % | 4 (если TP1 Volume = 0) |
+| Min Composite Score | **0.70** |
+| Stop Loss % | **2.0** |
+| Take Profit % | 3 (если TP1 Volume = 0) |
 | Trailing Stop % | 0 (off; если TP1 Volume = 0) |
 | TP1 Volume % | 50 (0 = staged off) |
-| TP1 Trigger % | 2 |
+| TP1 Trigger % | **1.2** |
 | TP2 Trailing % | 1 (после TP1) |
-| SM Exit Enabled | false |
+| SM Exit Enabled | **true** |
 | SM Exit Poll (sec) | 90 |
 | SM Exit Div Factor | 0.5 |
-| SM Exit Min Composite | 0.30 |
+| SM Exit Min Composite | **0.40** |
 | Funding Flip Exit | false |
-| Max Hold (hours) | 48 |
+| Max Hold (hours) | 12 |
+| Volume | **25** (Contract currency) |
+| Max Portfolio Exposure % | **25** |
 | Smart Money TG вкл. | false |
 | Smart Money TG Bot Token | (отдельный бот) |
 | Smart Money TG Chat Id | (основной chat id) |
@@ -307,7 +312,7 @@ Offline-connector close hardening (v1.7.1): если вкладка биржи o
 - Phase 4 runbook: [`RUNBOOK_SmartMoneyDivergence_Phase4.md`](RUNBOOK_SmartMoneyDivergence_Phase4.md)
 - Сборка: `dotnet build OsEngine.sln`
 
-### Память (аудит v1.7.4 executor / v1.4.3 scanner)
+### Память (аудит v1.7.5 executor / v1.4.6 scanner)
 
 | Компонент | Политика |
 |-----------|----------|
@@ -350,8 +355,9 @@ Offline-connector close hardening (v1.7.1): если вкладка биржи o
 |---------------|---------------|-------------------|-----------|
 | SmartMoney Scanner | 15 мин | **0** (default) | :00 / :15 / :30 / :45 |
 | PumpDump Scanner | 15 мин | **7** (default) | :07 / :22 / :37 / :52 |
-| PD Snapshot | 15 мин | **10** (default) | :10 / :25 / :40 / :55 |
+| PD Snapshot | 15 мин | **8** (default) | :08 / :23 / :38 / :53 |
 | Carry Scanner | 1 час | — | :35 |
+| Catalog SM / PD | — | — | **00:20/12:20** / **00:25/12:25** (не :30) |
 
 ### «Все монеты на 4 биржах» — согласованный режим (filtered)
 
@@ -361,6 +367,26 @@ Offline-connector close hardening (v1.7.1): если вкладка биржи o
 ---
 
 ## Changelog
+
+### Executor v1.7.5 (2026-08-12) — ужесточение entry defaults (anti mass SL)
+
+- Цель: меньше массовых stop-loss от слабой селекции входа (paper sink ~−120 USDT на SL).
+- Defaults: Max Open Positions **1**; Min Composite **0.70**; Max Signal Age **5**; Confirm Cycles **3**; Reentry Cooldown **120**; Max Open Priority Score **`< 4`**; Global Coin Mode **One coin only**; Stop Loss **2.0**; TP1 Trigger **1.2**; SM Exit Min Composite **0.40**; Volume **25**; Max Portfolio Exposure **25%**.
+- Синхронизирован runtime `Engine/SmartMoneyParametrs.txt`.
+- **Память: чисто** — без новых коллекций/таймеров/static; Max Open 1 снижает потолок `_openSlots`; DeleteBot без изменений.
+
+### Scanner v1.4.6 (2026-08-12) — tighter CSV filters
+
+- Min Composite Score **0.55**; Top Min L/S Ratio **1.3**; Catalog Refresh Times **00:20, 12:20**.
+- Support: `DefaultPumpDumpSnapshotPhaseOffsetMin` **8**.
+- **Память: чисто** — только CreateParameter defaults + const.
+
+### Scanner v1.4.5 (2026-07-28) — API load P5 (partial hub + catalog)
+
+- `EnrichRowAsync`: partial MarketMetricsHub hit — REST только для промахов (L/S TTL 300с часто жив при OI miss)
+- Catalog default SM `00:20,12:20` (не `:30` deep); `TradableInstrumentsCache.RefreshAsync` SemaphoreSlim + debounce 90с
+- Snapshot offset 8 + BackgroundScope
+- Память: чисто — struct needs; 1 SemaphoreSlim на shared cache
 
 ### Scanner v1.4.4 (2026-07-28) — Scan Phase Offset
 

@@ -1,9 +1,12 @@
 SmartMoneyDivergenceScannerBot / SmartMoneyDivergenceExecutorBot
-Version: Scanner 1.4.4 / Executor 1.7.4
+Version: Scanner 1.4.6 / Executor 1.7.5
 Platform: OsEngine 2.0.1.8
-Date: 2026-07-28
+Date: 2026-08-12
 
-v1.4.4 Scanner: `Scan Phase Offset (min)` — wall-clock UTC-слоты deep-скана (default 0 → :00/:15/:30/:45). Разносит BitGet L/S с PD Scanner (+7) и Snapshot (+10). Память: один int-параметр; `ScannerScheduleLogic` stateless.
+v1.7.5 Executor: UI defaults против массовых stop-loss при слабой селекции — Max Open Positions 1; Min Composite 0.70; Max Signal Age 5; Confirm Cycles 3; Reentry Cooldown 120; Max Open Priority Score < 4; Global Coin Mode One coin only; Stop Loss 2.0; TP1 Trigger 1.2; SM Exit Min Composite 0.40; Volume 25; Max Portfolio Exposure 25. Файл `SmartMoneyParametrs.txt` синхронизирован. **Память: чисто** — без новых коллекций/таймеров/static; Max Open 1 снижает потолок `_openSlots`; DeleteBot без изменений (уже Clear всех maps + Dispose timer/CTS).
+v1.4.6 Scanner: tighter signal filters (Min Composite 0.55, Top Min L/S 1.3) + catalog refresh `00:20,12:20`; Snapshot phase offset default 8 (Support). **Память: чисто** — только CreateParameter defaults + const.
+v1.4.5 Scanner / FundingSignals 1.3.3: partial MarketMetricsHub hit (не тянуть L/S если TTL жив); catalog default `00:20,12:20` + process-wide Refresh debounce 90с. Память: SemaphoreSlim на shared cache; EnrichNeeds struct.
+v1.4.4 Scanner: `Scan Phase Offset (min)` — wall-clock UTC-слоты deep-скана (default 0 → :00/:15/:30/:45). Разносит BitGet L/S с PD Scanner (+7) и Snapshot (+8). Память: один int-параметр; `ScannerScheduleLogic` stateless.
 v1.4.3 Scanner: N `BotTabScreener` = Exchange Count (паттерн v140 / PricePNL) — вкладки Server на биржу в UI сканера. Скан монет по-прежнему REST Catalog; Select All не нужен. Память: `_screeners` Clear в DeleteBot.
 v1.7.4/1.4.2 API load P3: интеграционные тесты EnrichRowAsync/TryFetch*↔MarketMetricsHub; `Throttle429LogReporter` — периодический `🔬 429 sources` в лог scanner+executor (process-wide Drain). Память: +1 DateTime на бота.
 v1.7.3/1.4.1 API load P2: 429-source теги `sm-scan-light`/`sm-scan-deep` (scanner pipeline) + `sm-entry-refetch`/`sm-exit-metrics` (executor); entry-refetch передаёт `SharedTradableInstrumentsRegistry.Global.Snapshot()` — без лишнего exchangeInfo на каждый live-refetch. Память: без новых коллекций (BeginSource = AsyncLocal; Snapshot — эфемерный Dictionary на вызов).

@@ -142,7 +142,7 @@ namespace OsEngine.Robots.Arbitrage
             _skipTradFiPerps = CreateParameter("Skip TradFi Perps", "On", new[] { "On", "Off" }, "Coin Universe");
             _tradFiCoins = CreateParameter("TradFi Coins (CSV)", TradFiCoinRegistry.DefaultTradFiCoins, "Coin Universe");
             _autoUpdateTradFiCoins = CreateParameter("Auto Update TradFi Coins", true, "Coin Universe");
-            _catalogRefreshTimes = CreateParameter("Catalog Refresh Times (UTC)", "00:30, 12:30", "Coin Universe");
+            _catalogRefreshTimes = CreateParameter("Catalog Refresh Times (UTC)", "00:20, 12:20", "Coin Universe");
             _minOpenInterestUsdt = CreateParameter("Min OI USDT (light pass)", 5_000_000m, 0m, 500_000_000m, 500_000m, "Coin Universe");
             _minVolume24hUsdt = CreateParameter("Min Volume 24h USDT (0=off)", 0m, 0m, 500_000_000m, 1_000_000m, "Coin Universe");
             _maxDeepCoins = CreateParameter("Max Deep Coins (0=all)", 0, 0, 2000, 10, "Coin Universe");
@@ -157,8 +157,8 @@ namespace OsEngine.Robots.Arbitrage
             _coinGlassCacheTtlMin = CreateParameter("CoinGlass Cache TTL (min)", 30, 5, 240, 5, "CoinGlass (legacy)");
             _scanHangTimeoutMin = CreateParameter("Scan Hang Timeout (min)", 20, 5, 120, 5, "Coin Universe");
             _apiRequestDelayMs = CreateParameter("API Request Delay (ms)", 300, 0, 5000, 50, "Settings");
-            _minCompositeScore = CreateParameter("Min Composite Score", 0.45m, 0.1m, 1m, 0.05m, "Signal Filters");
-            _topMinRatio = CreateParameter("Top Min L/S Ratio", 1.2m, 1.01m, 3m, 0.05m, "Signal Filters");
+            _minCompositeScore = CreateParameter("Min Composite Score", 0.55m, 0.1m, 1m, 0.05m, "Signal Filters");
+            _topMinRatio = CreateParameter("Top Min L/S Ratio", 1.3m, 1.01m, 3m, 0.05m, "Signal Filters");
             _signalTtlMin = CreateParameter("Signal TTL (min)", 60, 5, 480, 5, "Signal Filters");
         }
 

@@ -157,12 +157,14 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             _suffixesToStrip = CreateParameter("Suffixes to Strip", ".P, -USDT-SWAP, USDT, /USDT", "Exchange Mapping");
-            _maxOpenPositions = CreateParameter("Max Open Positions", 4, 0, 32, 1, "Settings");
+            // Defaults v1.7.5: ужесточение входа после paper stop-loss sink (−120 USDT).
+            // Цель — меньше слабых входов → меньше массовых SL; size/slots снижены на калибровку.
+            _maxOpenPositions = CreateParameter("Max Open Positions", 1, 0, 32, 1, "Settings");
             _refetchLsBeforeEntry = CreateParameter("Re-fetch L/S Before Entry", true, "Open Filters");
-            _minCompositeScore = CreateParameter("Min Composite Score", 0.45m, 0.1m, 1m, 0.05m, "Open Filters");
-            _maxSignalAgeMin = CreateParameter("Max Signal Age (min)", 10, 1, 120, 1, "Open Filters");
-            _confirmCycles = CreateParameter("Confirm Cycles", 2, 1, 5, 1, "Open Filters");
-            _reentryCooldownMin = CreateParameter("Reentry Cooldown (min)", 60, 0, 480, 5, "Open Filters");
+            _minCompositeScore = CreateParameter("Min Composite Score", 0.70m, 0.1m, 1m, 0.05m, "Open Filters");
+            _maxSignalAgeMin = CreateParameter("Max Signal Age (min)", 5, 1, 120, 1, "Open Filters");
+            _confirmCycles = CreateParameter("Confirm Cycles", 3, 1, 5, 1, "Open Filters");
+            _reentryCooldownMin = CreateParameter("Reentry Cooldown (min)", 120, 0, 480, 5, "Open Filters");
             _apiRequestDelayMs = CreateParameter("API Request Delay (ms)", 300, 0, 5000, 50, "Open Filters");
             _slippagePct = CreateParameter("Slippage %", 0.05m, 0m, 2m, 0.01m, "Open Filters");
             _priorityMode = CreateParameter(
@@ -172,7 +174,7 @@ namespace OsEngine.Robots.Arbitrage
                 "Open Filters");
             _maxOpenPriorityScore = CreateParameter(
                 "Max Open Priority Score",
-                "< 6",
+                "< 4",
                 new[] { "< 6", "< 5", "< 4", "< 3", "< 2", "< 1", "< 0" },
                 "Open Filters");
             _perExchangeCoinMode = CreateParameter(
@@ -182,32 +184,32 @@ namespace OsEngine.Robots.Arbitrage
                 "Open Filters");
             _globalCoinMode = CreateParameter(
                 "Global Coin Mode",
-                "Any coins",
+                "One coin only",
                 new[] { "One coin only", "Any coins" },
                 "Open Filters");
-            _stopLossPct = CreateParameter("Stop Loss %", 2m, 0.1m, 20m, 0.1m, "Exit");
-            _takeProfitPct = CreateParameter("Take Profit %", 4m, 0.1m, 50m, 0.1m, "Exit");
+            _stopLossPct = CreateParameter("Stop Loss %", 2.0m, 0.1m, 20m, 0.1m, "Exit");
+            _takeProfitPct = CreateParameter("Take Profit %", 3m, 0.1m, 50m, 0.1m, "Exit");
             _trailingStopPct = CreateParameter("Trailing Stop %", 0m, 0m, 20m, 0.1m, "Exit");
             _tp1VolumePct = CreateParameter("TP1 Volume %", 50m, 0m, 99m, 1m, "Exit");
-            _tp1TriggerPct = CreateParameter("TP1 Trigger %", 2m, 0.1m, 50m, 0.1m, "Exit");
+            _tp1TriggerPct = CreateParameter("TP1 Trigger %", 1.2m, 0.1m, 50m, 0.1m, "Exit");
             _tp2TrailingPct = CreateParameter("TP2 Trailing %", 1m, 0m, 20m, 0.1m, "Exit");
-            _smExitEnabled = CreateParameter("SM Exit Enabled", false, "Exit");
+            _smExitEnabled = CreateParameter("SM Exit Enabled", true, "Exit");
             _smExitPollSec = CreateParameter("SM Exit Poll (sec)", 90, 30, 600, 10, "Exit");
             _smExitDivFactor = CreateParameter("SM Exit Div Factor", 0.5m, 0.1m, 1m, 0.05m, "Exit");
-            _smExitMinComposite = CreateParameter("SM Exit Min Composite", 0.30m, 0m, 1m, 0.05m, "Exit");
+            _smExitMinComposite = CreateParameter("SM Exit Min Composite", 0.40m, 0m, 1m, 0.05m, "Exit");
             _fundingFlipExit = CreateParameter("Funding Flip Exit", false, "Exit");
-            _maxHoldHours = CreateParameter("Max Hold (hours)", 48, 1, 240, 1, "Exit");
+            _maxHoldHours = CreateParameter("Max Hold (hours)", 12, 1, 240, 1, "Exit");
             _closeSlippagePct = CreateParameter("Close Slippage %", 0.05m, 0.01m, 1m, 0.01m, "Exit");
             _closeRepriceIntervalSec = CreateParameter("Close Reprice Interval (sec)", 3, 1, 60, 1, "Exit");
             _closeChaseTimeoutSec = CreateParameter("Close Chase Timeout (sec)", 90, 10, 600, 5, "Exit");
             _volumeType = CreateParameter(
                 "Volume type",
-                "Deposit percent",
+                "Contract currency",
                 new[] { "Contracts", "Contract currency", "Deposit percent" },
                 "Volume");
-            _volumeValue = CreateParameter("Volume", 1m, 0.01m, 100m, 0.01m, "Volume");
+            _volumeValue = CreateParameter("Volume", 25m, 0.01m, 100m, 0.01m, "Volume");
             _tradeAssetInPortfolio = CreateParameter("Asset in portfolio", "Prime", "Volume");
-            _maxPoses = CreateParameter("Max Portfolio Exposure %", 70m, 1m, 100m, 0.1m, "Volume");
+            _maxPoses = CreateParameter("Max Portfolio Exposure %", 25m, 1m, 100m, 0.1m, "Volume");
 
             const string tradFiTab = "TradFi";
             _skipTradFiPerps = CreateParameter("Skip TradFi Perps", "On", new[] { "On", "Off" }, tradFiTab);

@@ -17,8 +17,8 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class SmartMoneyDivergenceVersion
     {
-        public const string ScannerVersion = "1.4.4";
-        public const string ExecutorVersion = "1.7.4";
+        public const string ScannerVersion = "1.4.6";
+        public const string ExecutorVersion = "1.7.5";
         public const string ScannerBotName = "SmartMoneyDivergenceScannerBot";
         public const string ExecutorBotName = "SmartMoneyDivergenceExecutorBot";
     }
@@ -31,7 +31,7 @@ namespace OsEngine.Robots.Arbitrage
     {
         public const int DefaultSmartMoneyPhaseOffsetMin = 0;
         public const int DefaultPumpDumpPhaseOffsetMin = 7;
-        public const int DefaultPumpDumpSnapshotPhaseOffsetMin = 10;
+        public const int DefaultPumpDumpSnapshotPhaseOffsetMin = 8;
 
         public static int NormalizePhaseOffset(int phaseOffsetMin, int intervalMin)
         {
