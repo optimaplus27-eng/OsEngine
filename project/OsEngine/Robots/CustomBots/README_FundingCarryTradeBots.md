@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.9`, **Executor PNL `v1.3.124`** (CarryTradeCore `v1.6.136`), FundingSignals `v1.3.2`, **Smart Money Scanner `v1.4.4` / Executor `v1.7.4`**, **PumpDump Scanner `v0.4.4`**, **ManagerBot `v1.0.8`**. MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.9`, **Executor PNL `v1.3.126`** (CarryTradeCore `v1.6.137`), FundingSignals `v1.3.3`, **Smart Money Scanner `v1.4.5` / Executor `v1.7.4`**, **PumpDump Scanner `v0.4.5`**, **ManagerBot `v1.0.8`**. MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -815,6 +815,25 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 3. **Auto-volume:** UI `Auto Volume Free %` default **40** (0=выкл). `notional = min(UI Volume, floor(min(freeLong,freeShort)×frac))` — бедная нога; лог `📉 auto-volume notional …`.
 
 > **Память:** чисто — 2 StrategyParameter + stateless `CarryTradeBookDepthGateLogic` / `CarryTradeAutoVolumeLogic`; `MeasurePairDepth`/`TryGetFreeUsdt` — эфемерные списки на вызов; без новых коллекций/таймеров/event-подписок. **Проверка памяти (finalize): чисто.**
+
+### Framework / PNL v1.3.126 (2026-08-12) — Log file persistence unhooked from UI grid cap (лог «слепнет» после 15000 строк)
+
+**Инцидент 09.08:** `PricePNLLog` оборвался на штатной строке в **09:04:01 UTC** без единого исключения; файлы `PricePNLLog_2026_8_10/11/12` не создавались вовсе. При этом бот **продолжал торговать** (COTI закрыт 10.08, KAITO открыт 11.08, STORJ открыт/закрыт 12.08 — подтверждено серверными логами и `DealController`). Т.е. умер не бот, а **файл-логирование** конкретно этого (болтливого) экземпляра.
+
+**Root cause:** в `OsEngine/Logging/Log.cs` единственный runtime-путь постановки сообщения в очередь записи в файл (`_messagesToSaveInFile`) жил внутри `PaintMessage` — **после** ранней отсечки по размеру UI-таблицы:
+
+```csharp
+if (_grid != null && _grid.Rows != null && _grid.Rows.Count > 15000)
+{
+    return;   // выходим ДО _messagesToSaveInFile.Enqueue(...)
+}
+```
+
+Как только экранный грид лога набирал >15000 строк, сообщения переставали попадать в файл. PNL-executor пишет сотни строк/час (скан funding-окна каждые ~10с + тиринг + watchdog + enforce), и за ~25.5 ч работы (процесс с 08.08 07:29) грид добрал 15000 строк ровно к 09:04 → файл-лог замолчал навсегда (грид ниже лимита не опускается). Механизм самовосстановления poll (`_heartbeatTimer`/abandon) не при чём — poll жил.
+
+**Fix:** постановка в `_messagesToSaveInFile` вынесена в `TryPaintLog` (при разборе `_incomingMessages`), **до** `PaintMessage`; из `PaintMessage` убрана (иначе двойная запись из-за реэнтрантного `_grid.Invoke`). Теперь файл-персист не зависит от размера грида; лимит 15000 остаётся только для отрисовки UI. Guard `Type != OldSession` сохранён (не переписывать подгруженные при старте строки). Фикс общий — защищает любой болтливый бот, не только Carry PNL.
+
+> **Память:** чисто — та же очередь `_messagesToSaveInFile`, постановка лишь перенесена; без новых коллекций/таймеров/подписок.
 
 ### Carry v1.6.137 / PNL v1.3.125 (2026-07-28) — Dead Book prune fix
 

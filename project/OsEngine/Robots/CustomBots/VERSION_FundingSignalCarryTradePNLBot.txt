@@ -1,10 +1,11 @@
 FundingSignalCarryTradePNLBot (production executor)
-Version: 1.3.125
+Version: 1.3.126
 Platform: OsEngine 2.0.1.8
-Date: 2026-07-28
+Date: 2026-08-12
 
 Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.137
 
+Changes: v1.3.126 — framework Log.cs fix: файл-персист лога вынесен из `PaintMessage` в `TryPaintLog` (до отсечки UI-грида >15000 строк). Инцидент 09.08: у болтливого PNL-executor'а грид добрал 15000 строк к 09:04 UTC → `PaintMessage` начал выходить рано, сообщения не попадали в `_messagesToSaveInFile`, и файл-лог замолчал навсегда (8_10/8_11/8_12 не создавались), хотя бот продолжал торговать «вслепую». Теперь персист в файл не зависит от размера грида. [Проверка памяти: чисто — та же очередь `_messagesToSaveInFile`, постановка перенесена, без новых коллекций/таймеров.]
 Changes: v1.3.125 — core v1.6.137: `PruneArmedExitDiagnostics` keep open HOLD (не только armed) — иначе Dead Book Force Close сбрасывал `PriceUnknownSinceUtc` каждый poll. [Проверка памяти: чисто — тот же Dictionary; keepKeys эфемерный HashSet на prune; без новых коллекций/таймеров.]
 Changes: v1.3.124 — core v1.6.136: open-window L/S только CSV/hub; soft depth-gate `Min Book Depth Cover (×)`; auto-volume `Auto Volume Free %`. [Проверка памяти: чисто — StrategyParameter + helpers; без новых коллекций.]
 Changes: v1.3.123 — core v1.6.135: Max Hold (hours, default 24, 0=off) + Dead Book Force Close (min, default 60, 0=off) в HOLD/open — защита от вечного HOLD при плюсовом funding / мёртвом стакане (кейс TLM 25–28.07). ExitKind MaxHold / ForcePriceUnknown. [Проверка памяти: чисто — reuse `_armedExitDiagnostics.PriceUnknownSinceUtc` в HOLD; без новых коллекций/таймеров.]

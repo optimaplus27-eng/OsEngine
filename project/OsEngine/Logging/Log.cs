@@ -712,6 +712,15 @@ namespace OsEngine.Logging
                     if (newElement != null)
                     {
                         elements.Add(newElement);
+
+                        // Персист в файл не должен зависеть от размера UI-грида. Раньше постановка
+                        // в очередь записи жила в PaintMessage — после отсечки грида (>15000 строк)
+                        // сообщения молча терялись и лог-файл переставал писаться. Ставим в очередь
+                        // здесь, до отрисовки, чтобы файл-лог не «слепнул» у болтливых ботов.
+                        if (newElement.Type != LogMessageType.OldSession)
+                        {
+                            _messagesToSaveInFile.Enqueue(newElement);
+                        }
                     }
                 }
 
@@ -745,10 +754,8 @@ namespace OsEngine.Logging
                     return;
                 }
 
-                if (messageLog.Type != LogMessageType.OldSession)
-                {
-                    _messagesToSaveInFile.Enqueue(messageLog);
-                }
+                // Постановка в очередь записи в файл вынесена в TryPaintLog (до отсечки грида),
+                // чтобы персист не терялся при _grid.Rows.Count > 15000. Здесь — только отрисовка.
 
                 if (_grid != null)
                 {
