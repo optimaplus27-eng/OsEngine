@@ -110,6 +110,7 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterDecimal _maxEntryPriceSpreadPct;
         private StrategyParameterBool _enableBasisShadowLog;
         private StrategyParameterDecimal _basisShadowMaxSanityPct;
+        private StrategyParameterBool _enablePredictiveShadowLog;
         private StrategyParameterBool _enableShortLegSqueezeFilter;
         private StrategyParameterDecimal _shortLegSqueezeMinLsAccounts;
         private StrategyParameterDecimal _shortLegSqueezeMaxFundingPct;
@@ -147,6 +148,10 @@ namespace OsEngine.Robots.Arbitrage
         // По ней heartbeat/обработчик свечей определяют «замолчавший» цикл и пересоздают таймер.
         private DateTime _lastPollWorkUtc = DateTime.MinValue;
         private DateTime _lastPollRecoveryUtc = DateTime.MinValue;
+        private DateTime _lastPredictiveShadowSampleUtc = DateTime.MinValue;
+        private static readonly TimeSpan PredictiveShadowSampleInterval = TimeSpan.FromMinutes(1);
+        private readonly PredictiveFundingHistoryStore _predictiveFundingHistory =
+            new PredictiveFundingHistoryStore();
         private DateTime _lastPollOverlapSkipLogUtc = DateTime.MinValue;
         private DateTime _lastPollDeferJournalLogUtc = DateTime.MinValue;
 
@@ -243,6 +248,7 @@ namespace OsEngine.Robots.Arbitrage
         internal StrategyParameterDecimal MaxEntryPriceSpreadPct => _maxEntryPriceSpreadPct;
         internal StrategyParameterBool EnableBasisShadowLog => _enableBasisShadowLog;
         internal StrategyParameterDecimal BasisShadowMaxSanityPct => _basisShadowMaxSanityPct;
+        internal StrategyParameterBool EnablePredictiveShadowLog => _enablePredictiveShadowLog;
 
         /// <summary>
         /// Thesis входа. FundingCarry = PricePNL; BasisMeanReversion = зеркальный basis-bot.
@@ -563,6 +569,8 @@ namespace OsEngine.Robots.Arbitrage
             // E→C Phase 0: при блоке Max Entry Price Spread пишем counterfactual (price-orient) в BasisShadow CSV.
             _enableBasisShadowLog = CreateParameter("Basis Shadow Log", true, openFilters);
             _basisShadowMaxSanityPct = CreateParameter("Basis Shadow Max Sanity %", 8m, 1m, 50m, 0.5m, openFilters);
+            // Phase 0: только observe CSV, без trade gate (funding velocity model).
+            _enablePredictiveShadowLog = CreateParameter("Predictive Shadow Log", true, openFilters);
             _enableShortLegSqueezeFilter = CreateParameter("Short Leg Squeeze Filter", true, openFilters);
             _shortLegSqueezeMinLsAccounts = CreateParameter("Short Leg Squeeze Min L/S Accounts", 0.8m, 0.1m, 3m, 0.05m, openFilters);
             _shortLegSqueezeMaxFundingPct = CreateParameter("Short Leg Squeeze Max Funding %", 0.1m, 0.01m, 1m, 0.01m, openFilters);
@@ -1388,6 +1396,7 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             Connections.RefreshFundingFromSignalPairs();
+            MaybeSamplePredictiveFundingShadow();
             Ui.UpdateConnectionsTableIfDue();
             if (ShouldAbortPollWork(workerGeneration, workStartedUtc))
             {
@@ -1975,6 +1984,124 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return Math.Abs((pair.NextFundingTimeLong - pair.NextFundingTimeShort).TotalMinutes);
+        }
+
+        /// <summary>
+        /// Phase 0 predictive shadow: 1×/мин, только active CSV-пары, zero-new-REST
+        /// (FundingCaches / pair.Funding*). Не влияет на open/close.
+        /// </summary>
+        private void MaybeSamplePredictiveFundingShadow()
+        {
+            if (_shared.IsDisposed ||
+                _enablePredictiveShadowLog == null ||
+                !_enablePredictiveShadowLog.ValueBool)
+            {
+                return;
+            }
+
+            DateTime now = DateTime.UtcNow;
+            if (_lastPredictiveShadowSampleUtc.Year > 1970 &&
+                (now - _lastPredictiveShadowSampleUtc) < PredictiveShadowSampleInterval)
+            {
+                return;
+            }
+
+            IReadOnlyList<CarryTradePair> pairs = Connections.GetActiveTradePairsSnapshot();
+            if (pairs == null || pairs.Count == 0)
+            {
+                return;
+            }
+
+            _lastPredictiveShadowSampleUtc = now;
+            var keepKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var rows = new List<PredictiveFundingShadowRow>(pairs.Count);
+
+            for (int i = 0; i < pairs.Count; i++)
+            {
+                CarryTradePair pair = pairs[i];
+                if (pair == null || !CarryTradePairCoinGuard.TryGetCoin(pair, out string coin))
+                {
+                    continue;
+                }
+
+                if (string.IsNullOrWhiteSpace(pair.SecurityName))
+                {
+                    continue;
+                }
+
+                decimal rateLong = pair.FundingLong;
+                decimal rateShort = pair.FundingShort;
+                int periodHours = 0;
+
+                if (pair.LongExIdx >= 0 &&
+                    pair.LongExIdx < _shared.FundingCaches.Count &&
+                    _shared.FundingCaches[pair.LongExIdx].TryGetValue(pair.SecurityName, out var fl) &&
+                    fl != null)
+                {
+                    if (fl.CurrentValue != 0m)
+                    {
+                        rateLong = fl.CurrentValue;
+                    }
+
+                    if (fl.FundingIntervalHours > 0)
+                    {
+                        periodHours = fl.FundingIntervalHours;
+                    }
+                }
+
+                if (pair.ShortExIdx >= 0 &&
+                    pair.ShortExIdx < _shared.FundingCaches.Count &&
+                    _shared.FundingCaches[pair.ShortExIdx].TryGetValue(pair.SecurityName, out var fs) &&
+                    fs != null)
+                {
+                    if (fs.CurrentValue != 0m)
+                    {
+                        rateShort = fs.CurrentValue;
+                    }
+
+                    if (periodHours <= 0 && fs.FundingIntervalHours > 0)
+                    {
+                        periodHours = fs.FundingIntervalHours;
+                    }
+                }
+
+                string keyLong = PredictiveFundingHistoryStore.MakeKey(pair.LongExName, pair.SecurityName);
+                string keyShort = PredictiveFundingHistoryStore.MakeKey(pair.ShortExName, pair.SecurityName);
+                keepKeys.Add(keyLong);
+                keepKeys.Add(keyShort);
+
+                DateTime nextFunding = FundingTimingLogic.GetNearestFutureFundingUtc(
+                    now,
+                    pair.NextFundingTimeLong,
+                    pair.NextFundingTimeShort);
+
+                rows.Add(PredictiveFundingShadowStore.BuildRow(
+                    _predictiveFundingHistory,
+                    coin,
+                    pair.SecurityName,
+                    pair.LongExName,
+                    pair.ShortExName,
+                    rateLong,
+                    rateShort,
+                    nextFunding,
+                    PredictiveFundingSignalLogic.ResolvePeriodSeconds(periodHours),
+                    now));
+            }
+
+            _predictiveFundingHistory.PruneKeysNotIn(keepKeys);
+
+            if (rows.Count == 0)
+            {
+                return;
+            }
+
+            int written = PredictiveFundingShadowStore.TryAppendMany(rows);
+            if (written > 0 && ShouldLogDebug)
+            {
+                SendBotLog(
+                    $"📈 Predictive shadow: {written} rows → {PredictiveFundingShadowStore.DefaultDirectory}",
+                    LogMessageType.System);
+            }
         }
 
         #endregion
@@ -2989,6 +3116,7 @@ namespace OsEngine.Robots.Arbitrage
                 _lastCloseDeadlineLog.Clear();
                 _coinLastCloseUtc.Clear();
                 _coinOpenTimesUtc.Clear();
+                _predictiveFundingHistory.Clear();
                 _shared.LastHandleCandleCallByTab.Clear();
                 _shared.LastFundingEventByTab.Clear();
                 for (int i = 0; i < _shared.TabCaches.Count; i++)

@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.142";
+        public const string Version = "1.6.143";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -46,7 +46,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.131";
+        public const string Version = "1.3.132";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -10479,6 +10479,557 @@ namespace OsEngine.Robots.Arbitrage
             {
                 pair.ShortExName = screenerTabNames[pair.ShortExIdx];
             }
+        }
+    }
+
+    /// <summary>
+    /// Phase 0: предиктивный вход по funding velocity — только observe/shadow, без trade gate.
+    /// </summary>
+    public readonly struct PredictiveFundingSignalResult
+    {
+        public bool ShouldEnter { get; }
+        public string Reason { get; }
+        public decimal Confidence { get; }
+        public decimal ExpectedEdgeBps { get; }
+
+        public PredictiveFundingSignalResult(
+            bool shouldEnter,
+            string reason,
+            decimal confidence = 0m,
+            decimal expectedEdgeBps = 0m)
+        {
+            ShouldEnter = shouldEnter;
+            Reason = reason ?? string.Empty;
+            Confidence = confidence;
+            ExpectedEdgeBps = expectedEdgeBps;
+        }
+
+        public static PredictiveFundingSignalResult Enter(decimal confidence, decimal edgeBps) =>
+            new PredictiveFundingSignalResult(true, "OK", confidence, edgeBps);
+
+        public static PredictiveFundingSignalResult NoEntry(string reason) =>
+            new PredictiveFundingSignalResult(false, reason ?? "no entry");
+    }
+
+    public static class PredictiveFundingSignalLogic
+    {
+        public static readonly decimal DefaultMinVelocity = 0.000005m;   // 0.5 bp / 15m
+        public static readonly decimal DefaultMaxVelocity = 0.00005m;    // 5 bp / 15m
+        public static readonly decimal DefaultMinAcceleration = 0m;
+        public static readonly decimal DefaultMinTimeNormalizedEdge = 0.0002m; // 2 bp
+        public const int DefaultKillZoneBeforeSec = 30 * 60;
+        public const int DefaultKillZoneAfterSec = 15 * 60;
+        public const int DefaultLookbackMinutes = 15;
+        public const int DefaultPeriodSeconds = 8 * 3600;
+
+        public static int ResolvePeriodSeconds(int fundingIntervalHours)
+        {
+            if (fundingIntervalHours <= 0)
+            {
+                return DefaultPeriodSeconds;
+            }
+
+            return fundingIntervalHours * 3600;
+        }
+
+        public static int SecondsToFunding(DateTime nowUtc, DateTime nextFundingUtc)
+        {
+            if (nextFundingUtc.Year <= 1970)
+            {
+                return -1;
+            }
+
+            return (int)Math.Round((nextFundingUtc.ToUniversalTime() - nowUtc.ToUniversalTime()).TotalSeconds);
+        }
+
+        /// <summary>
+        /// Kill zone: &lt; beforeSec до tick ИЛИ &lt; afterSec после tick.
+        /// </summary>
+        public static bool IsInKillZone(
+            int secondsToFunding,
+            int periodSeconds,
+            int killZoneBeforeSec,
+            int killZoneAfterSec)
+        {
+            if (secondsToFunding < 0 || periodSeconds <= 0)
+            {
+                return false;
+            }
+
+            int secsTo = secondsToFunding % periodSeconds;
+            if (secsTo < 0)
+            {
+                secsTo += periodSeconds;
+            }
+
+            int secsSince = (periodSeconds - secsTo) % periodSeconds;
+            return secsTo < killZoneBeforeSec || secsSince < killZoneAfterSec;
+        }
+
+        public static decimal TimeNormalizedEdge(decimal fundingRate, int secondsToFunding, int periodSeconds)
+        {
+            if (periodSeconds <= 0 || secondsToFunding < 0)
+            {
+                return 0m;
+            }
+
+            return fundingRate * ((decimal)secondsToFunding / periodSeconds);
+        }
+
+        /// <summary>
+        /// Carry: смотрим разгон спреда (short−long) и kill-zone ближайшего settlement.
+        /// </summary>
+        public static PredictiveFundingSignalResult EvaluateCarry(
+            decimal spreadNow,
+            decimal spreadVelocity,
+            decimal spreadAcceleration,
+            int secondsToNearestFunding,
+            int periodSeconds,
+            bool historyWarm,
+            decimal minVelocity = default,
+            decimal maxVelocity = default,
+            decimal minAcceleration = default,
+            decimal minTimeNormalizedEdge = default,
+            int killZoneBeforeSec = DefaultKillZoneBeforeSec,
+            int killZoneAfterSec = DefaultKillZoneAfterSec)
+        {
+            if (minVelocity == default) minVelocity = DefaultMinVelocity;
+            if (maxVelocity == default) maxVelocity = DefaultMaxVelocity;
+            if (minTimeNormalizedEdge == default) minTimeNormalizedEdge = DefaultMinTimeNormalizedEdge;
+
+            if (!historyWarm)
+            {
+                return PredictiveFundingSignalResult.NoEntry("warmup");
+            }
+
+            if (IsInKillZone(secondsToNearestFunding, periodSeconds, killZoneBeforeSec, killZoneAfterSec))
+            {
+                return PredictiveFundingSignalResult.NoEntry("kill_zone");
+            }
+
+            if (spreadVelocity < minVelocity)
+            {
+                return PredictiveFundingSignalResult.NoEntry("velocity_low");
+            }
+
+            if (spreadVelocity > maxVelocity)
+            {
+                return PredictiveFundingSignalResult.NoEntry("velocity_hot");
+            }
+
+            if (spreadAcceleration < minAcceleration)
+            {
+                return PredictiveFundingSignalResult.NoEntry("accel_neg");
+            }
+
+            decimal edge = TimeNormalizedEdge(spreadNow, secondsToNearestFunding, periodSeconds);
+            if (edge < minTimeNormalizedEdge)
+            {
+                return PredictiveFundingSignalResult.NoEntry("edge_thin");
+            }
+
+            decimal confidence = maxVelocity > 0m
+                ? Math.Min(1m, Math.Abs(spreadVelocity) / maxVelocity)
+                : 0m;
+            return PredictiveFundingSignalResult.Enter(confidence, edge * 10000m);
+        }
+    }
+
+    /// <summary>
+    /// Bounded ring of funding rates per exchange|security. Prune by age + keep-set.
+    /// </summary>
+    public sealed class PredictiveFundingHistoryStore
+    {
+        private readonly object _sync = new object();
+        private readonly Dictionary<string, Queue<(DateTime Utc, decimal Rate)>> _buffers =
+            new Dictionary<string, Queue<(DateTime, decimal)>>(StringComparer.OrdinalIgnoreCase);
+
+        public TimeSpan KeepWindow { get; }
+        public int MaxSamplesPerKey { get; }
+
+        public PredictiveFundingHistoryStore(
+            TimeSpan? keepWindow = null,
+            int maxSamplesPerKey = 60)
+        {
+            KeepWindow = keepWindow ?? TimeSpan.FromMinutes(45);
+            MaxSamplesPerKey = maxSamplesPerKey > 0 ? maxSamplesPerKey : 60;
+        }
+
+        public static string MakeKey(string exchange, string securityName) =>
+            (exchange ?? string.Empty).Trim() + "|" + (securityName ?? string.Empty).Trim();
+
+        public void Clear()
+        {
+            lock (_sync)
+            {
+                _buffers.Clear();
+            }
+        }
+
+        public int KeyCount
+        {
+            get
+            {
+                lock (_sync)
+                {
+                    return _buffers.Count;
+                }
+            }
+        }
+
+        public void Add(string key, DateTime utc, decimal rate)
+        {
+            if (string.IsNullOrWhiteSpace(key))
+            {
+                return;
+            }
+
+            utc = utc.ToUniversalTime();
+            lock (_sync)
+            {
+                if (!_buffers.TryGetValue(key, out Queue<(DateTime Utc, decimal Rate)> q))
+                {
+                    q = new Queue<(DateTime, decimal)>();
+                    _buffers[key] = q;
+                }
+
+                q.Enqueue((utc, rate));
+                PruneQueue(q, utc);
+            }
+        }
+
+        public bool TryGetRateMinutesAgo(string key, DateTime nowUtc, int minutesAgo, out decimal rate)
+        {
+            rate = 0m;
+            if (string.IsNullOrWhiteSpace(key) || minutesAgo < 0)
+            {
+                return false;
+            }
+
+            nowUtc = nowUtc.ToUniversalTime();
+            DateTime target = nowUtc.AddMinutes(-minutesAgo);
+            // допускаем ±2 мин к цели (poll jitter)
+            DateTime earliest = target.AddMinutes(-2);
+
+            lock (_sync)
+            {
+                if (!_buffers.TryGetValue(key, out Queue<(DateTime Utc, decimal Rate)> q) || q.Count == 0)
+                {
+                    return false;
+                }
+
+                bool found = false;
+                decimal bestRate = 0m;
+                DateTime bestTime = DateTime.MinValue;
+                foreach ((DateTime Utc, decimal Rate) sample in q)
+                {
+                    if (sample.Utc > target)
+                    {
+                        break;
+                    }
+
+                    if (sample.Utc >= earliest && sample.Utc >= bestTime)
+                    {
+                        bestTime = sample.Utc;
+                        bestRate = sample.Rate;
+                        found = true;
+                    }
+                }
+
+                if (!found)
+                {
+                    // fallback: самый поздний сэмпл ≤ target (если буфер старше lookback)
+                    foreach ((DateTime Utc, decimal Rate) sample in q)
+                    {
+                        if (sample.Utc <= target && sample.Utc >= bestTime)
+                        {
+                            bestTime = sample.Utc;
+                            bestRate = sample.Rate;
+                            found = true;
+                        }
+                    }
+                }
+
+                if (!found)
+                {
+                    return false;
+                }
+
+                rate = bestRate;
+                return true;
+            }
+        }
+
+        public bool IsWarm(string key, DateTime nowUtc, int lookbackMinutes)
+        {
+            return TryGetRateMinutesAgo(key, nowUtc, lookbackMinutes, out _);
+        }
+
+        public void PruneKeysNotIn(HashSet<string> keepKeys)
+        {
+            if (keepKeys == null)
+            {
+                return;
+            }
+
+            lock (_sync)
+            {
+                if (_buffers.Count == 0)
+                {
+                    return;
+                }
+
+                List<string> remove = null;
+                foreach (string key in _buffers.Keys)
+                {
+                    if (!keepKeys.Contains(key))
+                    {
+                        remove ??= new List<string>();
+                        remove.Add(key);
+                    }
+                }
+
+                if (remove == null)
+                {
+                    return;
+                }
+
+                for (int i = 0; i < remove.Count; i++)
+                {
+                    _buffers.Remove(remove[i]);
+                }
+            }
+        }
+
+        private void PruneQueue(Queue<(DateTime Utc, decimal Rate)> q, DateTime nowUtc)
+        {
+            DateTime minKeep = nowUtc - KeepWindow;
+            while (q.Count > 0 && q.Peek().Utc < minKeep)
+            {
+                q.Dequeue();
+            }
+
+            while (q.Count > MaxSamplesPerKey)
+            {
+                q.Dequeue();
+            }
+        }
+    }
+
+    public sealed class PredictiveFundingShadowRow
+    {
+        public DateTime EventUtc { get; set; }
+        public string Coin { get; set; } = string.Empty;
+        public string LongExchange { get; set; } = string.Empty;
+        public string ShortExchange { get; set; } = string.Empty;
+        public string SecurityName { get; set; } = string.Empty;
+        public decimal RateLong { get; set; }
+        public decimal RateShort { get; set; }
+        public decimal SpreadFund { get; set; }
+        public decimal VelLong { get; set; }
+        public decimal VelShort { get; set; }
+        public decimal AccelLong { get; set; }
+        public decimal AccelShort { get; set; }
+        public decimal SpreadVelocity { get; set; }
+        public decimal SpreadAcceleration { get; set; }
+        public int SecsToFunding { get; set; }
+        public int PeriodSec { get; set; }
+        public bool InKillZone { get; set; }
+        public bool HistoryWarm { get; set; }
+        public bool SignalEnter { get; set; }
+        public string SignalReason { get; set; } = string.Empty;
+        public decimal Confidence { get; set; }
+        public decimal ExpectedEdgeBps { get; set; }
+    }
+
+    /// <summary>
+    /// Append-only daily CSV: Engine/Log/PredictiveShadow/shadow_yyyyMMdd.csv
+    /// </summary>
+    public static class PredictiveFundingShadowStore
+    {
+        public const string DefaultDirectory = @"Engine\Log\PredictiveShadow";
+
+        private const string Header =
+            "event_utc,coin,long_exchange,short_exchange,security," +
+            "rate_long,rate_short,spread_fund," +
+            "vel_long,vel_short,accel_long,accel_short," +
+            "spread_velocity,spread_acceleration," +
+            "secs_to_funding,period_sec,in_kill_zone,history_warm," +
+            "signal_enter,signal_reason,confidence,expected_edge_bps";
+
+        private static readonly object FileSync = new object();
+
+        public static string BuildCsvPath(DateTime utc, string directory = null) =>
+            Path.Combine(
+                directory ?? DefaultDirectory,
+                "shadow_" + utc.ToUniversalTime().ToString("yyyyMMdd", CultureInfo.InvariantCulture) + ".csv");
+
+        public static bool TryAppend(PredictiveFundingShadowRow row, string directory = null)
+        {
+            if (row == null || string.IsNullOrWhiteSpace(row.Coin))
+            {
+                return false;
+            }
+
+            string path = BuildCsvPath(row.EventUtc, directory);
+            string dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+
+            lock (FileSync)
+            {
+                if (!File.Exists(path) || new FileInfo(path).Length == 0)
+                {
+                    File.WriteAllText(path, Header + Environment.NewLine, Encoding.UTF8);
+                }
+
+                File.AppendAllText(path, FormatRow(row) + Environment.NewLine, Encoding.UTF8);
+            }
+
+            return true;
+        }
+
+        public static int TryAppendMany(IReadOnlyList<PredictiveFundingShadowRow> rows, string directory = null)
+        {
+            if (rows == null || rows.Count == 0)
+            {
+                return 0;
+            }
+
+            int written = 0;
+            for (int i = 0; i < rows.Count; i++)
+            {
+                if (TryAppend(rows[i], directory))
+                {
+                    written++;
+                }
+            }
+
+            return written;
+        }
+
+        public static string FormatRow(PredictiveFundingShadowRow row)
+        {
+            string Esc(string s) =>
+                string.IsNullOrEmpty(s) ? string.Empty : s.Replace(',', ';').Replace('\n', ' ');
+
+            string D(decimal v) => v.ToString(CultureInfo.InvariantCulture);
+            string T(DateTime utc) =>
+                utc.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+
+            return string.Join(",",
+                T(row.EventUtc),
+                Esc(row.Coin),
+                Esc(row.LongExchange),
+                Esc(row.ShortExchange),
+                Esc(row.SecurityName),
+                D(row.RateLong),
+                D(row.RateShort),
+                D(row.SpreadFund),
+                D(row.VelLong),
+                D(row.VelShort),
+                D(row.AccelLong),
+                D(row.AccelShort),
+                D(row.SpreadVelocity),
+                D(row.SpreadAcceleration),
+                row.SecsToFunding.ToString(CultureInfo.InvariantCulture),
+                row.PeriodSec.ToString(CultureInfo.InvariantCulture),
+                row.InKillZone ? "1" : "0",
+                row.HistoryWarm ? "1" : "0",
+                row.SignalEnter ? "1" : "0",
+                Esc(row.SignalReason),
+                D(row.Confidence),
+                D(row.ExpectedEdgeBps));
+        }
+
+        public static PredictiveFundingShadowRow BuildRow(
+            PredictiveFundingHistoryStore history,
+            string coin,
+            string securityName,
+            string longExchange,
+            string shortExchange,
+            decimal rateLong,
+            decimal rateShort,
+            DateTime nextFundingUtc,
+            int periodSeconds,
+            DateTime nowUtc)
+        {
+            string keyLong = PredictiveFundingHistoryStore.MakeKey(longExchange, securityName);
+            string keyShort = PredictiveFundingHistoryStore.MakeKey(shortExchange, securityName);
+            int lookback = PredictiveFundingSignalLogic.DefaultLookbackMinutes;
+
+            history.Add(keyLong, nowUtc, rateLong);
+            history.Add(keyShort, nowUtc, rateShort);
+
+            bool warmLong = history.TryGetRateMinutesAgo(keyLong, nowUtc, lookback, out decimal rateLongAgo);
+            bool warmShort = history.TryGetRateMinutesAgo(keyShort, nowUtc, lookback, out decimal rateShortAgo);
+            bool warmLong30 = history.TryGetRateMinutesAgo(keyLong, nowUtc, lookback * 2, out decimal rateLongAgo30);
+            bool warmShort30 = history.TryGetRateMinutesAgo(keyShort, nowUtc, lookback * 2, out decimal rateShortAgo30);
+
+            decimal velLong = warmLong ? rateLong - rateLongAgo : 0m;
+            decimal velShort = warmShort ? rateShort - rateShortAgo : 0m;
+            decimal velLongPrev = warmLong && warmLong30 ? rateLongAgo - rateLongAgo30 : 0m;
+            decimal velShortPrev = warmShort && warmShort30 ? rateShortAgo - rateShortAgo30 : 0m;
+            decimal accelLong = warmLong && warmLong30 ? velLong - velLongPrev : 0m;
+            decimal accelShort = warmShort && warmShort30 ? velShort - velShortPrev : 0m;
+
+            decimal spread = rateShort - rateLong;
+            decimal spreadAgo = warmLong && warmShort ? rateShortAgo - rateLongAgo : 0m;
+            decimal spreadAgo30 = warmLong30 && warmShort30 ? rateShortAgo30 - rateLongAgo30 : 0m;
+            decimal spreadVel = warmLong && warmShort ? spread - spreadAgo : 0m;
+            decimal spreadVelPrev = warmLong && warmShort && warmLong30 && warmShort30
+                ? spreadAgo - spreadAgo30
+                : 0m;
+            decimal spreadAccel = warmLong && warmShort && warmLong30 && warmShort30
+                ? spreadVel - spreadVelPrev
+                : 0m;
+
+            bool historyWarm = warmLong && warmShort && warmLong30 && warmShort30;
+            int secsTo = PredictiveFundingSignalLogic.SecondsToFunding(nowUtc, nextFundingUtc);
+            int period = periodSeconds > 0
+                ? periodSeconds
+                : PredictiveFundingSignalLogic.DefaultPeriodSeconds;
+            bool kill = PredictiveFundingSignalLogic.IsInKillZone(
+                secsTo,
+                period,
+                PredictiveFundingSignalLogic.DefaultKillZoneBeforeSec,
+                PredictiveFundingSignalLogic.DefaultKillZoneAfterSec);
+
+            PredictiveFundingSignalResult signal = PredictiveFundingSignalLogic.EvaluateCarry(
+                spread,
+                spreadVel,
+                spreadAccel,
+                secsTo,
+                period,
+                historyWarm);
+
+            return new PredictiveFundingShadowRow
+            {
+                EventUtc = nowUtc,
+                Coin = coin ?? string.Empty,
+                LongExchange = longExchange ?? string.Empty,
+                ShortExchange = shortExchange ?? string.Empty,
+                SecurityName = securityName ?? string.Empty,
+                RateLong = rateLong,
+                RateShort = rateShort,
+                SpreadFund = spread,
+                VelLong = velLong,
+                VelShort = velShort,
+                AccelLong = accelLong,
+                AccelShort = accelShort,
+                SpreadVelocity = spreadVel,
+                SpreadAcceleration = spreadAccel,
+                SecsToFunding = secsTo,
+                PeriodSec = period,
+                InKillZone = kill,
+                HistoryWarm = historyWarm,
+                SignalEnter = signal.ShouldEnter,
+                SignalReason = signal.Reason,
+                Confidence = signal.Confidence,
+                ExpectedEdgeBps = signal.ExpectedEdgeBps
+            };
         }
     }
 }

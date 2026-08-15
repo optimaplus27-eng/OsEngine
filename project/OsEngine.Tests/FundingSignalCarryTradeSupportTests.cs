@@ -7084,4 +7084,66 @@ public class FundingSignalCarryTradeSupportTests
             }
         }
     }
+
+    [Fact]
+    public void PredictiveFunding_KillZone_BeforeAndAfterTick()
+    {
+        const int period = 8 * 3600;
+        Assert.True(PredictiveFundingSignalLogic.IsInKillZone(
+            secondsToFunding: 10 * 60, periodSeconds: period,
+            killZoneBeforeSec: 30 * 60, killZoneAfterSec: 15 * 60));
+        Assert.True(PredictiveFundingSignalLogic.IsInKillZone(
+            secondsToFunding: period - 5 * 60, periodSeconds: period,
+            killZoneBeforeSec: 30 * 60, killZoneAfterSec: 15 * 60));
+        Assert.False(PredictiveFundingSignalLogic.IsInKillZone(
+            secondsToFunding: 2 * 3600, periodSeconds: period,
+            killZoneBeforeSec: 30 * 60, killZoneAfterSec: 15 * 60));
+    }
+
+    [Fact]
+    public void PredictiveFunding_EvaluateCarry_WarmupAndVelocityGates()
+    {
+        Assert.Equal("warmup", PredictiveFundingSignalLogic.EvaluateCarry(
+            spreadNow: 0.001m, spreadVelocity: 0.00001m, spreadAcceleration: 0m,
+            secondsToNearestFunding: 2 * 3600, periodSeconds: 8 * 3600,
+            historyWarm: false).Reason);
+
+        Assert.Equal("kill_zone", PredictiveFundingSignalLogic.EvaluateCarry(
+            spreadNow: 0.001m, spreadVelocity: 0.00001m, spreadAcceleration: 0m,
+            secondsToNearestFunding: 10 * 60, periodSeconds: 8 * 3600,
+            historyWarm: true).Reason);
+
+        Assert.Equal("velocity_low", PredictiveFundingSignalLogic.EvaluateCarry(
+            spreadNow: 0.001m, spreadVelocity: 0.000001m, spreadAcceleration: 0m,
+            secondsToNearestFunding: 2 * 3600, periodSeconds: 8 * 3600,
+            historyWarm: true).Reason);
+
+        Assert.True(PredictiveFundingSignalLogic.EvaluateCarry(
+            spreadNow: 0.001m,
+            spreadVelocity: PredictiveFundingSignalLogic.DefaultMinVelocity * 2m,
+            spreadAcceleration: 0.000001m,
+            secondsToNearestFunding: 2 * 3600,
+            periodSeconds: 8 * 3600,
+            historyWarm: true).ShouldEnter);
+    }
+
+    [Fact]
+    public void PredictiveFundingHistory_LookbackAndPrune()
+    {
+        var store = new PredictiveFundingHistoryStore(TimeSpan.FromMinutes(45), maxSamplesPerKey: 60);
+        DateTime t0 = new DateTime(2026, 8, 15, 10, 0, 0, DateTimeKind.Utc);
+        string key = PredictiveFundingHistoryStore.MakeKey("binance", "BTCUSDT");
+
+        store.Add(key, t0.AddMinutes(-30), 0.0001m);
+        store.Add(key, t0.AddMinutes(-15), 0.0002m);
+        store.Add(key, t0, 0.0003m);
+
+        Assert.True(store.TryGetRateMinutesAgo(key, t0, 15, out decimal ago15));
+        Assert.Equal(0.0002m, ago15);
+        Assert.True(store.IsWarm(key, t0, 15));
+
+        store.PruneKeysNotIn(new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "other" });
+        Assert.Equal(0, store.KeyCount);
+        store.Clear();
+    }
 }

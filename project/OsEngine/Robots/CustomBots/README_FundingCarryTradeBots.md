@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.10`, **Executor PNL `v1.3.131`** (CarryTradeCore `v1.6.142`), FundingSignals `v1.3.3`, **Smart Money Scanner `v1.4.5` / Executor `v1.7.4`**, **PumpDump Scanner `v0.4.5`**, **ManagerBot `v1.0.8`**. MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.10`, **Executor PNL `v1.3.132`** (CarryTradeCore `v1.6.143`), FundingSignals `v1.3.3`, **Smart Money Scanner `v1.4.5` / Executor `v1.7.4`**, **PumpDump Scanner `v0.4.5`**, **ManagerBot `v1.0.8`**. MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -816,8 +816,8 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.10** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.142** |
-| FundingSignalCarryTradePNLBot | **1.3.131** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.143** |
+| FundingSignalCarryTradePNLBot | **1.3.132** |
 | FundingSignalsService | **1.3.2** |
 | SmartMoneyDivergenceScannerBot / ExecutorBot | **1.4.2 / 1.7.4** |
 | Microsoft.Playwright | 1.50.0 |
@@ -831,6 +831,17 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 3. **Auto-volume:** UI `Auto Volume Free %` default **40** (0=выкл). `notional = min(UI Volume, floor(min(freeLong,freeShort)×frac))` — бедная нога; лог `📉 auto-volume notional …`.
 
 > **Память:** чисто — 2 StrategyParameter + stateless `CarryTradeBookDepthGateLogic` / `CarryTradeAutoVolumeLogic`; `MeasurePairDepth`/`TryGetFreeUsdt` — эфемерные списки на вызов; без новых коллекций/таймеров/event-подписок. **Проверка памяти (finalize): чисто.**
+
+### Carry v1.6.143 / PNL v1.3.132 (2026-08-15) — Predictive Shadow Phase 0 (funding velocity observe)
+
+**Цель:** собрать датасет для калибровки «вход на разгоне funding, не на пике» без влияния на торговлю.
+
+**Fix / feature:**
+1. UI `Predictive Shadow Log` (default On) — 1×/мин сэмпл active CSV-пар → `Engine/Log/PredictiveShadow/shadow_yyyyMMdd.csv`.
+2. Ring history per `exchange|security` (45м / max 60 samples) → velocity/accel spread (short−long); kill-zone −30м/+15м; signal reason без trade gate.
+3. Zero-new-REST: только `FundingCaches` / `pair.Funding*`.
+
+> **Память:** +1 `PredictiveFundingHistoryStore` Dictionary на бот; prune keep-set + age; Clear в `DeleteBot`; без новых таймеров/подписок. **Проверка памяти (finalize): чисто.**
 
 ### Carry v1.6.142 / PNL v1.3.131 (2026-08-15) — CandleSeries NRE на screener refresh + OkxServer SoftWake wiring
 

@@ -1,12 +1,11 @@
 FundingSignalCarryTradePNLBot (production executor)
-Version: 1.3.131
+Version: 1.3.132
 Platform: OsEngine 2.0.1.8
 Date: 2026-08-15
 
-Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.142
+Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.143
 
-Changes: v1.3.131 — core v1.6.142: CandleSeries/StartThisSecurity teardown-race guard (screener refresh vs Subscribe) + OkxServer SoftWake wiring. [Проверка памяти: чисто — null-check only; OkxServer +1 DateTime + sync с v1.6.140.]
-Changes: v1.3.130 — core v1.6.141: archive OI cascade / fast both-leg fill (ClearBothGone → OnPairPositionFullyClosed; grace только пока journal recoverable). Инцидент ALICE 15.08. [Проверка памяти: чисто.]
-Changes: v1.3.129 — core v1.6.140: OKX reconnect race harden (SoftWake health stale-only; OKX throttle/cap; OkxServer Open-wait + clear subscribed on Close + unsubscribe trades + demote bogus missing-channel). [Проверка памяти: OkxServer +1 DateTime + sync; CarryTrade без новых таймеров/коллекций.]
-Changes: v1.3.128 — core v1.6.139: analytics durability — dual-write close в `TradeHistory/Analysis/carry_trades_durable.csv`; ScreenerJournalArchive → `Analysis/JournalSnapshots`; screener Clear → `CancelPendingSave`. [Проверка памяти: file-only Analysis/*.]
-Changes: v1.3.127–v1.3.73 — prior inherits.
+Changes: v1.3.132 — core v1.6.143: Predictive Shadow Phase 0 (funding velocity observe CSV; no trade gate; zero-new-REST). [Проверка памяти: +1 ring Dictionary на бот + Clear DeleteBot.]
+Changes: v1.3.131 — core v1.6.142: CandleSeries/StartThisSecurity teardown-race guard + OkxServer SoftWake wiring. [Проверка памяти: чисто.]
+Changes: v1.3.130 — core v1.6.141: archive OI cascade / fast both-leg fill. [Проверка памяти: чисто.]
+Changes: v1.3.129–v1.3.73 — prior inherits.
