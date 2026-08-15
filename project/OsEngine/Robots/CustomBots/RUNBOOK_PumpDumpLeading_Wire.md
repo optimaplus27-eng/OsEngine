@@ -91,14 +91,14 @@
 
 Без снапшотов калибровка невозможна. Сейчас каталог может быть пустым — collector нужно крутить **7–14 дней**.
 
-1. Добавить **PumpDumpSnapshotCollectorBot**.
+1. Добавить **PumpDumpSnapshotCollectorBot** (или `.\scripts\Setup-PumpDumpSnapshotCollector.ps1`).
 2. `Snapshot Output Dir` = `C:\FundingArbitrageSignalsBot\data\snapshots\pump_dump`
-3. `Exchange Count` / `Exchange Id` — те же, что исследуете (часто binance+bybit).
-4. `Coin List (CSV)` — стартовый universe, напр. `BTC,ETH,SOL,XRP,DOGE,ADA,AVAX,LINK,DOT,NEAR` (расширяйте по мере нужды).
+3. `Exchange Count` / `Exchange Id` — те же, что исследуете (часто binance+bybit+okx+bitget).
+4. **`Coin Source` = Exchange Catalog** (default v0.1.4+) — universe как у PD Scanner (`Catalog Min Exchanges=2`, Skip TradFi On, Light Pass On). Manual CSV — только fallback. **Max Deep Coins=80**, Phase Offset **12**.
 5. `Fetch Market Metrics (OI/L/S) = true`
-6. `Scan Interval (min)` = 15 (для калибровки 60/240 мин лучше ≤15).
+6. `Scan Interval (min)` = 15 (для калибровки 60/240 мин лучше ≤15); Phase Offset = **12**.
 7. `Regime = On`.
-8. Проверка: через 15–30 мин появляются файлы `snapshots_yyyyMMdd.csv` с строками данных.
+8. Проверка: в логе `📋 PumpDump snapshot universe: N монет` и `📥 … deep≤80 … source=catalog/minEx=2`; слоты `:12/:27/:42/:57`.
 
 На collect: `price_change_pct=0`, `volume_spike_ratio=1.0` — forward return считается по серии `mark_price`.
 

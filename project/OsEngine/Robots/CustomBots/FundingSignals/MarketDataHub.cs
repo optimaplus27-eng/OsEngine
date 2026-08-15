@@ -568,6 +568,75 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
     }
 
     /// <summary>
+    /// Partial hub hit для EnrichRowAsync: применяем свежие поля, REST только для промахов.
+    /// Главный win — не перетягивать BitGet L/S (TTL 300с), когда протух только OI (TTL 120с).
+    /// </summary>
+    public readonly struct MarketMetricsEnrichNeeds
+    {
+        public MarketMetricsEnrichNeeds(bool needOiVol, bool needLs)
+        {
+            NeedOiVol = needOiVol;
+            NeedLs = needLs;
+        }
+
+        public bool NeedOiVol { get; }
+        public bool NeedLs { get; }
+        public bool NeedAny => NeedOiVol || NeedLs;
+
+        public static MarketMetricsEnrichNeeds All => new MarketMetricsEnrichNeeds(true, true);
+        public static MarketMetricsEnrichNeeds None => new MarketMetricsEnrichNeeds(false, false);
+    }
+
+    public static class MarketMetricsHubEnrichLogic
+    {
+        public static MarketMetricsEnrichNeeds ComputeNeeds(
+            bool haveOi,
+            bool haveVol,
+            bool haveAcct,
+            bool haveTop) =>
+            new MarketMetricsEnrichNeeds(
+                needOiVol: !haveOi || !haveVol,
+                needLs: !haveAcct || !haveTop);
+
+        public static void ApplyHubHits(
+            FundingMetricsRow row,
+            bool haveOi,
+            decimal oi,
+            bool haveVol,
+            decimal vol,
+            bool haveAcct,
+            decimal acct,
+            bool haveTop,
+            decimal top)
+        {
+            if (row == null)
+            {
+                return;
+            }
+
+            if (haveOi)
+            {
+                row.OpenInterest = oi;
+            }
+
+            if (haveVol)
+            {
+                row.Volume24h = vol;
+            }
+
+            if (haveAcct)
+            {
+                row.LsRatioAccounts = acct;
+            }
+
+            if (haveTop)
+            {
+                row.LsRatioTop = top;
+            }
+        }
+    }
+
+    /// <summary>
     /// Общий на процесс реестр кэшей торгуемых инструментов. Все сканеры используют один и тот же
     /// экземпляр (кэш и так разбит по биржам внутри), поэтому каталоги подтягиваются один раз,
     /// а не по разу на каждого сканер-бота.

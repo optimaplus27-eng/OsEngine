@@ -114,22 +114,22 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             _suffixesToStrip = CreateParameter("Suffixes to Strip", ".P, -USDT-SWAP, USDT, /USDT", "Exchange Mapping");
-            _maxOpenPositions = CreateParameter("Max Open Positions", 4, 0, 32, 1, "Settings");
-            _minCompositeScore = CreateParameter("Min Composite Score", 0.45m, 0.1m, 1m, 0.05m, "Open Filters");
-            _maxSignalAgeMin = CreateParameter("Max Signal Age (min)", 10, 1, 120, 1, "Open Filters");
-            _confirmCycles = CreateParameter("Confirm Cycles", 2, 1, 5, 1, "Open Filters");
+            _maxOpenPositions = CreateParameter("Max Open Positions", 2, 0, 32, 1, "Settings");
+            _minCompositeScore = CreateParameter("Min Composite Score", 0.35m, 0.1m, 1m, 0.05m, "Open Filters");
+            _maxSignalAgeMin = CreateParameter("Max Signal Age (min)", 20, 1, 120, 1, "Open Filters");
+            _confirmCycles = CreateParameter("Confirm Cycles", 1, 1, 5, 1, "Open Filters");
             _reentryCooldownMin = CreateParameter("Reentry Cooldown (min)", 60, 0, 480, 5, "Open Filters");
             _slippagePct = CreateParameter("Slippage %", 0.05m, 0m, 2m, 0.01m, "Open Filters");
-            _stopLossPct = CreateParameter("Stop Loss %", 2m, 0.1m, 20m, 0.1m, "Exit");
-            _takeProfitPct = CreateParameter("Take Profit %", 4m, 0.1m, 50m, 0.1m, "Exit");
-            _maxHoldHours = CreateParameter("Max Hold (hours)", 48, 1, 240, 1, "Exit");
+            _stopLossPct = CreateParameter("Stop Loss %", 1.5m, 0.1m, 20m, 0.1m, "Exit");
+            _takeProfitPct = CreateParameter("Take Profit %", 3m, 0.1m, 50m, 0.1m, "Exit");
+            _maxHoldHours = CreateParameter("Max Hold (hours)", 12, 1, 240, 1, "Exit");
             _exitOnBiasCollapse = CreateParameter("Exit On Bias Collapse", true, "Exit");
             _volumeType = CreateParameter(
                 "Volume type",
-                "Deposit percent",
+                "Contract currency",
                 new[] { "Contracts", "Contract currency", "Deposit percent" },
                 "Volume");
-            _volumeValue = CreateParameter("Volume", 1m, 0.01m, 100m, 0.01m, "Volume");
+            _volumeValue = CreateParameter("Volume", 50m, 0.01m, 100m, 0.01m, "Volume");
             _tradeAssetInPortfolio = CreateParameter("Asset in portfolio", "Prime", "Volume");
 
             const string tradFiTab = "TradFi";

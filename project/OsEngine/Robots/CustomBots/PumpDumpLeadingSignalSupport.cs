@@ -18,9 +18,9 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class PumpDumpLeadingSignalVersion
     {
-        public const string Version = "0.5.4";
-        public const string ScannerVersion = "0.4.4";
-        public const string ExecutorVersion = "0.5.4";
+        public const string Version = "0.5.5";
+        public const string ScannerVersion = "0.4.6";
+        public const string ExecutorVersion = "0.5.5";
         public const string ModuleName = "PumpDumpLeadingSignal";
         public const string ScannerBotName = "PumpDumpLeadingScannerBot";
         public const string ExecutorBotName = "PumpDumpLeadingExecutorBot";
@@ -98,21 +98,22 @@ namespace OsEngine.Robots.Arbitrage
 
     public sealed class PumpDumpPatternConfig
     {
-        public decimal MinOiChangePct { get; set; } = 5m;
-        public decimal ExtremeFundingAbs { get; set; } = 0.0005m;
-        public decimal CrowdedLongLsAccounts { get; set; } = 1.8m;
-        public decimal CrowdedShortLsAccounts { get; set; } = 0.7m;
-        public decimal FlatPriceAbsPct { get; set; } = 1.5m;
-        public decimal MinVolumeSpikeRatio { get; set; } = 1.5m;
+        // Looser paper defaults (2026-07-28): scanner почти всегда 0 сигналов при 0.45/5%/1.8.
+        public decimal MinOiChangePct { get; set; } = 3m;
+        public decimal ExtremeFundingAbs { get; set; } = 0.0004m;
+        public decimal CrowdedLongLsAccounts { get; set; } = 1.6m;
+        public decimal CrowdedShortLsAccounts { get; set; } = 0.75m;
+        public decimal FlatPriceAbsPct { get; set; } = 2.0m;
+        public decimal MinVolumeSpikeRatio { get; set; } = 1.3m;
         public decimal WeakMoveOiDropPct { get; set; } = -3m;
         public decimal MinOpenInterestUsdt { get; set; } = 5_000_000m;
-        public decimal SmartMoneyDivMin { get; set; } = 0.18m;
+        public decimal SmartMoneyDivMin { get; set; } = 0.12m;
         public decimal WeightOi { get; set; } = 0.30m;
         public decimal WeightFunding { get; set; } = 0.30m;
         public decimal WeightLs { get; set; } = 0.25m;
         public decimal WeightVolume { get; set; } = 0.15m;
-        public decimal MinCompositeScore { get; set; } = 0.45m;
-        public int SignalTtlMinutes { get; set; } = 60;
+        public decimal MinCompositeScore { get; set; } = 0.35m;
+        public int SignalTtlMinutes { get; set; } = 90;
     }
 
     public sealed class PumpDumpSignalResult

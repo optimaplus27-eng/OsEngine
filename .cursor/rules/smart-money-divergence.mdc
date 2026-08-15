@@ -1,261 +1,40 @@
 ---
-description: Правила разработки Smart Money Divergence (отдельно от carry-trade)
+description: Инварианты Smart Money Divergence (отдельно от carry-trade)
 globs: project/OsEngine/Robots/CustomBots/SmartMoney*.cs
 alwaysApply: false
 ---
 
-# Smart Money Divergence — правила разработки
+# Smart Money Divergence
 
 Эталон: `SmartMoneyDivergenceScannerBot` → `smart_money_signals.csv` → `SmartMoneyDivergenceExecutorBot`.
-Читай `README_SmartMoneyDivergence.md` перед правками.
-
-**Не смешивать** с carry-trade: другой CSV, другие боты, другая логика (single-leg, не пара long/short).
+Читай `README_SmartMoneyDivergence.md`. **Не смешивать** с carry (`current.csv`) и PumpDump: другой CSV, single-leg, не пара long/short.
 
 | Слой | Файлы |
 |------|-------|
-| Support (чистая логика) | `SmartMoneyDivergenceSupport.cs` |
-| Scanner | `SmartMoneyDivergenceScannerBot.cs` |
-| Executor | `SmartMoneyDivergenceExecutorBot.cs` |
-| UI | `SmartMoneyDivergenceExecutorUi.cs`, `SmartMoneyPnlReportUi.cs` |
-| Market metrics (reuse) | `FundingSignals/ExchangeMarketMetricsFetcher.cs`, `OiSnapshotStore.cs`, `FundingRestFetcher.cs`, `SmartMoneyLightMetricsFetcher.cs` |
-| Общий слой API (v1.3.1) | `FundingSignals/MarketDataHub.cs` — `ExchangeRestThrottle`, `MarketMetricsHub`, `SharedTradableInstrumentsRegistry` (общие на процесс) |
-| Carry (только идеи) | `FundingSignalCarryTradeBot`, `FundingSignalConnectionManager` — не наследование |
+| Support | `SmartMoneyDivergenceSupport.cs` |
+| Scanner / Executor | `SmartMoneyDivergenceScannerBot.cs`, `SmartMoneyDivergenceExecutorBot.cs` |
+| REST (reuse) | `FundingSignals/MarketDataHub.cs`, `FundingRestFetcher.cs`, `SmartMoneyLightMetricsFetcher.cs` |
 
----
+## Инварианты
 
-## 1. Архитектура
+- Один scanner → один CSV → один executor. Atomic write `File.Replace`. Reload по fingerprint.
+- Scanner: REST + N `BotTabScreener` = Exchange Count (UI mapping; universe из Catalog; Select All не нужен). Executor: N screener'ов, 1 биржа на вкладку; монеты из CSV — `EnsureCoinProvisioned`.
+- Скоринг в `SmartMoneyDivergenceLogic` + тесты: `div_score = ln(ls_top) - ln(ls_accounts)`. LONG: top ≥ 1.2, accounts ≤ 0.95, div ≥ 0.18. SHORT: top ≤ 0.83, accounts ≥ 1.05, div ≤ -0.18. `composite = 0.45·div + 0.30·funding_align + 0.25·oi_align`.
+- Выход только через `SmartMoneyExitLogic` — не дублировать в боте.
+- Paper default **true**. Live: Max Open default **1**; не открывать дубль `symbol@exchange` / одной базы.
+- CSV default: `C:\FundingArbitrageSignalsBot\data\signals\smart_money_signals.csv`. Схема колонок — README; roundtrip-тест при изменении.
+- Telegram (Smart Money) — отдельный token, не OsEngine и не carry.
+- `SharedTradableInstrumentsRegistry` / hub — общие на процесс, **не** Clear в `DeleteBot`.
+- Память: один `_pollTimer`; CTS/timer/TG Dispose в `DeleteBot`; maps Prune + Clear; без static Dictionary без prune.
+- TradFi: Skip default On; Skip=Off — session/halt. Manual/CoinGlass при Skip On тоже фильтровать.
+- Версии: `VERSION_SmartMoneyDivergence.txt` + README. Тесты в `OsEngine.Tests`. Сборка: `AGENTS.md`.
 
-- Один scanner (writer) → один CSV → один executor (reader).
-- Atomic write: `SmartMoneySignalCsvWriter` (`File.Replace`).
-- Reload executor по fingerprint (`SmartMoneySignalCsvParser.BuildFingerprint`).
-- Один `_pollTimer` на бот; `Dispose` в `DeleteBot`.
-- Scanner — REST (`FundingRestFetcher`) + **N `BotTabScreener`** = `Exchange Count` (паттерн v140: только Server/Exchange mapping; universe из Catalog, Select All не нужен). Executor — **N `BotTabScreener`** = `Exchange Count` (1 на биржу, паттерн PricePNL). Нельзя смешивать Binance+Bybit в одном screener UI.
-- Монеты из CSV (executor) — on-demand `EnsureCoinProvisioned` на `_screeners[exchangeIndex]` (Select All не нужен).
-- Без static `Dictionary` без prune; без лишних event-подписок.
+## Антипаттерны
 
-## 2. Скоринг и сигналы
-
-- `div_score = ln(ls_top) - ln(ls_accounts)`.
-- LONG: top ≥ 1.2, accounts ≤ 0.95, div ≥ 0.18.
-- SHORT: top ≤ 0.83, accounts ≥ 1.05, div ≤ -0.18.
-- `composite = 0.45·div + 0.30·funding_align + 0.25·oi_align`.
-- Фильтры: OI_usdt ≥ 5M, |funding| ≤ 0.15%, composite ≥ порога.
-- Логика только в `SmartMoneyDivergenceLogic` + unit-тесты.
-
-## 3. Executor: вход
-
-- Single-leg: **N screener'ов** = `Exchange Count` (1 на биржу); вкладки по `Exchange Mapping` + `Symbol Example Ex N` на `_screeners[i]`.
-- Фильтр биржи: `Exchange Id 1–N` vs `exchange` в CSV (multi-exchange в одном боте).
-- **Max Open Positions** (default **1**, v1.7.5) — меньше параллельных слабых входов; 0 = без лимита.
-- **Open Filters (v1.7.5):** Min Composite **0.70**; Max Signal Age **5**; Confirm Cycles **3**; Reentry Cooldown **120**; Priority Mode Score + Max Open Priority Score **`< 4`**; Global Coin Mode **One coin only**; Per Exchange Coin Mode Any.
-- Объём: `SmartMoneyVolumeLogic` — Contracts / Contract currency / Deposit percent + VolumeStep/Lot; Volume default **25**, Max Portfolio Exposure **25%** (v1.7.5).
-- **Live guard (v1.5.1):** `Max Portfolio Exposure %`; hard-block order book depth; `ValidateTradableInstruments` на refetch; reentry `symbol@exchange`; one base coin open (`SmartMoneyOpenEntryGuard`).
-- **Live ops (v1.5.3):** poll overlap `Monitor.TryEnter`; live restore `SM_*`/`SmartMoneyDiv`; opening timeout 120s rollback; refetch `_refetchCts` cancel в `DeleteBot`.
-- **On-demand provision (v1.5.4–v1.5.5):** как PricePNL `EnsureCoinProvisioned` — `ReloadSecurities` (throttle 5 мин) → merge/activate в `SecuritiesNames` → `TryReLoadTabs(allowDeleteOrphanTabs: false)`. **v1.5.5:** если монета уже в списке с `IsOn=false` — включить `IsOn=true` (иначе вкладка не создаётся, лог `📎` отсутствовал). Select All не нужен.
-- **Limit exit (v1.5.6):** как PricePNL `SubmitCloseOrder` — `CloseAtLimit` + Close Slippage % + reprice (Close Reprice Interval); market только chase timeout (Close Chase Timeout, default 90s) / force.
-- **Staged exit (v1.5.7):** TP1 Volume % / TP1 Trigger % (**1.2** v1.7.5) / TP2 Trailing % — частичный TP1, затем trailing остатка; `TP1 Volume %=0` → полный Take Profit / Trailing Stop %.
-- **SM Exit (v1.5.8+, default on в paper UI):** live L/S poll → Full close на divergence collapse / composite floor (`SmartMoneySmExitLogic`); Min Composite **0.40** (v1.7.5).
-- **UI tooltips (v1.5.9):** русские пояснения параметров — hover ToolTip + popup по клику (`SetParameterTooltip`).
-- Slippage default 0.05%: long `ask×(1+slip)`, short `bid×(1−slip)`.
-- `Regime`: Off / On / OnlyClose.
-- **Max Open Positions** / Global Coin Mode — не открывать дубль по `symbol@exchange` / одной базе монеты.
-
-## 4. Executor: выход
-
-- `SmartMoneyExitLogic.Evaluate` / `TryGetExitReason` — единая точка для SL/SM Exit/TP1/TP2/max hold/collapse/OnlyClose/trailing/funding flip.
-- **SM Exit** (v1.5.8): live Div + LsTop + Composite; params SM Exit Enabled / Poll / Div Factor / Min Composite; Full mode.
-- **TP1** (v1.5.7): N% объёма при +NN% PnL; paper reduce + persist; live partial `CloseAtLimit` (`SmartMoneyTp1`).
-- **TP2 Trailing %**: после TP1; peak − current ≥ NNN%.
-- **Trailing Stop %** (0 = off): только если TP1 выключен; peak PnL в executor, `SmartMoneyTrailingStopLogic`.
-- **Funding Flip Exit**: sign flip vs entry funding, live `tab.Funding.CurrentValue`.
-- Divergence collapse (legacy entry L/S): только если SM Exit выключен.
-- PNL%: `SmartMoneyPnlLogic.CalculatePnlPct`.
-- **Entry defaults anti-SL-sink (v1.7.5):** Max Open 1; Composite ≥0.70; Confirm 3; Age 5; Cooldown 120; Priority `< 4`; Global One coin; SL 2.0; TP1 Trigger 1.2; SM Exit Min Composite 0.40; Volume 25; Exposure 25%. **Память: чисто** — без новых коллекций/таймеров; Max Open 1 снижает потолок `_openSlots`; DeleteBot без изменений.
-- **Scanner filters (v1.4.6):** Min Composite 0.55; Top Min L/S 1.3; catalog `00:20,12:20`; Snapshot offset default 8. **Память: чисто** — только defaults/const.
-- **API load P5 (v1.4.5 / FundingSignals 1.3.3):** partial hub enrich; catalog SM `00:20` / PD `00:25` + Refresh debounce; Snapshot offset 8 + Background. Память: SemaphoreSlim на shared cache.
-- **Scanner Scan Phase Offset (v1.4.4):** `ScannerScheduleLogic` wall-clock UTC; SM default 0, PD 7, Snapshot 8. Память: один int-параметр / бот.
-- **Scanner UI screener tabs (v1.4.3):** `TabCreate` N=`Exchange Count` как v140; лог «Screener не для скана»; `_screeners.Clear` в DeleteBot. Память: List N bounded Exchange Count.
-- **API load P3 (v1.7.4 / 1.4.2):** `Throttle429LogReporter` → лог `🔬 429 sources` (scanner+executor); интеграционные тесты enrich↔hub. Память: +1 DateTime/бот.
-- **API load P2 (v1.7.3 / 1.4.1):** 429-теги `sm-scan-light`/`sm-scan-deep`/`sm-entry-refetch`/`sm-exit-metrics`; entry-refetch передаёт `SharedTradableInstrumentsRegistry.Global.Snapshot()`. Память: без новых коллекций.
-- **MarketDataHub single-instance (v1.7.2):** `BackgroundQuietFactor` 4.0→2.0; доки/шапка без TEST↔live. Память: без новых коллекций.
-- **Offline-connector close hardening (v1.7.1, порт FundingSignal v1.6.125 / Fix B):** `SubmitCloseOrder` перед отправкой ордера проверяет `tab.IsConnected`; на офлайн-вкладке `CloseAtMarket`/`CloseAtLimit` не вызываем (даёт лишь «Подключение к торговой площадке отсутствует» + спам), возвращаем `false` (retry на следующем poll), ждём reconnect. Лог троттлится 1/мин на вкладку (`MaybeLogOfflineCloseSkip`, `_lastOfflineCloseWarnUtc`). **Анти-паттерн:** слать close/market на вкладку с `IsConnected==false`.
-
-## 5. Paper mode (v1.1.0+)
-
-- Параметр `Paper Trading` default **true**.
-- Paper: `SmartMoneyPaperPosition` в памяти, без ордеров.
-- Логи: `[PAPER] LONG/SHORT`, `[PAPER] CLOSED` (Trade); live — `⚡ SmartMoney EXECUTE` (User).
-- **Fix E:** paper-close закрывает реальные позиции на вкладке, если они есть (`SM_*` / `SmartMoneyDiv`).
-- Balance filter skip в paper (как carry); `Deposit percent` без портфеля — fallback contract-currency.
-- UI: `SmartMoneyDivergenceExecutorUi` — вкладка Paper Positions; `DisposeUi` в `DeleteBot`.
-
-## 6. Вход v1.2.0
-
-- **Confirm Cycles** default 2 — `SmartMoneyConfirmLogic`; ключ `symbol:exchange:direction:created_at`.
-- **Max Signal Age (min)** default 10 — `SmartMoneyEntryValidationLogic.IsSignalFresh`.
-- **Re-fetch L/S Before Entry** default on — `FundingRestFetcher` single symbol; `ValidateLiveEntry`.
-- **Reentry Cooldown (min)** default 60 — `SmartMoneyReentryGuard` на instance `Dictionary` + `Prune` каждый poll.
-- Не привязывать вход только к смене CSV fingerprint.
-- `_entryInProgress` — один async refetch за раз; без второго таймера.
-
-## 7. CSV
-
-- Путь default: `C:\FundingArbitrageSignalsBot\data\signals\smart_money_signals.csv`.
-- Колонки фиксированы — см. README; roundtrip-тест обязателен при изменении схемы.
-- Scanner TTL: `valid_until_utc` из `Signal TTL (min)`.
-
-## 8. TradeHistory / PNL Report (v1.3.0)
-
-- **TradeHistory:** `Engine/Log/TradeHistory/smart_money_trades.csv` — append при close; dedup по `unique_comment`.
-- **Archiver:** `SmartMoneyTradeArchiver.BuildCloseRow` + `TryArchiveClose` в executor перед `ClearOpenState`.
-- **PNL Report:** вкладка + on-demand окно; закрытые из TradeHistory, открытая — runtime snapshot.
-- **Signals UI:** `SmartMoneySignalsUiLogic.BuildRows` — статусы OK/LOW/STALE/CONFIRM/READY/OPEN.
-- `DisposeUi` на `DeleteBot` — закрыть PNL form.
-
-## 9. Scanner v1.3.0 — Exchange Catalog + light pass
-
-- `Coin Source`: **Exchange Catalog** (default) / Manual / CoinGlass (legacy).
-- Catalog: `TradableInstrumentsCache` + `SmartMoneyUniverseResolver` (`Catalog Min Exchanges`, `Skip TradFi Perps`, scheduled `Catalog Refresh Times (UTC)`).
-- Pass 1: `SmartMoneyLightMetricsFetcher` — bulk OI/volume; `Min OI USDT`, optional `Min Volume 24h`.
-- Pass 2: `SmartMoneyScanPipeline` → `FetchAllExchangesParallelAsync` (`Parallel Exchanges`).
-- Binance light pass: volume only (no bulk OI) — fail-open to deep pass when OI=0.
-- `SmartMoneyLsRatioNormalizer.NormalizeRow` после REST enrich.
-- Scan hang watchdog + `_scanCts` / `_catalogRefreshCts` cancel в `DeleteBot`.
-
-## 9b. Scanner v1.1.0 — CoinGlass universe (legacy)
-
-- `Coin Source`: Manual / CoinGlass.
-- CoinGlass: `CoinGlassShortlistClient` + fallback `Coin List (CSV)`.
-- `SmartMoneyLsRatioNormalizer.NormalizeRow` после REST enrich.
-- Bitget: `account-long-short` → `longShortAccountRatio`; `position-long-short` → `longShortPositionRatio`; fallback `long-short`.
-- Scan hang watchdog + `_scanCts` cancel в `DeleteBot`.
-
-## 10. Версии и тесты
-
-- `SmartMoneyDivergenceVersion` + `VERSION_SmartMoneyDivergence.txt` + README changelog.
-- Тесты в `OsEngine.Tests` (linked `SmartMoneyDivergenceSupport.cs`).
-- `dotnet build OsEngine.sln` после правок.
-
-## 11. Telegram (Smart Money) v1.4.2
-
-- Вкладка **Telegram (Smart Money)** — отдельный bot token + основной chat id (не OsEngine, не carry).
-- **Smart Money TG уровень:** `Paper Close` (default) / `Paper Open+Close` / `All Trades` / `All Events`.
-- До **3 доп. получателей:** `Доп. получатель N Chat Id` + `Доп. получатель N уровень` (`Off` + те же уровни).
-- `SmartMoneyTelegramNotifier` + `SmartMoneyTelegramLevels.ShouldNotify` — фильтр по `SmartMoneyTelegramEventKind`.
-- `Configure` на старте и при `ParametrsChangeByUser`; `Dispose` в `DeleteBot` (worker join + `HttpClient`).
-- Outbound only — без command poll; не использовать тот же token, что carry «Telegram (доп.)».
-
-## 11c. TradFi (v1.4.0 / v1.7.0) — порт PricePNL single-leg
-
-- Shared: `TradFiCoinRegistry` (Default 2026-07-16 + UNH), `TradFiSkipParamLogic` On/Off, `TradFiSessionClock`, `TradFiExchangeSessionMap`, `TradFiTradabilityGate`.
-- Scanner: Skip On/Off; Auto Update TradFi Coins; Manual/CoinGlass тоже фильтруются при Skip On.
-- Executor вкладка **TradFi**: Skip (default On), buffers, Max TradFi Open (default 1), Halt force-close; crypto+TradFi вместе разрешены.
-- Single-leg: одна биржа в CanEnter; **не** port pair spread / двух ног.
-- Анти-паттерн: не торговать TradFi при Skip=Off без session/halt.
-- Анти-паттерн: Manual/CoinGlass без TradFi-фильтра при Skip On.
-- Memory: `TradFiHaltSinceUtc` только на open slot; `_dynamicTradFiBaseCoins=null` в DeleteBot; shared TradFi maps fixed-size.
-
-## 11b. Общий слой API (v1.3.1 / v1.5.10) — оптимизация нагрузки
-
-`FundingSignals/MarketDataHub.cs` координирует REST **всех** ботов одного процесса (общий публичный IP → общий бюджет лимитов):
-
-- **`ExchangeRestThrottle`** — глобальный per-host троттл в единой точке `FundingRestFetcher.GetJsonDocumentAsync` + backoff на 429/418. Интервалы: binance 40мс / bybit 50мс / **okx 130мс (узкое место, лимит 10/s IP)** / bitget 60мс. Не менять на более агрессивные без проверки лимитов.
-- **`MarketMetricsHub`** — общий кэш L/S/OI/volume с TTL = гранулярности биржи (L/S 300с, OI/vol 120с). Read/write-through в `EnrichRowAsync` + `TryFetchLsRatioAccounts`/`TryFetchOpenInterestContracts`. Кэшировать метрику **нельзя дольше** её биржевой гранулярности.
-- **`SharedTradableInstrumentsRegistry.Global`** — один общий `TradableInstrumentsCache`; сканеры **не** чистят его в `DeleteBot`.
-- **Разнесение расписаний сканов (single-instance / v1.4.5):** SM :00/:15, PD :07/:22, Snapshot :08/:23; catalog SM 00:20 / PD 00:25; carry :35; partial hub L/S reuse.
-- **«Все монеты» = filtered:** deep-L/S только по прошедшим `Min OI`/`Min Volume`; executor открывает вкладки on-demand под сигналы, не все ~1500 инструментов.
-
-## 12. Память (аудит v1.7.2)
-
-| Компонент | OK |
-|-----------|-----|
-| `_lastOfflineCloseWarnUtc` (v1.7.1) | `Dictionary<tabName,DateTime>` — bounded числом вкладок; Clear в DeleteBot |
-| Scanner `_pollTimer` | Dispose в DeleteBot |
-| Scanner `_catalogRefreshCts` | Cancel + Dispose |
-| `TradableInstrumentsCache` | **общий на процесс** (`SharedTradableInstrumentsRegistry`); **не** Clear в DeleteBot (мал, живёт с процессом) |
-| `MarketMetricsHub` / `ExchangeRestThrottle` | static; Hub prune по возрасту + cap 20000; throttle ≤5 хостов |
-| `_dynamicTradFiBaseCoins` | null в DeleteBot |
-| Scanner screener | **нет** (v1.2.0+) — REST only |
-| Scanner `_scanCts` | Cancel + Dispose |
-| `DeleteEvent` | unsubscribe в DeleteBot (scanner + executor) |
-| Executor `_pollTimer` | Dispose в DeleteBot |
-| `_refetchCts` | Cancel + Dispose в DeleteBot (v1.5.3) |
-| `_smExitMetricsQueue` / `_smExitMetricsQueued` | Clear в DeleteBot (v1.5.8); `_isDisposed` guard на async |
-| `_reentryBlockedUntilByCoin` | Prune каждый poll + Clear на DeleteBot |
-| `_loggedMissingTabSymbols` | instance HashSet; **Clear** в DeleteBot; bounded по числу символов |
-| `_sessionExcludedCoinKeys` | instance HashSet (provision delist); **Clear** в DeleteBot (v1.5.4) |
-| `_lastReloadSecuritiesUtc` | `Dictionary<int,DateTime>` per screener; **Clear** в DeleteBot (v1.6.0+) |
-| `_screeners` (executor) | List N; **Clear** в DeleteBot (v1.6.1) |
-| `_screeners` (scanner v1.4.3) | List N ≤ Exchange Count (v140 UI); **Clear** в DeleteBot; скан не через Select All |
-| BotTabScreener core (v1.6.1) | null-safe TryCreateTab; purge зомби Connector==null даже в safe mode |
-| `TradFiHaltSinceUtc` (v1.7.0) | на open slot; GC с Clear `_openSlots` |
-| Provision IsOn activate (v1.5.5) | мутация существующего `ActivatedSecurity`; без новых коллекций |
-| `SmartMoneyOpenPositionStore` | 1 файл на экземпляр бота; TryClear на close; FileSync только I/O |
-| `_smartMoneyTelegram` | Dispose (join + HttpClient) |
-| `_ui` | DisposeUi |
-| `ParametrsChangeByUser` | unsubscribe в DeleteBot |
-| `_lastConfirmLogKeys` / `_lastConfirmReadyLogKeys` | Clear в DeleteBot (v1.5.2) |
-| `ParamGuiSettings.ParameterTooltips` | фиксированный Dictionary на бот (~десятки строк); GC с ботом (v1.5.9) |
-| `ParameterTooltipPopup` | один static Form; `CloseOpen` в `ParamTabPainter.Dispose` при закрытии Parameters |
-
-Без static Dictionary роста; без второго poll timer. Аудит v1.4.3 scanner: утечек не найдено (`_screeners` Clear, N≤Exchange Count). Аудит v1.7.0 executor: утечек не найдено (TradFiHalt на слоте; `_dynamicTradFiBaseCoins=null`; shared TradFi maps fixed; `_screeners` Clear).
-
-## 13. Phase 4 ops (v1.4.4)
-
-- Confirm: лог `⏳ SmartMoney confirm 2/2` перед open (после `Confirm Cycles`).
-- Paper restart: `SmartMoneyOpenPositionStore` → `♻️ SmartMoney paper restored`; не открывать дубль при restart.
-- Throttle: `вкладка не найдена` — 1 раз на symbol за сессию.
-
-### Один OsEngine.exe (single-instance)
-
-Штатная топология — **один** процесс `C:\OsEngine-master\project\OsEngine\bin\Debug\OsEngine.exe` (Smart Money / carry / PumpDump в одном процессе). Отдельного TEST-дерева больше нет.
-
-**Старт (single-instance guard):** `Start-TestOsEngine.ps1` откажется стартовать, если уже запущен другой `OsEngine.exe` (общий публичный IP → 429).
-
-```powershell
-.\scripts\Start-TestOsEngine.ps1
-```
-
-или из `bin\Debug`:
-
-```bat
-start_test_osengine_robots_light.bat
-```
-
-Скрипт проверяет `OsEngine.exe` из `bin\Debug` этого дерева (`Get-TestOsEngineProcess`), стартует с cwd=`bin\Debug` и `-robotslight`.  
-**Не** использовать штатный `start_osengine_robots_light.bat` (глобальный `tasklist`).  
-**Не** `Start-Process` exe из другого cwd.
-
-Перед rebuild: `.\scripts\Stop-TestOsEngine.ps1` (останавливает `OsEngine.exe` этого дерева по пути).  
-**Не использовать** `taskkill /F /IM OsEngine.exe` — грубое снятие процесса; используйте скрипт по пути.
-
-## 14. Roadmap (не ломать границы)
-
-- ~~Live re-fetch L/S, signal confirmation cycles~~ ✅ v1.2.0
-- ~~TradeHistory/PNL Report~~ ✅ v1.3.0
-- ~~CoinGlass universe~~ ✅ v1.1.0 scanner
-- ~~Funding flip exit, trailing stop, Bybit/OKX/Bitget normalization~~ ✅ v1.4.0
-- ~~Telegram (Smart Money) [PAPER] CLOSED~~ ✅ v1.4.1
-- ~~Telegram уровни + доп. получатели~~ ✅ v1.4.2
-- **Фаза 4** paper validation (24 ч) — `RUNBOOK_SmartMoneyDivergence_Phase4.md`
-
-### Антипаттерны
-
-- Писать в `current.csv` или читать carry-пары в Smart Money ботах.
+- Писать в `current.csv` / `pump_dump_signals.csv` или читать carry-пары.
 - Два executor на один `smart_money_signals.csv`.
-- Дублировать exit-логику в боте вместо `SmartMoneyExitLogic`.
-- Static-коллекции позиций без prune.
-- Второй poll timer или забытый `Dispose` таймера.
-- Использовать carry Telegram token для Smart Money TG.
-- `taskkill /F /IM OsEngine.exe` при отладке — грубое снятие процесса; используйте `Stop-TestOsEngine.ps1` (по пути дерева).
-- Штатный `start_osengine_robots_light.bat` (глобальный tasklist) — использовать `Start-TestOsEngine.ps1` / `start_test_osengine_robots_light.bat`.
-- Торговать TradFi при Skip=Off **без** session/halt гейтов.
-- Manual/CoinGlass universe при Skip On без фильтра TradFi.
-
-## 15. Фаза 4 paper (24 ч)
-
-Чеклист: `README_SmartMoneyDivergence.md` → «Фаза 4».
-
-**Pass:** CSV fresh, paper entries/exits в логе, UI Paper Positions, zero poll/timer leaks, тесты green.
-
-После pass: `Paper Trading = false`, малый live-объём.
+- Слать close на `tab.IsConnected==false` (ждать reconnect, лог 1/мин).
+- Второй poll timer или забытый Dispose.
+- Тот же Telegram token, что у carry.
+- `taskkill /F /IM OsEngine.exe` — см. `AGENTS.md`.
+- TradFi при Skip=Off без session/halt; Manual/CoinGlass при Skip On без фильтра TradFi.

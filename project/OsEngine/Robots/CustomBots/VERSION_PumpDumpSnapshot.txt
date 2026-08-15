@@ -1,8 +1,15 @@
 PumpDumpSnapshotCollectorBot
-Version: Collector 0.1.2
+Version: Collector 0.1.5
 Platform: OsEngine 2.0.1.8
-Date: 2026-07-28
+Date: 2026-08-14
 
+v0.1.5: API load — Phase Offset default 8→12 (:12/:27/:42/:57, дальше от PD :07);
+  Max Deep Coins default 0→80 (cap после light). Память: без новых коллекций.
+v0.1.4: Coin Source = Exchange Catalog (default) + Light Pass + Max Deep Coins —
+  universe как у PD Scanner (~catalog/minEx), не только 10 majors Manual CSV.
+  SharedTradableInstrumentsRegistry + TradFi Skip/Auto Update + Parallel Exchanges.
+  Память: +_catalogRefreshCts / _dynamicTradFiBaseCoins (null в DeleteBot); shared cache не Clear.
+v0.1.3: Scan Phase Offset default 8 (:08/:23/:38/:53); `BeginBackgroundScope` на collect (уступает Normal deep/v140). Память: без новых коллекций.
 v0.1.2: `Scan Phase Offset (min)` default 10 → UTC :10/:25/:40/:55 (разнос с SM :00 и PD :07). Память: один int-параметр.
 v0.1.1: version bump with PumpDump Leading 0.3.0; memory notes aligned (timer/CTS Dispose).
 v0.1.0: REST poll → append-only snapshots_yyyyMMdd.csv under

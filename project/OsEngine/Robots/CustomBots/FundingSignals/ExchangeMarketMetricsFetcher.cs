@@ -26,40 +26,38 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
 
             string exId = row.ExchangeId?.Trim().ToLowerInvariant();
 
-            // Read-through: если ВСЕ поля (OI, volume, L/S accounts, L/S top) есть в общем кэше и свежие
-            // (TTL совпадает с гранулярностью данных биржи), берём из кэша и не шлём сетевых запросов.
-            // Так live-опрос SM Exit у executor-а переиспользует то, что уже получил сканер, и наоборот.
+            // Partial hub hit: применяем свежие поля; REST только для промахов (L/S TTL 300с
+            // часто жив, когда OI 120с уже протух — иначе SM/PD/snapshot/v140 дублируют BitGet L/S).
             bool haveOi = MarketMetricsHub.TryGet(exId, "oi_contracts", row.Symbol, MarketMetricsHub.TtlOpenInterestSec, out decimal cOi);
             bool haveVol = MarketMetricsHub.TryGet(exId, "vol24h", row.Symbol, MarketMetricsHub.TtlOpenInterestSec, out decimal cVol);
             bool haveAcct = MarketMetricsHub.TryGet(exId, "ls_acct", row.Symbol, MarketMetricsHub.TtlLsRatioSec, out decimal cAcct);
             bool haveTop = MarketMetricsHub.TryGet(exId, "ls_top", row.Symbol, MarketMetricsHub.TtlLsRatioSec, out decimal cTop);
 
-            if (haveOi && haveVol && haveAcct && haveTop)
-            {
-                row.OpenInterest = cOi;
-                row.Volume24h = cVol;
-                row.LsRatioAccounts = cAcct;
-                row.LsRatioTop = cTop;
-            }
-            else
+            MarketMetricsHubEnrichLogic.ApplyHubHits(
+                row, haveOi, cOi, haveVol, cVol, haveAcct, cAcct, haveTop, cTop);
+
+            MarketMetricsEnrichNeeds needs = MarketMetricsHubEnrichLogic.ComputeNeeds(
+                haveOi, haveVol, haveAcct, haveTop);
+
+            if (needs.NeedAny)
             {
                 switch (exId)
                 {
                     case "binance":
-                        await EnrichBinanceAsync(row, options, cancellationToken).ConfigureAwait(false);
+                        await EnrichBinanceAsync(row, options, needs, cancellationToken).ConfigureAwait(false);
                         break;
                     case "bybit":
-                        await EnrichBybitAsync(row, options, cancellationToken).ConfigureAwait(false);
+                        await EnrichBybitAsync(row, options, needs, cancellationToken).ConfigureAwait(false);
                         break;
                     case "okx":
-                        await EnrichOkxAsync(row, options, cancellationToken).ConfigureAwait(false);
+                        await EnrichOkxAsync(row, options, needs, cancellationToken).ConfigureAwait(false);
                         break;
                     case "bitget":
-                        await EnrichBitgetAsync(row, options, cancellationToken).ConfigureAwait(false);
+                        await EnrichBitgetAsync(row, options, needs, cancellationToken).ConfigureAwait(false);
                         break;
                 }
 
-                // Write-through: кладём свежие значения в общий кэш для остальных ботов процесса.
+                // Write-through: кладём актуальные значения (hub + REST) для остальных ботов процесса.
                 MarketMetricsHub.Set(exId, "oi_contracts", row.Symbol, row.OpenInterest);
                 MarketMetricsHub.Set(exId, "vol24h", row.Symbol, row.Volume24h);
                 MarketMetricsHub.Set(exId, "ls_acct", row.Symbol, row.LsRatioAccounts);
@@ -101,6 +99,7 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
         private static async Task EnrichBinanceAsync(
             FundingMetricsRow row,
             FundingRestFetchOptions options,
+            MarketMetricsEnrichNeeds needs,
             CancellationToken cancellationToken)
         {
             string market = FundingRestFetcher.ToMarketSymbol("binance", row.Symbol);
@@ -109,28 +108,36 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
                 return;
             }
 
-            string oiUrl = $"https://fapi.binance.com/fapi/v1/openInterest?symbol={Uri.EscapeDataString(market)}";
-            using (JsonDocument oiDoc = await FundingRestFetcher.GetJsonDocumentAsync(oiUrl, options.TimeoutSeconds, cancellationToken)
-                       .ConfigureAwait(false))
+            if (needs.NeedOiVol)
             {
-                row.OpenInterest = ParseDecimal(oiDoc.RootElement, "openInterest");
+                string oiUrl = $"https://fapi.binance.com/fapi/v1/openInterest?symbol={Uri.EscapeDataString(market)}";
+                using (JsonDocument oiDoc = await FundingRestFetcher.GetJsonDocumentAsync(oiUrl, options.TimeoutSeconds, cancellationToken)
+                           .ConfigureAwait(false))
+                {
+                    row.OpenInterest = ParseDecimal(oiDoc.RootElement, "openInterest");
+                }
+
+                if (options.RequestDelayMs > 0)
+                {
+                    await Task.Delay(options.RequestDelayMs, cancellationToken).ConfigureAwait(false);
+                }
+
+                string tickerUrl = $"https://fapi.binance.com/fapi/v1/ticker/24hr?symbol={Uri.EscapeDataString(market)}";
+                using (JsonDocument tickerDoc = await FundingRestFetcher.GetJsonDocumentAsync(tickerUrl, options.TimeoutSeconds, cancellationToken)
+                           .ConfigureAwait(false))
+                {
+                    row.Volume24h = ParseDecimal(tickerDoc.RootElement, "quoteVolume");
+                }
+
+                if (needs.NeedLs && options.RequestDelayMs > 0)
+                {
+                    await Task.Delay(options.RequestDelayMs, cancellationToken).ConfigureAwait(false);
+                }
             }
 
-            if (options.RequestDelayMs > 0)
+            if (!needs.NeedLs)
             {
-                await Task.Delay(options.RequestDelayMs, cancellationToken).ConfigureAwait(false);
-            }
-
-            string tickerUrl = $"https://fapi.binance.com/fapi/v1/ticker/24hr?symbol={Uri.EscapeDataString(market)}";
-            using (JsonDocument tickerDoc = await FundingRestFetcher.GetJsonDocumentAsync(tickerUrl, options.TimeoutSeconds, cancellationToken)
-                       .ConfigureAwait(false))
-            {
-                row.Volume24h = ParseDecimal(tickerDoc.RootElement, "quoteVolume");
-            }
-
-            if (options.RequestDelayMs > 0)
-            {
-                await Task.Delay(options.RequestDelayMs, cancellationToken).ConfigureAwait(false);
+                return;
             }
 
             string accountsUrl =
@@ -158,6 +165,7 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
         private static async Task EnrichBybitAsync(
             FundingMetricsRow row,
             FundingRestFetchOptions options,
+            MarketMetricsEnrichNeeds needs,
             CancellationToken cancellationToken)
         {
             string market = FundingRestFetcher.ToMarketSymbol("bybit", row.Symbol);
@@ -166,21 +174,29 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
                 return;
             }
 
-            string tickerUrl =
-                $"https://api.bybit.com/v5/market/tickers?category=linear&symbol={Uri.EscapeDataString(market)}";
-            using (JsonDocument tickerDoc = await FundingRestFetcher.GetJsonDocumentAsync(tickerUrl, options.TimeoutSeconds, cancellationToken)
-                       .ConfigureAwait(false))
+            if (needs.NeedOiVol)
             {
-                if (TryGetBybitListItem(tickerDoc.RootElement, out JsonElement item))
+                string tickerUrl =
+                    $"https://api.bybit.com/v5/market/tickers?category=linear&symbol={Uri.EscapeDataString(market)}";
+                using (JsonDocument tickerDoc = await FundingRestFetcher.GetJsonDocumentAsync(tickerUrl, options.TimeoutSeconds, cancellationToken)
+                           .ConfigureAwait(false))
                 {
-                    row.OpenInterest = ParseDecimal(item, "openInterest");
-                    row.Volume24h = ParseDecimal(item, "turnover24h");
+                    if (TryGetBybitListItem(tickerDoc.RootElement, out JsonElement item))
+                    {
+                        row.OpenInterest = ParseDecimal(item, "openInterest");
+                        row.Volume24h = ParseDecimal(item, "turnover24h");
+                    }
+                }
+
+                if (needs.NeedLs && options.RequestDelayMs > 0)
+                {
+                    await Task.Delay(options.RequestDelayMs, cancellationToken).ConfigureAwait(false);
                 }
             }
 
-            if (options.RequestDelayMs > 0)
+            if (!needs.NeedLs)
             {
-                await Task.Delay(options.RequestDelayMs, cancellationToken).ConfigureAwait(false);
+                return;
             }
 
             string accountsUrl =
@@ -214,6 +230,7 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
         private static async Task EnrichOkxAsync(
             FundingMetricsRow row,
             FundingRestFetchOptions options,
+            MarketMetricsEnrichNeeds needs,
             CancellationToken cancellationToken)
         {
             string baseCoin = FundingRestFetcher.NormalizeBaseCoin(row.Symbol);
@@ -222,34 +239,42 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
                 return;
             }
 
-            string oiUrl = $"https://www.okx.com/api/v5/public/open-interest?instType=SWAP&instId={Uri.EscapeDataString(baseCoin + "-USDT-SWAP")}";
-            using (JsonDocument oiDoc = await FundingRestFetcher.GetJsonDocumentAsync(oiUrl, options.TimeoutSeconds, cancellationToken)
-                       .ConfigureAwait(false))
+            if (needs.NeedOiVol)
             {
-                if (TryGetOkxDataItem(oiDoc.RootElement, out JsonElement item))
+                string oiUrl = $"https://www.okx.com/api/v5/public/open-interest?instType=SWAP&instId={Uri.EscapeDataString(baseCoin + "-USDT-SWAP")}";
+                using (JsonDocument oiDoc = await FundingRestFetcher.GetJsonDocumentAsync(oiUrl, options.TimeoutSeconds, cancellationToken)
+                           .ConfigureAwait(false))
                 {
-                    row.OpenInterest = ParseDecimal(item, "oi");
+                    if (TryGetOkxDataItem(oiDoc.RootElement, out JsonElement item))
+                    {
+                        row.OpenInterest = ParseDecimal(item, "oi");
+                    }
+                }
+
+                if (options.RequestDelayMs > 0)
+                {
+                    await Task.Delay(options.RequestDelayMs, cancellationToken).ConfigureAwait(false);
+                }
+
+                string tickerUrl = $"https://www.okx.com/api/v5/market/ticker?instId={Uri.EscapeDataString(baseCoin + "-USDT-SWAP")}";
+                using (JsonDocument tickerDoc = await FundingRestFetcher.GetJsonDocumentAsync(tickerUrl, options.TimeoutSeconds, cancellationToken)
+                           .ConfigureAwait(false))
+                {
+                    if (TryGetOkxDataItem(tickerDoc.RootElement, out JsonElement item))
+                    {
+                        row.Volume24h = ParseDecimal(item, "volCcy24h");
+                    }
+                }
+
+                if (needs.NeedLs && options.RequestDelayMs > 0)
+                {
+                    await Task.Delay(options.RequestDelayMs, cancellationToken).ConfigureAwait(false);
                 }
             }
 
-            if (options.RequestDelayMs > 0)
+            if (!needs.NeedLs)
             {
-                await Task.Delay(options.RequestDelayMs, cancellationToken).ConfigureAwait(false);
-            }
-
-            string tickerUrl = $"https://www.okx.com/api/v5/market/ticker?instId={Uri.EscapeDataString(baseCoin + "-USDT-SWAP")}";
-            using (JsonDocument tickerDoc = await FundingRestFetcher.GetJsonDocumentAsync(tickerUrl, options.TimeoutSeconds, cancellationToken)
-                       .ConfigureAwait(false))
-            {
-                if (TryGetOkxDataItem(tickerDoc.RootElement, out JsonElement item))
-                {
-                    row.Volume24h = ParseDecimal(item, "volCcy24h");
-                }
-            }
-
-            if (options.RequestDelayMs > 0)
-            {
-                await Task.Delay(options.RequestDelayMs, cancellationToken).ConfigureAwait(false);
+                return;
             }
 
             string accountsUrl =
@@ -293,6 +318,7 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
         private static async Task EnrichBitgetAsync(
             FundingMetricsRow row,
             FundingRestFetchOptions options,
+            MarketMetricsEnrichNeeds needs,
             CancellationToken cancellationToken)
         {
             string market = FundingRestFetcher.ToMarketSymbol("bitget", row.Symbol);
@@ -304,24 +330,32 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
             string productType = "productType=USDT-FUTURES";
             string marketQuery = $"symbol={Uri.EscapeDataString(market)}&{productType}";
 
-            string tickerUrl =
-                $"https://api.bitget.com/api/v2/mix/market/ticker?{marketQuery}";
-            using (JsonDocument tickerDoc = await FundingRestFetcher.GetJsonDocumentAsync(tickerUrl, options.TimeoutSeconds, cancellationToken)
-                       .ConfigureAwait(false))
+            if (needs.NeedOiVol)
             {
-                JsonElement item = GetBitgetLatestDataItem(tickerDoc.RootElement);
-                row.OpenInterest = ParseDecimal(item, "holdingAmount");
-                if (row.OpenInterest <= 0m)
+                string tickerUrl =
+                    $"https://api.bitget.com/api/v2/mix/market/ticker?{marketQuery}";
+                using (JsonDocument tickerDoc = await FundingRestFetcher.GetJsonDocumentAsync(tickerUrl, options.TimeoutSeconds, cancellationToken)
+                           .ConfigureAwait(false))
                 {
-                    row.OpenInterest = ParseDecimal(item, "openInterest");
+                    JsonElement item = GetBitgetLatestDataItem(tickerDoc.RootElement);
+                    row.OpenInterest = ParseDecimal(item, "holdingAmount");
+                    if (row.OpenInterest <= 0m)
+                    {
+                        row.OpenInterest = ParseDecimal(item, "openInterest");
+                    }
+
+                    row.Volume24h = ParseDecimal(item, "usdtVolume");
                 }
 
-                row.Volume24h = ParseDecimal(item, "usdtVolume");
+                if (needs.NeedLs && options.RequestDelayMs > 0)
+                {
+                    await Task.Delay(options.RequestDelayMs, cancellationToken).ConfigureAwait(false);
+                }
             }
 
-            if (options.RequestDelayMs > 0)
+            if (!needs.NeedLs)
             {
-                await Task.Delay(options.RequestDelayMs, cancellationToken).ConfigureAwait(false);
+                return;
             }
 
             string accountsUrl =

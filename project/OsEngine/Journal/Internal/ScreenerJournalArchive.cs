@@ -21,6 +21,12 @@ namespace OsEngine.Journal.Internal
     {
         public const string ArchiveFolder = @"Engine\JournalArchive";
 
+        /// <summary>
+        /// Вторичный снимок под TradeHistory (не зависит от numbered DealController).
+        /// Для PnL-аналитики / recovery после trim.
+        /// </summary>
+        public const string AnalysisSnapshotFolder = @"Engine\Log\TradeHistory\Analysis\JournalSnapshots";
+
         public static string ResolveScreenerBaseName(string tabName)
         {
             if (string.IsNullOrWhiteSpace(tabName))
@@ -121,15 +127,46 @@ namespace OsEngine.Journal.Internal
 
                 if (added == 0 && File.Exists(path))
                 {
+                    // Даже без новых строк — освежить analytics-снимок (merge уже в byNumber).
+                    TryWriteAnalysisSnapshot(screenerBase, securityName, byNumber);
                     return 0;
                 }
 
                 WriteArchiveDealLines(path, byNumber);
+                TryWriteAnalysisSnapshot(screenerBase, securityName, byNumber);
                 return added;
             }
             catch
             {
                 return 0;
+            }
+        }
+
+        private static void TryWriteAnalysisSnapshot(
+            string screenerBaseName,
+            string securityName,
+            Dictionary<int, string> byNumber)
+        {
+            if (byNumber == null || byNumber.Count == 0)
+            {
+                return;
+            }
+
+            try
+            {
+                if (!Directory.Exists(AnalysisSnapshotFolder))
+                {
+                    Directory.CreateDirectory(AnalysisSnapshotFolder);
+                }
+
+                string path = Path.Combine(
+                    AnalysisSnapshotFolder,
+                    SanitizeFileToken(screenerBaseName) + "__" + SanitizeFileToken(securityName) + ".deal.txt");
+                WriteArchiveDealLines(path, byNumber);
+            }
+            catch
+            {
+                // analytics secondary path — не роняем trim
             }
         }
 

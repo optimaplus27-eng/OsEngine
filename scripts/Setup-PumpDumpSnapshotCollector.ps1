@@ -2,7 +2,9 @@
 param(
     [string]$BotName = "PD Snapshot",
     [switch]$KeepRegimeOff,
-    [switch]$SkipRestart
+    [switch]$SkipRestart,
+    [ValidateSet("Exchange Catalog", "Manual")]
+    [string]$CoinSource = "Exchange Catalog"
 )
 
 $ErrorActionPreference = "Stop"
@@ -19,17 +21,28 @@ if (-not $SkipRestart) {
 New-Item -ItemType Directory -Force -Path $SnapshotDir | Out-Null
 
 $regime = if ($KeepRegimeOff) { "Off" } else { "On" }
+# Manual fallback list (also used when catalog_empty).
 $coins = "BTC,ETH,SOL,XRP,DOGE,ADA,AVAX,LINK,DOT,NEAR"
 
 # Param format matches OsEngine StrategyParameter.GetStringToSave / LoadParamFromString.
-# Exchange Count must be 4 so constructor creates Exchange Id 1..4 before load of those lines.
+# Always write MaxExchanges Id slots so constructor CreateParameter names match.
 $paramLines = @(
     "Exchange Count#4#4#1#8#1#Absolute#"
     "Regime#$regime#Off#On#"
     "Snapshot Output Dir#$SnapshotDir#$SnapshotDir#"
     "Scan Interval (min)#15#15#1#240#1#Absolute#"
+    "Scan Phase Offset (min)#12#12#0#59#1#Absolute#"
+    "Coin Source#$CoinSource#Exchange Catalog#Manual#"
     "Coin List (CSV)#$coins#$coins#"
+    "Catalog Min Exchanges#2#2#1#8#1#Absolute#"
+    "Skip TradFi Perps#On#On#Off#"
+    "Auto Update TradFi Coins#True#True#"
+    "Catalog Refresh Times (UTC)#00:25, 12:25#00:25, 12:25#"
     "Min OI USDT (store filter, 0=off)#5000000#5000000#0#500000000#500000#Absolute#"
+    "Min Volume 24h USDT (0=off)#0#0#0#500000000#1000000#Absolute#"
+    "Max Deep Coins (0=all)#80#80#0#2000#10#Absolute#"
+    "Parallel Exchanges#4#4#1#8#1#Absolute#"
+    "Light Pass (bulk OI)#True#True#"
     "API Request Delay (ms)#300#300#0#5000#50#Absolute#"
     "Scan Hang Timeout (min)#20#20#5#120#5#Absolute#"
     "Fetch Market Metrics (OI/L/S)#True#True#"
@@ -37,11 +50,15 @@ $paramLines = @(
     "Exchange Id 2#bybit#bybit#"
     "Exchange Id 3#okx#okx#"
     "Exchange Id 4#bitget#bitget#"
+    "Exchange Id 5##binance#"
+    "Exchange Id 6##bybit#"
+    "Exchange Id 7##okx#"
+    "Exchange Id 8##bitget#"
 )
 
 $paramPath = Join-Path $Engine ($BotName + "Parametrs.txt")
 Set-Content -Path $paramPath -Value $paramLines -Encoding UTF8
-Write-Host "Wrote $paramPath (Regime=$regime)"
+Write-Host "Wrote $paramPath (Regime=$regime, Coin Source=$CoinSource)"
 
 $keeper = Join-Path $Engine "SettingsRealKeeper.txt"
 $keeperText = [System.IO.File]::ReadAllText($keeper)

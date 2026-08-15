@@ -5,13 +5,15 @@
 | Роль | Бот | CSV |
 |------|-----|-----|
 | **Scanner (writer)** | `SmartMoneyDivergenceScannerBot` v1.4.6 | `smart_money_signals.csv` |
-| **Executor (reader)** | `SmartMoneyDivergenceExecutorBot` v1.7.5 | читает тот же файл |
+| **Executor (reader)** | `SmartMoneyDivergenceExecutorBot` v1.9.0 | читает тот же файл |
 
 Связь — только через CSV. Не смешивать с `FundingSignalCarryTradeBot` / `current.csv`.
 
+> **v1.9.0** — Executor: BE-buffer после TP1, chop 20м/0.25R (не Intact), urgency close + slice, ATR-фильтр входа. Без новых таймеров.  
+> **v1.8.0** — Executor: динамический SL (ATR × OI × тезис), SM Exit до ценового стопа, TP в долях R. Память: кольцо mark на open slot.  
 > **v1.4.6** — Scanner: Min Composite **0.55**, Top Min L/S **1.3**, catalog `00:20,12:20`; Snapshot offset default **8**. Память: только defaults.  
 > **v1.4.5** — FundingSignals 1.3.3: partial hub enrich (не дублировать BitGet L/S); catalog default `00:20,12:20` + shared Refresh debounce.  
-> **v1.4.4** — Scanner: `Scan Phase Offset (min)` default 0 (:00/:15/:30/:45 UTC); разнос deep-L/S с PD (+7) / Snapshot (+8).  
+> **v1.4.4** — Scanner: `Scan Phase Offset (min)` default 0 (:00/:15/:30/:45 UTC); разнос deep-L/S с PD (+7) / Snapshot (+12).  
 > **v1.4.3** — Scanner: N `BotTabScreener` = Exchange Count (паттерн v140) — вкладки Server в UI; скан монет по REST Catalog, Select All не нужен. Память: `_screeners` Clear в DeleteBot.  
 > **v1.7.5** — ужесточение entry defaults (меньше массовых SL): Max Open 1, Composite ≥0.70, Confirm 3, Age 5, Cooldown 120, Priority `< 4`, Global One coin, Volume 25, Exposure 25%. **Память: чисто.**
 > **v1.7.4 / 1.4.2** — API load P3: `🔬 429 sources` в лог (Throttle429LogReporter) + интеграционные тесты enrich↔hub.  
@@ -45,7 +47,7 @@ flowchart LR
         FILT[Open Filters\nPriority / coin limits]
         REF[Live L/S re-fetch]
         OPEN[Multi-position open\npaper or live]
-        EXIT[SL / TP / max hold\n+ divergence collapse]
+        EXIT[SM Exit / dyn SL / TP]
         COOL[Reentry cooldown]
         UI[Paper Positions tab]
         CSVR --> CONF --> FILT --> REF --> OPEN --> EXIT
@@ -100,19 +102,32 @@ flowchart LR
 
 | Триггер | Параметр (default) |
 |---------|-------------------|
-| Stop Loss | 2% |
-| **SM Exit** (live L/S) | off — Full close при collapse / low composite |
-| **TP1** — часть позиции | Volume 50% при Trigger +2% PnL |
-| **TP2** — трейлинг остатка | Trailing 1% от peak (после TP1) |
-| Take Profit (полный) | 4% — только если **TP1 Volume % = 0** |
+| **SM Exit** (live L/S) | **true** — Full close при collapse / live composite &lt; 0.40 (**до** ценового SL) |
+| **Dynamic Stop** | **true** — ATR×OI×тезис; fallback Stop Loss % пока vol не armed |
+| Stop Loss % | 2.0 — fallback / Dyn Stop=Off |
+| ATR Period / Mult | 14 / 1.5 |
+| Dyn Stop Min / Max / Hard Cap | 1.2 / 4.5 / 5.0 |
+| OI Widen Max | 0.25 (intact: base·(1+N·oi_align)) |
+| Fade Stop Mult | 0.70 (composite между exit-floor и Min Composite входа) |
+| Scale TP with Stop | **true** — TP1=0.6R, TP2 trail=0.45R, полный TP=1.5R |
+| **TP1** — часть позиции | Volume 50% при Trigger (UI 1.2% если Scale Off) |
+| **TP2** — трейлинг остатка | Trailing UI 1% если Scale Off |
+| Take Profit (полный) | 3% — только если **TP1 Volume % = 0** и Scale Off |
 | Trailing Stop (полный) | 0% (off) — только если TP1 выключен |
+| **BE Buffer After TP1** | **true** — пол остатка = +Fee% + Buffer% (default 0.05+0.08) |
+| **Chop Exit** | **true** — 20 мин и range &lt; 0.25R, если тезис не Intact |
+| Close Book Frac | 0.30 — макс. доля стакана за poll |
 | Funding Flip Exit | off |
-| Max Hold | 48 ч |
+| Max Hold | 12 ч |
 | Divergence collapse (legacy) | entry L/S — только если **SM Exit Enabled = false** |
 
 Staged exit (v1.5.7): при `TP1 Volume %` ∈ (0; 100) сначала частичный TP1, затем на остатке только TP2 trailing (полный Take Profit не срабатывает). `TP1 Volume % = 0` — прежний режим SL / Take Profit / Trailing Stop %.
 
-SM Exit (v1.5.8, фаза A): при `SM Exit Enabled` — периодический REST L/S по открытым слотам; Full exit если live div collapse или live composite &lt; Min Composite. Приоритет: SL → SM Exit → TP1/TP2.
+SM Exit (v1.5.8, фаза A): при `SM Exit Enabled` — периодический REST L/S по открытым слотам; Full exit если live div collapse или live composite &lt; Min Composite.
+
+Динамический стоп (v1.8.0): vol-base = clamp(1.5·ATR% по finished-свечам, иначе realized high-low mark слота за 20 мин, 1.2–4.5); ratchet вверх. Тезис цел → ×(1+0.25·oi_align); слабеет → ×0.70; L/S stale → base. Hard cap 5%.
+
+Пакет A (v1.9.0): после TP1 полный SL заменяется на breakeven floor (+fee+0.08%). Chop до Max Hold, если 20 мин range &lt; 0.25R и тезис не Intact. Live close: slip ramp, нарезка по стакану; opening-timeout — limit chase. Вход: ATR/median &gt; 2.5 → блок (нет свечей — не блокирует). Приоритет Evaluate: OnlyClose → **SM Exit** → BE (после TP1) / dyn SL → TP1/TP2 → chop → max hold.
 
 `Regime = OnlyClose` — закрыть открытую позицию без новых входов.
 
@@ -208,8 +223,22 @@ Offline-connector close hardening (v1.7.1): если вкладка биржи o
 | Suffixes to Strip | .P, -USDT-SWAP, USDT, /USDT |
 | Regime | Off / On / OnlyClose |
 | Min Composite Score | **0.70** |
-| Stop Loss % | **2.0** |
-| Take Profit % | 3 (если TP1 Volume = 0) |
+| ATR Entry Filter | **true** |
+| ATR Entry Max Ratio | 2.5 |
+| ATR Median Window | 20 |
+| Stop Loss % | **2.0** (fallback; Dynamic Stop On) |
+| **Dynamic Stop** | **true** |
+| ATR Period | 14 |
+| ATR Mult | 1.5 |
+| Dyn Stop Min % | 1.2 |
+| Dyn Stop Max % | 4.5 |
+| Dyn Stop Hard Cap % | 5.0 |
+| OI Widen Max | 0.25 |
+| Fade Stop Mult | 0.70 |
+| Scale TP with Stop | **true** |
+| TP1 R Multiple | 0.6 |
+| TP2 Trail R Multiple | 0.45 |
+| Take Profit % | 3 (если TP1 Volume = 0 и Scale Off) |
 | Trailing Stop % | 0 (off; если TP1 Volume = 0) |
 | TP1 Volume % | 50 (0 = staged off) |
 | TP1 Trigger % | **1.2** |
@@ -218,6 +247,13 @@ Offline-connector close hardening (v1.7.1): если вкладка биржи o
 | SM Exit Poll (sec) | 90 |
 | SM Exit Div Factor | 0.5 |
 | SM Exit Min Composite | **0.40** |
+| BE Buffer After TP1 | **true** |
+| BE Buffer % | 0.08 |
+| BE Fee % | 0.05 |
+| Chop Exit | **true** |
+| Chop Minutes | 20 |
+| Chop Range Frac | 0.25 |
+| Close Book Frac | 0.30 |
 | Funding Flip Exit | false |
 | Max Hold (hours) | 12 |
 | Volume | **25** (Contract currency) |
@@ -355,7 +391,7 @@ Offline-connector close hardening (v1.7.1): если вкладка биржи o
 |---------------|---------------|-------------------|-----------|
 | SmartMoney Scanner | 15 мин | **0** (default) | :00 / :15 / :30 / :45 |
 | PumpDump Scanner | 15 мин | **7** (default) | :07 / :22 / :37 / :52 |
-| PD Snapshot | 15 мин | **8** (default) | :08 / :23 / :38 / :53 |
+| PD Snapshot | 15 мин | **12** (default) | :12 / :27 / :42 / :57 |
 | Carry Scanner | 1 час | — | :35 |
 | Catalog SM / PD | — | — | **00:20/12:20** / **00:25/12:25** (не :30) |
 
@@ -367,6 +403,23 @@ Offline-connector close hardening (v1.7.1): если вкладка биржи o
 ---
 
 ## Changelog
+
+### Executor v1.9.0 (2026-08-15) — пакет A + ATR-фильтр входа
+
+- После TP1: пол SL = +BE Fee % + BE Buffer % (остаток не отдаёт полный R).
+- Chop: hold ≥ 20 мин и mark-range &lt; 0.25×vol-base, если тезис не Intact.
+- Close: urgency slip 0.05→0.15→0.30; slice ≤ Close Book Frac top-of-book за poll; opening-timeout — limit chase.
+- Вход: блок при ATR_now / ATR_median &gt; 2.5; мало свечей — fail-open.
+- **Память:** stateless helpers; без новых таймеров/static.
+
+### Executor v1.8.0 (2026-08-14) — динамический стоп ATR × OI × тезис
+
+- Цель: массовый SL на шуме альтов (paper avg loss ≈ фикс. стоп) при живом L/S.
+- `SmartMoneyDynamicStopLogic`: ATR(finished candles) / realized mark-range слота → vol-base; Intact/Fading/Stale/Dead; OI-widen; hard cap.
+- `SmartMoneyExitLogic`: SM Exit **до** ценового SL.
+- TP1/TP2 масштабируются в R при `Scale TP with Stop`.
+- Paper persist: `VolBaseStopPct` / `TpRPct` (старые строки без полей валидны).
+- **Память:** `SmartMoneyMarkSampleRing` ≤240 на open slot; GC вместе с `_openSlots`; без static/таймеров.
 
 ### Executor v1.7.5 (2026-08-12) — ужесточение entry defaults (anti mass SL)
 

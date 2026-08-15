@@ -18,7 +18,7 @@ namespace OsEngine.Robots.Arbitrage
     public static class SmartMoneyDivergenceVersion
     {
         public const string ScannerVersion = "1.4.6";
-        public const string ExecutorVersion = "1.7.5";
+        public const string ExecutorVersion = "1.9.0";
         public const string ScannerBotName = "SmartMoneyDivergenceScannerBot";
         public const string ExecutorBotName = "SmartMoneyDivergenceExecutorBot";
     }
@@ -31,7 +31,8 @@ namespace OsEngine.Robots.Arbitrage
     {
         public const int DefaultSmartMoneyPhaseOffsetMin = 0;
         public const int DefaultPumpDumpPhaseOffsetMin = 7;
-        public const int DefaultPumpDumpSnapshotPhaseOffsetMin = 8;
+        /// <summary>Разнос от PD Scanner (+7) и SM (+0): :12/:27/:42/:57 — не +1 мин к PD deep.</summary>
+        public const int DefaultPumpDumpSnapshotPhaseOffsetMin = 12;
 
         public static int NormalizePhaseOffset(int phaseOffsetMin, int intervalMin)
         {
@@ -132,6 +133,10 @@ namespace OsEngine.Robots.Arbitrage
         public SmartMoneySignalRecord EntrySignal { get; set; }
         public decimal CompositeScoreAtEntry { get; set; }
         public decimal DivScoreAtEntry { get; set; }
+        /// <summary>Замороженный vol-base стопа (%). 0 = ещё не armed.</summary>
+        public decimal VolBaseStopPct { get; set; }
+        /// <summary>R для TP1/trail (%). 0 = брать UI-пороги.</summary>
+        public decimal TpRPct { get; set; }
     }
 
     public static class SmartMoneyUniqueComment
@@ -240,12 +245,8 @@ namespace OsEngine.Robots.Arbitrage
                 return SmartMoneyExitDecision.Full("OnlyClose");
             }
 
-            if (pnlPct <= -options.StopLossPct)
-            {
-                return SmartMoneyExitDecision.Full($"stop loss {pnlPct:F2}%");
-            }
-
-            // Фаза A: live SM invalidation → полный выход (до TP1/TP2).
+            // Live SM invalidation (collapse / composite floor) — до ценового SL,
+            // чтобы шум 2% не закрывал живой тезис раньше L/S.
             if (options.SmExitEnabled && options.LiveSmMetricsReady)
             {
                 string smReason = SmartMoneySmExitLogic.TryGetInvalidationReason(
@@ -260,6 +261,20 @@ namespace OsEngine.Robots.Arbitrage
                 {
                     return SmartMoneyExitDecision.Full(smReason);
                 }
+            }
+
+            if (options.Tp1Done &&
+                options.BreakevenFloorPct > 0m &&
+                pnlPct <= options.BreakevenFloorPct)
+            {
+                return SmartMoneyExitDecision.Full($"breakeven buffer {pnlPct:F2}%");
+            }
+
+            if (!options.Tp1Done &&
+                options.StopLossPct > 0m &&
+                pnlPct <= -options.StopLossPct)
+            {
+                return SmartMoneyExitDecision.Full($"stop loss {pnlPct:F2}%");
             }
 
             bool tp1Enabled = SmartMoneyStagedExitLogic.IsTp1Enabled(
@@ -305,6 +320,19 @@ namespace OsEngine.Robots.Arbitrage
                     options.LiveFundingRate.Value))
             {
                 return SmartMoneyExitDecision.Full("funding flip");
+            }
+
+            if (SmartMoneyChopExitLogic.ShouldExit(
+                    entryUtc,
+                    nowUtc,
+                    options.ChopMinutes,
+                    options.ChopRangePct,
+                    options.VolBasePct,
+                    options.ChopRangeFrac,
+                    options.ThesisState))
+            {
+                return SmartMoneyExitDecision.Full(
+                    $"chop {options.ChopRangePct:F2}% < {options.ChopRangeFrac:F2}R");
             }
 
             if ((nowUtc - entryUtc).TotalHours >= options.MaxHoldHours)
@@ -459,6 +487,14 @@ namespace OsEngine.Robots.Arbitrage
         public decimal SmExitDivFactor { get; set; } = 0.5m;
         public decimal SmExitMinDivScore { get; set; } = 0.18m;
         public decimal SmExitMinComposite { get; set; } = 0.30m;
+        /// <summary>После TP1: выход если PnL% ≤ floor (fee+buffer). 0 = выкл.</summary>
+        public decimal BreakevenFloorPct { get; set; }
+        public int ChopMinutes { get; set; }
+        public decimal ChopRangeFrac { get; set; } = 0.25m;
+        /// <summary>Realized range % за окно. 0 = нет данных, chop не срабатывает.</summary>
+        public decimal ChopRangePct { get; set; }
+        public decimal VolBasePct { get; set; }
+        public SmartMoneyThesisState ThesisState { get; set; }
     }
 
     public static class SmartMoneyStagedExitLogic
@@ -517,6 +553,168 @@ namespace OsEngine.Robots.Arbitrage
         }
     }
 
+    public static class SmartMoneyBreakevenLogic
+    {
+        public static decimal ResolveFloorPct(decimal feePct, decimal bufferPct)
+        {
+            decimal fee = feePct < 0m ? 0m : feePct;
+            decimal buffer = bufferPct < 0m ? 0m : bufferPct;
+            return fee + buffer;
+        }
+    }
+
+    public static class SmartMoneyChopExitLogic
+    {
+        public static bool ShouldExit(
+            DateTime entryUtc,
+            DateTime nowUtc,
+            int chopMinutes,
+            decimal rangePct,
+            decimal volBasePct,
+            decimal chopRangeFrac,
+            SmartMoneyThesisState thesis)
+        {
+            if (chopMinutes <= 0 || rangePct <= 0m || volBasePct <= 0m || chopRangeFrac <= 0m)
+            {
+                return false;
+            }
+
+            if (thesis == SmartMoneyThesisState.Intact)
+            {
+                return false;
+            }
+
+            if ((nowUtc - entryUtc).TotalMinutes < chopMinutes)
+            {
+                return false;
+            }
+
+            return rangePct < chopRangeFrac * volBasePct;
+        }
+    }
+
+    public static class SmartMoneyAtrRegimeLogic
+    {
+        public static bool TryCalculateAtrAndMedian(
+            IReadOnlyList<decimal> highs,
+            IReadOnlyList<decimal> lows,
+            IReadOnlyList<decimal> closes,
+            int period,
+            int medianCount,
+            out decimal atrPct,
+            out decimal medianAtrPct)
+        {
+            atrPct = 0m;
+            medianAtrPct = 0m;
+            int p = period < 2 ? 2 : period;
+            int medN = medianCount < 3 ? 3 : medianCount;
+            if (highs == null || lows == null || closes == null)
+            {
+                return false;
+            }
+
+            int n = Math.Min(highs.Count, Math.Min(lows.Count, closes.Count));
+            if (n < p + medN)
+            {
+                return false;
+            }
+
+            var tr = new decimal[n - 1];
+            for (int i = 1; i < n; i++)
+            {
+                decimal hl = highs[i] - lows[i];
+                if (hl < 0m)
+                {
+                    hl = 0m;
+                }
+
+                decimal hc = highs[i] - closes[i - 1];
+                if (hc < 0m)
+                {
+                    hc = -hc;
+                }
+
+                decimal lc = lows[i] - closes[i - 1];
+                if (lc < 0m)
+                {
+                    lc = -lc;
+                }
+
+                decimal x = hl;
+                if (hc > x)
+                {
+                    x = hc;
+                }
+
+                if (lc > x)
+                {
+                    x = lc;
+                }
+
+                tr[i - 1] = x;
+            }
+
+            var atrs = new List<decimal>(medN);
+            for (int end = p - 1; end < tr.Length; end++)
+            {
+                decimal sum = 0m;
+                for (int k = end - p + 1; k <= end; k++)
+                {
+                    sum += tr[k];
+                }
+
+                decimal close = closes[end + 1];
+                if (close <= 0m)
+                {
+                    continue;
+                }
+
+                atrs.Add(sum / p / close * 100m);
+            }
+
+            if (atrs.Count < medN)
+            {
+                return false;
+            }
+
+            atrPct = atrs[atrs.Count - 1];
+            var tail = new List<decimal>(medN);
+            for (int i = atrs.Count - medN; i < atrs.Count; i++)
+            {
+                tail.Add(atrs[i]);
+            }
+
+            tail.Sort();
+            int mid = medN / 2;
+            medianAtrPct = medN % 2 == 1
+                ? tail[mid]
+                : (tail[mid - 1] + tail[mid]) / 2m;
+            return atrPct > 0m && medianAtrPct > 0m;
+        }
+
+        public static bool ShouldBlockEntry(
+            decimal atrPct,
+            decimal medianAtrPct,
+            decimal maxRatio,
+            out string reason)
+        {
+            reason = null;
+            if (atrPct <= 0m || medianAtrPct <= 0m || maxRatio <= 0m)
+            {
+                return false;
+            }
+
+            decimal ratio = atrPct / medianAtrPct;
+            if (ratio <= maxRatio)
+            {
+                return false;
+            }
+
+            reason = $"ATR regime {ratio:F2}× median ({atrPct:F2}% / {medianAtrPct:F2}%)";
+            return true;
+        }
+    }
+
     public static class SmartMoneyFundingFlipLogic
     {
         public static bool ShouldExitOnFundingFlip(
@@ -539,6 +737,418 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return false;
+        }
+    }
+
+    public enum SmartMoneyThesisState
+    {
+        Stale = 0,
+        Intact = 1,
+        Fading = 2,
+        Dead = 3
+    }
+
+    public sealed class SmartMoneyDynamicStopConfig
+    {
+        public int AtrPeriod { get; set; } = 14;
+        public decimal AtrMult { get; set; } = 1.5m;
+        public decimal VolMinPct { get; set; } = 1.2m;
+        public decimal VolMaxPct { get; set; } = 4.5m;
+        public decimal HardMinPct { get; set; } = 1.0m;
+        public decimal HardMaxPct { get; set; } = 5.0m;
+        public decimal OiWidenMax { get; set; } = 0.25m;
+        public decimal FadeMult { get; set; } = 0.70m;
+        public decimal Tp1RMultiple { get; set; } = 0.6m;
+        public decimal Tp2TrailRMultiple { get; set; } = 0.45m;
+        public decimal FullTpRMultiple { get; set; } = 1.5m;
+        public int MarkWindowMinutes { get; set; } = 20;
+        public int MinMarkSamples { get; set; } = 12;
+        public int MarkSampleCapacity { get; set; } = 240;
+        public decimal EntryMinComposite { get; set; } = 0.70m;
+        public decimal ExitMinComposite { get; set; } = 0.40m;
+        public decimal ExitDivFactor { get; set; } = 0.5m;
+        public decimal MinDivScoreEntry { get; set; } = 0.18m;
+    }
+
+    public sealed class SmartMoneyDynamicStopResult
+    {
+        public decimal StopPct { get; set; }
+        public decimal VolBasePct { get; set; }
+        public decimal TpRPct { get; set; }
+        public decimal Tp1TriggerPct { get; set; }
+        public decimal Tp2TrailPct { get; set; }
+        public decimal TakeProfitPct { get; set; }
+        public SmartMoneyThesisState Thesis { get; set; }
+        public bool VolArmed { get; set; }
+        public string VolSource { get; set; } = "fallback";
+    }
+
+    /// <summary>
+    /// Динамический SL: ATR/realized vol × OI × live-тезис. Stateless.
+    /// </summary>
+    public static class SmartMoneyDynamicStopLogic
+    {
+        public static SmartMoneyThesisState ClassifyThesis(
+            SmartMoneyDirection openedDirection,
+            bool smExitEnabled,
+            bool liveReady,
+            decimal liveLsTop,
+            decimal liveLsAccounts,
+            decimal liveComposite,
+            SmartMoneyDynamicStopConfig config)
+        {
+            config ??= new SmartMoneyDynamicStopConfig();
+            if (!smExitEnabled || !liveReady || liveLsTop <= 0m || liveLsAccounts <= 0m)
+            {
+                return SmartMoneyThesisState.Stale;
+            }
+
+            if (SmartMoneyDivergenceLogic.ShouldExitOnDivergenceCollapse(
+                    openedDirection,
+                    liveLsTop,
+                    liveLsAccounts,
+                    config.ExitDivFactor,
+                    config.MinDivScoreEntry))
+            {
+                return SmartMoneyThesisState.Dead;
+            }
+
+            if (config.ExitMinComposite > 0m && liveComposite < config.ExitMinComposite)
+            {
+                return SmartMoneyThesisState.Dead;
+            }
+
+            if (liveComposite >= config.EntryMinComposite)
+            {
+                return SmartMoneyThesisState.Intact;
+            }
+
+            return SmartMoneyThesisState.Fading;
+        }
+
+        public static bool TryCalculateAtrPct(
+            IReadOnlyList<decimal> highs,
+            IReadOnlyList<decimal> lows,
+            IReadOnlyList<decimal> closes,
+            int period,
+            out decimal atrPct)
+        {
+            atrPct = 0m;
+            int p = period < 2 ? 2 : period;
+            if (highs == null || lows == null || closes == null)
+            {
+                return false;
+            }
+
+            int n = Math.Min(highs.Count, Math.Min(lows.Count, closes.Count));
+            if (n < p + 1)
+            {
+                return false;
+            }
+
+            int start = n - (p + 1);
+            decimal trSum = 0m;
+            for (int i = start + 1; i < n; i++)
+            {
+                decimal hl = highs[i] - lows[i];
+                if (hl < 0m)
+                {
+                    hl = 0m;
+                }
+
+                decimal hc = highs[i] - closes[i - 1];
+                if (hc < 0m)
+                {
+                    hc = -hc;
+                }
+
+                decimal lc = lows[i] - closes[i - 1];
+                if (lc < 0m)
+                {
+                    lc = -lc;
+                }
+
+                decimal tr = hl;
+                if (hc > tr)
+                {
+                    tr = hc;
+                }
+
+                if (lc > tr)
+                {
+                    tr = lc;
+                }
+
+                trSum += tr;
+            }
+
+            decimal lastClose = closes[n - 1];
+            if (lastClose <= 0m || trSum <= 0m)
+            {
+                return false;
+            }
+
+            atrPct = trSum / p / lastClose * 100m;
+            return atrPct > 0m;
+        }
+
+        public static decimal ResolveVolBasePct(
+            decimal? atrPct,
+            decimal? realizedRangePct,
+            decimal fallbackStopPct,
+            SmartMoneyDynamicStopConfig config,
+            out string volSource)
+        {
+            config ??= new SmartMoneyDynamicStopConfig();
+            decimal raw;
+            if (atrPct.HasValue && atrPct.Value > 0m)
+            {
+                raw = atrPct.Value * config.AtrMult;
+                volSource = "atr";
+            }
+            else if (realizedRangePct.HasValue && realizedRangePct.Value > 0m)
+            {
+                raw = realizedRangePct.Value * config.AtrMult;
+                volSource = "realized";
+            }
+            else
+            {
+                raw = fallbackStopPct > 0m ? fallbackStopPct : config.VolMinPct;
+                volSource = "fallback";
+            }
+
+            return Clamp(raw, config.VolMinPct, config.VolMaxPct);
+        }
+
+        public static bool IsVolArmed(decimal? atrPct, decimal? realizedRangePct) =>
+            (atrPct.HasValue && atrPct.Value > 0m) ||
+            (realizedRangePct.HasValue && realizedRangePct.Value > 0m);
+
+        public static decimal RatchetVolBase(decimal frozenVolBasePct, decimal freshVolBasePct, bool armed)
+        {
+            if (!armed)
+            {
+                return frozenVolBasePct;
+            }
+
+            if (frozenVolBasePct <= 0m)
+            {
+                return freshVolBasePct;
+            }
+
+            return freshVolBasePct > frozenVolBasePct ? freshVolBasePct : frozenVolBasePct;
+        }
+
+        public static decimal ApplyThesisMultiplier(
+            decimal volBasePct,
+            SmartMoneyThesisState thesis,
+            decimal? oiChange24hPct,
+            SmartMoneyDynamicStopConfig config)
+        {
+            config ??= new SmartMoneyDynamicStopConfig();
+            decimal stop = volBasePct;
+            if (thesis == SmartMoneyThesisState.Intact)
+            {
+                decimal oiAlign = SmartMoneyDivergenceLogic.CalculateOiAlignment(oiChange24hPct);
+                stop = volBasePct * (1m + config.OiWidenMax * oiAlign);
+            }
+            else if (thesis == SmartMoneyThesisState.Fading)
+            {
+                stop = volBasePct * config.FadeMult;
+            }
+
+            return Clamp(stop, config.HardMinPct, config.HardMaxPct);
+        }
+
+        public static decimal ScaleFromR(decimal rPct, decimal multiple, decimal fallbackPct)
+        {
+            if (rPct > 0m && multiple > 0m)
+            {
+                return rPct * multiple;
+            }
+
+            return fallbackPct;
+        }
+
+        public static SmartMoneyDynamicStopResult Resolve(
+            decimal? atrPct,
+            decimal? realizedRangePct,
+            decimal fallbackStopPct,
+            decimal frozenVolBasePct,
+            SmartMoneyThesisState thesis,
+            decimal? liveOiChange24hPct,
+            bool scaleTpWithStop,
+            decimal uiTp1TriggerPct,
+            decimal uiTp2TrailPct,
+            decimal uiTakeProfitPct,
+            SmartMoneyDynamicStopConfig config)
+        {
+            config ??= new SmartMoneyDynamicStopConfig();
+            decimal fresh = ResolveVolBasePct(
+                atrPct,
+                realizedRangePct,
+                fallbackStopPct,
+                config,
+                out string volSource);
+            bool armed = IsVolArmed(atrPct, realizedRangePct);
+            decimal volBase = RatchetVolBase(frozenVolBasePct, fresh, armed);
+            if (volBase <= 0m)
+            {
+                volBase = fresh;
+            }
+
+            decimal stop = ApplyThesisMultiplier(volBase, thesis, liveOiChange24hPct, config);
+            decimal tpR = volBase;
+
+            decimal tp1 = uiTp1TriggerPct;
+            decimal tp2 = uiTp2TrailPct;
+            decimal fullTp = uiTakeProfitPct;
+            if (scaleTpWithStop && tpR > 0m)
+            {
+                tp1 = ScaleFromR(tpR, config.Tp1RMultiple, uiTp1TriggerPct);
+                tp2 = ScaleFromR(tpR, config.Tp2TrailRMultiple, uiTp2TrailPct);
+                fullTp = ScaleFromR(tpR, config.FullTpRMultiple, uiTakeProfitPct);
+            }
+
+            return new SmartMoneyDynamicStopResult
+            {
+                StopPct = stop,
+                VolBasePct = volBase,
+                TpRPct = tpR,
+                Tp1TriggerPct = tp1,
+                Tp2TrailPct = tp2,
+                TakeProfitPct = fullTp,
+                Thesis = thesis,
+                VolArmed = armed,
+                VolSource = volSource
+            };
+        }
+
+        private static decimal Clamp(decimal value, decimal min, decimal max)
+        {
+            decimal lo = min;
+            decimal hi = max;
+            if (hi < lo)
+            {
+                hi = lo;
+            }
+
+            if (value < lo)
+            {
+                return lo;
+            }
+
+            return value > hi ? hi : value;
+        }
+    }
+
+    public sealed class SmartMoneyMarkSampleRing
+    {
+        private readonly DateTime[] _utc;
+        private readonly decimal[] _mark;
+        private int _head;
+        private int _count;
+
+        public SmartMoneyMarkSampleRing(int capacity = 240)
+        {
+            int cap = capacity < 8 ? 8 : capacity;
+            _utc = new DateTime[cap];
+            _mark = new decimal[cap];
+        }
+
+        public int Count => _count;
+
+        public void Record(DateTime utc, decimal mark, TimeSpan window)
+        {
+            if (mark <= 0m)
+            {
+                return;
+            }
+
+            _utc[_head] = utc;
+            _mark[_head] = mark;
+            _head = (_head + 1) % _utc.Length;
+            if (_count < _utc.Length)
+            {
+                _count++;
+            }
+
+            if (window <= TimeSpan.Zero)
+            {
+                return;
+            }
+
+            DateTime cutoff = utc - window;
+            int kept = 0;
+            int cap = _utc.Length;
+            int start = (_head - _count + cap) % cap;
+            for (int i = 0; i < _count; i++)
+            {
+                int idx = (start + i) % cap;
+                if (_utc[idx] >= cutoff)
+                {
+                    kept++;
+                }
+            }
+
+            _count = kept;
+        }
+
+        public bool TryGetRangePct(
+            decimal entryPrice,
+            DateTime nowUtc,
+            TimeSpan window,
+            int minSamples,
+            out decimal rangePct)
+        {
+            rangePct = 0m;
+            if (entryPrice <= 0m || _count < minSamples)
+            {
+                return false;
+            }
+
+            DateTime cutoff = nowUtc - window;
+            decimal min = 0m;
+            decimal max = 0m;
+            int used = 0;
+            int cap = _utc.Length;
+            int start = (_head - _count + cap) % cap;
+            for (int i = 0; i < _count; i++)
+            {
+                int idx = (start + i) % cap;
+                if (_utc[idx] < cutoff || _mark[idx] <= 0m)
+                {
+                    continue;
+                }
+
+                if (used == 0)
+                {
+                    min = _mark[idx];
+                    max = _mark[idx];
+                }
+                else
+                {
+                    if (_mark[idx] < min)
+                    {
+                        min = _mark[idx];
+                    }
+
+                    if (_mark[idx] > max)
+                    {
+                        max = _mark[idx];
+                    }
+                }
+
+                used++;
+            }
+
+            if (used < minSamples || max <= min)
+            {
+                return false;
+            }
+
+            rangePct = (max - min) / entryPrice * 100m;
+            return rangePct > 0m;
         }
     }
 
@@ -727,6 +1337,85 @@ namespace OsEngine.Robots.Arbitrage
             bool chaseTimedOut,
             bool allowMarketFallback) =>
             forceClose || (allowMarketFallback && chaseTimedOut);
+
+        public static decimal ResolveUrgencySlippagePct(
+            decimal baseSlippagePct,
+            TimeSpan elapsed,
+            TimeSpan chaseTimeout)
+        {
+            decimal baseSlip = baseSlippagePct < 0m ? 0m : baseSlippagePct;
+            if (chaseTimeout <= TimeSpan.Zero || elapsed <= TimeSpan.Zero)
+            {
+                return baseSlip;
+            }
+
+            decimal t = (decimal)elapsed.TotalSeconds / (decimal)chaseTimeout.TotalSeconds;
+            if (t < 1m / 3m)
+            {
+                return baseSlip;
+            }
+
+            if (t < 2m / 3m)
+            {
+                return baseSlip > 0.15m ? baseSlip : 0.15m;
+            }
+
+            return baseSlip > 0.30m ? baseSlip : 0.30m;
+        }
+
+        public static decimal ResolveCloseSlice(
+            decimal requestedVolume,
+            decimal topOfBookVolume,
+            decimal maxBookFrac,
+            decimal volumeStep)
+        {
+            if (requestedVolume <= 0m)
+            {
+                return 0m;
+            }
+
+            if (topOfBookVolume <= 0m || maxBookFrac <= 0m)
+            {
+                return requestedVolume;
+            }
+
+            decimal cap = topOfBookVolume * maxBookFrac;
+            decimal slice = requestedVolume <= cap ? requestedVolume : cap;
+            if (volumeStep > 0m && slice > 0m && slice < requestedVolume)
+            {
+                decimal steps = Math.Floor(slice / volumeStep);
+                slice = steps * volumeStep;
+                if (slice <= 0m)
+                {
+                    slice = volumeStep < requestedVolume ? volumeStep : requestedVolume;
+                }
+            }
+
+            return slice > requestedVolume ? requestedVolume : slice;
+        }
+
+        public static decimal ResolveTopOfBookVolume(
+            bool isLongPosition,
+            IReadOnlyList<(decimal Price, decimal Volume)> bids,
+            IReadOnlyList<(decimal Price, decimal Volume)> asks)
+        {
+            if (isLongPosition)
+            {
+                return FirstLevelVolume(bids);
+            }
+
+            return FirstLevelVolume(asks);
+        }
+
+        private static decimal FirstLevelVolume(IReadOnlyList<(decimal Price, decimal Volume)> levels)
+        {
+            if (levels == null || levels.Count == 0)
+            {
+                return 0m;
+            }
+
+            return levels[0].Volume;
+        }
 
         public static bool IsChaseTimedOut(
             DateTime closingSinceUtc,
@@ -1991,6 +2680,13 @@ namespace OsEngine.Robots.Arbitrage
         public decimal LiveLsRatioAccounts { get; set; }
         public decimal LiveDivScore { get; set; }
         public decimal LiveCompositeScore { get; set; }
+        public decimal LiveOiChange24hPct { get; set; }
+        /// <summary>Замороженный vol-base после ATR/realized. 0 = не armed.</summary>
+        public decimal VolBaseStopPct { get; set; }
+        /// <summary>R для масштаба TP. 0 = UI-пороги.</summary>
+        public decimal TpRPct { get; set; }
+        public decimal LastLoggedStopPct { get; set; }
+        public SmartMoneyMarkSampleRing MarkSamples { get; set; }
         /// <summary>UTC начала TradFi halt (пустой стакан/offline). MinValue = нет halt.</summary>
         public DateTime TradFiHaltSinceUtc { get; set; }
 
@@ -3036,7 +3732,9 @@ namespace OsEngine.Robots.Arbitrage
                 FormatIso(signal.ValidUntilUtc),
                 peakPnlPct.ToString(CultureInfo.InvariantCulture),
                 paper.Tp1Done ? "1" : "0",
-                initialVolume.ToString(CultureInfo.InvariantCulture)
+                initialVolume.ToString(CultureInfo.InvariantCulture),
+                paper.VolBaseStopPct.ToString(CultureInfo.InvariantCulture),
+                paper.TpRPct.ToString(CultureInfo.InvariantCulture)
             });
         }
 
@@ -3095,7 +3793,9 @@ namespace OsEngine.Robots.Arbitrage
                 CompositeScoreAtEntry = ParseDecimal(parts[7]),
                 DivScoreAtEntry = ParseDecimal(parts[8]),
                 Tp1Done = parts.Length > 19 && parts[19] == "1",
-                InitialVolume = parts.Length > 20 ? ParseDecimal(parts[20]) : volume
+                InitialVolume = parts.Length > 20 ? ParseDecimal(parts[20]) : volume,
+                VolBaseStopPct = parts.Length > 21 ? ParseDecimal(parts[21]) : 0m,
+                TpRPct = parts.Length > 22 ? ParseDecimal(parts[22]) : 0m
             };
             if (paper.InitialVolume <= 0m)
             {

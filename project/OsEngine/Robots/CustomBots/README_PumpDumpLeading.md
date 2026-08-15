@@ -4,11 +4,14 @@
 
 | Роль | Бот | Версия | Данные |
 |------|-----|--------|--------|
-| **Scanner (writer)** | `PumpDumpLeadingScannerBot` | **0.4.4** | `pump_dump_signals.csv` |
+| **Scanner (writer)** | `PumpDumpLeadingScannerBot` | **0.4.5** | `pump_dump_signals.csv` |
 | **Executor (reader)** | `PumpDumpLeadingExecutorBot` | **0.5.4** | читает тот же CSV |
-| **Snapshot collector** | `PumpDumpSnapshotCollectorBot` | **0.1.1** | `snapshots_yyyyMMdd.csv` |
+| **Snapshot collector** | `PumpDumpSnapshotCollectorBot` | **0.1.5** | `snapshots_yyyyMMdd.csv` |
 
-> **v0.4.4** — Scanner: `Scan Phase Offset (min)` default **7** (UTC :07/:22/…) — разнос deep-L/S с SmartMoney (:00/:15). Snapshot offset **10**.
+> **v0.1.5** — Snapshot API load: Phase Offset **12** (:12/:27/…) + Max Deep Coins **80**.
+> **v0.1.4** — Snapshot: `Coin Source=Exchange Catalog` (default) + Light Pass + Max Deep — universe как у PD Scanner, не только Manual majors.
+> **v0.4.5** — FundingSignals 1.3.3 partial hub + catalog `00:25,12:25`; Snapshot offset **12** + Background.
+> **v0.4.4** — Scanner: `Scan Phase Offset (min)` default **7** (UTC :07/:22/…) — разнос deep-L/S с SmartMoney (:00/:15).
 > **v0.4.3** — Scanner: N `BotTabScreener` = Exchange Count (паттерн v140) — вкладки Server в UI; скан монет по REST Catalog, Select All не нужен. Память: `_screeners` Clear в DeleteBot.  
 > **v0.5.4 / 0.4.2** — API load P3: `🔬 429 sources` в лог scanner + интеграционные hub-тесты.  
 > **v0.5.3 / 0.4.1** — API load P2: 429-теги `pd-scan-light`/`pd-scan-deep`/`pd-snapshot` + shared catalog Snapshot в collector.  
@@ -49,7 +52,7 @@ flowchart LR
     SCR --> PROV
   end
 
-  subgraph Calib["Collector 0.1.1"]
+  subgraph Calib["Collector 0.1.5"]
     SNAP[Snapshot archive]
     CAL[CalibrationLogic hit-rate]
     SNAP --> CAL
@@ -111,6 +114,8 @@ flowchart LR
 **Dir:** `C:\FundingArbitrageSignalsBot\data\snapshots\pump_dump\`  
 **Files:** `snapshots_yyyyMMdd.csv`
 
+**Universe (v0.1.4+):** `Coin Source` = **Exchange Catalog** (default) — тот же `SharedTradableInstrumentsRegistry` + `Catalog Min Exchanges` / Skip TradFi, что у PD Scanner. Light Pass (bulk OI) режет deep REST; **Max Deep Coins=80** (v0.1.5, cap после light; 0=all). Phase Offset **12** → UTC `:12/:27/:42/:57` (дальше от PD `:07`). Manual Coin List — fallback / offline.
+
 На collect: `price_change_pct=0`, `volume_spike_ratio=1.0`. Forward return — join по `mark_price` в `PumpDumpCalibrationLogic` (горизонты 60/240 мин), `HitRate`, `SweepThresholds`.
 
 Рекомендуемый сбор: Regime On на collector **7–14 дней**, затем offline calibrate.
@@ -163,6 +168,23 @@ dotnet test project/OsEngine.Tests/OsEngine.Tests.csproj --filter "FullyQualifie
 ---
 
 ## Changelog
+
+### 0.1.5 (2026-08-14) — Snapshot API load quick-fix
+
+- Phase Offset default **8→12** (`:12/:27/:42/:57`) — разнос от PD Scanner `:07`
+- Max Deep Coins default **0→80** после light-pass
+- Память: без новых коллекций
+
+### 0.1.4 (2026-08-14) — Snapshot Catalog universe
+
+- Collector: `Coin Source=Exchange Catalog` (default) + Light Pass + Max Deep + Parallel Exchanges
+- Shared `TradableInstrumentsCache` / TradFi Skip+Auto Update — coverage как у PD Scanner
+- Память: `_catalogRefreshCts` Dispose; `_dynamicTradFiBaseCoins=null`; shared cache не Clear
+
+### 0.4.5 (2026-07-28) — API load P5
+
+- Partial hub enrich; catalog default 00:25/12:25; Snapshot :08 + BackgroundScope
+- Память: shared catalog SemaphoreSlim; без новых instance-коллекций
 
 ### 0.4.4 (2026-07-28) — Scan Phase Offset
 

@@ -15,7 +15,7 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
 {
     public static class FundingSignalsVersion
     {
-        public const string Version = "1.3.2";
+        public const string Version = "1.3.3";
         public const string ServiceName = "FundingSignalsService";
     }
 

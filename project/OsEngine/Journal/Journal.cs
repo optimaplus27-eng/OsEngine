@@ -82,6 +82,19 @@ namespace OsEngine.Journal
             _positionController.Save();
         }
 
+        /// <summary>
+        /// Не писать опустошённый журнал на диск (Clear→Delete race).
+        /// </summary>
+        public void CancelPendingSave()
+        {
+            if (_positionController == null)
+            {
+                return;
+            }
+
+            _positionController.CancelPendingSave();
+        }
+
         public CommissionType CommissionType
         {
             get

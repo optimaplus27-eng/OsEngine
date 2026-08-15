@@ -287,4 +287,34 @@ public class MarketDataHubTests
 
         Assert.False(ExchangeRestThrottle.IsBackgroundScope);
     }
+
+    [Fact]
+    public void HubEnrichLogic_PartialHit_SkipsLsWhenHubWarm()
+    {
+        MarketMetricsEnrichNeeds onlyOi = MarketMetricsHubEnrichLogic.ComputeNeeds(
+            haveOi: false, haveVol: false, haveAcct: true, haveTop: true);
+        Assert.True(onlyOi.NeedOiVol);
+        Assert.False(onlyOi.NeedLs);
+        Assert.True(onlyOi.NeedAny);
+
+        MarketMetricsEnrichNeeds fullHit = MarketMetricsHubEnrichLogic.ComputeNeeds(
+            true, true, true, true);
+        Assert.False(fullHit.NeedAny);
+
+        var row = new FundingMetricsRow
+        {
+            ExchangeId = "bitget",
+            Symbol = "BTC/USDT",
+            MarkPrice = 1m
+        };
+        MarketMetricsHubEnrichLogic.ApplyHubHits(
+            row,
+            haveOi: false, oi: 0m,
+            haveVol: false, vol: 0m,
+            haveAcct: true, acct: 1.2m,
+            haveTop: true, top: 0.8m);
+        Assert.Equal(1.2m, row.LsRatioAccounts);
+        Assert.Equal(0.8m, row.LsRatioTop);
+        Assert.Equal(0m, row.OpenInterest);
+    }
 }

@@ -190,7 +190,7 @@ public class PumpDumpCalibrationTests
     [Fact]
     public void Version_CollectorModule_IsSet()
     {
-        Assert.Equal("0.1.1", PumpDumpSnapshotArchiveVersion.Version);
+        Assert.Equal("0.1.5", PumpDumpSnapshotArchiveVersion.Version);
         Assert.Equal("PumpDumpSnapshotCollectorBot", PumpDumpSnapshotArchiveVersion.CollectorBotName);
     }
 }

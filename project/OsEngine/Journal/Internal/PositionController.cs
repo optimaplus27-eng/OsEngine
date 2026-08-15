@@ -408,6 +408,15 @@ namespace OsEngine.Journal.Internal
             _needToSave = true;
         }
 
+        /// <summary>
+        /// Отменить отложенную запись на диск (например после Clear() перед Delete(),
+        /// чтобы не успеть сохранить пустой DealController).
+        /// </summary>
+        public void CancelPendingSave()
+        {
+            _needToSave = false;
+        }
+
         public void NeedToUpdateStatePositions()
         {
             for (int i = 0; i < _deals.Count; i++)

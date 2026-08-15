@@ -45,6 +45,27 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterInt _reentryCooldownMin;
         private StrategyParameterInt _apiRequestDelayMs;
         private StrategyParameterDecimal _stopLossPct;
+        private StrategyParameterBool _dynamicStopEnabled;
+        private StrategyParameterInt _atrPeriod;
+        private StrategyParameterDecimal _atrMult;
+        private StrategyParameterDecimal _dynStopMinPct;
+        private StrategyParameterDecimal _dynStopMaxPct;
+        private StrategyParameterDecimal _dynStopHardCapPct;
+        private StrategyParameterDecimal _oiWidenMax;
+        private StrategyParameterDecimal _fadeStopMult;
+        private StrategyParameterBool _scaleTpWithStop;
+        private StrategyParameterDecimal _tp1RMultiple;
+        private StrategyParameterDecimal _tp2TrailRMultiple;
+        private StrategyParameterBool _beBufferEnabled;
+        private StrategyParameterDecimal _beBufferPct;
+        private StrategyParameterDecimal _beFeePct;
+        private StrategyParameterBool _chopExitEnabled;
+        private StrategyParameterInt _chopMinutes;
+        private StrategyParameterDecimal _chopRangeFrac;
+        private StrategyParameterDecimal _closeBookFrac;
+        private StrategyParameterBool _atrEntryFilterEnabled;
+        private StrategyParameterDecimal _atrEntryMaxRatio;
+        private StrategyParameterInt _atrMedianWindow;
         private StrategyParameterDecimal _takeProfitPct;
         private StrategyParameterDecimal _trailingStopPct;
         private StrategyParameterDecimal _tp1VolumePct;
@@ -188,6 +209,27 @@ namespace OsEngine.Robots.Arbitrage
                 new[] { "One coin only", "Any coins" },
                 "Open Filters");
             _stopLossPct = CreateParameter("Stop Loss %", 2.0m, 0.1m, 20m, 0.1m, "Exit");
+            _dynamicStopEnabled = CreateParameter("Dynamic Stop", true, "Exit");
+            _atrPeriod = CreateParameter("ATR Period", 14, 5, 50, 1, "Exit");
+            _atrMult = CreateParameter("ATR Mult", 1.5m, 0.5m, 4m, 0.1m, "Exit");
+            _dynStopMinPct = CreateParameter("Dyn Stop Min %", 1.2m, 0.5m, 5m, 0.1m, "Exit");
+            _dynStopMaxPct = CreateParameter("Dyn Stop Max %", 4.5m, 1m, 10m, 0.1m, "Exit");
+            _dynStopHardCapPct = CreateParameter("Dyn Stop Hard Cap %", 5.0m, 2m, 15m, 0.1m, "Exit");
+            _oiWidenMax = CreateParameter("OI Widen Max", 0.25m, 0m, 1m, 0.05m, "Exit");
+            _fadeStopMult = CreateParameter("Fade Stop Mult", 0.70m, 0.4m, 1m, 0.05m, "Exit");
+            _scaleTpWithStop = CreateParameter("Scale TP with Stop", true, "Exit");
+            _tp1RMultiple = CreateParameter("TP1 R Multiple", 0.6m, 0.2m, 2m, 0.1m, "Exit");
+            _tp2TrailRMultiple = CreateParameter("TP2 Trail R Multiple", 0.45m, 0.1m, 2m, 0.05m, "Exit");
+            _beBufferEnabled = CreateParameter("BE Buffer After TP1", true, "Exit");
+            _beBufferPct = CreateParameter("BE Buffer %", 0.08m, 0m, 1m, 0.01m, "Exit");
+            _beFeePct = CreateParameter("BE Fee %", 0.05m, 0m, 1m, 0.01m, "Exit");
+            _chopExitEnabled = CreateParameter("Chop Exit", true, "Exit");
+            _chopMinutes = CreateParameter("Chop Minutes", 20, 5, 120, 1, "Exit");
+            _chopRangeFrac = CreateParameter("Chop Range Frac", 0.25m, 0.05m, 1m, 0.05m, "Exit");
+            _closeBookFrac = CreateParameter("Close Book Frac", 0.30m, 0m, 1m, 0.05m, "Exit");
+            _atrEntryFilterEnabled = CreateParameter("ATR Entry Filter", true, "Open Filters");
+            _atrEntryMaxRatio = CreateParameter("ATR Entry Max Ratio", 2.5m, 1m, 10m, 0.1m, "Open Filters");
+            _atrMedianWindow = CreateParameter("ATR Median Window", 20, 5, 60, 1, "Open Filters");
             _takeProfitPct = CreateParameter("Take Profit %", 3m, 0.1m, 50m, 0.1m, "Exit");
             _trailingStopPct = CreateParameter("Trailing Stop %", 0m, 0m, 20m, 0.1m, "Exit");
             _tp1VolumePct = CreateParameter("TP1 Volume %", 50m, 0m, 99m, 1m, "Exit");
@@ -810,6 +852,7 @@ namespace OsEngine.Robots.Arbitrage
                     current.Slot.LiveLsRatioAccounts = snapshot.LsRatioAccounts;
                     current.Slot.LiveDivScore = snapshot.DivScore;
                     current.Slot.LiveCompositeScore = snapshot.CompositeScore;
+                    current.Slot.LiveOiChange24hPct = snapshot.OiChange24hPct;
                 }
             }
             catch (OperationCanceledException)
@@ -1362,6 +1405,11 @@ namespace OsEngine.Robots.Arbitrage
                 return;
             }
 
+            if (TryBlockAtrEntryRegime(tab, signal))
+            {
+                return;
+            }
+
             if (!TryPassTradFiEntryGates(signal, tab, now, out string tradFiBlockReason))
             {
                 SendNewLogMessage(
@@ -1577,10 +1625,24 @@ namespace OsEngine.Robots.Arbitrage
 
             if (tab != null && livePosition != null && livePosition.OpenVolume > 0m)
             {
-                tab.CloseAtMarket(
+                SmartMoneyDirection direction = ParseDirection(signal?.Direction);
+                decimal mark = GetMarkPrice(tab, direction);
+                if (mark <= 0m)
+                {
+                    mark = livePosition.EntryPrice;
+                }
+
+                runtimeSlot.Tab = tab;
+                BeginLiveLimitClose(
+                    runtimeSlot,
                     livePosition,
-                    livePosition.OpenVolume,
-                    SmartMoneyPositionCommentLogic.OpeningTimeoutCloseSignal);
+                    direction,
+                    mark,
+                    "opening timeout");
+                SendNewLogMessage(
+                    $"↩️ SmartMoney opening timeout ({SmartMoneyOpeningInProgressLogic.OpeningTimeout.TotalSeconds:F0}s): {symbol} @ {exchangeId} — limit chase",
+                    LogMessageType.System);
+                return;
             }
 
             SendNewLogMessage(
@@ -1650,6 +1712,7 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             decimal pnlPct = SmartMoneyPnlLogic.CalculatePnlPct(direction, entryPrice, mark);
+            RecordMarkSample(runtimeSlot.Slot, mark);
             lock (_sync)
             {
                 runtimeSlot.Slot.PeakPnlPct = SmartMoneyTrailingStopLogic.UpdatePeakPnl(runtimeSlot.Slot.PeakPnlPct, pnlPct);
@@ -1682,10 +1745,32 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             bool tp1Done = paper?.Tp1Done ?? runtimeSlot.Slot.Tp1Done;
+            SmartMoneyDynamicStopResult dyn = ResolveDynamicStop(runtimeSlot, tab, direction, entryPrice, mark);
+            decimal chopRange = 0m;
+            if (_chopExitEnabled.ValueBool &&
+                runtimeSlot.Slot.MarkSamples != null &&
+                runtimeSlot.Slot.MarkSamples.TryGetRangePct(
+                    entryPrice,
+                    DateTime.UtcNow,
+                    TimeSpan.FromMinutes(Math.Max(5, _chopMinutes.ValueInt)),
+                    12,
+                    out decimal rangePct))
+            {
+                chopRange = rangePct;
+            }
+
+            decimal beFloor = 0m;
+            if (_beBufferEnabled.ValueBool && tp1Done)
+            {
+                beFloor = SmartMoneyBreakevenLogic.ResolveFloorPct(
+                    _beFeePct.ValueDecimal,
+                    _beBufferPct.ValueDecimal);
+            }
+
             var exitOptions = new SmartMoneyExitOptions
             {
-                StopLossPct = _stopLossPct.ValueDecimal,
-                TakeProfitPct = _takeProfitPct.ValueDecimal,
+                StopLossPct = dyn.StopPct,
+                TakeProfitPct = dyn.TakeProfitPct,
                 MaxHoldHours = _maxHoldHours.ValueInt,
                 OnlyClose = onlyClose,
                 TrailingStopPct = _trailingStopPct.ValueDecimal,
@@ -1693,8 +1778,8 @@ namespace OsEngine.Robots.Arbitrage
                 PeakPnlPct = runtimeSlot.Slot.PeakPnlPct,
                 LiveFundingRate = liveFunding,
                 Tp1VolumePct = _tp1VolumePct.ValueDecimal,
-                Tp1TriggerPct = _tp1TriggerPct.ValueDecimal,
-                Tp2TrailingPct = _tp2TrailingPct.ValueDecimal,
+                Tp1TriggerPct = dyn.Tp1TriggerPct,
+                Tp2TrailingPct = dyn.Tp2TrailPct,
                 Tp1Done = tp1Done,
                 SmExitEnabled = _smExitEnabled.ValueBool,
                 LiveSmMetricsReady = runtimeSlot.Slot.LiveSmMetricsReady,
@@ -1703,7 +1788,13 @@ namespace OsEngine.Robots.Arbitrage
                 LiveCompositeScore = runtimeSlot.Slot.LiveCompositeScore,
                 SmExitDivFactor = _smExitDivFactor.ValueDecimal,
                 SmExitMinDivScore = 0.18m,
-                SmExitMinComposite = _smExitMinComposite.ValueDecimal
+                SmExitMinComposite = _smExitMinComposite.ValueDecimal,
+                BreakevenFloorPct = beFloor,
+                ChopMinutes = _chopExitEnabled.ValueBool ? _chopMinutes.ValueInt : 0,
+                ChopRangeFrac = _chopRangeFrac.ValueDecimal,
+                ChopRangePct = chopRange,
+                VolBasePct = dyn.VolBasePct > 0m ? dyn.VolBasePct : dyn.StopPct,
+                ThesisState = dyn.Thesis
             };
 
             SmartMoneyExitDecision decision = SmartMoneyExitLogic.Evaluate(
@@ -2080,11 +2171,28 @@ namespace OsEngine.Robots.Arbitrage
 
             TimeSpan chaseTimeout = TimeSpan.FromSeconds(
                 Math.Max(1, _closeChaseTimeoutSec.ValueInt));
+            TimeSpan elapsed = now - since;
             bool chaseTimedOut = SmartMoneyExitOrderLogic.IsChaseTimedOut(since, now, chaseTimeout);
             bool useMarket = SmartMoneyExitOrderLogic.ShouldUseMarketClose(
                 forceClose: forceMarket,
                 chaseTimedOut: chaseTimedOut,
                 allowMarketFallback: true);
+
+            bool isLong = pos.Direction == Side.Buy;
+            decimal volumeStep = tab.Security?.VolumeStep ?? 0m;
+            decimal topBook = SmartMoneyExitOrderLogic.ResolveTopOfBookVolume(
+                isLong,
+                ToBidLevels(tab.MarketDepth),
+                ToAskLevels(tab.MarketDepth));
+            decimal slice = SmartMoneyExitOrderLogic.ResolveCloseSlice(
+                volume,
+                topBook,
+                _closeBookFrac.ValueDecimal,
+                volumeStep);
+            if (slice <= 0m)
+            {
+                slice = volume;
+            }
 
             if (useMarket)
             {
@@ -2097,19 +2205,22 @@ namespace OsEngine.Robots.Arbitrage
                         signalType,
                         reason),
                     LogMessageType.System);
-                tab.CloseAtMarket(pos, volume, signalType + "MarketFallback");
+                tab.CloseAtMarket(pos, slice, signalType + "MarketFallback");
                 _lastCloseRepriceUtc[key] = now;
                 return true;
             }
 
-            bool isLong = pos.Direction == Side.Buy;
+            decimal urgencySlip = SmartMoneyExitOrderLogic.ResolveUrgencySlippagePct(
+                _closeSlippagePct.ValueDecimal,
+                elapsed,
+                chaseTimeout);
             decimal priceStep = tab.Security?.PriceStep ?? 0m;
             int decimals = tab.Security?.Decimals ?? 0;
             if (!SmartMoneyExitOrderLogic.TryCalculateCloseLimitPrice(
                     isLong,
                     tab.PriceBestBid,
                     tab.PriceBestAsk,
-                    _closeSlippagePct.ValueDecimal,
+                    urgencySlip,
                     priceStep,
                     decimals,
                     out decimal limitPrice))
@@ -2137,13 +2248,13 @@ namespace OsEngine.Robots.Arbitrage
                 return hasActive;
             }
 
-            tab.CloseAtLimit(pos, limitPrice, volume, signalType);
+            tab.CloseAtLimit(pos, limitPrice, slice, signalType);
             _lastCloseRepriceUtc[key] = now;
             SendNewLogMessage(
                 SmartMoneyExitOrderLogic.FormatLimitCloseLog(
                     tab.Connector?.SecurityName ?? pos.SecurityName ?? "?",
                     signalType,
-                    volume,
+                    slice,
                     limitPrice,
                     isReprice: hasActive),
                 LogMessageType.Trade);
@@ -2582,7 +2693,13 @@ namespace OsEngine.Robots.Arbitrage
             {
                 papers = _openSlots
                     .Where(s => s.Slot?.Paper != null)
-                    .Select(s => s.Slot.Paper)
+                    .Select(s =>
+                    {
+                        SmartMoneyPaperPosition p = s.Slot.Paper;
+                        p.VolBaseStopPct = s.Slot.VolBaseStopPct;
+                        p.TpRPct = s.Slot.TpRPct;
+                        return p;
+                    })
                     .ToList();
                 peaks = _openSlots
                     .Where(s => s.Slot?.Paper != null)
@@ -3266,6 +3383,279 @@ namespace OsEngine.Robots.Arbitrage
                 : tab.PriceBestBid * (1m - slip);
         }
 
+        private void RecordMarkSample(SmartMoneyOpenSlot slot, decimal mark)
+        {
+            if (slot == null || mark <= 0m)
+            {
+                return;
+            }
+
+            slot.MarkSamples ??= new SmartMoneyMarkSampleRing(240);
+            slot.MarkSamples.Record(DateTime.UtcNow, mark, TimeSpan.FromMinutes(20));
+        }
+
+        private SmartMoneyDynamicStopResult ResolveDynamicStop(
+            RuntimeOpenSlot runtimeSlot,
+            BotTabSimple tab,
+            SmartMoneyDirection direction,
+            decimal entryPrice,
+            decimal mark)
+        {
+            decimal fallback = _stopLossPct.ValueDecimal;
+            var thesisCfg = new SmartMoneyDynamicStopConfig
+            {
+                EntryMinComposite = _minCompositeScore.ValueDecimal,
+                ExitMinComposite = _smExitMinComposite.ValueDecimal,
+                ExitDivFactor = _smExitDivFactor.ValueDecimal
+            };
+            SmartMoneyThesisState thesisOff = SmartMoneyDynamicStopLogic.ClassifyThesis(
+                direction,
+                _smExitEnabled.ValueBool,
+                runtimeSlot.Slot.LiveSmMetricsReady,
+                runtimeSlot.Slot.LiveLsRatioTop,
+                runtimeSlot.Slot.LiveLsRatioAccounts,
+                runtimeSlot.Slot.LiveCompositeScore,
+                thesisCfg);
+            if (!_dynamicStopEnabled.ValueBool)
+            {
+                return new SmartMoneyDynamicStopResult
+                {
+                    StopPct = fallback,
+                    VolBasePct = fallback,
+                    TpRPct = 0m,
+                    Tp1TriggerPct = _tp1TriggerPct.ValueDecimal,
+                    Tp2TrailPct = _tp2TrailingPct.ValueDecimal,
+                    TakeProfitPct = _takeProfitPct.ValueDecimal,
+                    Thesis = thesisOff,
+                    VolArmed = false,
+                    VolSource = "off"
+                };
+            }
+
+            var config = new SmartMoneyDynamicStopConfig
+            {
+                AtrPeriod = _atrPeriod.ValueInt,
+                AtrMult = _atrMult.ValueDecimal,
+                VolMinPct = _dynStopMinPct.ValueDecimal,
+                VolMaxPct = _dynStopMaxPct.ValueDecimal,
+                HardMinPct = 1.0m,
+                HardMaxPct = _dynStopHardCapPct.ValueDecimal,
+                OiWidenMax = _oiWidenMax.ValueDecimal,
+                FadeMult = _fadeStopMult.ValueDecimal,
+                Tp1RMultiple = _tp1RMultiple.ValueDecimal,
+                Tp2TrailRMultiple = _tp2TrailRMultiple.ValueDecimal,
+                EntryMinComposite = _minCompositeScore.ValueDecimal,
+                ExitMinComposite = _smExitMinComposite.ValueDecimal,
+                ExitDivFactor = _smExitDivFactor.ValueDecimal
+            };
+
+            SmartMoneyOpenSlot slot = runtimeSlot.Slot;
+            SmartMoneyThesisState thesis = SmartMoneyDynamicStopLogic.ClassifyThesis(
+                direction,
+                _smExitEnabled.ValueBool,
+                slot.LiveSmMetricsReady,
+                slot.LiveLsRatioTop,
+                slot.LiveLsRatioAccounts,
+                slot.LiveCompositeScore,
+                config);
+
+            decimal? atrPct = TryGetAtrPctFromTab(tab, config.AtrPeriod);
+            decimal? realized = null;
+            if (slot.MarkSamples != null &&
+                slot.MarkSamples.TryGetRangePct(
+                    entryPrice,
+                    DateTime.UtcNow,
+                    TimeSpan.FromMinutes(config.MarkWindowMinutes),
+                    config.MinMarkSamples,
+                    out decimal rangePct))
+            {
+                realized = rangePct;
+            }
+
+            decimal? liveOi = slot.LiveSmMetricsReady ? slot.LiveOiChange24hPct : (decimal?)null;
+            SmartMoneyDynamicStopResult result = SmartMoneyDynamicStopLogic.Resolve(
+                atrPct,
+                realized,
+                fallback,
+                slot.VolBaseStopPct,
+                thesis,
+                liveOi,
+                _scaleTpWithStop.ValueBool,
+                _tp1TriggerPct.ValueDecimal,
+                _tp2TrailingPct.ValueDecimal,
+                _takeProfitPct.ValueDecimal,
+                config);
+
+            slot.VolBaseStopPct = result.VolBasePct;
+            if (result.TpRPct > 0m)
+            {
+                slot.TpRPct = result.TpRPct;
+            }
+
+            MaybeLogDynamicStop(slot, result, mark);
+            return result;
+        }
+
+        private bool TryBlockAtrEntryRegime(BotTabSimple tab, SmartMoneySignalRecord signal)
+        {
+            if (!_atrEntryFilterEnabled.ValueBool)
+            {
+                return false;
+            }
+
+            if (!TryGetAtrRegimeFromTab(
+                    tab,
+                    _atrPeriod.ValueInt,
+                    _atrMedianWindow.ValueInt,
+                    out decimal atrPct,
+                    out decimal medianPct))
+            {
+                return false;
+            }
+
+            if (!SmartMoneyAtrRegimeLogic.ShouldBlockEntry(
+                    atrPct,
+                    medianPct,
+                    _atrEntryMaxRatio.ValueDecimal,
+                    out string reason))
+            {
+                return false;
+            }
+
+            SendNewLogMessage(
+                $"⛔ SmartMoney entry blocked: {signal?.Symbol} @ {signal?.ExchangeId} — {reason}",
+                LogMessageType.System);
+            NotifySmartMoneyTelegram(
+                SmartMoneyTelegramEventKind.EntryBlocked,
+                SmartMoneyTelegramMessages.FormatEntryBlocked(signal?.Symbol ?? string.Empty, reason));
+            ResetConfirmForSignal(signal);
+            return true;
+        }
+
+        private static bool TryGetAtrRegimeFromTab(
+            BotTabSimple tab,
+            int period,
+            int medianWindow,
+            out decimal atrPct,
+            out decimal medianPct)
+        {
+            atrPct = 0m;
+            medianPct = 0m;
+            if (tab == null)
+            {
+                return false;
+            }
+
+            List<Candle> candles;
+            try
+            {
+                candles = tab.CandlesFinishedOnly;
+            }
+            catch
+            {
+                return false;
+            }
+
+            int need = period + medianWindow;
+            if (candles == null || candles.Count < need)
+            {
+                return false;
+            }
+
+            int n = candles.Count;
+            var highs = new decimal[n];
+            var lows = new decimal[n];
+            var closes = new decimal[n];
+            for (int i = 0; i < n; i++)
+            {
+                Candle c = candles[i];
+                if (c == null)
+                {
+                    return false;
+                }
+
+                highs[i] = c.High;
+                lows[i] = c.Low;
+                closes[i] = c.Close;
+            }
+
+            return SmartMoneyAtrRegimeLogic.TryCalculateAtrAndMedian(
+                highs,
+                lows,
+                closes,
+                period,
+                medianWindow,
+                out atrPct,
+                out medianPct);
+        }
+
+        private static decimal? TryGetAtrPctFromTab(BotTabSimple tab, int period)
+        {
+            if (tab == null)
+            {
+                return null;
+            }
+
+            List<Candle> candles;
+            try
+            {
+                candles = tab.CandlesFinishedOnly;
+            }
+            catch
+            {
+                return null;
+            }
+
+            if (candles == null || candles.Count < period + 1)
+            {
+                return null;
+            }
+
+            int n = candles.Count;
+            int take = period + 1;
+            int start = n - take;
+            var highs = new decimal[take];
+            var lows = new decimal[take];
+            var closes = new decimal[take];
+            for (int i = 0; i < take; i++)
+            {
+                Candle c = candles[start + i];
+                if (c == null)
+                {
+                    return null;
+                }
+
+                highs[i] = c.High;
+                lows[i] = c.Low;
+                closes[i] = c.Close;
+            }
+
+            return SmartMoneyDynamicStopLogic.TryCalculateAtrPct(highs, lows, closes, period, out decimal atrPct)
+                ? atrPct
+                : (decimal?)null;
+        }
+
+        private void MaybeLogDynamicStop(SmartMoneyOpenSlot slot, SmartMoneyDynamicStopResult result, decimal mark)
+        {
+            if (slot == null || result == null)
+            {
+                return;
+            }
+
+            decimal prev = slot.LastLoggedStopPct;
+            if (prev > 0m && Math.Abs(result.StopPct - prev) < 0.3m)
+            {
+                return;
+            }
+
+            slot.LastLoggedStopPct = result.StopPct;
+            string symbol = slot.Signal?.Symbol ?? slot.Paper?.Symbol ?? "?";
+            SendNewLogMessage(
+                $"SmartMoney dynamic stop {symbol} stop={result.StopPct:F2}% base={result.VolBasePct:F2}% " +
+                $"thesis={result.Thesis} src={result.VolSource} armed={result.VolArmed} mark={mark:G6}",
+                LogMessageType.System);
+        }
+
         private static decimal GetMarkPrice(BotTabSimple tab, SmartMoneyDirection direction)
         {
             return direction == SmartMoneyDirection.Long ? tab.PriceBestBid : tab.PriceBestAsk;
@@ -3431,7 +3821,9 @@ namespace OsEngine.Robots.Arbitrage
                     EntryUtc = paper.EntryUtc,
                     PeakPnlPct = peakPnlPct,
                     InitialVolume = paper.InitialVolume > 0m ? paper.InitialVolume : paper.Volume,
-                    Tp1Done = paper.Tp1Done
+                    Tp1Done = paper.Tp1Done,
+                    VolBaseStopPct = paper.VolBaseStopPct,
+                    TpRPct = paper.TpRPct
                 }
             };
 

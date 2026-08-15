@@ -136,7 +136,7 @@ namespace OsEngine.Robots.Arbitrage
             _skipTradFiPerps = CreateParameter("Skip TradFi Perps", "On", new[] { "On", "Off" }, "Coin Universe");
             _tradFiCoins = CreateParameter("TradFi Coins (CSV)", TradFiCoinRegistry.DefaultTradFiCoins, "Coin Universe");
             _autoUpdateTradFiCoins = CreateParameter("Auto Update TradFi Coins", true, "Coin Universe");
-            _catalogRefreshTimes = CreateParameter("Catalog Refresh Times (UTC)", "00:30, 12:30", "Coin Universe");
+            _catalogRefreshTimes = CreateParameter("Catalog Refresh Times (UTC)", "00:25, 12:25", "Coin Universe");
             _minOpenInterestUsdt = CreateParameter("Min OI USDT", defaults.MinOpenInterestUsdt, 0m, 500_000_000m, 500_000m, "Coin Universe");
             _minVolume24hUsdt = CreateParameter("Min Volume 24h USDT (0=off)", 0m, 0m, 500_000_000m, 1_000_000m, "Coin Universe");
             _maxDeepCoins = CreateParameter("Max Deep Coins (0=all)", 0, 0, 2000, 10, "Coin Universe");

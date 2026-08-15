@@ -5,7 +5,8 @@
  * Funding учитывается в net как налог/бонус, не как HOLD-gate.
  * Использует тот же execution-стек (screener, volume, limit open/close).
  *
- * Рекомендуется сначала Phase 0 shadow на PricePNL, затем paper на этом боте.
+ * v1.0.2 calibration (paper): выше Min Entry / Min Net; converge и soft time-stop
+ * не кристаллизуют минус по trading; hard max-hold потолок; basis_trades.csv.
  */
 using System;
 using OsEngine.Entity;
@@ -24,6 +25,7 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterDecimal _basisExitPct;
         private StrategyParameterDecimal _basisStopAbsPct;
         private StrategyParameterInt _basisMaxHoldMinutes;
+        private StrategyParameterInt _basisHardMaxHoldMinutes;
         private StrategyParameterDecimal _basisMinTradingProfitUsdt;
 
         internal override string ExecutorDisplayVersion =>
@@ -31,9 +33,9 @@ namespace OsEngine.Robots.Arbitrage
 
         internal override CarryTradeEntryThesis EntryThesis => CarryTradeEntryThesis.BasisMeanReversion;
 
-        internal override decimal BasisMinEntryPct => _basisMinEntryPct?.ValueDecimal ?? 0.15m;
+        internal override decimal BasisMinEntryPct => _basisMinEntryPct?.ValueDecimal ?? 0.50m;
 
-        internal override decimal BasisMaxSanityPct => _basisMaxSanityPct?.ValueDecimal ?? 8m;
+        internal override decimal BasisMaxSanityPct => _basisMaxSanityPct?.ValueDecimal ?? 5m;
 
         public FundingSignalBasisSpreadBot(string name, StartProgram startProgram)
             : base(name, startProgram)
@@ -44,13 +46,33 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             const string tab = "Basis";
-            _basisMinEntryPct = CreateParameter("Basis Min Entry %", 0.15m, 0.01m, 5m, 0.01m, tab);
-            _basisMaxSanityPct = CreateParameter("Basis Max Sanity %", 8m, 1m, 50m, 0.5m, tab);
+            // v1.0.2 defaults — paper calibration vs N=135 closes (WR 16.7% → retune).
+            _basisMinEntryPct = CreateParameter("Basis Min Entry %", 0.50m, 0.01m, 5m, 0.01m, tab);
+            _basisMaxSanityPct = CreateParameter("Basis Max Sanity %", 5m, 1m, 50m, 0.5m, tab);
             _basisExitPct = CreateParameter("Basis Exit %", 0.05m, -1m, 2m, 0.01m, tab);
-            _basisStopAbsPct = CreateParameter("Basis Stop Abs %", 3m, 0.5m, 20m, 0.1m, tab);
-            _basisMaxHoldMinutes = CreateParameter("Basis Max Hold (min)", 120, 5, 1440, 5, tab);
+            _basisStopAbsPct = CreateParameter("Basis Stop Abs %", 1.5m, 0.5m, 20m, 0.1m, tab);
+            _basisMaxHoldMinutes = CreateParameter("Basis Max Hold (min)", 45, 0, 1440, 5, tab);
+            _basisHardMaxHoldMinutes = CreateParameter("Basis Hard Max Hold (min)", 180, 0, 2880, 15, tab);
             _basisMinTradingProfitUsdt = CreateParameter(
-                "Basis Min Trading Profit USDT", 0.01m, 0m, 10m, 0.01m, tab);
+                "Basis Min Trading Profit USDT", 0.04m, 0m, 10m, 0.01m, tab);
+
+            // Migrate exact pre-1.0.2 paper defaults → calibrated set (one-shot by value match).
+            if (_basisMinEntryPct.ValueDecimal == 0.20m &&
+                _basisMaxHoldMinutes.ValueInt == 60 &&
+                _basisMinTradingProfitUsdt.ValueDecimal == 0.015m)
+            {
+                _basisMinEntryPct.ValueDecimal = 0.50m;
+                _basisMaxSanityPct.ValueDecimal = 5m;
+                _basisExitPct.ValueDecimal = 0.05m;
+                _basisStopAbsPct.ValueDecimal = 1.5m;
+                _basisMaxHoldMinutes.ValueInt = 45;
+                _basisHardMaxHoldMinutes.ValueInt = 180;
+                _basisMinTradingProfitUsdt.ValueDecimal = 0.04m;
+                SendBotLog(
+                    "📐 Migrated Basis UI defaults → v1.0.2 calibration " +
+                    "(MinEntry 0.50 / SoftHold 45 / HardHold 180 / MinTrade 0.04)",
+                    LogMessageType.System);
+            }
 
             // Adverse-filter funding-carry не нужен: ориентация уже price-basis.
             if (EnableMaxEntryPriceSpreadFilter != null)
@@ -58,19 +80,51 @@ namespace OsEngine.Robots.Arbitrage
                 EnableMaxEntryPriceSpreadFilter.ValueBool = false;
             }
 
+            if (MaxCoinEntriesPer24h != null)
+            {
+                MaxCoinEntriesPer24h.ValueInt = 1;
+            }
+
+            // Fees≈0.11% med shadow → Min Net выше thin-edge 0.03.
+            if (MinPnlPercent != null)
+            {
+                MinPnlPercent.ValueDecimal = 0.10m;
+            }
+
+            if (CoinReentryCooldownMin != null)
+            {
+                CoinReentryCooldownMin.ValueInt = 180;
+            }
+
             ParamGuiSettings.Title = "Funding Signal Basis Spread Bot";
             CarryTradeParameterUiHints.Apply(ParamGuiSettings, isPnlExecutor: false);
+            ApplyBasisParameterHints();
 
             SendBotLog(
                 $"✅ {FundingSignalBasisBotVersion.BotName} v{FundingSignalBasisBotVersion.Version} — " +
                 $"basis mean-reversion (funding=tax); MinBasis={_basisMinEntryPct.ValueDecimal:F2}% " +
                 $"Sanity≤{_basisMaxSanityPct.ValueDecimal:F1}% Exit≤{_basisExitPct.ValueDecimal:F2}% " +
-                $"Stop|{_basisStopAbsPct.ValueDecimal:F1}|% MaxHold={_basisMaxHoldMinutes.ValueInt}m; " +
-                $"core {FundingSignalBotVersion.LogName} v{FundingSignalBotVersion.Version}",
+                $"Stop|{_basisStopAbsPct.ValueDecimal:F1}|% SoftHold={_basisMaxHoldMinutes.ValueInt}m " +
+                $"(flat+) HardHold={_basisHardMaxHoldMinutes.ValueInt}m MinTrade={_basisMinTradingProfitUsdt.ValueDecimal:F3}; " +
+                $"TradeHistory=basis_trades.csv; core {FundingSignalBotVersion.LogName} v{FundingSignalBotVersion.Version}",
+                LogMessageType.System);
+            SendBotLog(
+                "📐 Calibration v1.0.2: converge/soft-hold не закрывают trading<0; " +
+                "если бот создан ранее — сверьте UI Basis-параметры с defaults выше.",
                 LogMessageType.System);
         }
 
         public override string GetNameStrategyType() => FundingSignalBasisBotVersion.BotName;
+
+        internal override void OnPairPositionFullyClosed(CarryTradePair pair)
+        {
+            CarryTradeTradeHistoryArchiver.TryArchiveOnClose(
+                this,
+                pair,
+                CarryTradeTradeHistoryStore.BasisCsvFileName,
+                CarryTradeBasisSpreadLogic.ClassifyBasisExitKind);
+            base.OnPairPositionFullyClosed(pair);
+        }
 
         protected override bool ShouldCloseOpenPair(CarryTradePair pair, DateTime now, out string reason)
         {
@@ -114,7 +168,10 @@ namespace OsEngine.Robots.Arbitrage
                     holdMin,
                     _basisMaxHoldMinutes.ValueInt,
                     _basisStopAbsPct.ValueDecimal,
-                    out reason))
+                    out reason,
+                    hardMaxHoldMinutes: _basisHardMaxHoldMinutes.ValueInt,
+                    convergeRequireNonNegativePnl: true,
+                    softTimeStopRequireNonNegativePnl: true))
             {
                 SendBotLog(
                     $"🎯 {pair.SecurityName}: basis exit — {reason} " +
@@ -124,6 +181,41 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return false;
+        }
+
+        private void ApplyBasisParameterHints()
+        {
+            if (ParamGuiSettings == null)
+            {
+                return;
+            }
+
+            void Hint(string name, string text)
+            {
+                try
+                {
+                    ParamGuiSettings.SetParameterTooltip(name, text);
+                }
+                catch
+                {
+                    // ignore unknown param name
+                }
+            }
+
+            Hint("Basis Min Entry %",
+                "Мин. favorable signed basis % для входа (long дешевле short). v1.0.2 default 0.50 — отсекает thin edge.");
+            Hint("Basis Max Sanity %",
+                "Потолок |basis| % (garbage/mismatched instruments). Выше — skip.");
+            Hint("Basis Exit %",
+                "Порог converge: закрыть когда signed basis ≤ Exit, но только при trading PnL ≥ 0.");
+            Hint("Basis Stop Abs %",
+                "Абс. стоп по |basis| % (расширение против позиции).");
+            Hint("Basis Max Hold (min)",
+                "Soft time-stop: при hold≥N закрыть только если trading PnL ≥ 0 (0=выкл).");
+            Hint("Basis Hard Max Hold (min)",
+                "Hard time-stop: безусловное закрытие при hold≥N (0=выкл). Защита от вечных позиций.");
+            Hint("Basis Min Trading Profit USDT",
+                "TP: закрыть когда mark-to-market trading PnL > порога (после fees модели).");
         }
 
         private bool TryEstimateTradingPnl(

@@ -10,7 +10,18 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class CarryTradeTradeHistoryArchiver
     {
-        public static bool TryArchiveOnClose(FundingSignalCarryTradeBot bot, CarryTradePair pair)
+        public static bool TryArchiveOnClose(FundingSignalCarryTradeBot bot, CarryTradePair pair) =>
+            TryArchiveOnClose(bot, pair, CarryTradeTradeHistoryStore.CsvFileName, exitKindOverride: null);
+
+        /// <summary>
+        /// Архивация в указанный CSV (carry_trades / basis_trades).
+        /// <paramref name="exitKindOverride"/> — если задан, заменяет ClassifyExitKind.
+        /// </summary>
+        public static bool TryArchiveOnClose(
+            FundingSignalCarryTradeBot bot,
+            CarryTradePair pair,
+            string csvFileName,
+            Func<string, string> exitKindOverride)
         {
             if (bot == null || pair == null || string.IsNullOrWhiteSpace(pair.UniqueComment))
             {
@@ -66,10 +77,12 @@ namespace OsEngine.Robots.Arbitrage
             string exitDetail = !string.IsNullOrWhiteSpace(pair.LastCloseReason)
                 ? pair.LastCloseReason
                 : hedgeHint;
-            string exitKind = CarryTradeTradeHistoryArchiveLogic.ClassifyExitKind(
-                exitDetail,
-                pair.TradingExitArmed,
-                pair.FundingSettlementCount);
+            string exitKind = exitKindOverride != null
+                ? exitKindOverride(exitDetail ?? string.Empty)
+                : CarryTradeTradeHistoryArchiveLogic.ClassifyExitKind(
+                    exitDetail,
+                    pair.TradingExitArmed,
+                    pair.FundingSettlementCount);
 
             decimal entryPnl = pair.EntryForecastPnlPct != 0m ? pair.EntryForecastPnlPct : pair.EstimatedPnl;
             decimal lsShort = pair.EntryLsAccountsShort != 0m
@@ -121,7 +134,12 @@ namespace OsEngine.Robots.Arbitrage
                 PriceSpreadClosePct = priceSpreadClose
             };
 
-            bool saved = CarryTradeTradeHistoryStore.TryAppend(row);
+            bool saved = CarryTradeTradeHistoryStore.TryAppend(
+                row,
+                directory: null,
+                fileName: string.IsNullOrWhiteSpace(csvFileName)
+                    ? CarryTradeTradeHistoryStore.CsvFileName
+                    : csvFileName);
             if (saved)
             {
                 CarryTradeTradeHistoryStore.TryArchiveLedger(pair.UniqueComment);

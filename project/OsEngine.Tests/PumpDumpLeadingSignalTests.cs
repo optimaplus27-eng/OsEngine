@@ -463,9 +463,16 @@ public class PumpDumpLeadingSignalTests
         Assert.True(ScannerScheduleLogic.IsScanSlotDue(
             pdSlot, DateTime.MinValue, 15, ScannerScheduleLogic.DefaultPumpDumpPhaseOffsetMin));
 
-        var snapSlot = new DateTime(2026, 7, 28, 10, 10, 5, DateTimeKind.Utc);
+        var snapSlot = new DateTime(2026, 7, 28, 10, 12, 5, DateTimeKind.Utc);
         Assert.True(ScannerScheduleLogic.IsScanSlotDue(
             snapSlot, DateTime.MinValue, 15, ScannerScheduleLogic.DefaultPumpDumpSnapshotPhaseOffsetMin));
+        Assert.Equal(12, ScannerScheduleLogic.DefaultPumpDumpSnapshotPhaseOffsetMin);
+        // Не соседствует с PD :07 (было :08 → pile-up Bitget L/S).
+        Assert.False(ScannerScheduleLogic.IsScanSlotDue(
+            new DateTime(2026, 7, 28, 10, 8, 5, DateTimeKind.Utc),
+            DateTime.MinValue,
+            15,
+            ScannerScheduleLogic.DefaultPumpDumpSnapshotPhaseOffsetMin));
 
         // Анти-дребезг: раньше interval — нельзя; ровно на следующем слоте — можно
         Assert.False(ScannerScheduleLogic.IsScanSlotDue(

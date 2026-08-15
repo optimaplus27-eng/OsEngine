@@ -15,7 +15,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBasisBotVersion
     {
-        public const string Version = "1.0.0";
+        public const string Version = "1.0.2";
         public const string BotName = "FundingSignalBasisSpreadBot";
         public const string LogName = "BasisSpread";
     }
@@ -189,7 +189,12 @@ namespace OsEngine.Robots.Arbitrage
         }
 
         /// <summary>
-        /// Exit: basis сжался до порога или trading PnL уже покрыл цель.
+        /// Exit (v1.0.2 calibration):
+        /// 1) abs basis stop;
+        /// 2) TP по trading PnL;
+        /// 3) converge только при non-negative trading (не кристаллизовать fees);
+        /// 4) soft time-stop — только flat-or-better;
+        /// 5) hard time-stop — безусловный потолок hold (0=off).
         /// </summary>
         public static bool ShouldCloseBasisPosition(
             decimal signedBasisPctNow,
@@ -199,7 +204,10 @@ namespace OsEngine.Robots.Arbitrage
             decimal holdMinutes,
             decimal maxHoldMinutes,
             decimal stopAbsBasisPct,
-            out string reason)
+            out string reason,
+            decimal hardMaxHoldMinutes = 0m,
+            bool convergeRequireNonNegativePnl = true,
+            bool softTimeStopRequireNonNegativePnl = true)
         {
             reason = string.Empty;
 
@@ -209,26 +217,77 @@ namespace OsEngine.Robots.Arbitrage
                 return true;
             }
 
-            if (maxHoldMinutes > 0m && holdMinutes >= maxHoldMinutes)
-            {
-                reason = $"basis time-stop hold={holdMinutes:F0}m ≥ {maxHoldMinutes:F0}m";
-                return true;
-            }
-
             if (pnlTradingUsdt > minTradingProfitUsdt)
             {
                 reason = $"basis TP trading PnL {pnlTradingUsdt:F4} > {minTradingProfitUsdt:F4}";
                 return true;
             }
 
-            // Favorable entry сходится к 0: signed basis упал до exit порога.
-            if (signedBasisPctNow <= exitBasisPct)
+            // Favorable entry сходится к 0 — не закрывать в минус по trading (paper bleed).
+            bool convergeOk = signedBasisPctNow <= exitBasisPct;
+            if (convergeOk && (!convergeRequireNonNegativePnl || pnlTradingUsdt >= 0m))
             {
                 reason = $"basis converged {signedBasisPctNow:F3}% ≤ exit {exitBasisPct:F3}%";
                 return true;
             }
 
+            if (maxHoldMinutes > 0m && holdMinutes >= maxHoldMinutes)
+            {
+                if (!softTimeStopRequireNonNegativePnl || pnlTradingUsdt >= 0m)
+                {
+                    reason = softTimeStopRequireNonNegativePnl
+                        ? $"basis time-stop hold={holdMinutes:F0}m ≥ {maxHoldMinutes:F0}m (flat+)"
+                        : $"basis time-stop hold={holdMinutes:F0}m ≥ {maxHoldMinutes:F0}m";
+                    return true;
+                }
+            }
+
+            if (hardMaxHoldMinutes > 0m && holdMinutes >= hardMaxHoldMinutes)
+            {
+                reason = $"basis hard time-stop hold={holdMinutes:F0}m ≥ {hardMaxHoldMinutes:F0}m";
+                return true;
+            }
+
             return false;
+        }
+
+        /// <summary>Классификация exit_kind для basis_trades.csv.</summary>
+        public static string ClassifyBasisExitKind(string exitDetail)
+        {
+            string d = exitDetail ?? string.Empty;
+            if (d.IndexOf("hard time-stop", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return "BasisHardTimeStop";
+            }
+
+            if (d.IndexOf("time-stop", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return "BasisTimeStop";
+            }
+
+            if (d.IndexOf("basis TP", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                d.IndexOf("trading PnL", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return "BasisTp";
+            }
+
+            if (d.IndexOf("converged", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return "BasisConverged";
+            }
+
+            if (d.IndexOf("basis stop", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return "BasisStop";
+            }
+
+            if (d.IndexOf("recovery", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                d.IndexOf("orphan", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return "OrphanRecovery";
+            }
+
+            return "BasisOther";
         }
     }
 

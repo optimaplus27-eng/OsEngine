@@ -967,8 +967,12 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
     public sealed class TradableInstrumentsCache
     {
         private readonly object _sync = new object();
+        private readonly SemaphoreSlim _refreshLock = new SemaphoreSlim(1, 1);
         private Dictionary<string, HashSet<string>> _byExchange =
             new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>Дебаунс повторного RefreshAsync после успешного обновления (SM+PD одновременно).</summary>
+        public static readonly TimeSpan RefreshDebounce = TimeSpan.FromSeconds(90);
 
         public DateTime LastRefreshUtc { get; private set; } = DateTime.MinValue;
 
@@ -1012,44 +1016,67 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
             CancellationToken cancellationToken)
         {
             options ??= new FundingRestFetchOptions();
-            var fetched = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
-            int ok = 0;
-
-            // Плановое обновление каталогов инструментов — фоновая нагрузка (крупные ответы
-            // exchangeInfo/instruments-info). У funding-границы уступает бюджет хоста сигнальному
-            // сканеру/executor, чтобы не спровоцировать 429 и не «съесть» окно открытия.
-            using (ExchangeRestThrottle.BeginBackgroundScope())
-            using (ExchangeRestThrottle.BeginSource("catalog"))
+            if (exchangeIds == null || exchangeIds.Count == 0)
             {
-                foreach (string exchangeId in exchangeIds.Where(x => !string.IsNullOrWhiteSpace(x)))
+                return 0;
+            }
+
+            await _refreshLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                // Второй сканер (SM/PD), дождавшись lock: каталог только что обновили — не дублируем exchangeInfo.
+                if (LastRefreshUtc.Year > 1970
+                    && (DateTime.UtcNow - LastRefreshUtc) < RefreshDebounce)
                 {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    string ex = exchangeId.Trim().ToLowerInvariant();
-
-                    HashSet<string> set = await FundingRestFetcher
-                        .FetchTradableInstrumentsAsync(ex, options, cancellationToken)
-                        .ConfigureAwait(false);
-
-                    if (set != null && set.Count > 0)
+                    lock (_sync)
                     {
-                        fetched[ex] = set;
-                        ok++;
+                        return _byExchange.Count;
                     }
                 }
-            }
 
-            lock (_sync)
-            {
-                // keep-last-good: не затираем удачно полученный ранее набор «пустышкой» при сбое.
-                foreach (var kv in fetched)
+                var fetched = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+                int ok = 0;
+
+                // Плановое обновление каталогов инструментов — фоновая нагрузка (крупные ответы
+                // exchangeInfo/instruments-info). У funding-границы уступает бюджет хоста сигнальному
+                // сканеру/executor, чтобы не спровоцировать 429 и не «съесть» окно открытия.
+                using (ExchangeRestThrottle.BeginBackgroundScope())
+                using (ExchangeRestThrottle.BeginSource("catalog"))
                 {
-                    _byExchange[kv.Key] = kv.Value;
+                    foreach (string exchangeId in exchangeIds.Where(x => !string.IsNullOrWhiteSpace(x)))
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        string ex = exchangeId.Trim().ToLowerInvariant();
+
+                        HashSet<string> set = await FundingRestFetcher
+                            .FetchTradableInstrumentsAsync(ex, options, cancellationToken)
+                            .ConfigureAwait(false);
+
+                        if (set != null && set.Count > 0)
+                        {
+                            fetched[ex] = set;
+                            ok++;
+                        }
+                    }
                 }
 
-                LastRefreshUtc = DateTime.UtcNow;
-            }
+                lock (_sync)
+                {
+                    // keep-last-good: не затираем удачно полученный ранее набор «пустышкой» при сбое.
+                    foreach (var kv in fetched)
+                    {
+                        _byExchange[kv.Key] = kv.Value;
+                    }
 
-            return ok;
+                    LastRefreshUtc = DateTime.UtcNow;
+                }
+
+                return ok;
+            }
+            finally
+            {
+                _refreshLock.Release();
+            }
         }
 
         /// <summary>

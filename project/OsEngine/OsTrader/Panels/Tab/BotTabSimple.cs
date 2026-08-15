@@ -338,6 +338,7 @@ namespace OsEngine.OsTrader.Panels.Tab
                 // Screener trim делает Clear()→Delete(): Clear обнуляет сделки в памяти и
                 // может сохранить пустой DealController до File.Delete. Архивируем Done
                 // позиции до очистки, чтобы история пережила смену номера вкладки.
+                // Analytics: дублируем снимок в TradeHistory/Analysis/JournalSnapshots.
                 if (IsCreatedByScreener && _journal != null)
                 {
                     string secName = _connector?.SecurityName;
@@ -353,6 +354,13 @@ namespace OsEngine.OsTrader.Panels.Tab
                 if (_journal != null)
                 {
                     _journal.Clear();
+                    // Не персистить опустошённый журнал: Delete() удалит файл; иначе гонка
+                    // SavePositions() успевает записать Percent+комиссия (~15 байт) и оставить
+                    // «дырявый» DealController, если File.Delete не прошёл.
+                    if (IsCreatedByScreener)
+                    {
+                        _journal.CancelPendingSave();
+                    }
                 }
 
                 if (_alerts != null)

@@ -229,13 +229,29 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
 
             string tempPath = storePath + ".tmp";
             File.WriteAllLines(tempPath, lines, Encoding.UTF8);
-            if (File.Exists(storePath))
+            try
             {
-                File.Replace(tempPath, storePath, null);
+                if (File.Exists(storePath))
+                {
+                    File.Replace(tempPath, storePath, null);
+                }
+                else
+                {
+                    File.Move(tempPath, storePath);
+                }
             }
-            else
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
             {
-                File.Move(tempPath, storePath);
+                // Race: destination is locked (AV/indexer/another reader) or vanished
+                // between File.Exists and File.Replace — File.Replace internally does
+                // copy+rename+delete, so the .tmp gets orphaned on lock failure.
+                // Drop the orphan .tmp (best effort) and overwrite the destination directly.
+                if (File.Exists(tempPath))
+                {
+                    try { File.Delete(tempPath); }
+                    catch { /* best effort */ }
+                }
+                File.WriteAllLines(storePath, lines, Encoding.UTF8);
             }
         }
 

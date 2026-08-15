@@ -1,12 +1,17 @@
 FundingSignalBasisSpreadBot (basis mean-reversion / mirror of PricePNL)
-Version: 1.0.0
+Version: 1.0.2
 Platform: OsEngine 2.0.1.8
-Date: 2026-07-26
+Date: 2026-08-12
 
-Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.133
+Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.141
 
-Changes: v1.0.0 — E→C Phase 2: price-basis orientation (long cheap / short expensive),
-  entry net = signed basis + funding component − fees; exit by basis converge / trading TP /
-  abs stop / max hold. Funding = tax in model, not HOLD-gate.
-  Requires Phase 0 shadow on PricePNL (Basis Shadow Log → Engine/Log/BasisShadow).
-  Memory: no new unbounded collections (params only; reuse core executor maps).
+Changes:
+  v1.0.2 — Paper calibration: Min Entry 0.50%, Sanity 5%, Exit 0.05%, Stop Abs 1.5%,
+    Soft Max Hold 45m (close only if trading PnL≥0), Hard Max Hold 180m, Min Trading 0.04,
+    Min PNL% 0.10, reentry 180m. Exit logic: no negative converge / soft time-stop.
+    TradeHistory → Engine/Log/TradeHistory/basis_trades.csv. UI hints on Basis tab.
+  v1.0.1 — (prior) basis mean-reversion on carry stack.
+  v1.0.0 — E→C Phase 2 initial.
+
+Memory: +1 StrategyParameter (Hard Max Hold); no new unbounded collections;
+  reuse CarryTradeTradeHistoryStore FileSync + basis CSV path.

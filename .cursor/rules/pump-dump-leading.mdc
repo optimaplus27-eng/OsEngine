@@ -1,132 +1,38 @@
 ---
-description: Правила разработки Pump/Dump Leading Signals (опережающие pump/dump на perp)
+description: Инварианты Pump/Dump Leading Signals (опережающие pump/dump на perp)
 globs: project/OsEngine/Robots/CustomBots/PumpDump*.cs
 alwaysApply: false
 ---
 
-# Pump/Dump Leading Signals — правила разработки
+# Pump/Dump Leading Signals
 
 Эталон: `PumpDumpLeadingScannerBot` → `pump_dump_signals.csv` → `PumpDumpLeadingExecutorBot`.
-Сбор калибровки: `PumpDumpSnapshotCollectorBot` → `snapshots_yyyyMMdd.csv` (отдельный путь).
-Читай `README_PumpDumpLeading.md` перед правками.
-
-**Не смешивать** с carry-trade (`current.csv`) и Smart Money (`smart_money_signals.csv`).
+Калибровка: `PumpDumpSnapshotCollectorBot` → `snapshots_yyyyMMdd.csv` (отдельный путь).
+Читай `README_PumpDumpLeading.md`. **Не смешивать** с carry (`current.csv`) и Smart Money (`smart_money_signals.csv`).
 
 | Слой | Файлы |
 |------|-------|
-| Support (паттерны + CSV) | `PumpDumpLeadingSignalSupport.cs` |
-| Executor support | `PumpDumpExecutorSupport.cs` |
-| Scanner | `PumpDumpLeadingScannerBot.cs` |
-| Executor | `PumpDumpLeadingExecutorBot.cs` |
-| Snapshot archive | `PumpDumpSnapshotArchive.cs`, `PumpDumpCalibrationLogic.cs` |
-| Snapshot collector | `PumpDumpSnapshotCollectorBot.cs` |
-| Market metrics (reuse) | `FundingSignals/FundingRestFetcher.cs`, `ExchangeMarketMetricsFetcher.cs`, `OiSnapshotStore.cs`, `SmartMoneyLightMetricsFetcher.cs`, `TradableInstrumentsCache` |
+| Support | `PumpDumpLeadingSignalSupport.cs`, `PumpDumpExecutorSupport.cs` |
+| Scanner / Executor / Collector | `PumpDumpLeadingScannerBot.cs`, `PumpDumpLeadingExecutorBot.cs`, `PumpDumpSnapshotCollectorBot.cs` |
+| Snapshot | `PumpDumpSnapshotArchive.cs`, `PumpDumpCalibrationLogic.cs` |
 
----
+## Инварианты
 
-## 1. Архитектура
+- Один scanner → один CSV → один executor. Atomic `File.Replace`. Reload по fingerprint.
+- Scanner: REST + N `BotTabScreener` = Exchange Count (UI mapping; Catalog; без Select All). Collector — REST-only. Executor: 1 биржа на screener; CSV-монеты — `EnsureCoinProvisioned`.
+- Логика паттернов только в `PumpDumpLeadingSignalLogic` + тесты. `FundingRate` — raw доля (REST), не OsEngine ×100. WeakPumpTrap / WeakDumpCover — не торговать.
+- Сигналы: `C:\FundingArbitrageSignalsBot\data\signals\pump_dump_signals.csv`. Писать только `IsTradeable`. `PumpLeading`→Long, `DumpLeading`→Short.
+- Snapshot dir: `C:\FundingArbitrageSignalsBot\data\snapshots\pump_dump\` — append-only, **не** signals CSV. Collector: Catalog + Light Pass; Phase Offset **12**, Max Deep **80** (API load).
+- Paper default **true**. Exit: `PumpDumpExitLogic` (SL/TP/max hold/bias collapse).
+- TradFi: Skip default On; Skip=Off — session/halt. Crypto+TradFi вместе можно; лимит — Max TradFi Open.
+- Hub/catalog общие на процесс — **не** Clear в `DeleteBot`. Один poll-timer; CTS/timer Dispose; maps Prune+Clear.
+- Версии: `VERSION_PumpDumpLeading.txt` / `VERSION_PumpDumpSnapshot.txt`. Тесты: `FullyQualifiedName~PumpDump`. Сборка: `AGENTS.md`.
 
-- Один scanner (writer) → один CSV → один executor (reader).
-- Atomic write: `PumpDumpSignalCsvWriter` (`File.Replace`).
-- Reload executor по fingerprint (`PumpDumpSignalCsvParser.BuildFingerprint`).
-- Один `_pollTimer` на бот; `Dispose` + CTS `Cancel`/`Dispose` в `DeleteBot`.
-- Scanner — REST + **N `BotTabScreener`** = `Exchange Count` (паттерн v140: только Server/Exchange mapping; universe из Catalog, Select All не нужен). Collector — REST-only. Executor — **N `BotTabScreener`** = `Exchange Count` (1 на биржу, паттерн PricePNL); нельзя смешивать биржи в одном screener UI.
-- Монеты из CSV (executor) — on-demand `EnsureCoinProvisioned` на `_screeners[exchangeIndex]` (Select All не нужен).
-- Без static `Dictionary` без prune; `FileSync` только для I/O store.
+## Антипаттерны
 
-## 2. Паттерны и скоринг
-
-Логика только в `PumpDumpLeadingSignalLogic` (+ unit-тесты).
-
-| Паттерн | Bias |
-|---------|------|
-| ShortSqueezeSetup (OI↑ + funding≪0 + L/S accounts низкий) | PumpLeading → Long |
-| LongCrowdingSetup / DistributionSetup | DumpLeading → Short |
-| WeakPumpTrap / WeakDumpCover | WeakMove — не торговать |
-
-- `FundingRate` — raw доля (как REST), не OsEngine ×100.
-- Filters: min OI USDT, `MinCompositeScore`.
-- Event-study: `LabelEvent` / `HitRate` / `PumpDumpCalibrationLogic`.
-
-## 3. CSV сигналов
-
-Default: `C:\FundingArbitrageSignalsBot\data\signals\pump_dump_signals.csv`
-
-Колонки (fixed order):
-`symbol,exchange,bias,direction,pattern,composite_score,div_score,funding_rate,oi_24h_change,ls_ratio_accounts,ls_ratio_top,mark_price,volume_spike_ratio,price_change_pct,created_at,valid_until_utc`
-
-- `PumpLeading` → `Long`; `DumpLeading` → `Short`.
-- Писать только `IsTradeable`.
-
-## 4. Snapshot archive (калибровка)
-
-Default dir: `C:\FundingArbitrageSignalsBot\data\snapshots\pump_dump\`
-Файлы: `snapshots_yyyyMMdd.csv` — append-only, **не** signals CSV.
-Collect: `PriceChangePct=0`, `VolumeSpikeRatio=1.0` (нет short-window volume в REST); forward return — по `mark_price` offline.
-Калибровка: `PumpDumpCalibrationLogic.Calibrate` / `SweepThresholds` / `WriteAnalysisFile`.
-
-## 5. Executor
-
-- Regime: Off / On / OnlyClose.
-- Paper Trading default **true**; логи `[PAPER] LONG/SHORT`, `[PAPER] CLOSED`.
-- Confirm cycles, max signal age, reentry cooldown + `Prune` каждый poll.
-- Exit: SL / TP / max hold / bias collapse (`PumpDumpExitLogic`).
-- **Scanner Scan Phase Offset (v0.4.4):** default 7 (:07/:22/…); `ScannerScheduleLogic` shared с SM. Память: один int-параметр.
-- **Scanner UI screener tabs (v0.4.3):** `TabCreate` N=`Exchange Count` как v140; `_screeners.Clear` в DeleteBot; MaxExchanges слотов Exchange Id. Память: List N bounded Exchange Count.
-- **API load P3 (v0.5.4 / 0.4.2):** `Throttle429LogReporter` → `🔬 429 sources` в scanner; hub-интеграционные тесты. Память: +1 DateTime.
-- **API load P2 (v0.5.3 / 0.4.1):** 429-теги `pd-scan-light`/`pd-scan-deep`/`pd-snapshot`; collector + shared catalog Snapshot. Память: без новых коллекций.
-- **MarketDataHub single-instance (v0.5.2):** `BackgroundQuietFactor` 4.0→2.0; доки без TEST↔live. Память: без новых коллекций.
-- **Offline-connector close hardening (v0.5.1, порт FundingSignal v1.6.125 / Fix B):** перед `CloseAtMarket` во всех путях (exit L660, TradFi halt, paper-sync чужих `PD_`-позиций) — проверка `tab.IsConnected`; на офлайн-вкладке ордер не шлём (даёт лишь «Подключение к торговой площадке отсутствует» + спам), пропускаем close **и** связанный `ClearOpenState` (иначе потеряем позицию), ждём reconnect. Лог 1/мин на вкладку (`MaybeLogOfflineCloseSkip`, `_lastOfflineCloseWarnUtc`).
-- Persist paper: `PumpDumpOpenPositionStore` (файл на экземпляр бота).
-- Volume: `PumpDumpVolumeLogic` (Contracts / Contract currency / Deposit percent).
-- Multi-screener: `Exchange Id N` ↔ screener N; `EnsureCoinProvisioned` per index.
-- **TradFi (v0.5.0):** вкладка TradFi — Skip On/Off (default On), buffers, Max TradFi Open, Halt force-close; entry via `SmartMoneyTradFiLogic` / `TradFiTradabilityGate`; `PumpDumpOpenSlot.TradFiHaltSinceUtc`.
-
-## 5b. TradFi
-
-- Shared: `TradFiCoinRegistry`, `TradFiSkipParamLogic`, `TradFiSessionClock`, `TradFiExchangeSessionMap`, `TradFiTradabilityGate`.
-- Scanner: Skip On/Off; Auto Update; Manual/catalog_empty фильтруются при Skip On (`SmartMoneyTradFiLogic.FilterOutTradFiCoins`).
-- Executor: filter CSV при Skip On; session + Activ+book gates при Skip Off; halt force-close.
-- Crypto + TradFi вместе разрешены; лимит только Max TradFi Open.
-- Анти-паттерн: не торговать TradFi при Skip=Off без session/halt.
-
-## 6. Память (аудит)
-
-| Компонент | OK |
-|-----------|-----|
-| Scanner `_pollTimer` | Dispose в DeleteBot |
-| Scanner `_scanCts` / `_catalogRefreshCts` | Cancel + Dispose |
-| `TradableInstrumentsCache` | **общий на процесс** (`SharedTradableInstrumentsRegistry`); **не** Clear в DeleteBot |
-| `_dynamicTradFiBaseCoins` | null в DeleteBot |
-| Collector `_pollTimer` / `_scanCts` | Dispose в DeleteBot |
-| Executor `_pollTimer` | Dispose в DeleteBot |
-| Executor `_screeners` | Clear в DeleteBot |
-| Scanner `_screeners` (v0.4.3) | List N ≤ Exchange Count (v140 UI); Clear в DeleteBot |
-| `_reentryBlockedUntilByCoin` | Prune каждый poll + Clear DeleteBot |
-| `_confirmStates` | prune stale keys + Clear DeleteBot |
-| `_loggedMissingTabSymbols` / `_lastConfirmLogKeys` | Clear DeleteBot |
-| `_sessionExcludedCoinKeys` / `_lastReloadSecuritiesUtc` | Clear DeleteBot |
-| `_lastOfflineCloseWarnUtc` (v0.5.1) | `Dictionary<tabName,DateTime>` — bounded числом вкладок; Clear DeleteBot |
-| `_openSlots` | bounded Max Open Positions; Clear DeleteBot; `TradFiHaltSinceUtc` на слоте |
-| Static `FileSync` | только archive/store I/O |
-| TradFi static (shared) | holidays / session-kind maps — fixed size |
-| `PumpDumpUniqueComment._sequence` | int counter OK |
-| BotTabScreener (core) | null-safe TryCreateTab; purge зомби Connector==null даже в safe mode |
-
-Без второго poll timer; collector без screener; scanner v0.4.3 — N UI-screener'ов (не для REST-скана). Аудит v0.4.3: утечек не найдено.
-
-## 7. Версии и тесты
-
-- `PumpDumpLeadingSignalVersion` (**Executor 0.5.4 / Scanner 0.4.4**) + `VERSION_PumpDumpLeading.txt`
-- Snapshot: `PumpDumpSnapshotArchiveVersion` + `VERSION_PumpDumpSnapshot.txt`
-- Тесты: `OsEngine.Tests` — `PumpDumpLeadingSignalTests`, `PumpDumpExecutorSupportTests`, `PumpDumpCalibrationTests`
-- После правок: `dotnet test ... --filter FullyQualifiedName~PumpDump` и rebuild OsEngine (`Stop-TestOsEngine.ps1` перед copy exe).
-
-## 8. Антипаттерны
-
-- Писать в `current.csv` / `smart_money_signals.csv`.
-- Два executor на один `pump_dump_signals.csv`.
+- Писать в `current.csv` / `smart_money_signals.csv`. Два executor на один `pump_dump_signals.csv`.
 - Путать snapshot archive и signals CSV.
+- Слать `CloseAtMarket` при `!tab.IsConnected` **и** при этом `ClearOpenState` (потеря позиции). Ждать reconnect; лог 1/мин.
 - Static Dictionary метрик/позиций без prune.
-- Торговать TradFi при Skip=Off **без** session buffers / halt force-close.
-- `taskkill /F /IM OsEngine.exe` — грубое снятие процесса; используйте `Stop-TestOsEngine.ps1`.
+- TradFi при Skip=Off без session/halt.
+- `taskkill /F /IM OsEngine.exe` — см. `AGENTS.md`.
