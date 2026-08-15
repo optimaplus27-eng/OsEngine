@@ -941,6 +941,24 @@ namespace OsEngine.Robots.Arbitrage
                     _lastCoinGlassSource = result.Source;
                     _lastCoinGlassError = result.Error;
 
+                    bool isFallback = SignalCsvBaselineFallbackLogic.IsCoinGlassFallbackSource(result.Source);
+                    if (isFallback && !string.IsNullOrWhiteSpace(result.Error))
+                    {
+                        SendLog($"⚠️ CoinGlass fallback: {result.Error}", LogMessageType.System);
+                    }
+
+                    string csvPath = _signalsOutputPath.ValueString;
+                    if (SignalCsvBaselineFallbackLogic.ShouldSkipCsvExportToPreservePrevious(
+                            isFallback,
+                            SignalCsvBaselineFallbackLogic.PreviousCsvExists(csvPath)))
+                    {
+                        SendLog(
+                            $"⚠️ CoinGlass fallback — предыдущий CSV не трогаем, экспорт пропущен: {csvPath}",
+                            LogMessageType.System);
+                        FinishCycle();
+                        return;
+                    }
+
                     if (result.BaseCoins.Count == 0)
                     {
                         SendLog($"⚠️ CoinGlass shortlist пуст ({result.Source}): {result.Error}", LogMessageType.System);
@@ -961,12 +979,6 @@ namespace OsEngine.Robots.Arbitrage
                         $"✅ CoinGlass [{result.Source}{(result.FromCache ? ", cache" : "")}]: " +
                         $"{result.BaseCoins.Count} монет → REST funding",
                         LogMessageType.System);
-
-                    if (string.Equals(result.Source, "fallback", StringComparison.OrdinalIgnoreCase)
-                        && !string.IsNullOrWhiteSpace(result.Error))
-                    {
-                        SendLog($"⚠️ CoinGlass fallback: {result.Error}", LogMessageType.System);
-                    }
 
                     foreach (var pair in _perExchangeShortlist)
                     {
@@ -1325,8 +1337,6 @@ namespace OsEngine.Robots.Arbitrage
                     ? exportSignals.Take(_topSignalsToExport.ValueInt)
                     : exportSignals)
                 .ToList();
-            _lastSignals.Clear();
-            _lastSignals.AddRange(signals);
 
             if (signals.Count == 0)
             {
@@ -1340,8 +1350,25 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             string path = _signalsOutputPath.ValueString;
-            SignalCsvWriter.WriteFile(path, signals);
             var csvRecords = signals.Select(s => s.ToCsvRecord()).ToList();
+            if (SignalCsvBaselineFallbackLogic.ShouldSkipCsvExportToPreservePrevious(
+                    SignalCsvBaselineFallbackLogic.ContainsOnlyBaselineCoins(csvRecords, string.Empty),
+                    SignalCsvBaselineFallbackLogic.PreviousCsvExists(path)))
+            {
+                SendLog(
+                    $"⚠️ CSV не перезаписан: shortlist только BTC/ETH/SOL, предыдущий файл сохранён ({path})",
+                    LogMessageType.System);
+                if (finishCycle)
+                {
+                    FinishCycle();
+                }
+
+                return;
+            }
+
+            _lastSignals.Clear();
+            _lastSignals.AddRange(signals);
+            SignalCsvWriter.WriteFile(path, signals);
             string fingerprint = SignalCsvParser.BuildFingerprint(csvRecords);
 
             if (fingerprint != _lastExportFingerprint)
@@ -2009,7 +2036,7 @@ namespace OsEngine.Robots.Arbitrage
 
     public static class ShortListScannerVersion
     {
-        public const string Version = "1.8.9";
+        public const string Version = "1.8.10";
         public const string BotName = "FundingShortListSignalCarryTradeBot";
     }
 

@@ -335,6 +335,16 @@ namespace OsEngine.Robots.Arbitrage
                         break;
                     }
 
+                    if (CarryTradeRecoveryCloseLogic.ShouldArchiveOnIntegrityBothGone(
+                            pair.UniqueComment,
+                            CarryTradeOpeningInProgressLogic.IsOpeningInProgress(pair),
+                            pair.ClosingSinceUtc,
+                            pair.LastCloseReason,
+                            pair.EntryTime))
+                    {
+                        _bot.OnPairPositionFullyClosed(pair);
+                    }
+
                     ClearPairOpenState(pair);
                     pair.FundingOpenWindowMissed = true;
                     _bot.SendBotLog(
@@ -412,6 +422,16 @@ namespace OsEngine.Robots.Arbitrage
             {
                 if (!PairHasRecoverableJournalLegs(pair))
                 {
+                    if (CarryTradeRecoveryCloseLogic.ShouldArchiveOnIntegrityBothGone(
+                            pair.UniqueComment,
+                            openingInProgress: false,
+                            pair.ClosingSinceUtc,
+                            pair.LastCloseReason,
+                            pair.EntryTime))
+                    {
+                        _bot.OnPairPositionFullyClosed(pair);
+                    }
+
                     ClearPairOpenState(pair);
                     _connections.RequestAutoTrimScreener($"hedge cleared ({pair.SecurityName})");
                 }
@@ -1136,12 +1156,14 @@ namespace OsEngine.Robots.Arbitrage
             {
                 // Late-opening race: CloseAtMarket ушёл по одной ноге, вторая ещё не в PositionsAll.
                 // Не снимаем ownership сразу — иначе recovery поднимет сироту.
+                bool journalLiveEmptyTabs = PairHasRecoverableJournalLegs(pair);
                 if (CarryTradeRecoveryCloseLogic.ShouldKeepPairOwnershipAfterCloseAttempt(
                         closeOrdersSentOk: true,
-                        residualLiveLegsFound: PairHasRecoverableJournalLegs(pair),
+                        residualLiveLegsFound: journalLiveEmptyTabs,
                         expectBothLegs: expectBothLegs,
                         closingSinceUtc: pair.ClosingSinceUtc,
-                        nowUtc: nowUtc))
+                        nowUtc: nowUtc,
+                        journalHasRecoverableLegs: journalLiveEmptyTabs))
                 {
                     return false;
                 }
@@ -1171,13 +1193,15 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             var residualTabs = CollectPairPositionTabs(pair);
-            bool residualLive = residualTabs.Count > 0 || PairHasRecoverableJournalLegs(pair);
+            bool journalLive = PairHasRecoverableJournalLegs(pair);
+            bool residualLive = residualTabs.Count > 0 || journalLive;
             if (CarryTradeRecoveryCloseLogic.ShouldKeepPairOwnershipAfterCloseAttempt(
                     closeOrdersSentOk: allOk,
                     residualLiveLegsFound: residualLive,
                     expectBothLegs: expectBothLegs,
                     closingSinceUtc: pair.ClosingSinceUtc,
-                    nowUtc: nowUtc))
+                    nowUtc: nowUtc,
+                    journalHasRecoverableLegs: journalLive))
             {
                 return false;
             }

@@ -1,6 +1,8 @@
 FundingShortListSignalCarryTradeBot
-Version: 1.8.9
+Version: 1.8.10
 Role: Scanner — CoinGlass shortlist → REST funding + OI/L/S metrics → CSV export + Balance Report module
+Changes: v1.8.10 — CoinGlass fallback не перезаписывает предыдущий current.csv (BTC/ETH/SOL не затирают shortlist). Cold start без файла — fallback CSV разрешён.
+Memory audit (v1.8.10): `IsCoinGlassFallbackSource` / `PreviousCsvExists` / `ShouldSkipCsvExportToPreservePrevious` — stateless, без полей. `ContainsOnlyBaselineCoins` — эфемерный HashSet на вызов (уже был). Scanner: без новых Dictionary/List/Timer/CTS/event-подписок; `_lastCoinGlassSource` прежний string. File.Exists на skip — без буфера файла. Утечек не найдено.
 Changes: v1.8.9 — API load P3: `Throttle429LogReporter` → периодический `🔬 429 sources` в лог (process-wide Drain). Память: +1 DateTime.
 Changes: v1.8.8 — hang watchdog heartbeat (phase reset + REST progress); parallel REST (FetchAllExchangesParallelAsync); two-phase scan (funding-only → CSV, then OI/L/S enrich shortlist only); emergency funding-only after hang near :00; Scan Hang Timeout default 35.
 Memory audit (v1.8.8): `_emergencyFundingOnlyCoins` Clear в CancelActiveScan/DeleteBot (bounded universe); `_scanProgressDone/_Total` ints; `OnProgress`/`FundingRestProgress` эфемерны на fetch; `_scanCts` Cancel+Dispose; phase Dictionaries/Lists эфемерны; SemaphoreSlim using; без новых таймеров/static/event-подписок. Утечек не найдено.

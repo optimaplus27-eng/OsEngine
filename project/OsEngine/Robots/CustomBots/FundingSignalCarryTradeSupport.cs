@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.138";
+        public const string Version = "1.6.141";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -46,7 +46,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.127";
+        public const string Version = "1.3.130";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -2597,6 +2597,27 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return true;
+        }
+
+        public static bool IsCoinGlassFallbackSource(string source)
+        {
+            return string.Equals(source?.Trim(), "fallback", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static bool PreviousCsvExists(string path)
+        {
+            return !string.IsNullOrWhiteSpace(path) && File.Exists(path);
+        }
+
+        /// <summary>
+        /// CoinGlass fallback / baseline-only shortlist must not overwrite a previous current.csv.
+        /// Cold start (no file) still allows writing BTC/ETH/SOL.
+        /// </summary>
+        public static bool ShouldSkipCsvExportToPreservePrevious(
+            bool isFallbackOrBaselineOnly,
+            bool previousCsvExists)
+        {
+            return isFallbackOrBaselineOnly && previousCsvExists;
         }
     }
 
@@ -5369,7 +5390,14 @@ namespace OsEngine.Robots.Arbitrage
     {
         public const string DefaultDirectory = @"Engine\Log\TradeHistory";
         public const string LedgerArchiveDirectory = @"Engine\Log\TradeHistory\LedgerArchive";
+        /// <summary>
+        /// Append-only зеркало закрытых сделок для PnL-аналитики.
+        /// Не зависит от numbered DealController и переживает screener Clear→Delete.
+        /// </summary>
+        public const string AnalysisDirectory = @"Engine\Log\TradeHistory\Analysis";
+        public const string DurableCsvFileName = "carry_trades_durable.csv";
         public const string CsvFileName = "carry_trades.csv";
+        public const string BasisCsvFileName = "basis_trades.csv";
 
         private const string Header =
             "unique_comment,coin,long_exchange,short_exchange,open_time_utc,close_time_utc,hold_minutes,volume," +
@@ -5386,14 +5414,25 @@ namespace OsEngine.Robots.Arbitrage
         public static string BuildCsvPath(string directory = null) =>
             Path.Combine(directory ?? DefaultDirectory, CsvFileName);
 
-        public static bool TryAppend(CarryTradeTradeHistoryRow row, string directory = null)
+        public static string BuildCsvPath(string directory, string fileName) =>
+            Path.Combine(
+                directory ?? DefaultDirectory,
+                string.IsNullOrWhiteSpace(fileName) ? CsvFileName : fileName);
+
+        public static bool TryAppend(CarryTradeTradeHistoryRow row, string directory = null) =>
+            TryAppend(row, directory, CsvFileName);
+
+        public static bool TryAppend(
+            CarryTradeTradeHistoryRow row,
+            string directory,
+            string fileName)
         {
             if (row == null || string.IsNullOrWhiteSpace(row.UniqueComment))
             {
                 return false;
             }
 
-            string path = BuildCsvPath(directory);
+            string path = BuildCsvPath(directory, fileName);
             string dir = Path.GetDirectoryName(path);
             if (!string.IsNullOrEmpty(dir))
             {
@@ -5406,13 +5445,70 @@ namespace OsEngine.Robots.Arbitrage
 
                 if (ContainsComment(path, row.UniqueComment))
                 {
+                    // Primary уже есть — всё равно добить durable-зеркало (если его ещё нет).
+                    TryAppendDurableMirror(row, fileName, directory);
                     return false;
                 }
 
                 File.AppendAllText(path, FormatRow(row) + Environment.NewLine, Encoding.UTF8);
+                TryAppendDurableMirror(row, fileName, directory);
             }
 
             return true;
+        }
+
+        /// <summary>
+        /// Дублирует строку в Analysis/carry_trades_durable.csv (или basis_*),
+        /// чтобы история закрытий не зависела от UI-журнала вкладок.
+        /// </summary>
+        private static void TryAppendDurableMirror(
+            CarryTradeTradeHistoryRow row,
+            string primaryFileName,
+            string primaryDirectory)
+        {
+            try
+            {
+                string durableName = ResolveDurableFileName(primaryFileName);
+                string analysisDir = ResolveAnalysisDirectory(primaryDirectory);
+                string durablePath = Path.Combine(analysisDir, durableName);
+                Directory.CreateDirectory(analysisDir);
+                EnsureHeader(durablePath);
+                if (ContainsComment(durablePath, row.UniqueComment))
+                {
+                    return;
+                }
+
+                File.AppendAllText(durablePath, FormatRow(row) + Environment.NewLine, Encoding.UTF8);
+            }
+            catch
+            {
+                // secondary analytics path — не ломаем close
+            }
+        }
+
+        private static string ResolveAnalysisDirectory(string primaryDirectory)
+        {
+            if (string.IsNullOrWhiteSpace(primaryDirectory)
+                || string.Equals(
+                    Path.GetFullPath(primaryDirectory),
+                    Path.GetFullPath(DefaultDirectory),
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                return AnalysisDirectory;
+            }
+
+            // Custom/test directory: keep durable mirror sandboxed next to primary.
+            return Path.Combine(primaryDirectory, "Analysis");
+        }
+
+        private static string ResolveDurableFileName(string primaryFileName)
+        {
+            if (string.Equals(primaryFileName, BasisCsvFileName, StringComparison.OrdinalIgnoreCase))
+            {
+                return "basis_trades_durable.csv";
+            }
+
+            return DurableCsvFileName;
         }
 
         /// <summary>
@@ -7192,7 +7288,12 @@ namespace OsEngine.Robots.Arbitrage
     public static class CarryTradeStaleTabWakeLogic
     {
         public static readonly TimeSpan DefaultWakeThrottle = TimeSpan.FromMinutes(2);
+        /// <summary>OKX: реже будим — ReconnectHard storm рвёт public WS (инцидент 14.08).</summary>
+        public static readonly TimeSpan OkxWakeThrottle = TimeSpan.FromMinutes(3);
         public const int DefaultMaxTabsPerWake = 25;
+        /// <summary>Жёсткий cap на OKX за один soft-wake цикл (не force UI).</summary>
+        public const int OkxMaxTabsPerWake = 8;
+        public const int OkxMaxTabsPerForceWake = 20;
 
         public static bool TabBookLooksEmpty(decimal bestBid, decimal bestAsk) =>
             bestBid <= 0m && bestAsk <= 0m;
@@ -7218,12 +7319,12 @@ namespace OsEngine.Robots.Arbitrage
         }
 
         public static bool ShouldRunWakeCycle(
-            bool forceWake,
+            bool bypassThrottle,
             DateTime lastWakeUtc,
             DateTime nowUtc,
             TimeSpan throttle)
         {
-            if (forceWake)
+            if (bypassThrottle)
             {
                 return true;
             }
@@ -7234,6 +7335,31 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return (nowUtc - lastWakeUtc) >= throttle;
+        }
+
+        public static TimeSpan ResolveWakeThrottle(string exchangeFilter)
+        {
+            if (!string.IsNullOrWhiteSpace(exchangeFilter) &&
+                exchangeFilter.Trim().Equals("okx", StringComparison.OrdinalIgnoreCase))
+            {
+                return OkxWakeThrottle;
+            }
+
+            return DefaultWakeThrottle;
+        }
+
+        public static int ResolveMaxTabsPerWake(string exchangeFilter, bool wakeAllEventsOn)
+        {
+            bool isOkx = !string.IsNullOrWhiteSpace(exchangeFilter) &&
+                         exchangeFilter.Trim().Equals("okx", StringComparison.OrdinalIgnoreCase);
+            if (isOkx)
+            {
+                return wakeAllEventsOn ? OkxMaxTabsPerForceWake : OkxMaxTabsPerWake;
+            }
+
+            return wakeAllEventsOn
+                ? Math.Max(DefaultMaxTabsPerWake, 80)
+                : DefaultMaxTabsPerWake;
         }
 
         public static bool ExchangeMatchesFilter(string exchangeId, string exchangeFilter)
@@ -10250,6 +10376,8 @@ namespace OsEngine.Robots.Arbitrage
         /// <summary>
         /// После CloseAtMarket не сбрасывать ownership, пока journal ещё имеет
         /// Open/Opening/Closing по паре или обе ноги ожидались и close ещё «молодой».
+        /// Если journal уже без recoverable ног (обе Done) — grace не нужен: иначе
+        /// integrity ClearBothGone сотрёт пару до TryArchiveOnClose (OI cascade ALICE 15.08).
         /// </summary>
         public static bool ShouldKeepPairOwnershipAfterCloseAttempt(
             bool closeOrdersSentOk,
@@ -10257,7 +10385,8 @@ namespace OsEngine.Robots.Arbitrage
             bool expectBothLegs,
             DateTime closingSinceUtc,
             DateTime nowUtc,
-            TimeSpan? settleGrace = null)
+            TimeSpan? settleGrace = null,
+            bool journalHasRecoverableLegs = true)
         {
             if (!closeOrdersSentOk)
             {
@@ -10267,6 +10396,11 @@ namespace OsEngine.Robots.Arbitrage
             if (residualLiveLegsFound)
             {
                 return true;
+            }
+
+            if (!journalHasRecoverableLegs)
+            {
+                return false;
             }
 
             if (!expectBothLegs)
@@ -10281,6 +10415,27 @@ namespace OsEngine.Robots.Arbitrage
 
             TimeSpan grace = settleGrace ?? TimeSpan.FromSeconds(15);
             return (nowUtc.ToUniversalTime() - closingSinceUtc.ToUniversalTime()) < grace;
+        }
+
+        /// <summary>
+        /// Integrity ClearBothGone — второй путь «пара закрыта». Архив обязателен,
+        /// если это была реальная сделка, а не opening-in-progress.
+        /// </summary>
+        public static bool ShouldArchiveOnIntegrityBothGone(
+            string uniqueComment,
+            bool openingInProgress,
+            DateTime closingSinceUtc,
+            string lastCloseReason,
+            DateTime entryTime)
+        {
+            if (string.IsNullOrWhiteSpace(uniqueComment) || openingInProgress)
+            {
+                return false;
+            }
+
+            return closingSinceUtc.Year > 1970
+                || !string.IsNullOrWhiteSpace(lastCloseReason)
+                || entryTime.Year > 1970;
         }
     }
 

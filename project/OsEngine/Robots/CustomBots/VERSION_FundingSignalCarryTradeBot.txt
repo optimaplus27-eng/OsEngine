@@ -1,15 +1,13 @@
 FundingSignalCarryTradeBot (CarryTradeCore)
-Version: 1.6.137
+Version: 1.6.141
 Platform: OsEngine 2.0.1.8
-Date: 2026-07-28
+Date: 2026-08-15
 
 Base bot: FundingSignalCarryTradeBot
+Changes: v1.6.141 — TradeHistory archive on integrity ClearBothGone + skip 15s close-grace when journal already Done. Инцидент 15.08: OI cascade ALICE fill 2с → poll 10с < grace → «обе ноги отсутствуют» без TryArchiveOnClose / без CLOSED. [Проверка памяти: чисто — два stateless predicate; без новых коллекций/таймеров.]
+Changes: v1.6.140 — OKX reconnect race harden: SoftWake health без force (только stale); OKX wake throttle 3м / soft max 8 tabs; OkxServer wait Open before subscribe, clear `_subscribedSecurities` on public Close, unsubscribe `trades` (was `trade`), demote bogus "doesn't exist" within 8s of close, null-safe MessageReaderPublic. [Проверка памяти: +1 DateTime + sync object на OkxServer; без новых таймеров/коллекций в CarryTrade.]
+Changes: v1.6.139 — Analytics durability: dual-write TradeHistory → `Analysis/carry_trades_durable.csv`; ScreenerJournalArchive → `Analysis/JournalSnapshots`; `CancelPendingSave` после screener Clear (анти-паттерн: DealController ≠ PnL history). [Проверка памяти: file-only; без новых коллекций/таймеров.]
+Changes: v1.6.138 — BitGet/AServer reconnect harden + ScreenerJournalArchive (Clear→archive Done). [Проверка памяти: +1 Dictionary disconnectSince.]
 Changes: v1.6.137 — PNL Dead Book: `PruneArmedExitDiagnostics` сохраняет open HOLD (`HasOpenPosition`), не только `TradingExitArmed` — иначе таймер dead-book сбрасывался каждый poll. [Проверка памяти: чисто — тот же `_armedExitDiagnostics`; эфемерный HashSet keep на prune; Clear в DeleteBot; без новых instance Dictionary/таймеров.]
-Changes: v1.6.136 — Open-path ROI: (1) Live L/S в funding open-window всегда CSV/hub; (2) Soft depth-gate `Min Book Depth Cover (×)` default 3; (3) Auto-volume `Auto Volume Free %` default 40. [Проверка памяти: чисто — 2 StrategyParameter + stateless helpers; MeasurePairDepth/TryGetFreeUsdt эфемерны на вызов; без новых коллекций/таймеров/event-подписок.]
-Changes: v1.6.135 — PNL HOLD safety: `ShouldForceCloseMaxHoldHours` + `ShouldForceCloseHoldPriceUnknown` (dead book); ExitKind `MaxHold`; ClassifyExitKind для dead book / Max Hold. [Проверка памяти: чисто — reuse `_armedExitDiagnostics.PriceUnknownSinceUtc` + prune; без новых коллекций.]
-Changes: v1.6.134 — Bybit OpeningFail диагностика + блоклист agreement (110126). [Проверка памяти: чисто — +2 Dictionary prune по expiry 24ч.]
-Changes: v1.6.133 — safeMode orphan-delete без TryReLoadTabs. Память: эфемерный HashSet keepKeys на вызов.
-Changes: v1.6.132 — Periodic safeMode screener trim при open legs. Память: без новых коллекций.
-Changes: v1.6.131 — E→C Phase 0/2: Basis Shadow + BasisSpreadBot. Память: +1 throttle Dictionary prune 6h.
-Changes: v1.6.130 — API load P4: live L/S/OI fetch gate. Память: без новых коллекций.
-Changes: v1.6.129 — MarketDataHub BackgroundQuietFactor 4.0→2.0. Память: без новых коллекций.
+Changes: v1.6.136 — Open-path ROI: (1) Live L/S в funding open-window всегда CSV/hub; (2) Soft depth-gate `Min Book Depth Cover (×)` default 3; (3) Auto-volume `Auto Volume Free %` default 40. [Проверка памяти: чисто — 2 StrategyParameter + helpers; MeasurePairDepth/TryGetFreeUsdt эфемерны на вызов; без новых коллекций/таймеров/event-подписок.]
+Changes: v1.6.135–v1.6.129 — prior inherits.

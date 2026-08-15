@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.9`, **Executor PNL `v1.3.127`** (CarryTradeCore `v1.6.138`), FundingSignals `v1.3.3`, **Smart Money Scanner `v1.4.5` / Executor `v1.7.4`**, **PumpDump Scanner `v0.4.5`**, **ManagerBot `v1.0.8`**. MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.10`, **Executor PNL `v1.3.130`** (CarryTradeCore `v1.6.141`), FundingSignals `v1.3.3`, **Smart Money Scanner `v1.4.5` / Executor `v1.7.4`**, **PumpDump Scanner `v0.4.5`**, **ManagerBot `v1.0.8`**. MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -230,7 +230,23 @@ timestamp_utc;exchange;balance_usd
 | **Max Entry Price Spread %** | 0.1–20 (по умолч. **1.5**) | Порог спреда цены ног: `|askLong − bidShort| / mid × 100`; действует только при включённом фильтре |
 | **Basis Shadow Log** | вкл. (default On) | При блоке Max Entry Price Spread писать skip + counterfactual (price-orient net) в `Engine/Log/BasisShadow/basis_shadow.csv` (E→C Phase 0) |
 | **Basis Shadow Max Sanity %** | 1–50 (default **8**) | Помечать garbage basis (разные инструменты и т.п.), если \|spread\| выше порога |
-| **FundingSignalBasisSpreadBot** | отдельный бот v1.0 | Зеркало: long дешёвая / short дорогая биржа; edge = basis − fees ± funding; paper first |
+| **FundingSignalBasisSpreadBot** | отдельный бот **v1.0.2** | Зеркало PricePNL: long дешёвая / short дорогая; edge = basis − fees ± funding; **paper first**. Exit: TP / converge@PnL≥0 / soft hold flat+ / hard hold. CSV: `TradeHistory/basis_trades.csv` |
+
+**BasisSpread v1.0.2 calibration (2026-08-12, paper N≈135 WR 16.7% → retune):**
+
+| Параметр | Было | Стало | Зачем |
+|----------|------|-------|-------|
+| Basis Min Entry % | 0.20 | **0.50** | thin edge &lt; fees |
+| Basis Max Sanity % | 8 | **5** | меньше garbage |
+| Basis Exit % | 0.08 | **0.05** | tighter converge |
+| Basis Stop Abs % | 2.0 | **1.5** | быстрее резать расширение |
+| Basis Max Hold (min) | 60 (всегда) | **45 soft (только PnL≥0)** | time-stop кристаллизовал −4 USDT |
+| Basis Hard Max Hold (min) | — | **180** | потолок без вечных позиций |
+| Basis Min Trading Profit | 0.015 | **0.04** | TP после fees |
+| Min PNL % (net) | 0.03 | **0.10** | net ≥ fees≈0.11% |
+| Coin Reentry (min) | 120 | **180** | меньше churn |
+
+Логика: converge и soft time-stop **не** закрывают при `trading PnL &lt; 0` (основной paper bleed). Live — только после paper WR/PF gate.
 
 **Score (0–15):** PNL после комиссий (0–5, выше PNL → ниже score) + spread цены ног (0–5) + ликвидность стакана (0 или 15). Ликвидность — объём в `MarketDepth` до цены с **Slippage %** vs `GetVolume()`. При равном PNL/spread/score — tie-breaker по CSV `liquidity_score` (v1.6.82).
 
@@ -451,7 +467,7 @@ powershell -ExecutionPolicy Bypass -File C:\OsEngine-master\scripts\install_coin
 | Top Signals To Export (0 = all) | `0` *(все пары)* | Export |
 | CoinGlass URL | `https://www.coinglass.com/ru/FrArbitrage` | CoinGlass |
 | CoinGlass Timeout (sec) | `120` | CoinGlass |
-| Fallback Coin List | `BTC,ETH,SOL` | CoinGlass |
+| Fallback Coin List | `BTC,ETH,SOL` | CoinGlass (v1.8.10: fallback не затирает существующий current.csv) |
 
 **Ожидаемый лог:**
 
@@ -799,9 +815,9 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 
 | Компонент | Версия |
 |-----------|--------|
-| FundingShortListSignalCarryTradeBot | **1.8.9** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.136** |
-| FundingSignalCarryTradePNLBot | **1.3.124** |
+| FundingShortListSignalCarryTradeBot | **1.8.10** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.141** |
+| FundingSignalCarryTradePNLBot | **1.3.130** |
 | FundingSignalsService | **1.3.2** |
 | SmartMoneyDivergenceScannerBot / ExecutorBot | **1.4.2 / 1.7.4** |
 | Microsoft.Playwright | 1.50.0 |
@@ -815,6 +831,48 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 3. **Auto-volume:** UI `Auto Volume Free %` default **40** (0=выкл). `notional = min(UI Volume, floor(min(freeLong,freeShort)×frac))` — бедная нога; лог `📉 auto-volume notional …`.
 
 > **Память:** чисто — 2 StrategyParameter + stateless `CarryTradeBookDepthGateLogic` / `CarryTradeAutoVolumeLogic`; `MeasurePairDepth`/`TryGetFreeUsdt` — эфемерные списки на вызов; без новых коллекций/таймеров/event-подписок. **Проверка памяти (finalize): чисто.**
+
+### Carry v1.6.141 / PNL v1.3.130 (2026-08-15) — TradeHistory archive на OI cascade / fast both-leg fill
+
+**Инцидент 15.08 ALICE:** OI cascade 02:30:11 → limit fill обеих ног за 2с → poll 02:30:21 ещё внутри 15s `ShouldKeepPairOwnership` grace → `TryClosePair` не архивирует → `MonitorLegIntegrity` `ClearBothGone` сбрасывает state без `OnPairPositionFullyClosed`. В логе «Позиция закрыта» + «обе ноги отсутствуют», строки `CLOSED ALICE` / `carry_trades.csv` нет (funding +0.74, trading ≈ −0.04).
+
+**Fix:**
+1. `ShouldKeepPairOwnershipAfterCloseAttempt`: если journal уже без recoverable ног (обе Done) — не ждать grace, сразу archive.
+2. `ClearBothGone` / hedge both-gone: `OnPairPositionFullyClosed` (TryArchiveOnClose) **до** `ClearPairOpenState`, если `ShouldArchiveOnIntegrityBothGone` (есть UniqueComment, не opening-in-progress).
+3. `TryAppend` по-прежнему идемпотентен по `unique_comment`.
+
+> **Память:** чисто — два stateless predicate; без новых коллекций/таймеров. **Проверка памяти (finalize): чисто.**
+
+### Scanner v1.8.10 (2026-08-15) — CoinGlass fallback не затирает предыдущий CSV
+
+**Инцидент 15.08:** CoinGlass timeout 30s → fallback BTC/ETH/SOL → `current.csv` 18 строк → PricePNL `нет монет в CSV` (diff −41). После восстановления CoinGlass shortlist вернулся.
+
+**Fix:** если `source=fallback` и `current.csv` уже есть — не REST и не `WriteFile`; лог `CoinGlass fallback — предыдущий CSV не трогаем`. Дополнительный гейт в экспорте: baseline-only shortlist не перезаписывает существующий файл. Cold start (файла нет) — fallback CSV по-прежнему пишется.
+
+> **Память:** чисто — три stateless predicate (`IsCoinGlassFallbackSource`, `PreviousCsvExists`, `ShouldSkipCsvExportToPreservePrevious`); без новых полей/коллекций/таймеров/CTS/event-подписок. `ContainsOnlyBaselineCoins` — эфемерный HashSet на вызов (уже был). **Проверка памяти (finalize): чисто.**
+
+### Carry v1.6.140 / PNL v1.3.129 (2026-08-14) — OKX reconnect race (SoftWake storm + fake "doesn't exist")
+
+**Инцидент 14.08:** SoftWake health с `forceWake:true` → ReconnectHard по всем EventsIsOn → OKX remote close → subscribe storm → массовые `channel:trade … doesn't exist` (в т.ч. BTC). Unsubscribe слал `channel:trade`, subscribe — `trades`.
+
+**Fix:**
+1. SoftWake health: `forceWake:false` + `bypassThrottle:true` (только stale books); OKX throttle 3м / soft max **8** tabs (force UI max 20).
+2. `OkxServer`: wait public WS **Open** before subscribe; не помечать subscribed при fail; clear `_subscribedSecurities` on public Close; unsubscribe **`trades`**; demote bogus missing-channel → System в течение 8s после close; null-safe `arg.channel`/`instId`.
+
+> **Память:** OkxServer +1 `DateTime` + sync object; CarryTrade без новых таймеров/коллекций. **Проверка памяти (finalize): чисто.**
+
+### Carry v1.6.139 / PNL v1.3.128 (2026-08-12) — analytics durable TradeHistory (анти-паттерн DealController)
+
+**Инцидент:** screener auto-trim / refresh → `Clear()`→`Delete()` стирает numbered `DealController`; UI-журнал «дырявый», COTI и др. закрытия пропадают из журнала позиций при живых `carry_trades.csv` / FundingLedger.
+
+**Анти-паттерн:** не использовать UI/`DealController` screener-вкладки как источник истории для PnL-аналитики.
+
+**Fix:**
+1. Dual-write при close: `carry_trades.csv` **и** append-only `Engine/Log/TradeHistory/Analysis/carry_trades_durable.csv` (basis → `basis_trades_durable.csv`).
+2. `ScreenerJournalArchive` дополнительно пишет Done в `Analysis/JournalSnapshots/{screener}__{security}.deal.txt`.
+3. После screener `journal.Clear()` — `CancelPendingSave()` (не успеть сохранить пустой DealController до `File.Delete`).
+
+> **Память:** file-only под `TradeHistory/Analysis`; без новых коллекций/таймеров/event-подписок. **Проверка памяти (finalize): чисто.**
 
 ### Carry v1.6.138 / PNL v1.3.127 (2026-08-12) — BitGet reconnect harden + screener journal archive
 
@@ -2271,7 +2329,7 @@ Fallback из v1.3.109 требовал `(longRateOk || shortRateOk)` — хот
 ### Scanner v1.8.5 (2026-07-07)
 
 - **`Scan Hang Timeout (min)` default 20** (было 5) — полный цикл CoinGlass (~4 мин) + REST 460+ монет укладывается без watchdog abort.
-- **CoinGlass fallback:** System-лог `⚠️ CoinGlass fallback: {error}` — видна причина перехода на BTC/ETH/SOL.
+- **CoinGlass fallback:** System-лог `⚠️ CoinGlass fallback: {error}` — видна причина. **v1.8.10:** если `current.csv` уже есть, fallback **не перезаписывает** файл (лог `предыдущий CSV не трогаем`); REST по BTC/ETH/SOL не запускается.
 - **Память:** только SendLog на fallback-пути; без новых коллекций, таймеров и подписок.
 
 ### Executor v1.6.56 (2026-07-06) — release packaging (fix plan complete)
