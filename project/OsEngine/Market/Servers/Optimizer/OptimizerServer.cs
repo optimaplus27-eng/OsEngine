@@ -1866,6 +1866,12 @@ namespace OsEngine.Market.Servers.Optimizer
                     return null;
                 }
 
+                if (timeFrameBuilder == null ||
+                    timeFrameBuilder.CandleSeriesRealization == null)
+                {
+                    return null;
+                }
+
                 // find security / находим бумагу
 
                 if (TypeTesterData == TesterDataType.MarketDepthAllCandleState ||

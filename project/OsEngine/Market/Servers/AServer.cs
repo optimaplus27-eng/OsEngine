@@ -2579,6 +2579,14 @@ namespace OsEngine.Market.Servers
                         return null;
                     }
 
+                    // Гонка со screener refresh / tab Delete: TimeFrameBuilder.Delete()
+                    // уже обнулил CandleSeriesRealization — silent retry, без Error-шторма NRE.
+                    if (timeFrameBuilder == null ||
+                        timeFrameBuilder.CandleSeriesRealization == null)
+                    {
+                        return null;
+                    }
+
                     CandleSeries series = new CandleSeries(timeFrameBuilder, security, StartProgram.IsOsTrader);
 
                     ServerRealization.Subscribe(security);
@@ -2600,6 +2608,11 @@ namespace OsEngine.Market.Servers
 
                     return series;
                 }
+            }
+            catch (ArgumentNullException)
+            {
+                // TOCTOU: CandleSeriesRealization обнулили между check и ctor
+                return null;
             }
             catch (Exception error)
             {

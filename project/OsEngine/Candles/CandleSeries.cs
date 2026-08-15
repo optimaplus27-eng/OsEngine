@@ -25,6 +25,25 @@ namespace OsEngine.Entity
         /// <param name="startProgram">the program that created the object</param>
         public CandleSeries(TimeFrameBuilder timeFrameBuilder, Security security, StartProgram startProgram)
         {
+            // Screener refresh / BotTabSimple.Delete → TimeFrameBuilder.Delete() обнуляет
+            // CandleSeriesRealization, пока фоновый Subscribe ещё зовёт StartThisSecurity.
+            if (timeFrameBuilder == null)
+            {
+                throw new ArgumentNullException(nameof(timeFrameBuilder));
+            }
+
+            if (timeFrameBuilder.CandleSeriesRealization == null)
+            {
+                throw new ArgumentNullException(
+                    nameof(timeFrameBuilder),
+                    "CandleSeriesRealization is null (connector/tab teardown race)");
+            }
+
+            if (security == null)
+            {
+                throw new ArgumentNullException(nameof(security));
+            }
+
             TimeFrameBuilder = timeFrameBuilder;
             timeFrameBuilder.CandleSeriesRealization.Security = security;
             timeFrameBuilder.CandleUpdateEvent += TimeFrameBuilder_CandleUpdateEvent;

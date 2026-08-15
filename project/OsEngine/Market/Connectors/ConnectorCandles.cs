@@ -1131,7 +1131,9 @@ namespace OsEngine.Market.Connectors
 
                             lock (_myServerLocker)
                             {
-                                if (_myServer != null)
+                                if (_myServer != null &&
+                                    TimeFrameBuilder != null &&
+                                    TimeFrameBuilder.CandleSeriesRealization != null)
                                 {
                                     _mySeries = _myServer.StartThisSecurity(_securityName, TimeFrameBuilder, _securityClass);
                                 }

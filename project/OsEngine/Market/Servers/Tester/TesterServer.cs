@@ -4064,6 +4064,12 @@ namespace OsEngine.Market.Servers.Tester
                     return null;
                 }
 
+                if (timeFrameBuilder == null ||
+                    timeFrameBuilder.CandleSeriesRealization == null)
+                {
+                    return null;
+                }
+
                 // find security / находим бумагу
 
                 if (TypeTesterData == TesterDataType.TickAllCandleState ||

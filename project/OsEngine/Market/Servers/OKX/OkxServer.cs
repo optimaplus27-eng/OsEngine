@@ -197,7 +197,10 @@ namespace OsEngine.Market.Servers.OKX
             try
             {
                 UnsubscribeFromAllWebSockets();
-                _subscribedSecurities.Clear();
+                lock (_subscribedSecuritiesSync)
+                {
+                    _subscribedSecurities.Clear();
+                }
                 DeleteWebSocketConnection();
             }
             catch (Exception exception)
@@ -1373,6 +1376,14 @@ namespace OsEngine.Market.Servers.OKX
         {
             try
             {
+                _lastPublicWsCloseUtc = DateTime.UtcNow;
+                // После remote close старые subscribe-метки невалидны — иначе ContainsKey
+                // блокирует re-subscribe, а гонка с полуоткрытым сокетом даёт fake "doesn't exist".
+                lock (_subscribedSecuritiesSync)
+                {
+                    _subscribedSecurities.Clear();
+                }
+
                 if (ServerStatus != ServerConnectStatus.Disconnect)
                 {
                     string message = this.GetType().Name + OsLocalization.Market.Message101 + "\n";
@@ -1612,8 +1623,13 @@ namespace OsEngine.Market.Servers.OKX
 
         private RateGate _rateGateSubscribe = new RateGate(1, TimeSpan.FromMilliseconds(450));
 
-        //mapping: secutity name -> option (true or false)
+        //mapping: security name -> option (true or false)
+        private readonly object _subscribedSecuritiesSync = new object();
         private Dictionary<string, bool> _subscribedSecurities = new Dictionary<string, bool>();
+        /// <summary>UTC последнего public WS close — для demote bogus "doesn't exist" errors.</summary>
+        private DateTime _lastPublicWsCloseUtc = DateTime.MinValue;
+        private static readonly TimeSpan SubscribeOpenWait = TimeSpan.FromSeconds(5);
+        private static readonly TimeSpan BogusMissingErrorGrace = TimeSpan.FromSeconds(8);
 
         public void Subscribe(Security security)
         {
@@ -1640,9 +1656,12 @@ namespace OsEngine.Market.Servers.OKX
 
                 string securityName = security.Name;
 
-                if (_subscribedSecurities.ContainsKey(securityName))
+                lock (_subscribedSecuritiesSync)
                 {
-                    return;
+                    if (_subscribedSecurities.ContainsKey(securityName))
+                    {
+                        return;
+                    }
                 }
 
                 if (_webSocketPublic.Count == 0)
@@ -1652,15 +1671,21 @@ namespace OsEngine.Market.Servers.OKX
 
                 WebSocket webSocketPublic = _webSocketPublic[_webSocketPublic.Count - 1];
 
+                int subscribedCount;
+                lock (_subscribedSecuritiesSync)
+                {
+                    subscribedCount = _subscribedSecurities.Count;
+                }
+
                 if (webSocketPublic.ReadyState == WebSocketState.Open
-                    && _subscribedSecurities.Count != 0
-                    && _subscribedSecurities.Count % 50 == 0)
+                    && subscribedCount != 0
+                    && subscribedCount % 50 == 0)
                 {
                     // creating a new socket
                     WebSocket newSocket = CreateNewPublicSocket();
 
                     DateTime timeEnd = DateTime.Now.AddSeconds(10);
-                    while (newSocket.ReadyState != WebSocketState.Open)
+                    while (newSocket != null && newSocket.ReadyState != WebSocketState.Open)
                     {
                         Thread.Sleep(1000);
 
@@ -1670,11 +1695,17 @@ namespace OsEngine.Market.Servers.OKX
                         }
                     }
 
-                    if (newSocket.ReadyState == WebSocketState.Open)
+                    if (newSocket != null && newSocket.ReadyState == WebSocketState.Open)
                     {
                         _webSocketPublic.Add(newSocket);
                         webSocketPublic = newSocket;
                     }
+                }
+
+                if (!TryWaitPublicSocketOpen(ref webSocketPublic, SubscribeOpenWait))
+                {
+                    // Не помечаем subscribed — connector/retry сможет повторить после Open.
+                    return;
                 }
 
                 if (webSocketPublic != null)
@@ -1697,7 +1728,10 @@ namespace OsEngine.Market.Servers.OKX
 
                 if (_useOptions && security.SecurityType == SecurityType.Option)
                 {
-                    _subscribedSecurities.Add(securityName, true);
+                    lock (_subscribedSecuritiesSync)
+                    {
+                        _subscribedSecurities[securityName] = true;
+                    }
 
                     _rateGateSubscribe.WaitToProceed();
 
@@ -1706,24 +1740,86 @@ namespace OsEngine.Market.Servers.OKX
                     securityName = securityName.Substring(0, 7);
 
                     string key = securityName + "-OPTION";
-                    if (!_subscribedSecurities.ContainsKey(key))
+                    lock (_subscribedSecuritiesSync)
                     {
-                        SubscribeOptionSummary(securityName, webSocketPublic);
-                        //for underlying price
-                        SubscribeMarkPrice(securityName + "-SWAP", webSocketPublic);
+                        if (!_subscribedSecurities.ContainsKey(key))
+                        {
+                            SubscribeOptionSummary(securityName, webSocketPublic);
+                            //for underlying price
+                            SubscribeMarkPrice(securityName + "-SWAP", webSocketPublic);
 
-                        _subscribedSecurities.Add(key, false);
+                            _subscribedSecurities.Add(key, false);
+                        }
                     }
                 }
                 else
                 {
-                    _subscribedSecurities.Add(securityName, false);
+                    lock (_subscribedSecuritiesSync)
+                    {
+                        _subscribedSecurities[securityName] = false;
+                    }
                 }
             }
             catch (Exception ex)
             {
                 SendLogMessage(ex.Message, LogMessageType.Error);
             }
+        }
+
+        /// <summary>
+        /// Дождаться Open на выбранном public socket (после Disconnect/ConnectAsync).
+        /// </summary>
+        private bool TryWaitPublicSocketOpen(ref WebSocket webSocketPublic, TimeSpan wait)
+        {
+            if (webSocketPublic != null && webSocketPublic.ReadyState == WebSocketState.Open)
+            {
+                return true;
+            }
+
+            DateTime deadline = DateTime.UtcNow.Add(wait);
+            while (DateTime.UtcNow < deadline)
+            {
+                if (ServerStatus == ServerConnectStatus.Disconnect || IsCompletelyDeleted)
+                {
+                    return false;
+                }
+
+                if (_webSocketPublic.Count > 0)
+                {
+                    webSocketPublic = _webSocketPublic[_webSocketPublic.Count - 1];
+                    if (webSocketPublic != null && webSocketPublic.ReadyState == WebSocketState.Open)
+                    {
+                        return true;
+                    }
+                }
+
+                Thread.Sleep(100);
+            }
+
+            return webSocketPublic != null && webSocketPublic.ReadyState == WebSocketState.Open;
+        }
+
+        /// <summary>
+        /// После remote WS close OKX часто отвечает "channel:trade(s) … doesn't exist"
+        /// на гонке subscribe — это не реальный missing instrument.
+        /// </summary>
+        private bool IsLikelyBogusMissingChannelAfterClose(string errMsg)
+        {
+            if (string.IsNullOrEmpty(errMsg))
+            {
+                return false;
+            }
+
+            if (_lastPublicWsCloseUtc.Year <= 1970 ||
+                DateTime.UtcNow - _lastPublicWsCloseUtc > BogusMissingErrorGrace)
+            {
+                return false;
+            }
+
+            string lower = errMsg.ToLowerInvariant();
+            return lower.Contains("doesn't exist") &&
+                   (lower.Contains("channel:trade") || lower.Contains("channel\": \"trade") ||
+                    lower.Contains("\"channel\":\"trade"));
         }
 
         private RateGate _rateGateFundingHistory = new RateGate(10, TimeSpan.FromMilliseconds(2000));
@@ -1828,13 +1924,20 @@ namespace OsEngine.Market.Servers.OKX
                         {
                             if (webSocketPublic != null && webSocketPublic?.ReadyState == WebSocketState.Open)
                             {
-                                if (_subscribedSecurities != null)
+                                List<KeyValuePair<string, bool>> subscribedSnapshot;
+                                lock (_subscribedSecuritiesSync)
                                 {
-                                    foreach (var item in _subscribedSecurities)
+                                    subscribedSnapshot = new List<KeyValuePair<string, bool>>(_subscribedSecurities);
+                                }
+
+                                if (subscribedSnapshot.Count > 0)
+                                {
+                                    foreach (var item in subscribedSnapshot)
                                     {
                                         string name = item.Key;
                                         webSocketPublic.SendAsync($"{{\"op\": \"unsubscribe\",\"args\": [{{\"channel\": \"books5\",\"instId\": \"{name}\"}}]}}");
-                                        webSocketPublic.SendAsync($"{{\"op\": \"unsubscribe\",\"args\": [{{\"channel\": \"trade\",\"instId\": \"{name}\"}}]}}");
+                                        // subscribe использует channel:trades — unsubscribe должен совпадать
+                                        webSocketPublic.SendAsync($"{{\"op\": \"unsubscribe\",\"args\": [{{\"channel\": \"trades\",\"instId\": \"{name}\"}}]}}");
 
                                         if (_extendedMarketData)
                                         {
@@ -1961,20 +2064,27 @@ namespace OsEngine.Market.Servers.OKX
                         }
                         else if (action.arg != null)
                         {
-                            if (action.arg.channel.Equals("books5"))
+                            string channel = action.arg.channel;
+                            string instId = action.arg.instId;
+                            if (string.IsNullOrEmpty(channel) || string.IsNullOrEmpty(instId))
                             {
-                                if (action.arg.instId.EndsWith("SWAP"))
+                                continue;
+                            }
+
+                            if (channel.Equals("books5"))
+                            {
+                                if (instId.EndsWith("SWAP"))
                                 {
                                     _queueMessageMarketDepthSwap.Enqueue(message);
                                 }
-                                else if (action.arg.instId.EndsWith("P")
-                                    || action.arg.instId.EndsWith("C"))
+                                else if (instId.EndsWith("P")
+                                    || instId.EndsWith("C"))
                                 {
                                     _queueMessageMarketDepthOption.Enqueue(message);
                                 }
                                 else
                                 {
-                                    bool endsWithDigit = Char.IsDigit(action.arg.instId[action.arg.instId.Length - 1]);
+                                    bool endsWithDigit = Char.IsDigit(instId[instId.Length - 1]);
 
                                     if (endsWithDigit)
                                     {
@@ -1989,20 +2099,20 @@ namespace OsEngine.Market.Servers.OKX
                                 continue;
                             }
 
-                            if (action.arg.channel.Equals("trades"))
+                            if (channel.Equals("trades"))
                             {
-                                if (action.arg.instId.EndsWith("SWAP"))
+                                if (instId.EndsWith("SWAP"))
                                 {
                                     _queueMessageTradesSwap.Enqueue(message);
                                 }
-                                else if (action.arg.instId.EndsWith("P")
-                                    || action.arg.instId.EndsWith("C"))
+                                else if (instId.EndsWith("P")
+                                    || instId.EndsWith("C"))
                                 {
                                     _queueMessageTradesOption.Enqueue(message);
                                 }
                                 else
                                 {
-                                    bool endsWithDigit = Char.IsDigit(action.arg.instId[action.arg.instId.Length - 1]);
+                                    bool endsWithDigit = Char.IsDigit(instId[instId.Length - 1]);
 
                                     if (endsWithDigit)
                                     {
@@ -2017,31 +2127,31 @@ namespace OsEngine.Market.Servers.OKX
                                 continue;
                             }
 
-                            if (action.arg.channel.Equals("opt-summary"))
+                            if (channel.Equals("opt-summary"))
                             {
                                 UpdateOptionSummary(message);
                                 continue;
                             }
 
-                            if (action.arg.channel.Equals("open-interest"))
+                            if (channel.Equals("open-interest"))
                             {
                                 UpdateOpenInterest(message);
                                 continue;
                             }
 
-                            if (action.arg.channel.Equals("funding-rate"))
+                            if (channel.Equals("funding-rate"))
                             {
                                 UpdateFundingRate(message);
                                 continue;
                             }
 
-                            if (action.arg.channel.Equals("tickers"))
+                            if (channel.Equals("tickers"))
                             {
                                 UpdateTickers(message);
                                 continue;
                             }
 
-                            if (action.arg.channel.Equals("mark-price"))
+                            if (channel.Equals("mark-price"))
                             {
                                 UpdateMarkPrice(message);
                                 continue;
@@ -2051,7 +2161,11 @@ namespace OsEngine.Market.Servers.OKX
                         {
                             if (action.@event != null && action.@event.Equals("error"))
                             {
-                                SendLogMessage("[WS Public] Got error msg: " + action.msg, LogMessageType.Error);
+                                string errMsg = action.msg ?? string.Empty;
+                                LogMessageType level = IsLikelyBogusMissingChannelAfterClose(errMsg)
+                                    ? LogMessageType.System
+                                    : LogMessageType.Error;
+                                SendLogMessage("[WS Public] Got error msg: " + errMsg, level);
                             }
                         }
                     }

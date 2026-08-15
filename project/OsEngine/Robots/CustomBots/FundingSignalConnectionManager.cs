@@ -3881,8 +3881,12 @@ namespace OsEngine.Robots.Arbitrage
         /// Разбудить warm-вкладки без стакана (OKX после WS reconnect и т.п.).
         /// </summary>
         /// <param name="exchangeFilter">например "okx"; null/empty — все биржи.</param>
-        /// <param name="forceWake">true — ReconnectHard по всем EventsIsOn (кнопка UI), игнор throttle.</param>
-        public int WakeStaleWarmTabs(string exchangeFilter = null, bool forceWake = false)
+        /// <param name="forceWake">true — ReconnectHard по всем EventsIsOn (кнопка UI).</param>
+        /// <param name="bypassThrottle">true — не ждать общий wake-throttle (health soft: только stale).</param>
+        public int WakeStaleWarmTabs(
+            string exchangeFilter = null,
+            bool forceWake = false,
+            bool bypassThrottle = false)
         {
             if (_shared.IsDisposed)
             {
@@ -3890,21 +3894,20 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             DateTime now = DateTime.UtcNow;
+            TimeSpan throttle = CarryTradeStaleTabWakeLogic.ResolveWakeThrottle(exchangeFilter);
             if (!CarryTradeStaleTabWakeLogic.ShouldRunWakeCycle(
-                    forceWake,
+                    bypassThrottle || forceWake,
                     _lastStaleTabWakeUtc,
                     now,
-                    StaleTabWakeThrottle))
+                    throttle))
             {
                 return 0;
             }
 
+            // UI force — все EventsIsOn; soft/health — только пустой стакан / offline.
+            bool wakeAllEventsOn = forceWake;
+            int maxTabs = CarryTradeStaleTabWakeLogic.ResolveMaxTabsPerWake(exchangeFilter, wakeAllEventsOn);
             int woken = 0;
-            int maxTabs = CarryTradeStaleTabWakeLogic.DefaultMaxTabsPerWake;
-            if (forceWake)
-            {
-                maxTabs = Math.Max(maxTabs, 80);
-            }
 
             for (int i = 0; i < _screeners.Count && woken < maxTabs; i++)
             {
@@ -3931,7 +3934,7 @@ namespace OsEngine.Robots.Arbitrage
                             tab.IsConnected,
                             tab.PriceBestBid,
                             tab.PriceBestAsk,
-                            forceWake: forceWake && tab.EventsIsOn))
+                            forceWake: wakeAllEventsOn))
                     {
                         continue;
                     }
@@ -3948,7 +3951,8 @@ namespace OsEngine.Robots.Arbitrage
                 string scope = string.IsNullOrWhiteSpace(exchangeFilter) ? "all" : exchangeFilter.Trim();
                 _bot.SendBotLog(
                     $"⏰ Wake stale tabs ({scope}): ReconnectHard ×{woken}" +
-                    (forceWake ? " [force]" : string.Empty),
+                    (forceWake ? " [force]" : string.Empty) +
+                    (bypassThrottle && !forceWake ? " [health]" : string.Empty),
                     LogMessageType.System);
             }
             else if (forceWake)
@@ -4094,8 +4098,12 @@ namespace OsEngine.Robots.Arbitrage
                             break;
 
                         case ExchangeHealthAction.SoftWakeTabs:
-                            // force: не ждать общего Wake throttle — биржа уже unhealthy ≥ UnhealthyBeforeSoft.
-                            int woken = WakeStaleWarmTabs(exchangeFilter: exchangeId, forceWake: true);
+                            // Только реально stale вкладки; не force-wake всех EventsIsOn
+                            // (OKX ReconnectHard storm → remote close + fake "doesn't exist", 14.08).
+                            int woken = WakeStaleWarmTabs(
+                                exchangeFilter: exchangeId,
+                                forceWake: false,
+                                bypassThrottle: true);
                             _exchangeLastSoftWakeUtc[exchangeId] = now;
                             _bot.SendBotLog(
                                 $"🩺 Exchange health [{exchangeId}]: soft Wake stale tabs" +

@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.10`, **Executor PNL `v1.3.130`** (CarryTradeCore `v1.6.141`), FundingSignals `v1.3.3`, **Smart Money Scanner `v1.4.5` / Executor `v1.7.4`**, **PumpDump Scanner `v0.4.5`**, **ManagerBot `v1.0.8`**. MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.10`, **Executor PNL `v1.3.131`** (CarryTradeCore `v1.6.142`), FundingSignals `v1.3.3`, **Smart Money Scanner `v1.4.5` / Executor `v1.7.4`**, **PumpDump Scanner `v0.4.5`**, **ManagerBot `v1.0.8`**. MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -816,8 +816,8 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.10** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.141** |
-| FundingSignalCarryTradePNLBot | **1.3.130** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.142** |
+| FundingSignalCarryTradePNLBot | **1.3.131** |
 | FundingSignalsService | **1.3.2** |
 | SmartMoneyDivergenceScannerBot / ExecutorBot | **1.4.2 / 1.7.4** |
 | Microsoft.Playwright | 1.50.0 |
@@ -831,6 +831,18 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 3. **Auto-volume:** UI `Auto Volume Free %` default **40** (0=выкл). `notional = min(UI Volume, floor(min(freeLong,freeShort)×frac))` — бедная нога; лог `📉 auto-volume notional …`.
 
 > **Память:** чисто — 2 StrategyParameter + stateless `CarryTradeBookDepthGateLogic` / `CarryTradeAutoVolumeLogic`; `MeasurePairDepth`/`TryGetFreeUsdt` — эфемерные списки на вызов; без новых коллекций/таймеров/event-подписок. **Проверка памяти (finalize): чисто.**
+
+### Carry v1.6.142 / PNL v1.3.131 (2026-08-15) — CandleSeries NRE на screener refresh + OkxServer SoftWake wiring
+
+**Инцидент 14.08 06:04:** `NullReferenceException` в `CandleSeries..ctor` line 29 ← `AServer.StartThisSecurity` во время PricePNL reinit + Wake ×25 + OKX reconnect + **Screener refresh (full)** 06:04:04. `BotTabSimple.Delete` → `TimeFrameBuilder.Delete()` обнуляет `CandleSeriesRealization`, пока фоновый Subscribe ещё зовёт `StartThisSecurity`. Тот же стек на Binance/Bybit (не OKX-only).
+
+**Fix:**
+1. `AServer` / Tester / Optimizer `StartThisSecurity`: если `timeFrameBuilder` / `CandleSeriesRealization` null → silent `return null` (как другие early-exit); `ArgumentNullException` TOCTOU не логировать как Error.
+2. `CandleSeries` ctor: явный `ArgumentNullException`.
+3. `ConnectorCandles.Subscribe`: не вызывать `StartThisSecurity` на мёртвом builder.
+4. Докоммит OkxServer SoftWake wiring (Open-wait / clear subscribed / unsubscribe `trades` / demote bogus missing) из v1.6.140.
+
+> **Память:** чисто — только null-check; без новых коллекций/таймеров/подписок. OkxServer: +1 `DateTime` + sync (с v1.6.140). **Проверка памяти (finalize): чисто.**
 
 ### Carry v1.6.141 / PNL v1.3.130 (2026-08-15) — TradeHistory archive на OI cascade / fast both-leg fill
 
