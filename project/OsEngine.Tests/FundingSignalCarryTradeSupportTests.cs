@@ -18,14 +18,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.141", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.145", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.130", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.134", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -1333,6 +1333,58 @@ public class FundingSignalCarryTradeSupportTests
         Assert.Equal(
             CarryTradeOrphanForceCloseLogic.OnlineForceAttemptThrottle,
             CarryTradeOrphanForceCloseLogic.ForceAttemptThrottle(tabConnected: true));
+    }
+
+    [Fact]
+    public void ResidualLeg_HoldHedgeWhilePeerOffline_AndFlattenAfter30s()
+    {
+        Assert.True(CarryTradeOrphanForceCloseLogic.ShouldHoldHedgeWhilePeerOffline(
+            expectBothLegs: true,
+            tabsWithPositionsCount: 2,
+            disconnectedTabsWithPositions: 1,
+            alreadyHalfClosed: false));
+        Assert.False(CarryTradeOrphanForceCloseLogic.ShouldHoldHedgeWhilePeerOffline(
+            expectBothLegs: true,
+            tabsWithPositionsCount: 2,
+            disconnectedTabsWithPositions: 1,
+            alreadyHalfClosed: true));
+        Assert.False(CarryTradeOrphanForceCloseLogic.ShouldHoldHedgeWhilePeerOffline(
+            expectBothLegs: true,
+            tabsWithPositionsCount: 1,
+            disconnectedTabsWithPositions: 0,
+            alreadyHalfClosed: true));
+
+        Assert.True(CarryTradeOrphanForceCloseLogic.IsResidualHalfClosed(
+            expectBothLegs: true, tabsWithPositionsCount: 1));
+        Assert.False(CarryTradeOrphanForceCloseLogic.IsResidualHalfClosed(
+            expectBothLegs: true, tabsWithPositionsCount: 2));
+
+        Assert.Equal(
+            CarryTradeOrphanForceCloseLogic.ResidualLegFlattenAfter,
+            CarryTradeOrphanForceCloseLogic.ResolveOnlineForceAfter(residualHalfClosed: true));
+        Assert.Equal(
+            CarryTradeOrphanForceCloseLogic.OnlineForceCloseAfter,
+            CarryTradeOrphanForceCloseLogic.ResolveOnlineForceAfter(residualHalfClosed: false));
+
+        DateTime t0 = new DateTime(2026, 7, 17, 0, 37, 0, DateTimeKind.Utc);
+        Assert.False(CarryTradeOrphanForceCloseLogic.ShouldForceCloseNow(
+            tabConnected: true,
+            closingSinceUtc: t0,
+            nowUtc: t0.AddSeconds(20),
+            onlineForceAfter: CarryTradeOrphanForceCloseLogic.ResidualLegFlattenAfter,
+            offlineGrace: CarryTradeOrphanForceCloseLogic.OfflineReconnectGrace));
+        Assert.True(CarryTradeOrphanForceCloseLogic.ShouldForceCloseNow(
+            tabConnected: true,
+            closingSinceUtc: t0,
+            nowUtc: t0.AddSeconds(30),
+            onlineForceAfter: CarryTradeOrphanForceCloseLogic.ResidualLegFlattenAfter,
+            offlineGrace: CarryTradeOrphanForceCloseLogic.OfflineReconnectGrace));
+        Assert.False(CarryTradeOrphanForceCloseLogic.ShouldForceCloseNow(
+            tabConnected: false,
+            closingSinceUtc: t0,
+            nowUtc: t0.AddSeconds(30),
+            onlineForceAfter: CarryTradeOrphanForceCloseLogic.ResidualLegFlattenAfter,
+            offlineGrace: CarryTradeOrphanForceCloseLogic.OfflineReconnectGrace));
     }
 
     [Fact]
@@ -3437,6 +3489,32 @@ public class FundingSignalCarryTradeSupportTests
     }
 
     [Fact]
+    public void CarryTradeJournalLegTabPolicy_MatchesPairLeg_SkipsCoinWhenUniqueCommentSet()
+    {
+        var pair = new CarryTradePair
+        {
+            SecurityName = "GWEI",
+            UniqueComment = "GWEI_20260716_215506569_414",
+            PosLong = 10,
+            PosShort = 11
+        };
+
+        Assert.True(CarryTradeJournalLegTabPolicy.MatchesPairLeg(
+            "GWEI_20260716_215506569_414", 999, pair));
+        Assert.True(CarryTradeJournalLegTabPolicy.MatchesPairLeg("OTHER_x_y", 10, pair));
+        Assert.False(CarryTradeJournalLegTabPolicy.MatchesPairLeg(
+            "GWEI_20260708_old", 999, pair));
+
+        var unbound = new CarryTradePair
+        {
+            SecurityName = "GWEI",
+            UniqueComment = string.Empty
+        };
+        Assert.True(CarryTradeJournalLegTabPolicy.MatchesPairLeg(
+            "GWEI_20260708_old", 999, unbound));
+    }
+
+    [Fact]
     public void CarryTradeJournalLegTabPolicy_IsCarryTradeOpenComment()
     {
         Assert.True(CarryTradeJournalLegTabPolicy.IsCarryTradeOpenComment("HOT_20260704_abc"));
@@ -3475,6 +3553,39 @@ public class FundingSignalCarryTradeSupportTests
 
         Assert.True(close);
         Assert.Contains("PNL_trading", reason);
+    }
+
+    [Fact]
+    public void ShouldCloseWhenArmed_FallbackEntry_BlocksArmedProfit_AllowsDeadline()
+    {
+        Assert.True(CarryTradeClosePnlLogic.IsEntryOrCenterFallback("short=entry"));
+        Assert.True(CarryTradeClosePnlLogic.IsEntryOrCenterFallback("long=center,short=entry"));
+        Assert.False(CarryTradeClosePnlLogic.IsEntryOrCenterFallback("short=bid"));
+        Assert.False(CarryTradeClosePnlLogic.IsEntryOrCenterFallback(string.Empty));
+
+        var armed = new DateTime(2026, 7, 17, 0, 5, 0, DateTimeKind.Utc);
+        var beforeDeadline = new DateTime(2026, 7, 17, 0, 37, 0, DateTimeKind.Utc);
+        var atDeadline = new DateTime(2026, 7, 17, 0, 50, 0, DateTimeKind.Utc);
+
+        Assert.False(CarryTradeClosePnlLogic.ShouldCloseWhenArmed(
+            armed, beforeDeadline, 50,
+            tradingPnl: 0.007m, tradingPnlKnown: true,
+            expectedNextFundingNet: 0m, nextFundingKnown: true,
+            deadlineDeferUntilUtc: DateTime.MinValue,
+            allowArmedProfitClose: false,
+            out _,
+            out _));
+
+        bool closeAtDeadline = CarryTradeClosePnlLogic.ShouldCloseWhenArmed(
+            armed, atDeadline, 50,
+            tradingPnl: 0.007m, tradingPnlKnown: true,
+            expectedNextFundingNet: 0m, nextFundingKnown: true,
+            deadlineDeferUntilUtc: DateTime.MinValue,
+            allowArmedProfitClose: false,
+            out string deadlineReason,
+            out _);
+        Assert.True(closeAtDeadline);
+        Assert.DoesNotContain("PNL_trading", deadlineReason);
     }
 
     [Fact]
@@ -7145,5 +7256,42 @@ public class FundingSignalCarryTradeSupportTests
         store.PruneKeysNotIn(new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "other" });
         Assert.Equal(0, store.KeyCount);
         store.Clear();
+    }
+
+    [Fact]
+    public void ArchiveExitSanity_GweiLikeShortExit_FallsBackToEntry()
+    {
+        decimal exitLong = 0.03683m;
+        decimal exitShort = 0.08532m;
+        CarryTradeArchiveExitSanityLogic.SanitizeExitPrices(
+            entryLong: 0.03674m,
+            entryShort: 0.0364m,
+            ref exitLong,
+            ref exitShort,
+            out string reason);
+
+        Assert.Equal(0.03683m, exitLong);
+        Assert.Equal(0.0364m, exitShort);
+        Assert.Contains("exit_short", reason);
+
+        decimal okLong = 0.03683m;
+        decimal okShort = 0.0368m;
+        CarryTradeArchiveExitSanityLogic.SanitizeExitPrices(
+            0.03674m, 0.0364m, ref okLong, ref okShort, out string okReason);
+        Assert.Equal(0.03683m, okLong);
+        Assert.Equal(0.0368m, okShort);
+        Assert.Equal(string.Empty, okReason);
+    }
+
+    [Fact]
+    public void DeadBook_SkipArmAndBlockEntry()
+    {
+        Assert.True(CarryTradeDeadBookLogic.IsBookAlive(1m, 1m, 1m, 1m));
+        Assert.False(CarryTradeDeadBookLogic.IsBookAlive(1m, 1m, 0m, 1m));
+        Assert.True(CarryTradeDeadBookLogic.ShouldSkipArm(bookAlive: false));
+        Assert.False(CarryTradeDeadBookLogic.ShouldSkipArm(bookAlive: true));
+        Assert.True(CarryTradeDeadBookLogic.ShouldBlockEntry(1m, 0m, 1m, 1m, out string reason));
+        Assert.Contains("dead book", reason);
+        Assert.False(CarryTradeDeadBookLogic.ShouldBlockEntry(1m, 1m, 1m, 1m, out _));
     }
 }

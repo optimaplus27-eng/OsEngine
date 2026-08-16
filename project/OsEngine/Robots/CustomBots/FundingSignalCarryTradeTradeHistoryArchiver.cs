@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using OsEngine.Entity;
+using OsEngine.Logging;
 using OsEngine.OsTrader.Panels.Tab;
 
 namespace OsEngine.Robots.Arbitrage
@@ -34,6 +35,21 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             TryResolveLegPrices(bot, pair, out decimal exitLong, out decimal exitShort, out string hedgeHint);
+            CarryTradeArchiveExitSanityLogic.SanitizeExitPrices(
+                pair.EntryPriceLong,
+                pair.EntryPriceShort,
+                ref exitLong,
+                ref exitShort,
+                out string sanityReason);
+            if (!string.IsNullOrEmpty(sanityReason))
+            {
+                hedgeHint = string.IsNullOrEmpty(hedgeHint)
+                    ? sanityReason
+                    : hedgeHint + "; " + sanityReason;
+                bot.SendBotLog(
+                    $"⚠️ {pair.SecurityName}: archive sanity — {sanityReason}",
+                    LogMessageType.System);
+            }
             decimal volume = pair.OpenVolume;
             if (volume <= 0m)
             {

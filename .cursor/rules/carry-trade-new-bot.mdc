@@ -37,12 +37,14 @@ Smart Money / PumpDump — свои CSV и свои rules, не смешиват
 - Skip TradFi default **On**. Skip=Off — session + halt + Activ/book на обеих ногах. Не торговать TradFi без этих гейтов.
 - SoftWake health: только stale books (`forceWake:false` + `bypassThrottle`); OKX throttle 3м / soft max 8 tabs. Не force-ReconnectHard по всем EventsIsOn (инцидент 14.08 WS storm).
 - `StartThisSecurity` / `CandleSeries`: если `TimeFrameBuilder`/`CandleSeriesRealization` null после tab Delete — silent null, не NRE Error (screener refresh race 14.08 06:04).
+- DealController: `Load`/`Save` через retry (`OpenTextReaderWithRetry` / `OpenTextWriterWithRetry`). Не `new StreamReader(path)` параллельно Watcher `SavePositions` — sharing violation → модальный Error (16.08 `63 PricePNLtab0DealController.txt`). Не `FileShare.ReadWrite` на Load (torn read). При fail Save — `_needToSave = true`.
 - Predictive Shadow (Phase 0): observe CSV velocity/kill-zone **без** trade gate; только active pairs; zero-new-REST. Не писать полный catalog.
 - Версии: `VERSION_*.txt` + README changelog. Новая логика — тест в `FundingSignalCarryTradeSupportTests.cs`. После правок: `dotnet build OsEngine.sln` (процесс: `AGENTS.md`).
 
 ## Антипаттерны (из инцидентов)
 
 - Считать `DealController` / UI-журнал screener-вкладки источником PnL. После trim/Clear вкладка получает новый номер и пустой журнал. Аналитика — только `Engine/Log/TradeHistory/` (+ durable/JournalSnapshots/LedgerArchive). Перед wipe архивировать Done; не персистить пустой DealController (`CancelPendingSave`).
+- `new StreamReader(@"Engine\"+name+"DealController.txt")` в `PositionController.Load` без retry: screener Clear→Delete→new tab с тем же номером гоняется с Watcher `SavePositions` → IOException / модальный Error. Load fail на вкладке с позициями → пустой журнал в памяти → Save затирает файл.
 - `ClearBothGone` / integrity «обе ноги отсутствуют» без `OnPairPositionFullyClosed`. Fast fill (OI cascade) часто попадает в 15s close-grace; archive должен идти до `ClearPairOpenState`. `TryAppend` идемпотентен по `unique_comment`.
 - SoftWake / Exchange health с `forceWake:true` на OKX → ReconnectHard storm → remote WS close → fake `channel:trade … doesn't exist` (в т.ч. BTC). Unsubscribe channel должен быть `trades` (как subscribe).
 - Screener refresh / tab `Delete` параллельно с Subscribe → NRE в `CandleSeries` ctor (`CandleSeriesRealization == null`). Guard в `StartThisSecurity`, не Error-шторм.

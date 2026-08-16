@@ -16,9 +16,6 @@ namespace OsEngine.Robots.Arbitrage
     {
         private static readonly TimeSpan CloseWarnThrottle = TimeSpan.FromMinutes(2);
 
-        // Online-stuck → market; offline → ждём OfflineReconnectGrace (см. CarryTradeOrphanForceCloseLogic).
-        private static readonly TimeSpan ForceCloseAfter = CarryTradeOrphanForceCloseLogic.OnlineForceCloseAfter;
-
         // Fix D: периодичность сканера сирот.
         private static readonly TimeSpan OrphanSweepInterval = TimeSpan.FromSeconds(60);
 
@@ -1180,8 +1177,40 @@ namespace OsEngine.Robots.Arbitrage
                 return true;
             }
 
-            // Online deadline: общий флаг; offline-ноги пересчитывают force внутри CloseTabPositions.
-            bool forceCloseOnline = (nowUtc - pair.ClosingSinceUtc) >= ForceCloseAfter;
+            int disconnectedTabs = 0;
+            foreach (var tab in tabsWithPositions.Keys)
+            {
+                if (tab != null && !tab.IsConnected)
+                {
+                    disconnectedTabs++;
+                }
+            }
+
+            bool halfClosed = CarryTradeOrphanForceCloseLogic.IsResidualHalfClosed(
+                expectBothLegs, tabsWithPositions.Count);
+
+            if (CarryTradeOrphanForceCloseLogic.ShouldHoldHedgeWhilePeerOffline(
+                    expectBothLegs,
+                    tabsWithPositions.Count,
+                    disconnectedTabs,
+                    halfClosed))
+            {
+                foreach (var tab in tabsWithPositions.Keys)
+                {
+                    if (tab != null && !tab.IsConnected)
+                    {
+                        _connections.ForceReconnectTab(tab);
+                        _connections.MaybeEscalateOfflineLegServerReconnect(tab, pair.ClosingSinceUtc);
+                    }
+                }
+
+                WarnCloseSkippedThrottled(pair, null);
+                return false;
+            }
+
+            // Online deadline: residual half-close — 30s; иначе 3 мин. Offline — внутри CloseTabPositions.
+            TimeSpan forceAfter = CarryTradeOrphanForceCloseLogic.ResolveOnlineForceAfter(halfClosed);
+            bool forceCloseOnline = (nowUtc - pair.ClosingSinceUtc) >= forceAfter;
 
             bool allOk = true;
             foreach (var kvp in tabsWithPositions)

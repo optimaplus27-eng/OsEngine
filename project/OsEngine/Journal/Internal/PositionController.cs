@@ -15,6 +15,7 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using System.Windows.Forms.Integration;
@@ -125,7 +126,7 @@ namespace OsEngine.Journal.Internal
 
                 List<string> deals = new List<string>();
 
-                using (StreamReader reader = new StreamReader(@"Engine\" + _name + @"DealController.txt"))
+                using (StreamReader reader = OpenTextReaderWithRetry(@"Engine\" + _name + @"DealController.txt"))
                 {
                     try
                     {
@@ -361,7 +362,7 @@ namespace OsEngine.Journal.Internal
             {
                 string saveString = GetSaveString();
 
-                using (StreamWriter writer = new StreamWriter(@"Engine\" + _name + @"DealController.txt", false))
+                using (StreamWriter writer = OpenTextWriterWithRetry(@"Engine\" + _name + @"DealController.txt"))
                 {
                     writer.Write(saveString);
                 }
@@ -370,6 +371,7 @@ namespace OsEngine.Journal.Internal
             {
                 if (error.ToString().Contains("cannot access"))
                 {
+                    _needToSave = true;
                     return;
                 }
                 SendNewLogMessage(error.ToString(), LogMessageType.Error);
@@ -415,6 +417,56 @@ namespace OsEngine.Journal.Internal
         public void CancelPendingSave()
         {
             _needToSave = false;
+        }
+
+        /// <summary>
+        /// StreamReader(path) открывает файл с FileShare.Read и падает, если Watcher
+        /// уже держит StreamWriter (скринер Clear→Delete→new tab с тем же номером).
+        /// Повтор: дождаться закрытия writer без модального Error. FileShare.Read,
+        /// а не ReadWrite — иначе можно прочитать недописанный файл.
+        /// </summary>
+        private static StreamReader OpenTextReaderWithRetry(string path)
+        {
+            const int maxAttempts = 8;
+            for (int attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    return new StreamReader(
+                        new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read));
+                }
+                catch (IOException)
+                {
+                    if (attempt >= maxAttempts)
+                    {
+                        throw;
+                    }
+
+                    Thread.Sleep(25 * attempt);
+                }
+            }
+        }
+
+        private static StreamWriter OpenTextWriterWithRetry(string path)
+        {
+            const int maxAttempts = 8;
+            for (int attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    return new StreamWriter(
+                        new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.Read));
+                }
+                catch (IOException)
+                {
+                    if (attempt >= maxAttempts)
+                    {
+                        throw;
+                    }
+
+                    Thread.Sleep(25 * attempt);
+                }
+            }
         }
 
         public void NeedToUpdateStatePositions()
@@ -924,7 +976,7 @@ namespace OsEngine.Journal.Internal
                 if (_actualStopLimits == null
                    || _actualStopLimits.Count == 0)
                 { // очищаем файл от записей
-                    using (StreamWriter writer = new StreamWriter(@"Engine\" + _name + @"DealControllerStopLimits.txt", false))
+                    using (StreamWriter writer = OpenTextWriterWithRetry(@"Engine\" + _name + @"DealControllerStopLimits.txt"))
                     {
 
                     }
@@ -941,7 +993,7 @@ namespace OsEngine.Journal.Internal
                     }
                 }
 
-                using (StreamWriter writer = new StreamWriter(@"Engine\" + _name + @"DealControllerStopLimits.txt", false))
+                using (StreamWriter writer = OpenTextWriterWithRetry(@"Engine\" + _name + @"DealControllerStopLimits.txt"))
                 {
                     writer.Write(positionsString);
                 }
@@ -974,7 +1026,7 @@ namespace OsEngine.Journal.Internal
 
 
 
-                using (StreamReader reader = new StreamReader(@"Engine\" + _name + @"DealControllerStopLimits.txt"))
+                using (StreamReader reader = OpenTextReaderWithRetry(@"Engine\" + _name + @"DealControllerStopLimits.txt"))
                 {
                     while (!reader.EndOfStream)
                     {

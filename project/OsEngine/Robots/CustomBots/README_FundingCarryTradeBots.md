@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.10`, **Executor PNL `v1.3.132`** (CarryTradeCore `v1.6.143`), FundingSignals `v1.3.3`, **Smart Money Scanner `v1.4.5` / Executor `v1.7.4`**, **PumpDump Scanner `v0.4.5`**, **ManagerBot `v1.0.8`**. MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.10`, **Executor PNL `v1.3.134`** (CarryTradeCore `v1.6.145`), FundingSignals `v1.3.3`, **Smart Money Scanner `v1.4.5` / Executor `v1.7.4`**, **PumpDump Scanner `v0.4.5`**, **ManagerBot `v1.0.8`**. MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -318,7 +318,7 @@ PNL_trading = (BidЛонг − ВходЛонг)·qty + (ВходШорт − As
 3. при закрытии пара помечается `FundingOpenWindowMissed`;
 4. если цены/объём недоступны — расчёт/gate откладывается до следующего poll.
 
-**Параметры:** `PNL Exit Before Minute Of Hour` (Settings, default **50** — закрыть до :50 UTC-часа). `Max Hold (hours)` (default **24**, **0=off**) — force close от EntryTime даже при плюсовом funding. `Dead Book Force Close (min)` (default **60**, **0=off**) — force close в HOLD при пустом стакане. `Exit After Hour` унаследован, но **не используется**.
+**Параметры:** `PNL Exit Before Minute Of Hour` (Settings, default **50** — закрыть до :50 UTC-часа). `Max Hold (hours)` (default **24**, **0=off**) — force close от EntryTime даже при плюсовом funding. `Dead Book Force Close (min)` (default **15**, **0=off**) — force close в HOLD при пустом стакане. `Exit After Hour` унаследован, но **не используется**.
 
 **Чистая логика** — `CarryTradeClosePnlLogic` в `FundingSignalCarryTradeSupport.cs` (`CalculateFundingPnl`, `ShouldCloseWhenArmed`, `IsSettlementReadyForFundingGate`, …), покрыта unit-тестами в `OsEngine.Tests`.
 
@@ -816,11 +816,33 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.10** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.143** |
-| FundingSignalCarryTradePNLBot | **1.3.132** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.145** |
+| FundingSignalCarryTradePNLBot | **1.3.134** |
 | FundingSignalsService | **1.3.2** |
 | SmartMoneyDivergenceScannerBot / ExecutorBot | **1.4.2 / 1.7.4** |
 | Microsoft.Playwright | 1.50.0 |
+
+### Carry v1.6.145 / PNL v1.3.134 (2026-08-16) — DealController Load/Save sharing violation
+
+**Инцидент 16.08 05:38:** `System.IO.IOException` — `The process cannot access the file '…\63 PricePNLtab0DealController.txt' because it is being used by another process` в `PositionController.Load` line 128. Screener recreate вкладки: Watcher `SavePositions()` держит `StreamWriter`, конструктор новой вкладки читает тот же файл через `new StreamReader(path)` (`FileShare.Read` vs writer). Файл был пустой журнал (`Percent` / `0,05`, 15 байт) — сделок не потеряно; на вкладке с позициями `Load` fail → пустая память → следующий Save мог затереть DealController.
+
+**Fix:**
+1. `PositionController.Load` / `LoadStopLimits`: повтор открытия файла (до 8 попыток, backoff Sleep) пока writer не закроется. `FileShare.Read`, не `ReadWrite` — иначе можно прочитать недописанный файл.
+2. `SavePositions` / stop-limits: тот же retry на `StreamWriter`; при residual `cannot access` вернуть `_needToSave = true` (раньше флаг сбрасывался и запись терялась до следующего изменения).
+
+> **Память:** чисто — два static helper; `FileStream`/`StreamReader` в `using`; Sleep на стеке конструктора вкладки; без новых коллекций/таймеров/подписок. **Проверка памяти (finalize): чисто.**
+
+### Carry v1.6.144 / PNL v1.3.133 (2026-08-15) — GWEI archive lie + naked-leg harden
+
+Инцидент GWEI (16–17.07): CSV `exit_short=0.08532` → фейковый trading **−26.62**; журнал/кошелёк ≈ **−0.11**. Armed close по fallback `short=entry` закрыл только long при offline short → 13 мин голой ноги.
+
+1. **A1 journal match:** `MatchesPairLeg` при заданном `UniqueComment` — только comment + PosLong/PosShort, без `MatchesPairCoin` (архив больше не берёт чужой GWEI Sell).
+2. **A2 archive sanity:** `|exit−entry|/entry > 20%` или close-spread `> 5%` → не персистить выброс, fallback на entry + лог.
+3. **B1:** ArmedProfit close запрещён, если exit = entry/center fallback; дедлайн `:50` жив.
+4. **B2:** обе ноги открыты + peer offline → hedge hold (не закрывать живую); half-close → flatten **30s** когда вкладка connected; `CloseAtMarket` при `IsConnected==false` по-прежнему нет.
+5. **B3:** dead book — skip ARM, skip новый вход; Dead Book Force Close default **15** мин (PricePNL: Max Coin Entries/24h **2**, Allow Best PNL With Open **False**).
+
+> **Память:** чисто — stateless `CarryTradeDeadBookLogic` / `CarryTradeArchiveExitSanityLogic` / методы orphan-close; без новых коллекций/таймеров. **Проверка памяти (finalize): чисто.**
 
 ### Carry v1.6.136 / PNL v1.3.124 (2026-07-28) — open-path: L/S CSV, depth-gate, auto-volume
 

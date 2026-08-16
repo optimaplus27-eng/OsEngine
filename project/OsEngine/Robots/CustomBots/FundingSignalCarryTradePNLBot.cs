@@ -9,6 +9,8 @@
  *
  * v1.3: Telegram-отчёт после settlement (сводный, без детализации по монетам).
  * v1.3.2: наследует core v1.6.17 — post-CSV diff-only connect (warm overlap не переподключается).
+ * v1.3.133: GWEI — no ArmedProfit on entry/center fallback; skip ARM on dead book; Dead Book default 15m.
+ * v1.3.134: DealController Load/Save retry on sharing violation (screener tab recreate).
  */
 using System;
 using System.Collections.Generic;
@@ -104,7 +106,7 @@ namespace OsEngine.Robots.Arbitrage
             // 0 = off. Caps HOLD while funding stays green (TLM 25–28.07 hung without this).
             _maxHoldHours = CreateParameter("Max Hold (hours)", 24, 0, 168, 1, "Settings");
             // 0 = off. Dead ask/bid while open (HOLD) longer than N min → force close.
-            _deadBookForceCloseMinutes = CreateParameter("Dead Book Force Close (min)", 60, 0, 1440, 5, "Settings");
+            _deadBookForceCloseMinutes = CreateParameter("Dead Book Force Close (min)", 15, 0, 1440, 5, "Settings");
             _enableOiCascadeExit = CreateParameter("Enable OI Cascade Exit", true, "Exit");
             _enableOiCascadeEntryFilter = CreateParameter(
                 "Enable OI Cascade Entry Filter", true, "Open Filters");
@@ -313,7 +315,8 @@ namespace OsEngine.Robots.Arbitrage
                 }
             }
 
-            bool tradingKnown = TryCalculateTradePnl(pair, out decimal tradingPnl, out string tradingReason);
+            bool tradingKnown = TryCalculateTradePnl(
+                pair, out decimal tradingPnl, out string tradingReason, out string fallbackKind);
 
             if (!tradingKnown)
             {
@@ -362,6 +365,7 @@ namespace OsEngine.Robots.Arbitrage
                 expectedNextFundingNet,
                 nextFundingKnown,
                 pair.ArmedDeadlineDeferUntilUtc,
+                allowArmedProfitClose: !CarryTradeClosePnlLogic.IsEntryOrCenterFallback(fallbackKind),
                 out reason,
                 out bool deferredDeadline);
 
@@ -591,16 +595,26 @@ namespace OsEngine.Robots.Arbitrage
 
             if (CarryTradeClosePnlLogic.ShouldArmTradingExit(fundingPnl))
             {
-                pair.TradingExitArmed = true;
-                pair.TradingExitArmedUtc = now;
-                pair.ArmedDeadlineDeferUntilUtc = DateTime.MinValue;
-                int exitMinute = _pnlExitBeforeMinuteOfHour?.ValueInt ?? 50;
-                SendBotLog(
-                    $"🎯 ARMED {pair.SecurityName}: settlement {settledUtc:HH:mm} UTC — " +
-                    $"PNL_funding={fundingPnl:F4} USDT < 0; охота PNL_trading>0 до :{exitMinute:D2} UTC " +
-                    $"(armedAt={now:HH:mm:ss} UTC)",
-                    LogMessageType.System);
-                return;
+                if (CarryTradeDeadBookLogic.ShouldSkipArm(IsPairBookAlive(pair)))
+                {
+                    SendBotLog(
+                        $"⏭️ {pair.SecurityName}: skip ARM — dead book после settlement " +
+                        $"{settledUtc:HH:mm} UTC (funding записан, ждём стакан / Dead Book force close)",
+                        LogMessageType.System);
+                }
+                else
+                {
+                    pair.TradingExitArmed = true;
+                    pair.TradingExitArmedUtc = now;
+                    pair.ArmedDeadlineDeferUntilUtc = DateTime.MinValue;
+                    int exitMinute = _pnlExitBeforeMinuteOfHour?.ValueInt ?? 50;
+                    SendBotLog(
+                        $"🎯 ARMED {pair.SecurityName}: settlement {settledUtc:HH:mm} UTC — " +
+                        $"PNL_funding={fundingPnl:F4} USDT < 0; охота PNL_trading>0 до :{exitMinute:D2} UTC " +
+                        $"(armedAt={now:HH:mm:ss} UTC)",
+                        LogMessageType.System);
+                    return;
+                }
             }
 
             Connections.RefreshPairFundingTimes(pair);
@@ -972,10 +986,15 @@ namespace OsEngine.Robots.Arbitrage
             return true;
         }
 
-        private bool TryCalculateTradePnl(CarryTradePair pair, out decimal pnl, out string reason)
+        private bool TryCalculateTradePnl(
+            CarryTradePair pair,
+            out decimal pnl,
+            out string reason,
+            out string fallbackKind)
         {
             pnl = 0m;
             reason = string.Empty;
+            fallbackKind = string.Empty;
 
             if (pair.OpenVolume <= 0m || pair.EntryPriceLong <= 0m || pair.EntryPriceShort <= 0m)
             {
@@ -1008,7 +1027,7 @@ namespace OsEngine.Robots.Arbitrage
                     out decimal resolvedExitLong,
                     out decimal resolvedExitShort,
                     out bool usedShortAskFallback,
-                    out string fallbackKind))
+                    out fallbackKind))
             {
                 reason = $"нет цены выхода (bidLong={exitLong}, askShort={exitShortAsk}, bidShort={exitShortBid})";
                 return false;
@@ -1221,7 +1240,7 @@ namespace OsEngine.Robots.Arbitrage
             decimal bidLong = tLong.PriceBestBid;
             decimal askShort = tShort.PriceBestAsk;
             decimal bidShort = tShort.PriceBestBid;
-            return askLong > 0m && bidLong > 0m && askShort > 0m && bidShort > 0m;
+            return CarryTradeDeadBookLogic.IsBookAlive(askLong, bidLong, askShort, bidShort);
         }
 
         private void LogArmedStuckIfNeeded(

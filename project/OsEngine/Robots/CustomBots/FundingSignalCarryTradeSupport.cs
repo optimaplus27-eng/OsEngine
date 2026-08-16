@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.143";
+        public const string Version = "1.6.145";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -46,7 +46,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.132";
+        public const string Version = "1.3.134";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -4536,6 +4536,35 @@ namespace OsEngine.Robots.Arbitrage
             bool nextFundingKnown,
             DateTime deadlineDeferUntilUtc,
             out string reason,
+            out bool deferredDeadline) =>
+            ShouldCloseWhenArmed(
+                armedAtUtc,
+                nowUtc,
+                exitBeforeMinuteOfHour,
+                tradingPnl,
+                tradingPnlKnown,
+                expectedNextFundingNet,
+                nextFundingKnown,
+                deadlineDeferUntilUtc,
+                allowArmedProfitClose: true,
+                out reason,
+                out deferredDeadline);
+
+        /// <summary>
+        /// <paramref name="allowArmedProfitClose"/>=false — не закрывать по PNL_trading&gt;0
+        /// (fallback short/long=entry/center: фейковый плюс при мёртвом стакане). Дедлайн :N жив.
+        /// </summary>
+        public static bool ShouldCloseWhenArmed(
+            DateTime armedAtUtc,
+            DateTime nowUtc,
+            int exitBeforeMinuteOfHour,
+            decimal tradingPnl,
+            bool tradingPnlKnown,
+            decimal expectedNextFundingNet,
+            bool nextFundingKnown,
+            DateTime deadlineDeferUntilUtc,
+            bool allowArmedProfitClose,
+            out string reason,
             out bool deferredDeadline)
         {
             reason = string.Empty;
@@ -4549,7 +4578,7 @@ namespace OsEngine.Robots.Arbitrage
             DateTime armed = armedAtUtc.ToUniversalTime();
             DateTime now = nowUtc.ToUniversalTime();
 
-            if (tradingPnlKnown && tradingPnl > 0m)
+            if (allowArmedProfitClose && tradingPnlKnown && tradingPnl > 0m)
             {
                 reason =
                     $"PNL_trading={tradingPnl:F4} USDT > 0 (armed, до :{exitBeforeMinuteOfHour:D2} UTC)";
@@ -4774,6 +4803,21 @@ namespace OsEngine.Robots.Arbitrage
                 ? shortKind
                 : fallbackKind + "," + shortKind;
             return true;
+        }
+
+        /// <summary>
+        /// Fallback на цену входа / mid стакана — нельзя считать PNL_trading&gt;0 основанием close.
+        /// short=bid при живом bid допустим (реальная котировка).
+        /// </summary>
+        public static bool IsEntryOrCenterFallback(string fallbackKind)
+        {
+            if (string.IsNullOrEmpty(fallbackKind))
+            {
+                return false;
+            }
+
+            return fallbackKind.IndexOf("entry", StringComparison.OrdinalIgnoreCase) >= 0
+                || fallbackKind.IndexOf("center", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         public static decimal FirstPositive(params decimal[] values)
@@ -7618,6 +7662,9 @@ namespace OsEngine.Robots.Arbitrage
         /// <summary>Онлайн-stuck close → market (как раньше).</summary>
         public static readonly TimeSpan OnlineForceCloseAfter = TimeSpan.FromMinutes(3);
 
+        /// <summary>Half-close: оставшаяся нога — market flatten, когда вкладка connected.</summary>
+        public static readonly TimeSpan ResidualLegFlattenAfter = TimeSpan.FromSeconds(30);
+
         /// <summary>Offline: сначала reconnect, market только после этой паузы.</summary>
         public static readonly TimeSpan OfflineReconnectGrace = TimeSpan.FromMinutes(8);
 
@@ -7708,6 +7755,33 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return (nowUtc - closingSinceUtc) >= onlineForceAfter;
+        }
+
+        /// <summary>
+        /// Обе ноги ещё открыты, одна вкладка offline — не закрывать живую (голый хвост GWEI).
+        /// </summary>
+        public static bool ShouldHoldHedgeWhilePeerOffline(
+            bool expectBothLegs,
+            int tabsWithPositionsCount,
+            int disconnectedTabsWithPositions,
+            bool alreadyHalfClosed)
+        {
+            if (!expectBothLegs || alreadyHalfClosed)
+            {
+                return false;
+            }
+
+            return tabsWithPositionsCount >= 2 && disconnectedTabsWithPositions > 0;
+        }
+
+        public static bool IsResidualHalfClosed(bool expectBothLegs, int tabsWithPositionsCount)
+        {
+            return expectBothLegs && tabsWithPositionsCount == 1;
+        }
+
+        public static TimeSpan ResolveOnlineForceAfter(bool residualHalfClosed)
+        {
+            return residualHalfClosed ? ResidualLegFlattenAfter : OnlineForceCloseAfter;
         }
     }
 
@@ -9651,7 +9725,10 @@ namespace OsEngine.Robots.Arbitrage
                 return true;
             }
 
-            if (MatchesPairCoin(pair.SecurityName, signalTypeOpen))
+            // UniqueComment задан — не матчить чужие сделки той же монеты (GWEI archive
+            // подхватывал ClosePrice старого GWEI Sell при includeDone=true).
+            if (string.IsNullOrWhiteSpace(pair.UniqueComment)
+                && MatchesPairCoin(pair.SecurityName, signalTypeOpen))
             {
                 return true;
             }
@@ -9902,6 +9979,120 @@ namespace OsEngine.Robots.Arbitrage
             // Раньше: skip только при CSV>0; без CSV всё равно били BitGet → 429 → open-gate.
             _ = hasCsvFallback;
             return inOpenWindow;
+        }
+    }
+
+    /// <summary>
+    /// Пустой стакан на любой ноге: не ARM, не новый вход (GWEI: fallback entry → фейковый PNL_trading).
+    /// </summary>
+    public static class CarryTradeDeadBookLogic
+    {
+        public static bool IsBookAlive(
+            decimal askLong,
+            decimal bidLong,
+            decimal askShort,
+            decimal bidShort)
+        {
+            return askLong > 0m && bidLong > 0m && askShort > 0m && bidShort > 0m;
+        }
+
+        public static bool ShouldSkipArm(bool bookAlive) => !bookAlive;
+
+        public static bool ShouldBlockEntry(
+            decimal askLong,
+            decimal bidLong,
+            decimal askShort,
+            decimal bidShort,
+            out string reason)
+        {
+            reason = string.Empty;
+            if (IsBookAlive(askLong, bidLong, askShort, bidShort))
+            {
+                return false;
+            }
+
+            reason =
+                $"dead book (askL={askLong}, bidL={bidLong}, askS={askShort}, bidS={bidShort})";
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Архив: не персистить exit, далёкий от entry, и close-spread-выброс (GWEI 0.08532 vs 0.0364).
+    /// </summary>
+    public static class CarryTradeArchiveExitSanityLogic
+    {
+        public const decimal MaxExitVsEntryMovePct = 20m;
+        public const decimal MaxCloseSpreadPct = 5m;
+
+        public static bool IsExitMoveExcessive(decimal entry, decimal exit)
+        {
+            if (entry <= 0m || exit <= 0m)
+            {
+                return false;
+            }
+
+            return Math.Abs(exit - entry) / entry * 100m > MaxExitVsEntryMovePct;
+        }
+
+        public static bool IsCloseSpreadExcessive(decimal exitLong, decimal exitShort)
+        {
+            if (exitLong <= 0m || exitShort <= 0m)
+            {
+                return false;
+            }
+
+            decimal mid = (exitLong + exitShort) / 2m;
+            return mid > 0m && Math.Abs(exitLong - exitShort) / mid * 100m > MaxCloseSpreadPct;
+        }
+
+        public static void SanitizeExitPrices(
+            decimal entryLong,
+            decimal entryShort,
+            ref decimal exitLong,
+            ref decimal exitShort,
+            out string reason)
+        {
+            reason = string.Empty;
+
+            if (IsExitMoveExcessive(entryLong, exitLong))
+            {
+                reason = $"exit_long {exitLong} vs entry {entryLong} >{MaxExitVsEntryMovePct:F0}% → entry";
+                exitLong = entryLong;
+            }
+
+            if (IsExitMoveExcessive(entryShort, exitShort))
+            {
+                string note =
+                    $"exit_short {exitShort} vs entry {entryShort} >{MaxExitVsEntryMovePct:F0}% → entry";
+                reason = string.IsNullOrEmpty(reason) ? note : reason + "; " + note;
+                exitShort = entryShort;
+            }
+
+            if (!IsCloseSpreadExcessive(exitLong, exitShort))
+            {
+                return;
+            }
+
+            decimal moveLong = entryLong > 0m && exitLong > 0m
+                ? Math.Abs(exitLong - entryLong) / entryLong
+                : 0m;
+            decimal moveShort = entryShort > 0m && exitShort > 0m
+                ? Math.Abs(exitShort - entryShort) / entryShort
+                : 0m;
+
+            if (moveShort >= moveLong)
+            {
+                string note = $"close spread >{MaxCloseSpreadPct:F0}% → exit_short=entry";
+                reason = string.IsNullOrEmpty(reason) ? note : reason + "; " + note;
+                exitShort = entryShort;
+            }
+            else
+            {
+                string note = $"close spread >{MaxCloseSpreadPct:F0}% → exit_long=entry";
+                reason = string.IsNullOrEmpty(reason) ? note : reason + "; " + note;
+                exitLong = entryLong;
+            }
         }
     }
 

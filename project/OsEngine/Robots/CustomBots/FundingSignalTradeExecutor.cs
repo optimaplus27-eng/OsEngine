@@ -1835,7 +1835,7 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             _connections.ResolvePairTabs(pair, out BotTabSimple tLong, out BotTabSimple tShort);
-            if (!TryGetEntryPrices(tLong, tShort, out decimal askLong, out decimal bidShort, out string priceReason))
+            if (!TryGetLiveBookForEntry(tLong, tShort, out decimal askLong, out decimal bidShort, out string priceReason))
             {
                 LogOpenSkip(pair.SecurityName, priceReason);
                 skipReason = priceReason;
@@ -1858,7 +1858,7 @@ namespace OsEngine.Robots.Arbitrage
                 if (swapped)
                 {
                     _connections.ResolvePairTabs(pair, out tLong, out tShort);
-                    if (!TryGetEntryPrices(tLong, tShort, out askLong, out bidShort, out priceReason))
+                    if (!TryGetLiveBookForEntry(tLong, tShort, out askLong, out bidShort, out priceReason))
                     {
                         LogOpenSkip(pair.SecurityName, priceReason);
                         skipReason = priceReason;
@@ -2228,7 +2228,7 @@ namespace OsEngine.Robots.Arbitrage
                         continue;
                     }
 
-                    if (!TryGetEntryPrices(tLong, tShort, out decimal askLong, out decimal bidShort, out string priceReason))
+                    if (!TryGetLiveBookForEntry(tLong, tShort, out decimal askLong, out decimal bidShort, out string priceReason))
                     {
                         LogOpenSkip(pair.SecurityName, priceReason);
                         continue;
@@ -2619,6 +2619,30 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             reason = string.Empty;
+            return true;
+        }
+
+        private static bool TryGetLiveBookForEntry(
+            BotTabSimple tLong,
+            BotTabSimple tShort,
+            out decimal askLong,
+            out decimal bidShort,
+            out string reason)
+        {
+            if (!TryGetEntryPrices(tLong, tShort, out askLong, out bidShort, out reason))
+            {
+                return false;
+            }
+
+            decimal bidLong = tLong.PriceBestBid;
+            decimal askShort = tShort.PriceBestAsk;
+            if (CarryTradeDeadBookLogic.ShouldBlockEntry(
+                    askLong, bidLong, askShort, bidShort, out string deadReason))
+            {
+                reason = deadReason;
+                return false;
+            }
+
             return true;
         }
 
