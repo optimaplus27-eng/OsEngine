@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.10`, **Executor PNL `v1.3.134`** (CarryTradeCore `v1.6.145`), FundingSignals `v1.3.3`, **Smart Money Scanner `v1.4.5` / Executor `v1.7.4`**, **PumpDump Scanner `v0.4.5`**, **ManagerBot `v1.0.8`**. MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.10`, **Executor PNL `v1.3.136`** (CarryTradeCore `v1.6.147`), FundingSignals `v1.3.3`, **Smart Money Scanner `v1.4.5` / Executor `v1.7.4`**, **PumpDump Scanner `v0.4.5`**, **ManagerBot `v1.0.8`**. MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -821,6 +821,29 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | FundingSignalsService | **1.3.2** |
 | SmartMoneyDivergenceScannerBot / ExecutorBot | **1.4.2 / 1.7.4** |
 | Microsoft.Playwright | 1.50.0 |
+
+### Carry v1.6.147 / PNL v1.3.136 (2026-08-16) — ComparePositions orphan → Telegram
+
+**Платформа — ComparePositionsModule:**
+- Сирота = robots L/S/T = 0 и portfolio ≠ 0 (WAL-USD Error в UI сравнения).
+- Без галочки «Автоматическое сообщение» — orphan-only scan всех портфелей сервера.
+- С галочкой — полный compare + orphan alerts.
+- На подтверждённый orphan: `LogMessageType.Error` (лог) + `LogMessageType.User` (Telegram при User Send On); User throttle 15м/security.
+- Задержка UI «в секундах» = `Sleep(sec*1000)`.
+
+> **Память:** +1 Dictionary throttle на ComparePositionsModule (prune age 2h). **Проверка памяти (finalize): чисто.**
+
+### Carry v1.6.146 / PNL v1.3.135 (2026-08-16) — WAL/OKX exchange residual orphan
+
+**Инцидент:** WAL 15.08 11:59 Bybit long + OKX short; после Connect batch journal short (#876) пропал; recovery single-leg закрыл только Bybit; `ClearBothGone` сбросил ownership при живом OKX short → equity drift / ручное закрытие.
+
+**Защита (carry):**
+1. `TryRebindMissingJournalLegs` по `UniqueComment` перед force-close recovery single-leg (+ orphan sweep).
+2. `ClearBothGone` / complete-close **блокируются**, пока `PositionsOnBoard` residual по монете ≠ 0; alert `ORPHAN exchange residual`.
+3. Flatten residual market (`CarryTradeExchangeResidualFlatten`) на вкладках монеты.
+4. Pure logic + unit tests: `ShouldDeferSingleLegForceClose`, `HasMissingSideExchangeResidual`, `ShouldBlockClearBothGoneForExchangeResidual`.
+
+> **Память:** без новых Dictionary/таймеров на carry; scan существующих вкладок. **Проверка памяти: чисто.**
 
 ### Carry v1.6.145 / PNL v1.3.134 (2026-08-16) — DealController Load/Save sharing violation
 

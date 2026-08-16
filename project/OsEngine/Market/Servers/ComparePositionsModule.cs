@@ -118,6 +118,14 @@ namespace OsEngine.Market.Servers
 
         private DateTime _lastCheckTime = DateTime.MinValue;
 
+        /// <summary>
+        /// Throttle Telegram/User orphan alerts per portfolio|security (log Error still on each confirm).
+        /// </summary>
+        private static readonly TimeSpan OrphanAlertThrottle = TimeSpan.FromMinutes(15);
+
+        private readonly Dictionary<string, DateTime> _lastOrphanAlertUtc =
+            new Dictionary<string, DateTime>();
+
         private void UpdaterThreadWorker()
         {
             while (true)
@@ -132,11 +140,6 @@ namespace OsEngine.Market.Servers
                     }
 
                     if (Server.ServerStatus == ServerConnectStatus.Disconnect)
-                    {
-                        continue;
-                    }
-
-                    if (PortfoliosToWatch.Count == 0)
                     {
                         continue;
                     }
@@ -168,6 +171,12 @@ namespace OsEngine.Market.Servers
 
                     _lastCheckTime = DateTime.Now;
 
+                    List<string> watch = ResolvePortfoliosToCheck(out bool orphanOnlyFallback);
+                    if (watch.Count == 0)
+                    {
+                        continue;
+                    }
+
                     // 1 первая проверка. Пока не высылаем ошибку.
 
                     bool haveErrorInSomePortfolio = false;
@@ -176,17 +185,19 @@ namespace OsEngine.Market.Servers
 
                     for (int i = 0; portfolios != null && i < portfolios.Count; i++)
                     {
-                        for (int j = 0; j < PortfoliosToWatch.Count; j++)
+                        if (!IsPortfolioWatched(portfolios[i].PortfolioName, watch))
                         {
-                            if (PortfoliosToWatch[j] == portfolios[i].PortfolioName)
-                            {
-                                bool haveError = HaveErrorInPortfolio(portfolios[i], false);
+                            continue;
+                        }
 
-                                if (haveError)
-                                {
-                                    haveErrorInSomePortfolio = true;
-                                }
-                            }
+                        bool haveError = HaveErrorInPortfolio(
+                            portfolios[i],
+                            canSendErrorMessage: false,
+                            orphanOnly: orphanOnlyFallback);
+
+                        if (haveError)
+                        {
+                            haveErrorInSomePortfolio = true;
                         }
                     }
 
@@ -194,26 +205,25 @@ namespace OsEngine.Market.Servers
 
                     if (haveErrorInSomePortfolio == true)
                     {
-                        Thread.Sleep(TimeDelaySeconds);
+                        Thread.Sleep(TimeDelaySeconds * 1000);
 
                         portfolios = UpdateCompareData();
 
                         for (int i = 0; portfolios != null && i < portfolios.Count; i++)
                         {
-                            for (int j = 0; j < PortfoliosToWatch.Count; j++)
+                            if (!IsPortfolioWatched(portfolios[i].PortfolioName, watch))
                             {
-                                if (PortfoliosToWatch[j] == portfolios[i].PortfolioName)
-                                {
-                                    bool haveError = HaveErrorInPortfolio(portfolios[i], true);
-
-                                    if (haveError)
-                                    {
-                                        haveErrorInSomePortfolio = true;
-                                    }
-                                }
+                                continue;
                             }
+
+                            HaveErrorInPortfolio(
+                                portfolios[i],
+                                canSendErrorMessage: true,
+                                orphanOnly: orphanOnlyFallback);
                         }
                     }
+
+                    PruneOrphanAlertThrottle();
                 }
                 catch (Exception e)
                 {
@@ -223,7 +233,68 @@ namespace OsEngine.Market.Servers
             }
         }
 
-        private bool HaveErrorInPortfolio(ComparePositionsPortfolio portfolio, bool canSendErrorMessage)
+        /// <summary>
+        /// Явный watch-list из UI; если пуст — все портфели сервера в orphan-only режиме
+        /// (роботы 0, портфель ≠ 0), чтобы сироты вроде WAL/OKX ловились без галочки.
+        /// </summary>
+        private List<string> ResolvePortfoliosToCheck(out bool orphanOnlyFallback)
+        {
+            orphanOnlyFallback = false;
+
+            if (PortfoliosToWatch.Count > 0)
+            {
+                return new List<string>(PortfoliosToWatch);
+            }
+
+            orphanOnlyFallback = true;
+            return GetPortfolios();
+        }
+
+        private static bool IsPortfolioWatched(string portfolioName, List<string> watch)
+        {
+            if (string.IsNullOrEmpty(portfolioName) || watch == null)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < watch.Count; i++)
+            {
+                if (watch[i] == portfolioName)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Сирота: у роботов нет позиции, на бирже есть (как WAL-USD short при robots=0).
+        /// </summary>
+        public static bool IsOrphanMismatch(ComparePositionsSecurity security)
+        {
+            if (security == null || security.Status != ComparePositionsStatus.Error)
+            {
+                return false;
+            }
+
+            bool robotsFlat =
+                security.RobotsLong == 0m
+                && security.RobotsShort == 0m
+                && security.RobotsCommon == 0m;
+
+            bool portfolioOpen =
+                security.PortfolioLong != 0m
+                || security.PortfolioShort != 0m
+                || security.PortfolioCommon != 0m;
+
+            return robotsFlat && portfolioOpen;
+        }
+
+        private bool HaveErrorInPortfolio(
+            ComparePositionsPortfolio portfolio,
+            bool canSendErrorMessage,
+            bool orphanOnly)
         {
             if (portfolio == null)
             {
@@ -236,8 +307,9 @@ namespace OsEngine.Market.Servers
                 return false;
             }
 
-            string message = Server.ServerNameUnique + ". Error on compare securities in robot and portfolio \n";
             bool haveError = false;
+            var orphanSecurities = new List<ComparePositionsSecurity>();
+            var otherErrorSecurities = new List<ComparePositionsSecurity>();
 
             for (int i = 0; i < portfolio.CompareSecurities.Count; i++)
             {
@@ -253,30 +325,143 @@ namespace OsEngine.Market.Servers
                     continue;
                 }
 
-                haveError = true;
-
-                string securityError = "Security: " + security.Security + "\n";
-                securityError += "botsLong: " + security.RobotsLong;
-                securityError += " botsShort: " + security.RobotsShort;
-                securityError += " botsCommon: " + security.RobotsCommon + "\n";
-                securityError += "portfolioLong: " + security.PortfolioLong;
-                securityError += " portfolioShort: " + security.PortfolioShort;
-                securityError += " portfolioCommon: " + security.PortfolioCommon;
-
-                message += securityError;
-            }
-
-            if (haveError)
-            {
-                if (canSendErrorMessage)
+                if (IsOrphanMismatch(security))
                 {
-                    SendLogMessage(message, LogMessageType.Error);
+                    haveError = true;
+                    orphanSecurities.Add(security);
+                    continue;
                 }
 
-                return true;
+                if (orphanOnly)
+                {
+                    continue;
+                }
+
+                haveError = true;
+                otherErrorSecurities.Add(security);
             }
 
-            return false;
+            if (!haveError || !canSendErrorMessage)
+            {
+                return haveError;
+            }
+
+            for (int i = 0; i < orphanSecurities.Count; i++)
+            {
+                EmitOrphanAlert(portfolio.PortfolioName, orphanSecurities[i]);
+            }
+
+            if (otherErrorSecurities.Count > 0)
+            {
+                string message = Server.ServerNameUnique
+                    + ". Error on compare securities in robot and portfolio \n";
+
+                for (int i = 0; i < otherErrorSecurities.Count; i++)
+                {
+                    ComparePositionsSecurity security = otherErrorSecurities[i];
+                    message += FormatSecurityCompareLine(security);
+                }
+
+                SendLogMessage(message, LogMessageType.Error);
+            }
+
+            return haveError;
+        }
+
+        private static string FormatSecurityCompareLine(ComparePositionsSecurity security)
+        {
+            string securityError = "Security: " + security.Security + "\n";
+            securityError += "botsLong: " + security.RobotsLong;
+            securityError += " botsShort: " + security.RobotsShort;
+            securityError += " botsCommon: " + security.RobotsCommon + "\n";
+            securityError += "portfolioLong: " + security.PortfolioLong;
+            securityError += " portfolioShort: " + security.PortfolioShort;
+            securityError += " portfolioCommon: " + security.PortfolioCommon + "\n";
+            return securityError;
+        }
+
+        private void EmitOrphanAlert(string portfolioName, ComparePositionsSecurity security)
+        {
+            if (security == null)
+            {
+                return;
+            }
+
+            string throttleKey = (portfolioName ?? "") + "|" + (security.Security ?? "");
+            DateTime nowUtc = DateTime.UtcNow;
+            bool sendUserTelegram = true;
+
+            if (_lastOrphanAlertUtc.TryGetValue(throttleKey, out DateTime last)
+                && (nowUtc - last) < OrphanAlertThrottle)
+            {
+                sendUserTelegram = false;
+            }
+            else
+            {
+                _lastOrphanAlertUtc[throttleKey] = nowUtc;
+            }
+
+            string detail = FormatSecurityCompareLine(security);
+            string errorMsg =
+                "ORPHAN POSITION (robots=0, portfolio≠0)\n"
+                + "Server: " + Server.ServerNameUnique + "\n"
+                + "Portfolio: " + (portfolioName ?? "?") + "\n"
+                + detail;
+
+            SendLogMessage(errorMsg, LogMessageType.Error);
+
+            if (!sendUserTelegram)
+            {
+                return;
+            }
+
+            // User → Telegram при включённом Telegram User Send On у лога сервера / Engine.
+            string userMsg =
+                "🚨 ORPHAN POSITION\n"
+                + "Server: " + Server.ServerNameUnique + "\n"
+                + "Portfolio: " + (portfolioName ?? "?") + "\n"
+                + "Security: " + security.Security + "\n"
+                + "Robots L/S/T: "
+                + security.RobotsLong + " / " + security.RobotsShort + " / " + security.RobotsCommon + "\n"
+                + "Portfolio L/S/T: "
+                + security.PortfolioLong + " / " + security.PortfolioShort + " / " + security.PortfolioCommon + "\n"
+                + "Закройте вручную или проверьте recovery/orphan-sweep.";
+
+            SendLogMessage(userMsg, LogMessageType.User);
+        }
+
+        private void PruneOrphanAlertThrottle()
+        {
+            if (_lastOrphanAlertUtc.Count < 64)
+            {
+                return;
+            }
+
+            DateTime cutoff = DateTime.UtcNow - TimeSpan.FromHours(2);
+            List<string> expired = null;
+
+            foreach (KeyValuePair<string, DateTime> kv in _lastOrphanAlertUtc)
+            {
+                if (kv.Value < cutoff)
+                {
+                    if (expired == null)
+                    {
+                        expired = new List<string>();
+                    }
+
+                    expired.Add(kv.Key);
+                }
+            }
+
+            if (expired == null)
+            {
+                return;
+            }
+
+            for (int i = 0; i < expired.Count; i++)
+            {
+                _lastOrphanAlertUtc.Remove(expired[i]);
+            }
         }
 
         public List<ComparePositionsPortfolio> UpdateCompareData()

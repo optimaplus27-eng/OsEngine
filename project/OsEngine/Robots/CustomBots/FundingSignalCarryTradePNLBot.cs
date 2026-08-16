@@ -11,6 +11,8 @@
  * v1.3.2: наследует core v1.6.17 — post-CSV diff-only connect (warm overlap не переподключается).
  * v1.3.133: GWEI — no ArmedProfit on entry/center fallback; skip ARM on dead book; Dead Book default 15m.
  * v1.3.134: DealController Load/Save retry on sharing violation (screener tab recreate).
+ * v1.3.135: WAL/OKX orphan harden — rebind + block clear on exchange residual + flatten.
+ * v1.3.136: ComparePositionsModule orphan → Error log + User (Telegram).
  */
 using System;
 using System.Collections.Generic;
@@ -230,10 +232,23 @@ namespace OsEngine.Robots.Arbitrage
                     pair.PosLong,
                     pair.PosShort))
             {
-                reason = "recovery single-leg orphan";
+                // WAL/OKX 15.08: journal short пропал после Connect batch — сначала rebind.
+                if (PositionLifecycle.TryRebindMissingJournalLegs(pair) &&
+                    CarryTradeRecoveryCloseLogic.ShouldDeferSingleLegForceClose(
+                        wouldForceCloseSingleLeg: true,
+                        missingLegReboundFromJournal: true))
+                {
+                    return false;
+                }
+
+                bool exchangeResidual = PositionLifecycle.HasMissingSideExchangeResidual(pair);
+                reason = exchangeResidual
+                    ? "recovery single-leg orphan + exchange residual"
+                    : "recovery single-leg orphan";
                 SendBotLog(
                     $"🛑 {pair.SecurityName}: форс-закрытие сироты recovery " +
-                    $"(long#{pair.PosLong} short#{pair.PosShort})",
+                    $"(long#{pair.PosLong} short#{pair.PosShort}" +
+                    (exchangeResidual ? "; exchange residual" : string.Empty) + ")",
                     LogMessageType.System);
                 pair.FundingOpenWindowMissed = true;
                 return true;

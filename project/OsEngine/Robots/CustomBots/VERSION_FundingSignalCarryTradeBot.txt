@@ -1,13 +1,12 @@
 FundingSignalCarryTradeBot (CarryTradeCore)
-Version: 1.6.145
+Version: 1.6.147
 Platform: OsEngine 2.0.1.8
 Date: 2026-08-16
 
 Base bot: FundingSignalCarryTradeBot
+Changes: v1.6.147 — ComparePositionsModule orphan detect: robots=0 + portfolio≠0 → Error log + User (Telegram); orphan-only scan без галочки; delay sec×1000; User throttle 15м. [Проверка памяти: +1 Dictionary throttle на ComparePositionsModule (prune age 2h); carry side без новых коллекций/таймеров.]
+Changes: v1.6.146 — WAL/OKX orphan harden: rebind missing journal leg by UniqueComment; block ClearBothGone / close-complete while PositionsOnBoard residual; flatten exchange residual (`CarryTradeExchangeResidualFlatten`); recovery single-leg defer on rebound. [Проверка памяти: чисто — без новых коллекций/таймеров; scan существующих вкладок.]
 Changes: v1.6.145 — PositionController DealController Load/Save retry on sharing violation (screener Clear→Delete→new tab). [Проверка памяти: чисто — два static helper; без новых коллекций/таймеров/подписок.]
 Changes: v1.6.144 — GWEI hardening: UniqueComment-only journal match when comment set; archive exit sanity (|Δ|>20% / close-spread>5% → entry); hold hedge while peer offline; residual flatten 30s; dead-book no new entry. [Проверка памяти: чисто — stateless helpers; без новых коллекций/таймеров.]
 Changes: v1.6.143 — Phase 0 Predictive Shadow: funding velocity/accel + kill-zone observe CSV (`Engine/Log/PredictiveShadow/shadow_yyyyMMdd.csv`); UI `Predictive Shadow Log` default On; zero-new-REST (FundingCaches); no trade gate. [Проверка памяти: +1 Dictionary rings на бот (prune keep-set + age); Clear в DeleteBot; без новых таймеров/подписок.]
-Changes: v1.6.142 — Framework: `StartThisSecurity` / `CandleSeries` null-guard на teardown race; OkxServer SoftWake wiring. [Проверка памяти: чисто — null-check; OkxServer +1 DateTime + sync.]
-Changes: v1.6.141 — TradeHistory archive on integrity ClearBothGone + skip 15s close-grace when journal already Done. [Проверка памяти: чисто.]
-Changes: v1.6.140 — OKX reconnect race harden. [Проверка памяти: +1 DateTime + sync на OkxServer.]
-Changes: v1.6.139–v1.6.129 — prior inherits.
+Changes: v1.6.142–v1.6.129 — prior inherits.

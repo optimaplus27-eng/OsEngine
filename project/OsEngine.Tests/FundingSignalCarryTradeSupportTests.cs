@@ -6998,6 +6998,27 @@ public class FundingSignalCarryTradeSupportTests
     }
 
     [Fact]
+    public void CarryTradeRecoveryCloseLogic_DeferSingleLeg_WhenRebound()
+    {
+        Assert.True(CarryTradeRecoveryCloseLogic.ShouldDeferSingleLegForceClose(true, true));
+        Assert.False(CarryTradeRecoveryCloseLogic.ShouldDeferSingleLegForceClose(true, false));
+        Assert.False(CarryTradeRecoveryCloseLogic.ShouldDeferSingleLegForceClose(false, true));
+    }
+
+    [Fact]
+    public void CarryTradeRecoveryCloseLogic_MissingSideExchangeResidual()
+    {
+        Assert.True(CarryTradeRecoveryCloseLogic.HasMissingSideExchangeResidual(
+            posLong: 875, posShort: 0, longPortfolioResidual: 0m, shortPortfolioResidual: 1160m));
+        Assert.False(CarryTradeRecoveryCloseLogic.HasMissingSideExchangeResidual(
+            posLong: 875, posShort: 0, longPortfolioResidual: 1160m, shortPortfolioResidual: 0m));
+        Assert.False(CarryTradeRecoveryCloseLogic.HasMissingSideExchangeResidual(
+            posLong: 875, posShort: 876, longPortfolioResidual: 0m, shortPortfolioResidual: 1160m));
+        Assert.True(CarryTradeRecoveryCloseLogic.ShouldBlockClearBothGoneForExchangeResidual(true));
+        Assert.False(CarryTradeRecoveryCloseLogic.ShouldBlockClearBothGoneForExchangeResidual(false));
+    }
+
+    [Fact]
     public void CarryTradeRecoveryCloseLogic_KeepOwnership_ResidualOrFreshBothLegs()
     {
         DateTime now = new DateTime(2026, 7, 14, 3, 55, 11, DateTimeKind.Utc);

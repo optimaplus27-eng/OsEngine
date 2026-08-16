@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.145";
+        public const string Version = "1.6.147";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -46,7 +46,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.134";
+        public const string Version = "1.3.136";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -10565,6 +10565,42 @@ namespace OsEngine.Robots.Arbitrage
         }
 
         /// <summary>
+        /// WAL/OKX 15.08: journal short исчез после Connect batch, PosShort=0, а на бирже
+        /// short остался. Не форсить single-leg close, пока missing-нога не перепривязана.
+        /// </summary>
+        public static bool ShouldDeferSingleLegForceClose(
+            bool wouldForceCloseSingleLeg,
+            bool missingLegReboundFromJournal)
+        {
+            return wouldForceCloseSingleLeg && missingLegReboundFromJournal;
+        }
+
+        /// <summary>
+        /// Missing journal-нога, но PositionsOnBoard ещё ненулевой — закрывать known + flatten residual.
+        /// </summary>
+        public static bool HasMissingSideExchangeResidual(
+            int posLong,
+            int posShort,
+            decimal longPortfolioResidual,
+            decimal shortPortfolioResidual,
+            decimal tolerance = 0m)
+        {
+            bool hasLong = posLong > 0;
+            bool hasShort = posShort > 0;
+            if (hasLong == hasShort)
+            {
+                return false;
+            }
+
+            if (hasLong && !hasShort)
+            {
+                return shortPortfolioResidual > tolerance;
+            }
+
+            return longPortfolioResidual > tolerance;
+        }
+
+        /// <summary>
         /// После CloseAtMarket не сбрасывать ownership, пока journal ещё имеет
         /// Open/Opening/Closing по паре или обе ноги ожидались и close ещё «молодой».
         /// Если journal уже без recoverable ног (обе Done) — grace не нужен: иначе
@@ -10606,6 +10642,28 @@ namespace OsEngine.Robots.Arbitrage
 
             TimeSpan grace = settleGrace ?? TimeSpan.FromSeconds(15);
             return (nowUtc.ToUniversalTime() - closingSinceUtc.ToUniversalTime()) < grace;
+        }
+
+        /// <summary>
+        /// Не сбрасывать ownership / ClearBothGone, пока на любой вкладке бота
+        /// по монете ещё есть portfolio residual (журнал мог потерять ногу).
+        /// </summary>
+        public static bool ShouldBlockClearBothGoneForExchangeResidual(
+            bool coinHasPortfolioResidual)
+        {
+            return coinHasPortfolioResidual;
+        }
+
+        public static string FormatExchangeResidualBlockAlert(
+            string coin,
+            string uniqueComment,
+            decimal longPortfolioResidual,
+            decimal shortPortfolioResidual,
+            string context)
+        {
+            return
+                $"🚨 ORPHAN exchange residual: {coin ?? "?"} comment={uniqueComment ?? "?"} " +
+                $"(long p={longPortfolioResidual:F4}, short p={shortPortfolioResidual:F4}) — {context ?? "block clear"}";
         }
 
         /// <summary>

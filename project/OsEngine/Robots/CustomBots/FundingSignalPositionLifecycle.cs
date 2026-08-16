@@ -332,6 +332,12 @@ namespace OsEngine.Robots.Arbitrage
                         break;
                     }
 
+                    // WAL/OKX 15.08: journal «пуст», а PositionsOnBoard short ещё жив.
+                    if (TryHandleExchangeResidualBeforeClear(pair, "integrity both gone"))
+                    {
+                        break;
+                    }
+
                     if (CarryTradeRecoveryCloseLogic.ShouldArchiveOnIntegrityBothGone(
                             pair.UniqueComment,
                             CarryTradeOpeningInProgressLogic.IsOpeningInProgress(pair),
@@ -1154,6 +1160,11 @@ namespace OsEngine.Robots.Arbitrage
                 // Late-opening race: CloseAtMarket ушёл по одной ноге, вторая ещё не в PositionsAll.
                 // Не снимаем ownership сразу — иначе recovery поднимет сироту.
                 bool journalLiveEmptyTabs = PairHasRecoverableJournalLegs(pair);
+                if (TryHandleExchangeResidualBeforeClear(pair, "close — journal tabs empty"))
+                {
+                    return false;
+                }
+
                 if (CarryTradeRecoveryCloseLogic.ShouldKeepPairOwnershipAfterCloseAttempt(
                         closeOrdersSentOk: true,
                         residualLiveLegsFound: journalLiveEmptyTabs,
@@ -1235,6 +1246,11 @@ namespace OsEngine.Robots.Arbitrage
                 return false;
             }
 
+            if (TryHandleExchangeResidualBeforeClear(pair, "close — journal done"))
+            {
+                return false;
+            }
+
             _bot.OnPairPositionFullyClosed(pair);
             ClearPairOpenState(pair);
             ClearCloseWarn(pair);
@@ -1265,6 +1281,331 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return map;
+        }
+
+        /// <summary>
+        /// Перепривязать пропавшую journal-ногу по UniqueComment (Connect batch / tab reload).
+        /// </summary>
+        public bool TryRebindMissingJournalLegs(CarryTradePair pair)
+        {
+            if (pair == null || string.IsNullOrWhiteSpace(pair.UniqueComment))
+            {
+                return false;
+            }
+
+            bool rebound = false;
+            int beforeLong = pair.PosLong;
+            int beforeShort = pair.PosShort;
+
+            foreach (BotTabSimple tab in SnapshotAllCandidateTabs())
+            {
+                if (tab?.PositionsAll == null)
+                {
+                    continue;
+                }
+
+                foreach (Position pos in CarryTradeJournalSnapshot.SnapshotPositions(tab.PositionsAll))
+                {
+                    if (pos == null || !IsRecoverableJournalPosition(pos))
+                    {
+                        continue;
+                    }
+
+                    if (!CarryTradeJournalLegTabPolicy.MatchesUniqueComment(
+                            pos.SignalTypeOpen,
+                            pair.UniqueComment))
+                    {
+                        continue;
+                    }
+
+                    WireTab(tab);
+                    bool isLong = pos.Direction == Side.Buy;
+                    if (isLong)
+                    {
+                        if (pair.PosLong != pos.Number)
+                        {
+                            pair.PosLong = pos.Number;
+                            rebound = true;
+                        }
+                    }
+                    else if (pair.PosShort != pos.Number)
+                    {
+                        pair.PosShort = pos.Number;
+                        rebound = true;
+                    }
+
+                    pair.HasOpenPosition = true;
+                }
+            }
+
+            if (rebound && (beforeLong != pair.PosLong || beforeShort != pair.PosShort))
+            {
+                _bot.SendBotLog(
+                    $"♻️ {pair.SecurityName}: rebind journal legs comment={pair.UniqueComment} " +
+                    $"(long #{beforeLong}→#{pair.PosLong}, short #{beforeShort}→#{pair.PosShort})",
+                    LogMessageType.System);
+                _bot.Ui.UpdatePairsTable();
+                _bot.SavePairsTable();
+            }
+
+            return rebound && (
+                (beforeLong <= 0 && pair.PosLong > 0) ||
+                (beforeShort <= 0 && pair.PosShort > 0));
+        }
+
+        /// <summary>
+        /// true = clear заблокирован (есть/был exchange residual, идёт flatten).
+        /// </summary>
+        private bool TryHandleExchangeResidualBeforeClear(CarryTradePair pair, string context)
+        {
+            if (pair == null || _bot.UsePaperTrading.ValueBool)
+            {
+                return false;
+            }
+
+            TryGetCoinPortfolioResiduals(pair, out decimal longRes, out decimal shortRes);
+            bool hasResidual = longRes > 0m || shortRes > 0m;
+            if (!CarryTradeRecoveryCloseLogic.ShouldBlockClearBothGoneForExchangeResidual(hasResidual))
+            {
+                return false;
+            }
+
+            _bot.SendBotLog(
+                CarryTradeRecoveryCloseLogic.FormatExchangeResidualBlockAlert(
+                    pair.SecurityName,
+                    pair.UniqueComment,
+                    longRes,
+                    shortRes,
+                    context),
+                LogMessageType.Error);
+
+            if (pair.ClosingSinceUtc == DateTime.MinValue)
+            {
+                pair.ClosingSinceUtc = DateTime.UtcNow;
+            }
+
+            FlattenCoinPortfolioResiduals(pair, longRes, shortRes);
+            return true;
+        }
+
+        public bool HasMissingSideExchangeResidual(CarryTradePair pair)
+        {
+            if (pair == null)
+            {
+                return false;
+            }
+
+            TryGetCoinPortfolioResiduals(pair, out decimal longRes, out decimal shortRes);
+            return CarryTradeRecoveryCloseLogic.HasMissingSideExchangeResidual(
+                pair.PosLong,
+                pair.PosShort,
+                longRes,
+                shortRes);
+        }
+
+        public void TryGetCoinPortfolioResiduals(
+            CarryTradePair pair,
+            out decimal longResidual,
+            out decimal shortResidual)
+        {
+            longResidual = 0m;
+            shortResidual = 0m;
+            if (pair == null || string.IsNullOrWhiteSpace(pair.SecurityName))
+            {
+                return;
+            }
+
+            foreach (BotTabSimple tab in SnapshotAllCandidateTabs())
+            {
+                if (!TabMatchesPairCoin(tab, pair.SecurityName))
+                {
+                    continue;
+                }
+
+                if (TryReadTabPortfolioResidual(tab, isLong: true, out decimal longRes))
+                {
+                    if (longRes > longResidual)
+                    {
+                        longResidual = longRes;
+                    }
+                }
+
+                if (TryReadTabPortfolioResidual(tab, isLong: false, out decimal shortRes))
+                {
+                    if (shortRes > shortResidual)
+                    {
+                        shortResidual = shortRes;
+                    }
+                }
+            }
+        }
+
+        private void FlattenCoinPortfolioResiduals(
+            CarryTradePair pair,
+            decimal longResidual,
+            decimal shortResidual)
+        {
+            if (pair == null)
+            {
+                return;
+            }
+
+            foreach (BotTabSimple tab in SnapshotAllCandidateTabs())
+            {
+                if (!TabMatchesPairCoin(tab, pair.SecurityName))
+                {
+                    continue;
+                }
+
+                if (!tab.IsConnected)
+                {
+                    _connections.ForceReconnectTab(tab);
+                    continue;
+                }
+
+                if (TryReadTabPortfolioResidual(tab, isLong: true, out decimal longRes) && longRes > 0m)
+                {
+                    FlattenTabPortfolioExposure(tab, openingDirection: Side.Buy, longRes, pair);
+                }
+
+                if (TryReadTabPortfolioResidual(tab, isLong: false, out decimal shortRes) && shortRes > 0m)
+                {
+                    FlattenTabPortfolioExposure(tab, openingDirection: Side.Sell, shortRes, pair);
+                }
+            }
+        }
+
+        private void FlattenTabPortfolioExposure(
+            BotTabSimple tab,
+            Side openingDirection,
+            decimal volume,
+            CarryTradePair pair)
+        {
+            if (tab == null || volume <= 0m)
+            {
+                return;
+            }
+
+            const string signal = "CarryTradeExchangeResidualFlatten";
+            try
+            {
+                if (openingDirection == Side.Buy)
+                {
+                    tab.SellAtMarket(volume, signal);
+                }
+                else
+                {
+                    tab.BuyAtMarket(volume, signal);
+                }
+
+                _bot.SendBotLog(
+                    $"🧹 {pair?.SecurityName ?? "?"}: exchange residual flatten " +
+                    $"{(openingDirection == Side.Buy ? "long" : "short")} vol={volume:F4} " +
+                    $"on {tab.Connector?.SecurityName ?? "?"} ({signal})",
+                    LogMessageType.Error);
+            }
+            catch (Exception ex)
+            {
+                _bot.SendBotLog(
+                    $"⚠️ {pair?.SecurityName ?? "?"}: residual flatten fail on " +
+                    $"{tab.Connector?.SecurityName ?? "?"}: {ex.Message}",
+                    LogMessageType.Error);
+            }
+        }
+
+        private bool TabMatchesPairCoin(BotTabSimple tab, string coin)
+        {
+            if (tab == null || string.IsNullOrWhiteSpace(coin))
+            {
+                return false;
+            }
+
+            string securityName = tab.Security?.Name;
+            if (string.IsNullOrWhiteSpace(securityName))
+            {
+                securityName = tab.Connector?.SecurityName;
+            }
+
+            if (string.IsNullOrWhiteSpace(securityName))
+            {
+                return false;
+            }
+
+            string suffixes = _bot.SuffixesToStrip?.ValueString ?? string.Empty;
+            return ExchangeSymbolTemplate.SecurityMatchesCoin(
+                securityName,
+                coin.Trim(),
+                example: string.Empty,
+                suffixesToStrip: suffixes);
+        }
+
+        private static bool TryReadTabPortfolioResidual(BotTabSimple tab, bool isLong, out decimal residual)
+        {
+            residual = 0m;
+            if (tab == null)
+            {
+                return false;
+            }
+
+            string securityName = tab.Security?.Name;
+            if (string.IsNullOrWhiteSpace(securityName))
+            {
+                securityName = tab.Connector?.SecurityName;
+            }
+
+            var rows = new List<PortfolioLegBoardRow>();
+            if (tab.PositionsOnBoard != null)
+            {
+                foreach (PositionOnBoard pob in tab.PositionsOnBoard)
+                {
+                    if (pob == null)
+                    {
+                        continue;
+                    }
+
+                    rows.Add(new PortfolioLegBoardRow
+                    {
+                        SecurityNameCode = pob.SecurityNameCode ?? string.Empty,
+                        ValueCurrent = pob.ValueCurrent
+                    });
+                }
+            }
+
+            if (rows.Count > 0)
+            {
+                residual = CarryTradeOpeningRollbackLogic.ReadPortfolioResidualVolume(
+                    rows, isLong, securityName);
+                return true;
+            }
+
+            if (tab.Portfolio == null || string.IsNullOrWhiteSpace(securityName))
+            {
+                return false;
+            }
+
+            List<PositionOnBoard> all = tab.Portfolio.GetPositionOnBoard();
+            if (all == null || all.Count == 0)
+            {
+                return false;
+            }
+
+            foreach (PositionOnBoard pob in all)
+            {
+                if (pob == null)
+                {
+                    continue;
+                }
+
+                rows.Add(new PortfolioLegBoardRow
+                {
+                    SecurityNameCode = pob.SecurityNameCode ?? string.Empty,
+                    ValueCurrent = pob.ValueCurrent
+                });
+            }
+
+            residual = CarryTradeOpeningRollbackLogic.ReadPortfolioResidualVolume(
+                rows, isLong, securityName);
+            return true;
         }
 
         private bool CloseTabPositions(BotTabSimple tab, CarryTradePair pair, List<Position> positions, bool forceClose)
@@ -1532,6 +1873,15 @@ namespace OsEngine.Robots.Arbitrage
             lock (_bot.Sync)
             {
                 pairsSnapshot = _shared.TradePairs.Where(p => p != null).ToList();
+            }
+
+            // WAL/OKX: сначала вернуть пропавшую journal-ногу на recovery-пару.
+            foreach (CarryTradePair pair in pairsSnapshot)
+            {
+                if (pair != null && pair.IsRecoveryOnly)
+                {
+                    TryRebindMissingJournalLegs(pair);
+                }
             }
 
             bool deferRecovery = false;

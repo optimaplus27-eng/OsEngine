@@ -140,9 +140,21 @@ namespace OsEngine.Robots.Arbitrage
                     pair.PosLong,
                     pair.PosShort))
             {
-                reason = "recovery single-leg orphan";
+                if (PositionLifecycle.TryRebindMissingJournalLegs(pair) &&
+                    CarryTradeRecoveryCloseLogic.ShouldDeferSingleLegForceClose(
+                        wouldForceCloseSingleLeg: true,
+                        missingLegReboundFromJournal: true))
+                {
+                    return false;
+                }
+
+                bool exchangeResidual = PositionLifecycle.HasMissingSideExchangeResidual(pair);
+                reason = exchangeResidual
+                    ? "recovery single-leg orphan + exchange residual"
+                    : "recovery single-leg orphan";
                 SendBotLog(
-                    $"🛑 {pair.SecurityName}: форс-закрытие сироты recovery",
+                    $"🛑 {pair.SecurityName}: форс-закрытие сироты recovery" +
+                    (exchangeResidual ? " + exchange residual" : string.Empty),
                     LogMessageType.System);
                 return true;
             }
