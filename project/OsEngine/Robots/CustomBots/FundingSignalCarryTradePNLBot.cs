@@ -16,6 +16,7 @@
  * v1.3.137: flatten residual — CloseAtMarket / reduceOnly по фактическому слоту, без открытия второй стороны.
  * v1.3.138: flatten hybrid — journal + один слот limit chase 20s, иначе market reduceOnly.
  * v1.3.139: emergency leftover — pin dual-side / flatten-signal вкладок, market reduceOnly без UniqueComment.
+ * v1.3.140: journal leftover при PositionsOnBoard=0 — DeletePosition, без ордера на биржу.
  */
 using System;
 using System.Collections.Generic;

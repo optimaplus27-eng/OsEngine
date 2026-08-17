@@ -18,21 +18,21 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.150", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.151", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.139", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.140", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
     [Fact]
     public void BasisBotVersion_IsSet()
     {
-        Assert.Equal("1.0.2", FundingSignalBasisBotVersion.Version);
+        Assert.Equal("1.0.4", FundingSignalBasisBotVersion.Version);
         Assert.Equal("FundingSignalBasisSpreadBot", FundingSignalBasisBotVersion.BotName);
     }
 
@@ -65,6 +65,12 @@ public class FundingSignalCarryTradeSupportTests
             askLong: 100m, bidShort: 300m, minBasisPct: 0.15m, maxSanityPct: 8m,
             out _, out string garbage));
         Assert.Contains("garbage", garbage, StringComparison.OrdinalIgnoreCase);
+
+        // v1.0.4 Sanity 2%: ~2.96% COW-like spread is garbage.
+        Assert.False(CarryTradeBasisSpreadLogic.ShouldEnterBasis(
+            askLong: 100m, bidShort: 103m, minBasisPct: 0.50m, maxSanityPct: 2m,
+            out _, out string tightGarbage));
+        Assert.Contains("garbage", tightGarbage, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -183,7 +189,95 @@ public class FundingSignalCarryTradeSupportTests
         Assert.Equal("BasisHardTimeStop", CarryTradeBasisSpreadLogic.ClassifyBasisExitKind(
             "basis hard time-stop hold=180m ≥ 180m"));
         Assert.Equal("BasisStop", CarryTradeBasisSpreadLogic.ClassifyBasisExitKind(
-            "basis stop |1.600|% ≥ 1.500%"));
+            "basis stop -1.600% ≤ -1.500%"));
+    }
+
+    [Fact]
+    public void BasisSpread_ShouldClose_FavorableWideIsNotAbsStop()
+    {
+        Assert.False(CarryTradeBasisSpreadLogic.ShouldCloseBasisPosition(
+            signedBasisPctNow: 2.2m,
+            exitBasisPct: 0.05m,
+            pnlTradingUsdt: -0.05m,
+            minTradingProfitUsdt: 0.04m,
+            holdMinutes: 1m,
+            maxHoldMinutes: 45m,
+            stopAbsBasisPct: 1.5m,
+            out _,
+            hardMaxHoldMinutes: 180m));
+    }
+
+    [Fact]
+    public void BasisSpread_ShouldClose_AdverseSignedStop()
+    {
+        Assert.True(CarryTradeBasisSpreadLogic.ShouldCloseBasisPosition(
+            signedBasisPctNow: -1.6m,
+            exitBasisPct: 0.05m,
+            pnlTradingUsdt: 0.02m,
+            minTradingProfitUsdt: 0.04m,
+            holdMinutes: 1m,
+            maxHoldMinutes: 45m,
+            stopAbsBasisPct: 1.5m,
+            out string reason,
+            hardMaxHoldMinutes: 180m));
+        Assert.Contains("basis stop", reason, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("|", reason);
+    }
+
+    [Fact]
+    public void BasisSpread_ShouldEnter_SkipsAlreadyInStopZone()
+    {
+        // ask 100 / bid 101.6 → signed ≈ 1.587% ≥ Stop Abs 1.5%
+        Assert.False(CarryTradeBasisSpreadLogic.ShouldEnterBasis(
+            askLong: 100m,
+            bidShort: 101.6m,
+            minBasisPct: 0.50m,
+            maxSanityPct: 5m,
+            out decimal signedWide,
+            out string block,
+            stopAbsBasisPct: 1.5m));
+        Assert.True(signedWide >= 1.5m);
+        Assert.Contains("Stop Abs", block, StringComparison.OrdinalIgnoreCase);
+
+        Assert.True(CarryTradeBasisSpreadLogic.ShouldEnterBasis(
+            askLong: 100m,
+            bidShort: 100.8m,
+            minBasisPct: 0.50m,
+            maxSanityPct: 5m,
+            out decimal signedOk,
+            out _,
+            stopAbsBasisPct: 1.5m));
+        Assert.True(signedOk >= 0.50m);
+        Assert.True(signedOk < 1.5m);
+    }
+
+    [Fact]
+    public void BasisSpread_ShouldClose_UnknownPnlDoesNotConvergeOrSoftStop()
+    {
+        Assert.False(CarryTradeBasisSpreadLogic.ShouldCloseBasisPosition(
+            signedBasisPctNow: 0.00m,
+            exitBasisPct: 0.05m,
+            pnlTradingUsdt: 0m,
+            minTradingProfitUsdt: 0.04m,
+            holdMinutes: 51m,
+            maxHoldMinutes: 45m,
+            stopAbsBasisPct: 1.5m,
+            out _,
+            hardMaxHoldMinutes: 180m,
+            pnlKnown: false));
+
+        Assert.True(CarryTradeBasisSpreadLogic.ShouldCloseBasisPosition(
+            signedBasisPctNow: 0.00m,
+            exitBasisPct: 0.05m,
+            pnlTradingUsdt: 0m,
+            minTradingProfitUsdt: 0.04m,
+            holdMinutes: 51m,
+            maxHoldMinutes: 45m,
+            stopAbsBasisPct: 1.5m,
+            out string knownReason,
+            hardMaxHoldMinutes: 180m,
+            pnlKnown: true));
+        Assert.Contains("converged", knownReason, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -7564,6 +7658,16 @@ public class FundingSignalCarryTradeSupportTests
             true, 50m, "ManualOpen"));
         Assert.False(CarryTradeEmergencySameExchangeFlattenLogic.IsNonCarryLiveLeg(
             true, 50m, "ALICE_20260816_120000000_1"));
+
+        flattenAny = false;
+        buy = false;
+        sell = false;
+        CarryTradeEmergencySameExchangeFlattenLogic.AccumulateTabFlags(
+            true, true, 0m, CarryTradeResidualFlattenLogic.ExchangeResidualFlattenSignal,
+            ref flattenAny, ref buy, ref sell);
+        Assert.True(flattenAny);
+        Assert.False(buy);
+        Assert.True(CarryTradeEmergencySameExchangeFlattenLogic.ShouldEmergencyFlattenTab(flattenAny, buy, sell));
     }
 
     [Fact]
@@ -7578,6 +7682,27 @@ public class FundingSignalCarryTradeSupportTests
 
         Assert.False(CarryTradeResidualFlattenLogic.ShouldUseFlattenLimitChase(
             true, 100m, hasMatchingJournalPosition: true, bothSlotsOnSameTab: true));
+    }
+
+    [Fact]
+    public void EmergencySameExchangeFlatten_FlatBoardDeletesJournalGhostNotOrder()
+    {
+        Assert.Equal(
+            CarryTradeEmergencySameExchangeFlattenLogic.EmergencyJournalAction.LocalDeleteJournalGhost,
+            CarryTradeEmergencySameExchangeFlattenLogic.ResolveJournalAction(
+                boardReadOk: true, longBoardResidual: 0m, shortBoardResidual: 0m, isLiveLeftover: true));
+        Assert.Equal(
+            CarryTradeEmergencySameExchangeFlattenLogic.EmergencyJournalAction.ExchangeReduceOnly,
+            CarryTradeEmergencySameExchangeFlattenLogic.ResolveJournalAction(
+                boardReadOk: true, longBoardResidual: 100m, shortBoardResidual: 0m, isLiveLeftover: true));
+        Assert.Equal(
+            CarryTradeEmergencySameExchangeFlattenLogic.EmergencyJournalAction.Skip,
+            CarryTradeEmergencySameExchangeFlattenLogic.ResolveJournalAction(
+                boardReadOk: false, longBoardResidual: 0m, shortBoardResidual: 0m, isLiveLeftover: true));
+        Assert.Equal(
+            CarryTradeEmergencySameExchangeFlattenLogic.EmergencyJournalAction.Skip,
+            CarryTradeEmergencySameExchangeFlattenLogic.ResolveJournalAction(
+                boardReadOk: true, longBoardResidual: 0m, shortBoardResidual: 0m, isLiveLeftover: false));
     }
 
     [Fact]

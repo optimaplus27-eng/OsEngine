@@ -1709,6 +1709,37 @@ namespace OsEngine.Robots.Arbitrage
                     continue;
                 }
 
+                bool longOk = TryReadTabPortfolioResidual(tab, isLong: true, out decimal longRes);
+                bool shortOk = TryReadTabPortfolioResidual(tab, isLong: false, out decimal shortRes);
+                CarryTradeEmergencySameExchangeFlattenLogic.EmergencyJournalAction action =
+                    CarryTradeEmergencySameExchangeFlattenLogic.ResolveJournalAction(
+                        boardReadOk: longOk && shortOk,
+                        longBoardResidual: longRes,
+                        shortBoardResidual: shortRes,
+                        isLiveLeftover: true);
+
+                if (action == CarryTradeEmergencySameExchangeFlattenLogic.EmergencyJournalAction.LocalDeleteJournalGhost)
+                {
+                    if (!tab.IsConnected)
+                    {
+                        _connections.ForceReconnectTab(tab);
+                        continue;
+                    }
+
+                    DeleteEmergencyJournalGhosts(tab);
+                    continue;
+                }
+
+                if (action != CarryTradeEmergencySameExchangeFlattenLogic.EmergencyJournalAction.ExchangeReduceOnly)
+                {
+                    if (!CarryTradeOrphanForceCloseLogic.CanSubmitCloseOrder(tab.IsConnected))
+                    {
+                        _connections.ForceReconnectTab(tab);
+                    }
+
+                    continue;
+                }
+
                 if (!CarryTradeOrphanForceCloseLogic.CanSubmitCloseOrder(tab.IsConnected))
                 {
                     _connections.ForceReconnectTab(tab);
@@ -1724,6 +1755,75 @@ namespace OsEngine.Robots.Arbitrage
             }
         }
 
+        private void DeleteEmergencyJournalGhosts(BotTabSimple tab)
+        {
+            if (tab?._journal == null || tab.PositionsAll == null)
+            {
+                return;
+            }
+
+            string coin = tab.Connector?.SecurityName ?? "?";
+            string key = $"{coin}|{tab.TabName}|journal-ghost";
+            DateTime now = DateTime.UtcNow;
+            bool logOnce = true;
+            if (_lastForceCloseAttempt.TryGetValue(key, out DateTime last)
+                && (now - last) < CarryTradeOrphanForceCloseLogic.OnlineForceAttemptThrottle)
+            {
+                logOnce = false;
+            }
+            else
+            {
+                _lastForceCloseAttempt[key] = now;
+            }
+
+            int deleted = 0;
+            foreach (Position pos in CarryTradeJournalSnapshot.SnapshotPositions(tab.PositionsAll))
+            {
+                if (pos == null
+                    || CarryTradeSignalComment.IsCarryTradeOpenSignal(pos.SignalTypeOpen)
+                    || !CarryTradeResidualFlattenLogic.IsLiveJournalState((int)pos.State))
+                {
+                    continue;
+                }
+
+                tab._journal.DeletePosition(pos);
+                deleted++;
+            }
+
+            if (logOnce && deleted > 0)
+            {
+                _bot.SendBotLog(
+                    $"🧹 {coin}: journal leftover без PositionsOnBoard — удалено {deleted} фейковых ног, ордер не слали",
+                    LogMessageType.System);
+            }
+        }
+
+        private void DeleteEmergencyJournalGhostsOnSlot(BotTabSimple tab, bool residualIsLong)
+        {
+            if (tab?._journal == null || tab.PositionsAll == null)
+            {
+                return;
+            }
+
+            foreach (Position pos in CarryTradeJournalSnapshot.SnapshotPositions(tab.PositionsAll))
+            {
+                if (pos == null
+                    || CarryTradeSignalComment.IsCarryTradeOpenSignal(pos.SignalTypeOpen)
+                    || !CarryTradeResidualFlattenLogic.IsLiveJournalState((int)pos.State))
+                {
+                    continue;
+                }
+
+                bool isBuy = pos.Direction == Side.Buy;
+                if (residualIsLong != isBuy)
+                {
+                    continue;
+                }
+
+                tab._journal.DeletePosition(pos);
+            }
+        }
+
         private void FlattenEmergencyTab(BotTabSimple tab)
         {
             string coin = tab?.Connector?.SecurityName ?? "?";
@@ -1733,6 +1833,13 @@ namespace OsEngine.Robots.Arbitrage
 
         private void FlattenEmergencySlot(BotTabSimple tab, bool residualIsLong, string coin)
         {
+            TryReadTabPortfolioResidual(tab, residualIsLong, out decimal board);
+            if (board <= 0m)
+            {
+                DeleteEmergencyJournalGhostsOnSlot(tab, residualIsLong);
+                return;
+            }
+
             List<Position> matching = CollectMatchingResidualJournalPositions(
                 tab, residualIsLong, skipCarryUniqueComment: true);
             decimal journalVol = 0m;
@@ -1745,7 +1852,6 @@ namespace OsEngine.Robots.Arbitrage
                 }
             }
 
-            TryReadTabPortfolioResidual(tab, residualIsLong, out decimal board);
             decimal volume = CarryTradeEmergencySameExchangeFlattenLogic.ResolveEmergencyCloseVolume(
                 journalVol,
                 board,

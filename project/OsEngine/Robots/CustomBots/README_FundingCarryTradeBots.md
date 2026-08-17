@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.10`, **Executor PNL `v1.3.139`** (CarryTradeCore `v1.6.150`), FundingSignals `v1.3.3`, **Smart Money Scanner `v1.4.5` / Executor `v1.7.4`**, **PumpDump Scanner `v0.4.5`**, **ManagerBot `v1.0.8`**. MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.10`, **Executor PNL `v1.3.140`** (CarryTradeCore `v1.6.151`), FundingSignals `v1.3.3`, **Smart Money Scanner `v1.4.5` / Executor `v1.7.4`**, **PumpDump Scanner `v0.4.5`**, **ManagerBot `v1.0.8`**. MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -230,14 +230,14 @@ timestamp_utc;exchange;balance_usd
 | **Max Entry Price Spread %** | 0.1–20 (по умолч. **1.5**) | Порог спреда цены ног: `|askLong − bidShort| / mid × 100`; действует только при включённом фильтре |
 | **Basis Shadow Log** | вкл. (default On) | При блоке Max Entry Price Spread писать skip + counterfactual (price-orient net) в `Engine/Log/BasisShadow/basis_shadow.csv` (E→C Phase 0) |
 | **Basis Shadow Max Sanity %** | 1–50 (default **8**) | Помечать garbage basis (разные инструменты и т.п.), если \|spread\| выше порога |
-| **FundingSignalBasisSpreadBot** | отдельный бот **v1.0.2** | Зеркало PricePNL: long дешёвая / short дорогая; edge = basis − fees ± funding; **paper first**. Exit: TP / converge@PnL≥0 / soft hold flat+ / hard hold. CSV: `TradeHistory/basis_trades.csv` |
+| **FundingSignalBasisSpreadBot** | отдельный бот **v1.0.4** | Зеркало PricePNL: long дешёвая / short дорогая; edge = basis − fees ± funding; **paper first**. Exit: TP / converge@известный PnL≥0 / soft hold flat+ / **adverse signed stop** / hard hold. CSV: `TradeHistory/basis_trades.csv` |
 
 **BasisSpread v1.0.2 calibration (2026-08-12, paper N≈135 WR 16.7% → retune):**
 
 | Параметр | Было | Стало | Зачем |
 |----------|------|-------|-------|
 | Basis Min Entry % | 0.20 | **0.50** | thin edge &lt; fees |
-| Basis Max Sanity % | 8 | **5** | меньше garbage |
+| Basis Max Sanity % | 8 | **2** (было 5 в v1.0.2) | меньше garbage (COW 2–5%) |
 | Basis Exit % | 0.08 | **0.05** | tighter converge |
 | Basis Stop Abs % | 2.0 | **1.5** | быстрее резать расширение |
 | Basis Max Hold (min) | 60 (всегда) | **45 soft (только PnL≥0)** | time-stop кристаллизовал −4 USDT |
@@ -247,6 +247,10 @@ timestamp_utc;exchange;balance_usd
 | Coin Reentry (min) | 120 | **180** | меньше churn |
 
 Логика: converge и soft time-stop **не** закрывают при `trading PnL &lt; 0` (основной paper bleed). Live — только после paper WR/PF gate.
+
+**BasisSpread v1.0.4 (2026-08-17):** Sanity **2%**. `Allow Best PNL With Open Position=Off`, Max Best-PNL Entries=1 — MaxCoin/24h=1 не обходится extra-входами. Batch/relaxed open проверяют cooldown+24h cap.
+
+**BasisSpread v1.0.3 (2026-08-17):** стоп — `signed ≤ −StopAbs`, не `|basis| ≥ StopAbs` (ложные instant-stop на wide favorable, COW). Вход skip, если signed уже ≥ StopAbs. Converge/soft-hold только при **известном** trading PnL (нет bid/ask ноги → не закрывать как flat 0). ATR/SM DynamicStop не переносился.
 
 **Score (0–15):** PNL после комиссий (0–5, выше PNL → ниже score) + spread цены ног (0–5) + ликвидность стакана (0 или 15). Ликвидность — объём в `MarketDepth` до цены с **Slippage %** vs `GetVolume()`. При равном PNL/spread/score — tie-breaker по CSV `liquidity_score` (v1.6.82).
 
@@ -816,11 +820,19 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.10** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.150** |
-| FundingSignalCarryTradePNLBot | **1.3.139** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.151** |
+| FundingSignalCarryTradePNLBot | **1.3.140** |
 | FundingSignalsService | **1.3.2** |
 | SmartMoneyDivergenceScannerBot / ExecutorBot | **1.4.2 / 1.7.4** |
 | Microsoft.Playwright | 1.50.0 |
+
+### Carry v1.6.151 / PNL v1.3.140 (2026-08-17) — Journal leftover без биржевого слота
+
+После flatten 16–17.08 журнал держал `Opening` + `Fail` (vol=0) при пустом `PositionsOnBoard`. `CloseAtMarket` на фейк слать нельзя.
+
+**Защита:** board прочитан и оба слота 0 → `DeletePosition` leftover (не UniqueComment), ордер не отправляем. Board > 0 — по-прежнему market reduceOnly. Board не прочитан / offline — reconnect, journal не трогаем.
+
+> **Память:** без новых Dictionary/таймеров. Throttle ghost-log — `_lastForceCloseAttempt`. **Проверка памяти: чисто.**
 
 ### Carry v1.6.150 / PNL v1.3.139 (2026-08-17) — Emergency same-exchange leftover flatten
 

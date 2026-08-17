@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.150";
+        public const string Version = "1.6.151";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -46,7 +46,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.139";
+        public const string Version = "1.3.140";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -8747,14 +8747,14 @@ namespace OsEngine.Robots.Arbitrage
             ref bool nonCarryBuy,
             ref bool nonCarrySell)
         {
+            if (isLive && IsFlattenOpenSignal(signalTypeOpen))
+            {
+                flattenAny = true;
+            }
+
             if (!IsNonCarryLiveLeg(isLive, openVolume, signalTypeOpen))
             {
                 return;
-            }
-
-            if (IsFlattenOpenSignal(signalTypeOpen))
-            {
-                flattenAny = true;
             }
 
             if (isBuy)
@@ -8772,6 +8772,41 @@ namespace OsEngine.Robots.Arbitrage
             bool nonCarryBuy,
             bool nonCarrySell) =>
             flattenAny || (nonCarryBuy && nonCarrySell);
+
+        public enum EmergencyJournalAction
+        {
+            Skip = 0,
+            ExchangeReduceOnly = 1,
+            LocalDeleteJournalGhost = 2
+        }
+
+        /// <summary>
+        /// Board прочитан и нулевой — journal leftover фейковый, ордер на биржу не слать.
+        /// Board не прочитан — не удалять journal (мог остаться слот).
+        /// </summary>
+        public static EmergencyJournalAction ResolveJournalAction(
+            bool boardReadOk,
+            decimal longBoardResidual,
+            decimal shortBoardResidual,
+            bool isLiveLeftover)
+        {
+            if (!isLiveLeftover)
+            {
+                return EmergencyJournalAction.Skip;
+            }
+
+            if (!boardReadOk)
+            {
+                return EmergencyJournalAction.Skip;
+            }
+
+            if (longBoardResidual > 0m || shortBoardResidual > 0m)
+            {
+                return EmergencyJournalAction.ExchangeReduceOnly;
+            }
+
+            return EmergencyJournalAction.LocalDeleteJournalGhost;
+        }
 
         public static decimal ResolveEmergencyCloseVolume(
             decimal nonCarryJournalVolume,
