@@ -1,9 +1,10 @@
 FundingSignalCarryTradeBot (CarryTradeCore)
-Version: 1.6.149
+Version: 1.6.150
 Platform: OsEngine 2.0.1.8
 Date: 2026-08-17
 
 Base bot: FundingSignalCarryTradeBot
+Changes: v1.6.150 — Emergency same-exchange leftover flatten: pin вкладок с flatten-signal / dual non-carry Buy+Sell; market reduceOnly оба слота без UniqueComment и без recovery-пары; journal-both = both slots (не limit chase); open-guard той же монеты. [Проверка памяти: чисто — без новых коллекций/таймеров; pin/scan per-tick journal; throttle через существующий _lastForceCloseAttempt.]
 Changes: v1.6.149 — Flatten hybrid: journal + один слот → SubmitCloseOrder limit chase 20s (не 90s); оба слота / нет journal → CloseAtMarket reduceOnly. [Проверка памяти: чисто — без новых коллекций/таймеров/подписок; ключи в существующих _limitCloseSinceUtc/_lastCloseRepriceUtc/_lastForceCloseAttempt (prune 10м); per-call List не удерживаются.]
 Changes: v1.6.148 — Flatten exchange residual: CloseAtMarket / reduceOnly по фактическому hedge-слоту; без BuyAtMarket/SellAtMarket (open второй стороны). Journal CloseAtMarket, иначе synthetic Close (PositionConditionType.Close). [Проверка памяти: чисто — без новых коллекций/таймеров; throttle через существующий _lastForceCloseAttempt.]
 Changes: v1.6.147 — ComparePositionsModule orphan detect: robots=0 + portfolio≠0 → Error log + User (Telegram); orphan-only scan без галочки; delay sec×1000; User throttle 15м. [Проверка памяти: +1 Dictionary throttle на ComparePositionsModule (prune age 2h); carry side без новых коллекций/таймеров.]

@@ -15,6 +15,7 @@
  * v1.3.136: ComparePositionsModule orphan → Error log + User (Telegram).
  * v1.3.137: flatten residual — CloseAtMarket / reduceOnly по фактическому слоту, без открытия второй стороны.
  * v1.3.138: flatten hybrid — journal + один слот limit chase 20s, иначе market reduceOnly.
+ * v1.3.139: emergency leftover — pin dual-side / flatten-signal вкладок, market reduceOnly без UniqueComment.
  */
 using System;
 using System.Collections.Generic;

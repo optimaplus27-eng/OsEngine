@@ -893,6 +893,32 @@ namespace OsEngine.Robots.Arbitrage
         }
 
         /// <summary>
+        /// Leftover long+short / flatten-signal на вкладке той же монеты — не UniqueComment, не recovery-пара.
+        /// </summary>
+        public bool HasEmergencySameExchangeLeftoverForCoin(string coin)
+        {
+            if (string.IsNullOrWhiteSpace(coin))
+            {
+                return false;
+            }
+
+            foreach (BotTabSimple tab in SnapshotAllCandidateTabs())
+            {
+                if (!TabMatchesPairCoin(tab, coin))
+                {
+                    continue;
+                }
+
+                if (TabLooksLikeEmergencySameExchange(tab))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>
         /// После рестарта OsEngine: подхватить открытые carry-ноги из journal и восстановить CarryTradePair,
         /// чтобы OrphanSweep не закрывал их как сирот.
         /// </summary>
@@ -1501,7 +1527,8 @@ namespace OsEngine.Robots.Arbitrage
             decimal volume,
             string signalType,
             string coinForLog,
-            bool throttle)
+            bool throttle,
+            bool emergencyNonCarryOnly = false)
         {
             if (tab == null || volume <= 0m)
             {
@@ -1525,8 +1552,17 @@ namespace OsEngine.Robots.Arbitrage
 
             TryReadTabPortfolioResidual(tab, isLong: true, out decimal longRes);
             TryReadTabPortfolioResidual(tab, isLong: false, out decimal shortRes);
-            bool bothSlots = CarryTradeResidualFlattenLogic.BothSlotsHaveResidual(longRes, shortRes);
-            List<Position> matching = CollectMatchingResidualJournalPositions(tab, residualIsLong);
+            List<Position> matchingLong = CollectMatchingResidualJournalPositions(
+                tab, residualIsLong: true, skipCarryUniqueComment: emergencyNonCarryOnly);
+            List<Position> matchingShort = CollectMatchingResidualJournalPositions(
+                tab, residualIsLong: false, skipCarryUniqueComment: emergencyNonCarryOnly);
+            bool bothSlots = emergencyNonCarryOnly
+                || CarryTradeResidualFlattenLogic.BothSlotsOnSameTab(
+                    longRes,
+                    shortRes,
+                    journalLong: matchingLong.Count > 0,
+                    journalShort: matchingShort.Count > 0);
+            List<Position> matching = residualIsLong ? matchingLong : matchingShort;
             bool useLimitChase = CarryTradeResidualFlattenLogic.ShouldUseFlattenLimitChase(
                 tabConnected: true,
                 residualVolume: volume,
@@ -1656,9 +1692,150 @@ namespace OsEngine.Robots.Arbitrage
             }
         }
 
+        /// <summary>
+        /// Аварийный leftover: long+short / flatten-signal на одной вкладке. Market reduceOnly, без recovery-пары.
+        /// </summary>
+        public void SweepEmergencySameExchangeResiduals()
+        {
+            if (_shared.IsDisposed || _bot.UsePaperTrading.ValueBool)
+            {
+                return;
+            }
+
+            foreach (BotTabSimple tab in SnapshotAllCandidateTabs())
+            {
+                if (!TabLooksLikeEmergencySameExchange(tab))
+                {
+                    continue;
+                }
+
+                if (!CarryTradeOrphanForceCloseLogic.CanSubmitCloseOrder(tab.IsConnected))
+                {
+                    _connections.ForceReconnectTab(tab);
+                    continue;
+                }
+
+                if (tab.PriceBestAsk <= 0m && tab.PriceBestBid <= 0m)
+                {
+                    continue;
+                }
+
+                FlattenEmergencyTab(tab);
+            }
+        }
+
+        private void FlattenEmergencyTab(BotTabSimple tab)
+        {
+            string coin = tab?.Connector?.SecurityName ?? "?";
+            FlattenEmergencySlot(tab, residualIsLong: true, coin);
+            FlattenEmergencySlot(tab, residualIsLong: false, coin);
+        }
+
+        private void FlattenEmergencySlot(BotTabSimple tab, bool residualIsLong, string coin)
+        {
+            List<Position> matching = CollectMatchingResidualJournalPositions(
+                tab, residualIsLong, skipCarryUniqueComment: true);
+            decimal journalVol = 0m;
+            for (int i = 0; i < matching.Count; i++)
+            {
+                Position pos = matching[i];
+                if (pos != null && pos.OpenVolume > 0m)
+                {
+                    journalVol += pos.OpenVolume;
+                }
+            }
+
+            TryReadTabPortfolioResidual(tab, residualIsLong, out decimal board);
+            decimal volume = CarryTradeEmergencySameExchangeFlattenLogic.ResolveEmergencyCloseVolume(
+                journalVol,
+                board,
+                hasOwnedCarryLegOnSameSlot: TabHasOwnedCarryOnSlot(tab, residualIsLong));
+            if (volume <= 0m)
+            {
+                return;
+            }
+
+            FlattenExchangeResidualReduceOnly(
+                tab,
+                residualIsLong,
+                volume,
+                CarryTradeResidualFlattenLogic.ExchangeResidualFlattenSignal,
+                coin,
+                throttle: true,
+                emergencyNonCarryOnly: true);
+        }
+
+        private static bool TabLooksLikeEmergencySameExchange(BotTabSimple tab)
+        {
+            if (tab?.PositionsAll == null)
+            {
+                return false;
+            }
+
+            bool flattenAny = false;
+            bool nonCarryBuy = false;
+            bool nonCarrySell = false;
+            try
+            {
+                foreach (Position pos in CarryTradeJournalSnapshot.SnapshotPositions(tab.PositionsAll))
+                {
+                    if (pos == null)
+                    {
+                        continue;
+                    }
+
+                    CarryTradeEmergencySameExchangeFlattenLogic.AccumulateTabFlags(
+                        isLive: CarryTradeResidualFlattenLogic.IsLiveJournalState((int)pos.State),
+                        isBuy: pos.Direction == Side.Buy,
+                        openVolume: pos.OpenVolume,
+                        signalTypeOpen: pos.SignalTypeOpen,
+                        ref flattenAny,
+                        ref nonCarryBuy,
+                        ref nonCarrySell);
+                }
+            }
+            catch (InvalidOperationException)
+            {
+                return false;
+            }
+
+            return CarryTradeEmergencySameExchangeFlattenLogic.ShouldEmergencyFlattenTab(
+                flattenAny,
+                nonCarryBuy,
+                nonCarrySell);
+        }
+
+        private static bool TabHasOwnedCarryOnSlot(BotTabSimple tab, bool residualIsLong)
+        {
+            if (tab?.PositionsAll == null)
+            {
+                return false;
+            }
+
+            foreach (Position pos in CarryTradeJournalSnapshot.SnapshotPositions(tab.PositionsAll))
+            {
+                if (pos == null || !CarryTradeSignalComment.IsCarryTradeOpenSignal(pos.SignalTypeOpen))
+                {
+                    continue;
+                }
+
+                if (CarryTradeResidualFlattenLogic.JournalPositionMatchesResidualSlot(
+                        residualIsLong,
+                        positionIsBuy: pos.Direction == Side.Buy,
+                        openVolume: pos.OpenVolume,
+                        stateCode: (int)pos.State))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
         private static List<Position> CollectMatchingResidualJournalPositions(
             BotTabSimple tab,
-            bool residualIsLong)
+            bool residualIsLong,
+            bool skipCarryUniqueComment = false)
         {
             var matching = new List<Position>();
             if (tab?.PositionsAll == null)
@@ -1669,6 +1846,12 @@ namespace OsEngine.Robots.Arbitrage
             foreach (Position pos in CarryTradeJournalSnapshot.SnapshotPositions(tab.PositionsAll))
             {
                 if (pos == null)
+                {
+                    continue;
+                }
+
+                if (skipCarryUniqueComment
+                    && CarryTradeSignalComment.IsCarryTradeOpenSignal(pos.SignalTypeOpen))
                 {
                     continue;
                 }

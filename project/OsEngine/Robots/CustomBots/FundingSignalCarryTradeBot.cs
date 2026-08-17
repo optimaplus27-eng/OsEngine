@@ -1479,6 +1479,7 @@ namespace OsEngine.Robots.Arbitrage
 
             PositionLifecycle.MonitorLegIntegrity();
             PositionLifecycle.SweepOrphans();
+            PositionLifecycle.SweepEmergencySameExchangeResiduals();
         }
 
         private void MaybeLogPollDeferredJournalSteps()

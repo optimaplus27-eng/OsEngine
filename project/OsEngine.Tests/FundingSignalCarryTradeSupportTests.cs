@@ -18,14 +18,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.149", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.150", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.138", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.139", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -7461,6 +7461,8 @@ public class FundingSignalCarryTradeSupportTests
     {
         Assert.True(CarryTradeResidualFlattenLogic.BothSlotsHaveResidual(100m, 50m));
         Assert.False(CarryTradeResidualFlattenLogic.BothSlotsHaveResidual(100m, 0m));
+        Assert.True(CarryTradeResidualFlattenLogic.BothSlotsOnSameTab(0m, 0m, journalLong: true, journalShort: true));
+        Assert.False(CarryTradeResidualFlattenLogic.BothSlotsOnSameTab(100m, 0m, journalLong: true, journalShort: false));
 
         Assert.False(CarryTradeResidualFlattenLogic.ShouldUseFlattenLimitChase(
             true, 100m, hasMatchingJournalPosition: true, bothSlotsOnSameTab: true));
@@ -7509,5 +7511,92 @@ public class FundingSignalCarryTradeSupportTests
         Assert.True(closeShortIsBuy);
         Assert.Equal(2, shortIdx);
         Assert.True(shortReduceOnly);
+    }
+
+    [Fact]
+    public void EmergencySameExchangeFlatten_DetectsFlattenSignalAndDualNonCarry()
+    {
+        Assert.True(CarryTradeEmergencySameExchangeFlattenLogic.IsFlattenOpenSignal(
+            CarryTradeResidualFlattenLogic.ExchangeResidualFlattenSignal));
+        Assert.False(CarryTradeEmergencySameExchangeFlattenLogic.IsFlattenOpenSignal(
+            "ALICE_20260816_120000000_1"));
+
+        bool flattenAny = false;
+        bool buy = false;
+        bool sell = false;
+        CarryTradeEmergencySameExchangeFlattenLogic.AccumulateTabFlags(
+            isLive: true,
+            isBuy: true,
+            openVolume: 100m,
+            signalTypeOpen: CarryTradeResidualFlattenLogic.ExchangeResidualFlattenSignal,
+            ref flattenAny,
+            ref buy,
+            ref sell);
+        Assert.True(flattenAny);
+        Assert.True(buy);
+        Assert.True(CarryTradeEmergencySameExchangeFlattenLogic.ShouldEmergencyFlattenTab(flattenAny, buy, sell));
+
+        flattenAny = false;
+        buy = false;
+        sell = false;
+        CarryTradeEmergencySameExchangeFlattenLogic.AccumulateTabFlags(
+            true, true, 100m, "ALICE_20260816_120000000_1", ref flattenAny, ref buy, ref sell);
+        CarryTradeEmergencySameExchangeFlattenLogic.AccumulateTabFlags(
+            true, false, 100m, "ALICE_20260816_120000000_1", ref flattenAny, ref buy, ref sell);
+        Assert.False(CarryTradeEmergencySameExchangeFlattenLogic.ShouldEmergencyFlattenTab(flattenAny, buy, sell));
+
+        flattenAny = false;
+        buy = false;
+        sell = false;
+        CarryTradeEmergencySameExchangeFlattenLogic.AccumulateTabFlags(
+            true, true, 50m, "ManualOpen", ref flattenAny, ref buy, ref sell);
+        CarryTradeEmergencySameExchangeFlattenLogic.AccumulateTabFlags(
+            true, false, 50m, "ManualOpen", ref flattenAny, ref buy, ref sell);
+        Assert.True(CarryTradeEmergencySameExchangeFlattenLogic.ShouldEmergencyFlattenTab(flattenAny, buy, sell));
+
+        flattenAny = false;
+        buy = false;
+        sell = false;
+        CarryTradeEmergencySameExchangeFlattenLogic.AccumulateTabFlags(
+            true, true, 50m, "ManualOpen", ref flattenAny, ref buy, ref sell);
+        Assert.False(CarryTradeEmergencySameExchangeFlattenLogic.ShouldEmergencyFlattenTab(flattenAny, buy, sell));
+        Assert.True(CarryTradeEmergencySameExchangeFlattenLogic.IsNonCarryLiveLeg(
+            true, 50m, "ManualOpen"));
+        Assert.False(CarryTradeEmergencySameExchangeFlattenLogic.IsNonCarryLiveLeg(
+            true, 50m, "ALICE_20260816_120000000_1"));
+    }
+
+    [Fact]
+    public void EmergencySameExchangeFlatten_VolumeSkipsOwnedSlotAndForcesMarket()
+    {
+        Assert.Equal(80m, CarryTradeEmergencySameExchangeFlattenLogic.ResolveEmergencyCloseVolume(
+            80m, 200m, hasOwnedCarryLegOnSameSlot: true));
+        Assert.Equal(200m, CarryTradeEmergencySameExchangeFlattenLogic.ResolveEmergencyCloseVolume(
+            80m, 200m, hasOwnedCarryLegOnSameSlot: false));
+        Assert.Equal(80m, CarryTradeEmergencySameExchangeFlattenLogic.ResolveEmergencyCloseVolume(
+            80m, 0m, hasOwnedCarryLegOnSameSlot: false));
+
+        Assert.False(CarryTradeResidualFlattenLogic.ShouldUseFlattenLimitChase(
+            true, 100m, hasMatchingJournalPosition: true, bothSlotsOnSameTab: true));
+    }
+
+    [Fact]
+    public void UnownedOrEmergencyLeftover_BlocksSameCoinOpen()
+    {
+        Assert.True(CarryTradeOrphanOpenGuard.ShouldBlockNewOpenForCoin(
+            "COW",
+            positionsOpened: false,
+            hasUnownedCarryLegsForCoin: false,
+            hasEmergencySameExchangeLeftoverForCoin: true));
+        Assert.False(CarryTradeOrphanOpenGuard.ShouldBlockNewOpenForCoin(
+            "COW",
+            positionsOpened: true,
+            hasUnownedCarryLegsForCoin: false,
+            hasEmergencySameExchangeLeftoverForCoin: true));
+        Assert.False(CarryTradeOrphanOpenGuard.ShouldBlockNewOpenForCoin(
+            "COW",
+            positionsOpened: false,
+            hasUnownedCarryLegsForCoin: false,
+            hasEmergencySameExchangeLeftoverForCoin: false));
     }
 }

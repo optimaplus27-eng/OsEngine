@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.149";
+        public const string Version = "1.6.150";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -46,7 +46,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.138";
+        public const string Version = "1.3.139";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -8652,6 +8652,13 @@ namespace OsEngine.Robots.Arbitrage
         public static bool BothSlotsHaveResidual(decimal longResidual, decimal shortResidual) =>
             longResidual > 0m && shortResidual > 0m;
 
+        public static bool BothSlotsOnSameTab(
+            decimal longResidual,
+            decimal shortResidual,
+            bool journalLong,
+            bool journalShort) =>
+            BothSlotsHaveResidual(longResidual, shortResidual) || (journalLong && journalShort);
+
         public static bool ShouldUseFlattenLimitChase(
             bool tabConnected,
             decimal residualVolume,
@@ -8706,6 +8713,87 @@ namespace OsEngine.Robots.Arbitrage
                 closeOrderIsBuy = true;
                 positionIdx = 2;
             }
+        }
+    }
+
+    /// <summary>
+    /// Аварийный flatten leftover long+short на одной вкладке (не UniqueComment).
+    /// Не расширяет IsCarryTradeOpenSignal: recovery группирует по SignalTypeOpen.
+    /// </summary>
+    public static class CarryTradeEmergencySameExchangeFlattenLogic
+    {
+        public static bool IsFlattenOpenSignal(string signalTypeOpen) =>
+            string.Equals(
+                signalTypeOpen,
+                CarryTradeResidualFlattenLogic.ExchangeResidualFlattenSignal,
+                StringComparison.Ordinal);
+
+        public static bool IsNonCarryLiveLeg(bool isLive, decimal openVolume, string signalTypeOpen)
+        {
+            if (!isLive || openVolume <= 0m)
+            {
+                return false;
+            }
+
+            return !CarryTradeSignalComment.IsCarryTradeOpenSignal(signalTypeOpen);
+        }
+
+        public static void AccumulateTabFlags(
+            bool isLive,
+            bool isBuy,
+            decimal openVolume,
+            string signalTypeOpen,
+            ref bool flattenAny,
+            ref bool nonCarryBuy,
+            ref bool nonCarrySell)
+        {
+            if (!IsNonCarryLiveLeg(isLive, openVolume, signalTypeOpen))
+            {
+                return;
+            }
+
+            if (IsFlattenOpenSignal(signalTypeOpen))
+            {
+                flattenAny = true;
+            }
+
+            if (isBuy)
+            {
+                nonCarryBuy = true;
+            }
+            else
+            {
+                nonCarrySell = true;
+            }
+        }
+
+        public static bool ShouldEmergencyFlattenTab(
+            bool flattenAny,
+            bool nonCarryBuy,
+            bool nonCarrySell) =>
+            flattenAny || (nonCarryBuy && nonCarrySell);
+
+        public static decimal ResolveEmergencyCloseVolume(
+            decimal nonCarryJournalVolume,
+            decimal boardResidual,
+            bool hasOwnedCarryLegOnSameSlot)
+        {
+            if (nonCarryJournalVolume < 0m)
+            {
+                nonCarryJournalVolume = 0m;
+            }
+
+            if (boardResidual < 0m)
+            {
+                boardResidual = 0m;
+            }
+
+            if (hasOwnedCarryLegOnSameSlot)
+            {
+                return nonCarryJournalVolume;
+            }
+
+            return nonCarryJournalVolume > boardResidual ? nonCarryJournalVolume : boardResidual;
         }
     }
 
@@ -8774,14 +8862,15 @@ namespace OsEngine.Robots.Arbitrage
         public static bool ShouldBlockNewOpenForCoin(
             string targetCoin,
             bool positionsOpened,
-            bool hasUnownedCarryLegsForCoin)
+            bool hasUnownedCarryLegsForCoin,
+            bool hasEmergencySameExchangeLeftoverForCoin = false)
         {
             if (positionsOpened || string.IsNullOrWhiteSpace(targetCoin))
             {
                 return false;
             }
 
-            return hasUnownedCarryLegsForCoin;
+            return hasUnownedCarryLegsForCoin || hasEmergencySameExchangeLeftoverForCoin;
         }
     }
 

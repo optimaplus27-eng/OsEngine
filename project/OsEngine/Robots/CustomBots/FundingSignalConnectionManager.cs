@@ -1226,6 +1226,7 @@ namespace OsEngine.Robots.Arbitrage
             {
                 CollectOpenPositionLegTabs(allowed);
                 PinJournalOpenLegTabs(allowed, journalTabs);
+                PinEmergencySameExchangeTabs(allowed);
                 return allowed;
             }
 
@@ -1236,6 +1237,7 @@ namespace OsEngine.Robots.Arbitrage
             {
                 AddIdlePrewarmTabs(allowed);
                 PinJournalOpenLegTabs(allowed, journalTabs);
+                PinEmergencySameExchangeTabs(allowed);
                 return allowed;
             }
 
@@ -1290,6 +1292,7 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             PinJournalOpenLegTabs(allowed, journalTabs);
+            PinEmergencySameExchangeTabs(allowed);
             return allowed;
         }
 
@@ -1523,6 +1526,59 @@ namespace OsEngine.Robots.Arbitrage
             {
                 AllowWarmTab(allowed, tab, "journal-pin");
             }
+        }
+
+        private void PinEmergencySameExchangeTabs(HashSet<BotTabSimple> allowed)
+        {
+            foreach (BotTabSimple tab in EnumerateAllScreenerTabs())
+            {
+                if (!TabMayHaveOpenPositions(tab) || !TabLooksLikeEmergencySameExchange(tab))
+                {
+                    continue;
+                }
+
+                AllowWarmTab(allowed, tab, "emergency-flatten");
+            }
+        }
+
+        private static bool TabLooksLikeEmergencySameExchange(BotTabSimple tab)
+        {
+            if (tab?.PositionsAll == null)
+            {
+                return false;
+            }
+
+            bool flattenAny = false;
+            bool nonCarryBuy = false;
+            bool nonCarrySell = false;
+            try
+            {
+                foreach (Position pos in CarryTradeJournalSnapshot.SnapshotPositions(tab.PositionsAll))
+                {
+                    if (pos == null)
+                    {
+                        continue;
+                    }
+
+                    CarryTradeEmergencySameExchangeFlattenLogic.AccumulateTabFlags(
+                        isLive: CarryTradeResidualFlattenLogic.IsLiveJournalState((int)pos.State),
+                        isBuy: pos.Direction == Side.Buy,
+                        openVolume: pos.OpenVolume,
+                        signalTypeOpen: pos.SignalTypeOpen,
+                        ref flattenAny,
+                        ref nonCarryBuy,
+                        ref nonCarrySell);
+                }
+            }
+            catch (InvalidOperationException)
+            {
+                return false;
+            }
+
+            return CarryTradeEmergencySameExchangeFlattenLogic.ShouldEmergencyFlattenTab(
+                flattenAny,
+                nonCarryBuy,
+                nonCarrySell);
         }
 
         /// <summary>

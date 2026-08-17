@@ -1,10 +1,11 @@
 FundingSignalCarryTradePNLBot (production executor)
-Version: 1.3.138
+Version: 1.3.139
 Platform: OsEngine 2.0.1.8
 Date: 2026-08-17
 
-Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.149
+Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.150
 
+Changes: v1.3.139 — core v1.6.150: emergency same-exchange leftover flatten (pin + market reduceOnly, без UniqueComment/recovery). [Проверка памяти: чисто — без новых коллекций/таймеров; reuse throttle maps.]
 Changes: v1.3.138 — core v1.6.149: flatten hybrid journal+один слот limit chase 20s, иначе market reduceOnly. [Проверка памяти: чисто — без новых коллекций/таймеров; reuse существующих throttle maps с prune.]
 Changes: v1.3.137 — core v1.6.148: flatten residual CloseAtMarket / reduceOnly по фактическому слоту, без открытия второй стороны. [Проверка памяти: чисто — без новых коллекций/таймеров.]
 Changes: v1.3.136 — core v1.6.147: ComparePositionsModule orphan → log Error + Telegram User. [Проверка памяти: +1 throttle Dictionary на ComparePositionsModule (prune); carry без новых коллекций.]

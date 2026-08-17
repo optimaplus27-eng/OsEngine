@@ -110,11 +110,12 @@ namespace OsEngine.Robots.Arbitrage
                 if (CarryTradeOrphanOpenGuard.ShouldBlockNewOpenForCoin(
                         targetPair.SecurityName,
                         _shared.PositionsOpened,
-                        _lifecycle.HasUnownedCarryLegsForCoin(targetPair.SecurityName)))
+                        _lifecycle.HasUnownedCarryLegsForCoin(targetPair.SecurityName),
+                        _lifecycle.HasEmergencySameExchangeLeftoverForCoin(targetPair.SecurityName)))
                 {
-                    skipReason = $"unowned leg {targetPair.SecurityName}";
+                    skipReason = $"unowned/leftover {targetPair.SecurityName}";
                     _bot.SendBotLog(
-                        $"⚠️ {targetPair.SecurityName}: вход заблокирован — непривязанная carry-нога на этой монете",
+                        $"⚠️ {targetPair.SecurityName}: вход заблокирован — непривязанная carry-нога или leftover на этой монете",
                         LogMessageType.System);
                     return false;
                 }
@@ -326,9 +327,10 @@ namespace OsEngine.Robots.Arbitrage
                     if (CarryTradeOrphanOpenGuard.ShouldBlockNewOpenForCoin(
                             pair.SecurityName,
                             _shared.PositionsOpened,
-                            _lifecycle.HasUnownedCarryLegsForCoin(pair.SecurityName)))
+                            _lifecycle.HasUnownedCarryLegsForCoin(pair.SecurityName),
+                            _lifecycle.HasEmergencySameExchangeLeftoverForCoin(pair.SecurityName)))
                     {
-                        skippedReasons[coin] = $"unowned leg {pair.SecurityName}";
+                        skippedReasons[coin] = $"unowned/leftover {pair.SecurityName}";
                         continue;
                     }
 

@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.10`, **Executor PNL `v1.3.138`** (CarryTradeCore `v1.6.149`), FundingSignals `v1.3.3`, **Smart Money Scanner `v1.4.5` / Executor `v1.7.4`**, **PumpDump Scanner `v0.4.5`**, **ManagerBot `v1.0.8`**. MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.10`, **Executor PNL `v1.3.139`** (CarryTradeCore `v1.6.150`), FundingSignals `v1.3.3`, **Smart Money Scanner `v1.4.5` / Executor `v1.7.4`**, **PumpDump Scanner `v0.4.5`**, **ManagerBot `v1.0.8`**. MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -816,11 +816,24 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.10** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.149** |
-| FundingSignalCarryTradePNLBot | **1.3.138** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.150** |
+| FundingSignalCarryTradePNLBot | **1.3.139** |
 | FundingSignalsService | **1.3.2** |
 | SmartMoneyDivergenceScannerBot / ExecutorBot | **1.4.2 / 1.7.4** |
 | Microsoft.Playwright | 1.50.0 |
+
+### Carry v1.6.150 / PNL v1.3.139 (2026-08-17) — Emergency same-exchange leftover flatten
+
+После flatten-шторма 16.08 DealController держал **Buy и Sell Open** на одной вкладке с `SignalTypeOpen=CarryTradeExchangeResidualFlatten` (не UniqueComment). Recovery/SweepOrphans/OnlyClose pin их игнорировали → `EventsIsOn=false`, flatten не вызывался.
+
+**Защита:**
+1. Detect: на вкладке live non-carry Buy **и** Sell, либо любой live flatten-signal. UniqueComment dual-exchange не трогаем. Одна non-carry нога без flatten — не трогаем.
+2. Pin этих вкладок в `GetAllowedSignalTabs` (OnlyClose и On), иначе Enforce гасит EventsIsOn до journal-шагов.
+3. `SweepEmergencySameExchangeResiduals` после SweepOrphans: connect → стакан → `CloseAtMarket` reduceOnly оба слота. UniqueComment не закрываем; volume = journal leftover, board только если нет owned-ноги на слоте. Без recovery-пары.
+4. Оба слота = board **или** journal Buy+Sell → market, не 20s chase.
+5. Open-guard: та же монета не открывается поверх leftover.
+
+> **Память (аудит v1.6.150):** без новых Dictionary/таймеров/подписок. Pin и sweep — per-tick scan journal (как SnapshotJournalLegBindings). Throttle — существующий `_lastForceCloseAttempt` (prune 10 мин). Per-call List в CollectMatching не удерживаются. **Проверка памяти: чисто.**
 
 ### Carry v1.6.149 / PNL v1.3.138 (2026-08-17) — Flatten hybrid limit chase
 
