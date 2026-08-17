@@ -1481,36 +1481,237 @@ namespace OsEngine.Robots.Arbitrage
             decimal volume,
             CarryTradePair pair)
         {
+            FlattenExchangeResidualReduceOnly(
+                tab,
+                residualIsLong: openingDirection == Side.Buy,
+                volume,
+                CarryTradeResidualFlattenLogic.ExchangeResidualFlattenSignal,
+                pair?.SecurityName,
+                throttle: true);
+        }
+
+        /// <summary>
+        /// Закрывает фактический hedge-слот через Close (PositionConditionType.Close → reduceOnly).
+        /// Journal + один слот: SubmitCloseOrder limit chase 20 с. Иначе CloseAtMarket.
+        /// Не вызывает BuyAtMarket/SellAtMarket: на Bybit hedge это Open-ордер и открывает вторую сторону.
+        /// </summary>
+        internal void FlattenExchangeResidualReduceOnly(
+            BotTabSimple tab,
+            bool residualIsLong,
+            decimal volume,
+            string signalType,
+            string coinForLog,
+            bool throttle)
+        {
             if (tab == null || volume <= 0m)
             {
                 return;
             }
 
-            const string signal = "CarryTradeExchangeResidualFlatten";
+            if (!CarryTradeOrphanForceCloseLogic.CanSubmitCloseOrder(tab.IsConnected))
+            {
+                _connections.ForceReconnectTab(tab);
+                return;
+            }
+
+            string coin = string.IsNullOrWhiteSpace(coinForLog) ? "?" : coinForLog.Trim();
+            string tabName = tab.Connector?.SecurityName ?? "?";
+            string slot = residualIsLong ? "long" : "short";
+
+            if (string.IsNullOrWhiteSpace(signalType))
+            {
+                signalType = CarryTradeResidualFlattenLogic.ExchangeResidualFlattenSignal;
+            }
+
+            TryReadTabPortfolioResidual(tab, isLong: true, out decimal longRes);
+            TryReadTabPortfolioResidual(tab, isLong: false, out decimal shortRes);
+            bool bothSlots = CarryTradeResidualFlattenLogic.BothSlotsHaveResidual(longRes, shortRes);
+            List<Position> matching = CollectMatchingResidualJournalPositions(tab, residualIsLong);
+            bool useLimitChase = CarryTradeResidualFlattenLogic.ShouldUseFlattenLimitChase(
+                tabConnected: true,
+                residualVolume: volume,
+                hasMatchingJournalPosition: matching.Count > 0,
+                bothSlotsOnSameTab: bothSlots);
+
+            if (throttle && !useLimitChase)
+            {
+                string key = $"{coin}|{tabName}|residual|{(residualIsLong ? "L" : "S")}";
+                DateTime now = DateTime.UtcNow;
+                if (_lastForceCloseAttempt.TryGetValue(key, out DateTime last)
+                    && (now - last) < CarryTradeOrphanForceCloseLogic.OnlineForceAttemptThrottle)
+                {
+                    return;
+                }
+
+                _lastForceCloseAttempt[key] = now;
+            }
+
             try
             {
-                if (openingDirection == Side.Buy)
+                CarryTradeResidualFlattenLogic.ResidualFlattenPlan plan =
+                    CarryTradeResidualFlattenLogic.Plan(
+                        tabConnected: true,
+                        residualVolume: volume,
+                        hasMatchingJournalPosition: matching.Count > 0,
+                        bothSlotsOnSameTab: bothSlots);
+
+                if (plan.Skip)
                 {
-                    tab.SellAtMarket(volume, signal);
+                    return;
+                }
+
+                decimal remaining = volume;
+                for (int i = 0; i < matching.Count; i++)
+                {
+                    Position pos = matching[i];
+                    if (pos == null)
+                    {
+                        continue;
+                    }
+
+                    decimal closeVol = CarryTradeResidualFlattenLogic.ResolveJournalCloseVolume(
+                        remaining,
+                        pos.OpenVolume);
+                    if (closeVol <= 0m)
+                    {
+                        continue;
+                    }
+
+                    if (useLimitChase)
+                    {
+                        SubmitCloseOrder(
+                            tab,
+                            pos,
+                            signalType,
+                            closeVol,
+                            forceMarket: false,
+                            closingSinceUtc: DateTime.MinValue,
+                            chaseTimeoutOverride: CarryTradeResidualFlattenLogic.FlattenLimitChaseTimeout);
+                    }
+                    else
+                    {
+                        tab.CloseAtMarket(pos, closeVol, signalType);
+                    }
+
+                    remaining = CarryTradeResidualFlattenLogic.RemainingAfterJournalCloses(
+                        remaining,
+                        closeVol);
+                }
+
+                if (CarryTradeResidualFlattenLogic.NeedsSyntheticRemainder(true, remaining))
+                {
+                    bool sendRemainder = true;
+                    if (useLimitChase && throttle)
+                    {
+                        string remKey = $"{coin}|{tabName}|residual-rem|{(residualIsLong ? "L" : "S")}";
+                        DateTime nowRem = DateTime.UtcNow;
+                        if (_lastForceCloseAttempt.TryGetValue(remKey, out DateTime lastRem)
+                            && (nowRem - lastRem) < CarryTradeOrphanForceCloseLogic.OnlineForceAttemptThrottle)
+                        {
+                            sendRemainder = false;
+                        }
+                        else
+                        {
+                            _lastForceCloseAttempt[remKey] = nowRem;
+                        }
+                    }
+
+                    if (sendRemainder)
+                    {
+                        Position synthetic = CreateSyntheticReduceOnlyClosePosition(
+                            tab,
+                            residualIsLong,
+                            remaining);
+                        tab.CloseAtMarket(synthetic, remaining, signalType);
+                    }
+                }
+
+                if (useLimitChase)
+                {
+                    string logKey = $"{coin}|{tabName}|residual-limit|{slot}";
+                    DateTime nowLog = DateTime.UtcNow;
+                    if (!_lastForceCloseAttempt.TryGetValue(logKey, out DateTime lastLog)
+                        || (nowLog - lastLog) >= CarryTradeOrphanForceCloseLogic.OnlineForceAttemptThrottle)
+                    {
+                        _lastForceCloseAttempt[logKey] = nowLog;
+                        _bot.SendBotLog(
+                            $"🧹 {coin}: exchange residual flatten {slot} vol={volume:F4} " +
+                            $"on {tabName} ({signalType}, {plan.Reason})",
+                            LogMessageType.System);
+                    }
                 }
                 else
                 {
-                    tab.BuyAtMarket(volume, signal);
+                    _bot.SendBotLog(
+                        $"🧹 {coin}: exchange residual flatten {slot} vol={volume:F4} " +
+                        $"on {tabName} ({signalType}, {plan.Reason})",
+                        LogMessageType.Error);
                 }
-
-                _bot.SendBotLog(
-                    $"🧹 {pair?.SecurityName ?? "?"}: exchange residual flatten " +
-                    $"{(openingDirection == Side.Buy ? "long" : "short")} vol={volume:F4} " +
-                    $"on {tab.Connector?.SecurityName ?? "?"} ({signal})",
-                    LogMessageType.Error);
             }
             catch (Exception ex)
             {
                 _bot.SendBotLog(
-                    $"⚠️ {pair?.SecurityName ?? "?"}: residual flatten fail on " +
-                    $"{tab.Connector?.SecurityName ?? "?"}: {ex.Message}",
+                    $"⚠️ {coin}: residual flatten fail on {tabName}: {ex.Message}",
                     LogMessageType.Error);
             }
+        }
+
+        private static List<Position> CollectMatchingResidualJournalPositions(
+            BotTabSimple tab,
+            bool residualIsLong)
+        {
+            var matching = new List<Position>();
+            if (tab?.PositionsAll == null)
+            {
+                return matching;
+            }
+
+            foreach (Position pos in CarryTradeJournalSnapshot.SnapshotPositions(tab.PositionsAll))
+            {
+                if (pos == null)
+                {
+                    continue;
+                }
+
+                if (!CarryTradeResidualFlattenLogic.JournalPositionMatchesResidualSlot(
+                        residualIsLong,
+                        positionIsBuy: pos.Direction == Side.Buy,
+                        openVolume: pos.OpenVolume,
+                        stateCode: (int)pos.State))
+                {
+                    continue;
+                }
+
+                matching.Add(pos);
+            }
+
+            return matching;
+        }
+
+        private static Position CreateSyntheticReduceOnlyClosePosition(
+            BotTabSimple tab,
+            bool residualIsLong,
+            decimal volume)
+        {
+            string securityName = tab.Security?.Name ?? tab.Connector?.SecurityName ?? string.Empty;
+            string classCode = tab.Security?.NameClass ?? string.Empty;
+            Side direction = residualIsLong ? Side.Buy : Side.Sell;
+
+            var dummyOpen = new Order();
+            dummyOpen.SecurityNameCode = securityName;
+            dummyOpen.SecurityClassCode = classCode;
+            dummyOpen.Side = direction;
+            dummyOpen.Volume = volume;
+            dummyOpen.State = OrderStateType.Done;
+            dummyOpen.TypeOrder = OrderPriceType.Market;
+            dummyOpen.PositionConditionType = OrderPositionConditionType.Open;
+
+            var position = new Position();
+            position.Direction = direction;
+            position.AddNewOpenOrder(dummyOpen);
+            position.SecurityName = securityName;
+            position.State = PositionStateType.Open;
+            return position;
         }
 
         private bool TabMatchesPairCoin(BotTabSimple tab, string coin)
@@ -1681,7 +1882,7 @@ namespace OsEngine.Robots.Arbitrage
 
         /// <summary>
         /// A1: limit+chase по best bid/ask; market — force (offline ≥8м / online stuck ≥3м) или chase-timeout.
-        /// Flatten без journal остаётся отдельным market-путём в Executor.
+        /// Flatten: journal + один слот — тот же limit с chase 20 с; иначе CloseAtMarket / reduceOnly.
         /// </summary>
         internal bool SubmitCloseOrder(
             BotTabSimple tab,
@@ -1689,7 +1890,8 @@ namespace OsEngine.Robots.Arbitrage
             string signalType,
             decimal volume,
             bool forceMarket,
-            DateTime closingSinceUtc)
+            DateTime closingSinceUtc,
+            TimeSpan? chaseTimeoutOverride = null)
         {
             if (tab == null || pos == null || volume <= 0m || pos.OpenVolume <= 0m)
             {
@@ -1714,8 +1916,10 @@ namespace OsEngine.Robots.Arbitrage
                 ? closingSinceUtc
                 : _limitCloseSinceUtc[key];
 
-            TimeSpan chaseTimeout = TimeSpan.FromSeconds(
-                Math.Max(1, _bot.CloseChaseTimeoutSec.ValueInt));
+            TimeSpan chaseTimeout = chaseTimeoutOverride.HasValue
+                && chaseTimeoutOverride.Value > TimeSpan.Zero
+                    ? chaseTimeoutOverride.Value
+                    : TimeSpan.FromSeconds(Math.Max(1, _bot.CloseChaseTimeoutSec.ValueInt));
             bool chaseTimedOut = CarryTradeLimitCloseLogic.IsChaseTimedOut(since, now, chaseTimeout);
             bool useMarket = CarryTradeLimitCloseLogic.ShouldUseMarketClose(
                 forceClose: forceMarket,

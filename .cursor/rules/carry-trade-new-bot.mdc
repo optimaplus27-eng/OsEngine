@@ -40,6 +40,7 @@ Smart Money / PumpDump — свои CSV и свои rules, не смешиват
 - DealController: `Load`/`Save` через retry (`OpenTextReaderWithRetry` / `OpenTextWriterWithRetry`). Не `new StreamReader(path)` параллельно Watcher `SavePositions` — sharing violation → модальный Error (16.08 `63 PricePNLtab0DealController.txt`). Не `FileShare.ReadWrite` на Load (torn read). При fail Save — `_needToSave = true`.
 - Predictive Shadow (Phase 0): observe CSV velocity/kill-zone **без** trade gate; только active pairs; zero-new-REST. Не писать полный catalog.
 - Recovery single-leg: перед force-close — `TryRebindMissingJournalLegs` по UniqueComment. `ClearBothGone` / close-complete **не** сбрасывать ownership при `PositionsOnBoard` residual по монете; flatten `CarryTradeExchangeResidualFlatten` (инцидент WAL/OKX 15.08).
+- Flatten residual: только Close / `reduceOnly` по фактическому hedge-слоту (`CloseAtMarket` / `CloseAtLimit`). **Не** `BuyAtMarket`/`SellAtMarket` (Open, Bybit `reduceOnly=false` → вторая сторона на той же бирже, COW/WAL 16.08). Гибрид: journal + один слот → `SubmitCloseOrder` chase **20 с**; оба слота / нет journal / synthetic remainder → market reduceOnly. Offline — reconnect, ордер не слать.
 - ComparePositionsModule: orphan = robots 0 + portfolio≠0 → Error лог + User (Telegram); без галочки — orphan-only scan всех портфелей; с галочкой — полный compare; User throttle 15м. Не игнорировать UI Error «Модуль сравнения позиций» (WAL/OKX 15–16.08).
 - Версии: `VERSION_*.txt` + README changelog. Новая логика — тест в `FundingSignalCarryTradeSupportTests.cs`. После правок: `dotnet build OsEngine.sln` (процесс: `AGENTS.md`).
 
@@ -54,6 +55,7 @@ Smart Money / PumpDump — свои CSV и свои rules, не смешиват
 - Screener refresh / tab `Delete` параллельно с Subscribe → NRE в `CandleSeries` ctor (`CandleSeriesRealization == null`). Guard в `StartThisSecurity`, не Error-шторм.
 - Включать predictive trade gate до shadow-калибровки (IC/AvgPnL). Phase 0 = только CSV observe.
 - Слать `CloseAtMarket` / `CloseAtLimit` при `tab.IsConnected==false` (спам «нет подключения», пара зависает в close). Ждать reconnect, ордер не слать.
+- Flatten residual через `BuyAtMarket`/`SellAtMarket` на hedge (инцидент 16.08: close short = open long, оба слота на одной бирже). Только Close/reduceOnly по фактическому слоту.
 - Error + session exclusion до готовности `server.Securities`.
 - `ToDictionary` по coin при overlap recovery+CSV. OrphanSweep на HOLD/ARMED после CSV reload.
 - Резолв вкладки только по coin без journal binding.

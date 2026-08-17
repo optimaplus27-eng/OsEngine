@@ -1178,11 +1178,13 @@ namespace OsEngine.Robots.Arbitrage
                 return;
             }
 
-            FlattenMarketExposure(
+            _lifecycle.FlattenExchangeResidualReduceOnly(
                 tab,
-                isLong ? Side.Buy : Side.Sell,
+                residualIsLong: isLong,
                 portfolioResidual,
-                CarryTradeOpeningRollbackLogic.ResidualSweepCloseSignal);
+                CarryTradeOpeningRollbackLogic.ResidualSweepCloseSignal,
+                pair.SecurityName,
+                throttle: false);
             _bot.SendBotLog(
                 $"🧹 {pair.SecurityName}: post-rollback sweep {(isLong ? "long" : "short")} " +
                 $"residual={portfolioResidual:F4} ({closeSignal})",
@@ -1251,27 +1253,6 @@ namespace OsEngine.Robots.Arbitrage
                 coin,
                 legs,
                 out foreignComment);
-        }
-
-        private static void FlattenMarketExposure(
-            BotTabSimple tab,
-            Side openingDirection,
-            decimal volume,
-            string signalType)
-        {
-            if (tab == null || volume <= 0m)
-            {
-                return;
-            }
-
-            if (openingDirection == Side.Buy)
-            {
-                tab.SellAtMarket(volume, signalType);
-            }
-            else
-            {
-                tab.BuyAtMarket(volume, signalType);
-            }
         }
 
         private static List<PortfolioLegBoardRow> ReadPortfolioBoardRows(BotTabSimple tab)

@@ -18,14 +18,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.145", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.149", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.134", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.138", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -7314,5 +7314,127 @@ public class FundingSignalCarryTradeSupportTests
         Assert.True(CarryTradeDeadBookLogic.ShouldBlockEntry(1m, 0m, 1m, 1m, out string reason));
         Assert.Contains("dead book", reason);
         Assert.False(CarryTradeDeadBookLogic.ShouldBlockEntry(1m, 1m, 1m, 1m, out _));
+    }
+
+    [Fact]
+    public void ResidualFlatten_SkipOfflineAndZeroVolume()
+    {
+        CarryTradeResidualFlattenLogic.ResidualFlattenPlan zero =
+            CarryTradeResidualFlattenLogic.Plan(true, 0m, false);
+        Assert.True(zero.Skip);
+        Assert.False(zero.CloseJournalReduceOnly);
+        Assert.False(zero.CloseSyntheticReduceOnly);
+
+        CarryTradeResidualFlattenLogic.ResidualFlattenPlan offline =
+            CarryTradeResidualFlattenLogic.Plan(false, 1500m, false);
+        Assert.True(offline.Skip);
+        Assert.False(offline.CloseSyntheticReduceOnly);
+    }
+
+    [Fact]
+    public void ResidualFlatten_NoJournal_UsesSyntheticReduceOnlyNotOpenMarket()
+    {
+        CarryTradeResidualFlattenLogic.ResidualFlattenPlan plan =
+            CarryTradeResidualFlattenLogic.Plan(true, 1500m, hasMatchingJournalPosition: false);
+        Assert.False(plan.Skip);
+        Assert.False(plan.CloseJournalReduceOnly);
+        Assert.False(plan.CloseJournalLimitChase);
+        Assert.True(plan.CloseSyntheticReduceOnly);
+        Assert.Contains("reduceOnly", plan.Reason, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void ResidualFlatten_MatchingJournal_OneSlot_UsesLimitChase()
+    {
+        CarryTradeResidualFlattenLogic.ResidualFlattenPlan plan =
+            CarryTradeResidualFlattenLogic.Plan(true, 4059m, hasMatchingJournalPosition: true);
+        Assert.True(plan.CloseJournalReduceOnly);
+        Assert.True(plan.CloseJournalLimitChase);
+        Assert.False(plan.CloseSyntheticReduceOnly);
+        Assert.Contains("chase", plan.Reason, StringComparison.OrdinalIgnoreCase);
+
+        Assert.True(CarryTradeResidualFlattenLogic.ShouldUseFlattenLimitChase(
+            tabConnected: true,
+            residualVolume: 1500m,
+            hasMatchingJournalPosition: true,
+            bothSlotsOnSameTab: false));
+        Assert.Equal(20, CarryTradeResidualFlattenLogic.FlattenLimitChaseTimeout.TotalSeconds);
+        Assert.InRange(CarryTradeResidualFlattenLogic.FlattenLimitChaseTimeout.TotalSeconds, 15d, 30d);
+
+        Assert.True(CarryTradeResidualFlattenLogic.JournalPositionMatchesResidualSlot(
+            residualIsLong: false,
+            positionIsBuy: false,
+            openVolume: 1500m,
+            stateCode: CarryTradeResidualFlattenLogic.StateOpen));
+        Assert.False(CarryTradeResidualFlattenLogic.JournalPositionMatchesResidualSlot(
+            residualIsLong: false,
+            positionIsBuy: true,
+            openVolume: 1250m,
+            stateCode: CarryTradeResidualFlattenLogic.StateOpen));
+        Assert.False(CarryTradeResidualFlattenLogic.JournalPositionMatchesResidualSlot(
+            residualIsLong: true,
+            positionIsBuy: true,
+            openVolume: 0m,
+            stateCode: CarryTradeResidualFlattenLogic.StateOpen));
+        Assert.False(CarryTradeResidualFlattenLogic.JournalPositionMatchesResidualSlot(
+            residualIsLong: true,
+            positionIsBuy: true,
+            openVolume: 100m,
+            stateCode: CarryTradeResidualFlattenLogic.StateDone));
+    }
+
+    [Fact]
+    public void ResidualFlatten_BothSlotsOrNoJournal_StaysMarket()
+    {
+        Assert.True(CarryTradeResidualFlattenLogic.BothSlotsHaveResidual(100m, 50m));
+        Assert.False(CarryTradeResidualFlattenLogic.BothSlotsHaveResidual(100m, 0m));
+
+        Assert.False(CarryTradeResidualFlattenLogic.ShouldUseFlattenLimitChase(
+            true, 100m, hasMatchingJournalPosition: true, bothSlotsOnSameTab: true));
+        Assert.False(CarryTradeResidualFlattenLogic.ShouldUseFlattenLimitChase(
+            true, 100m, hasMatchingJournalPosition: false, bothSlotsOnSameTab: false));
+        Assert.False(CarryTradeResidualFlattenLogic.ShouldUseFlattenLimitChase(
+            false, 100m, hasMatchingJournalPosition: true, bothSlotsOnSameTab: false));
+
+        CarryTradeResidualFlattenLogic.ResidualFlattenPlan both =
+            CarryTradeResidualFlattenLogic.Plan(
+                true, 100m, hasMatchingJournalPosition: true, bothSlotsOnSameTab: true);
+        Assert.True(both.CloseJournalReduceOnly);
+        Assert.False(both.CloseJournalLimitChase);
+        Assert.Contains("both slots", both.Reason, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void ResidualFlatten_RemainderAfterJournal_NeedsSyntheticClose()
+    {
+        decimal closeVol = CarryTradeResidualFlattenLogic.ResolveJournalCloseVolume(4059m, 1500m);
+        Assert.Equal(1500m, closeVol);
+        decimal remaining = CarryTradeResidualFlattenLogic.RemainingAfterJournalCloses(4059m, closeVol);
+        Assert.Equal(2559m, remaining);
+        Assert.True(CarryTradeResidualFlattenLogic.NeedsSyntheticRemainder(true, remaining));
+        Assert.False(CarryTradeResidualFlattenLogic.NeedsSyntheticRemainder(false, remaining));
+        Assert.False(CarryTradeResidualFlattenLogic.NeedsSyntheticRemainder(true, 0m));
+    }
+
+    [Fact]
+    public void ResidualFlatten_BybitHedgeCloseHitsActualSlotReduceOnly()
+    {
+        CarryTradeResidualFlattenLogic.ResolveBybitHedgeCloseSlot(
+            residualIsLong: true,
+            out bool closeLongIsBuy,
+            out int longIdx,
+            out bool longReduceOnly);
+        Assert.False(closeLongIsBuy);
+        Assert.Equal(1, longIdx);
+        Assert.True(longReduceOnly);
+
+        CarryTradeResidualFlattenLogic.ResolveBybitHedgeCloseSlot(
+            residualIsLong: false,
+            out bool closeShortIsBuy,
+            out int shortIdx,
+            out bool shortReduceOnly);
+        Assert.True(closeShortIsBuy);
+        Assert.Equal(2, shortIdx);
+        Assert.True(shortReduceOnly);
     }
 }

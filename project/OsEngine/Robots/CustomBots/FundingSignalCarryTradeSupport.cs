@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.147";
+        public const string Version = "1.6.149";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -46,7 +46,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.136";
+        public const string Version = "1.3.138";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -8231,7 +8231,7 @@ namespace OsEngine.Robots.Arbitrage
         }
 
         /// <summary>
-        /// Residual FlattenMarketExposure запрещён, если на монете жив другой UniqueComment.
+        /// Residual flatten (CloseAtMarket / reduceOnly) запрещён, если на монете жив другой UniqueComment.
         /// </summary>
         public static bool ShouldSkipPortfolioResidualSweep(bool hasOtherOpenCommentOnCoin) =>
             hasOtherOpenCommentOnCoin;
@@ -8549,6 +8549,163 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return signedResidual;
+        }
+    }
+
+    /// <summary>
+    /// Flatten биржевого остатка: Close / reduceOnly по фактическому слоту.
+    /// Journal + один слот — limit chase; оба слота / нет journal — CloseAtMarket.
+    /// BuyAtMarket/SellAtMarket — Open-ордера (Bybit hedge reduceOnly=false) и открывают
+    /// противоположную сторону на той же бирже.
+    /// </summary>
+    public static class CarryTradeResidualFlattenLogic
+    {
+        public const string ExchangeResidualFlattenSignal = "CarryTradeExchangeResidualFlatten";
+
+        /// <summary>Journal + один слот: короткий chase, затем market. Штатный close — 90 с.</summary>
+        public static readonly TimeSpan FlattenLimitChaseTimeout = TimeSpan.FromSeconds(20);
+
+        // OsEngine PositionStateType без зависимости от Entity в unit-тестах.
+        public const int StateOpening = 1;
+        public const int StateDone = 2;
+        public const int StateOpeningFail = 3;
+        public const int StateOpen = 4;
+        public const int StateClosing = 5;
+        public const int StateClosingFail = 6;
+        public const int StateClosingSurplus = 7;
+
+        public struct ResidualFlattenPlan
+        {
+            public bool Skip;
+            public bool CloseJournalReduceOnly;
+            public bool CloseJournalLimitChase;
+            public bool CloseSyntheticReduceOnly;
+            public string Reason;
+        }
+
+        public static bool IsLiveJournalState(int stateCode) =>
+            stateCode == StateOpening
+            || stateCode == StateOpen
+            || stateCode == StateClosing
+            || stateCode == StateClosingFail
+            || stateCode == StateClosingSurplus;
+
+        public static bool JournalPositionMatchesResidualSlot(
+            bool residualIsLong,
+            bool positionIsBuy,
+            decimal openVolume,
+            int stateCode)
+        {
+            if (openVolume <= 0m || !IsLiveJournalState(stateCode))
+            {
+                return false;
+            }
+
+            return residualIsLong == positionIsBuy;
+        }
+
+        public static ResidualFlattenPlan Plan(
+            bool tabConnected,
+            decimal residualVolume,
+            bool hasMatchingJournalPosition,
+            bool bothSlotsOnSameTab = false)
+        {
+            var plan = new ResidualFlattenPlan();
+            if (residualVolume <= 0m)
+            {
+                plan.Skip = true;
+                plan.Reason = "no residual";
+                return plan;
+            }
+
+            if (!tabConnected)
+            {
+                plan.Skip = true;
+                plan.Reason = "offline";
+                return plan;
+            }
+
+            if (ShouldUseFlattenLimitChase(
+                    tabConnected,
+                    residualVolume,
+                    hasMatchingJournalPosition,
+                    bothSlotsOnSameTab))
+            {
+                plan.CloseJournalReduceOnly = true;
+                plan.CloseJournalLimitChase = true;
+                plan.Reason = "CloseAtLimit journal chase 20s";
+                return plan;
+            }
+
+            if (hasMatchingJournalPosition)
+            {
+                plan.CloseJournalReduceOnly = true;
+                plan.Reason = "CloseAtMarket journal reduceOnly (both slots)";
+                return plan;
+            }
+
+            plan.CloseSyntheticReduceOnly = true;
+            plan.Reason = "CloseAtMarket synthetic reduceOnly";
+            return plan;
+        }
+
+        public static bool BothSlotsHaveResidual(decimal longResidual, decimal shortResidual) =>
+            longResidual > 0m && shortResidual > 0m;
+
+        public static bool ShouldUseFlattenLimitChase(
+            bool tabConnected,
+            decimal residualVolume,
+            bool hasMatchingJournalPosition,
+            bool bothSlotsOnSameTab)
+        {
+            if (!tabConnected || residualVolume <= 0m || !hasMatchingJournalPosition)
+            {
+                return false;
+            }
+
+            return !bothSlotsOnSameTab;
+        }
+
+        public static decimal ResolveJournalCloseVolume(decimal residualVolume, decimal journalOpenVolume)
+        {
+            if (residualVolume <= 0m || journalOpenVolume <= 0m)
+            {
+                return 0m;
+            }
+
+            return residualVolume < journalOpenVolume ? residualVolume : journalOpenVolume;
+        }
+
+        public static decimal RemainingAfterJournalCloses(decimal residualVolume, decimal journalClosedVolume)
+        {
+            decimal left = residualVolume - journalClosedVolume;
+            return left > 0m ? left : 0m;
+        }
+
+        public static bool NeedsSyntheticRemainder(bool tabConnected, decimal remainingAfterJournal) =>
+            tabConnected && remainingAfterJournal > 0m;
+
+        /// <summary>
+        /// Bybit hedge Linear: Close + сторона против слота → reduceOnly на фактический positionIdx.
+        /// Long residual: Sell Close idx=1; short residual: Buy Close idx=2.
+        /// </summary>
+        public static void ResolveBybitHedgeCloseSlot(
+            bool residualIsLong,
+            out bool closeOrderIsBuy,
+            out int positionIdx,
+            out bool reduceOnly)
+        {
+            reduceOnly = true;
+            if (residualIsLong)
+            {
+                closeOrderIsBuy = false;
+                positionIdx = 1;
+            }
+            else
+            {
+                closeOrderIsBuy = true;
+                positionIdx = 2;
+            }
         }
     }
 

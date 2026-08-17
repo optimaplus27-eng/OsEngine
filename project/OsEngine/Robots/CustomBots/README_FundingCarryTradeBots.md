@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.10`, **Executor PNL `v1.3.136`** (CarryTradeCore `v1.6.147`), FundingSignals `v1.3.3`, **Smart Money Scanner `v1.4.5` / Executor `v1.7.4`**, **PumpDump Scanner `v0.4.5`**, **ManagerBot `v1.0.8`**. MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.10`, **Executor PNL `v1.3.138`** (CarryTradeCore `v1.6.149`), FundingSignals `v1.3.3`, **Smart Money Scanner `v1.4.5` / Executor `v1.7.4`**, **PumpDump Scanner `v0.4.5`**, **ManagerBot `v1.0.8`**. MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -816,11 +816,32 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.10** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.145** |
-| FundingSignalCarryTradePNLBot | **1.3.134** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.149** |
+| FundingSignalCarryTradePNLBot | **1.3.138** |
 | FundingSignalsService | **1.3.2** |
 | SmartMoneyDivergenceScannerBot / ExecutorBot | **1.4.2 / 1.7.4** |
 | Microsoft.Playwright | 1.50.0 |
+
+### Carry v1.6.149 / PNL v1.3.138 (2026-08-17) — Flatten hybrid limit chase
+
+**Гибрид residual flatten:**
+1. Journal той же стороны **и** на вкладке только один слот → `SubmitCloseOrder` (CloseAtLimit + reprice), chase **20 с** (не штатные 90 с), затем market reduceOnly.
+2. Оба слота на вкладке / нет journal / synthetic remainder → сразу `CloseAtMarket` reduceOnly.
+3. Limit-ветка без throttle 30 с (иначе reprice не успевает); market-ветка — 30 с как раньше.
+
+> **Память (аудит v1.6.149):** без новых Dictionary/таймеров/подписок. Limit-chase пишет в уже существующие `_limitCloseSinceUtc` / `_lastCloseRepriceUtc` (prune 10 мин). Лог/remainder throttle — доп. ключи в `_lastForceCloseAttempt` (тот же prune). Per-call `List` в CollectMatching / PositionsOnBoard — не удерживаются. Synthetic `Position` не в journal. **Проверка памяти: чисто.**
+
+### Carry v1.6.148 / PNL v1.3.137 (2026-08-17) — Flatten residual reduceOnly
+
+**Инцидент 16.08:** `CarryTradeExchangeResidualFlatten` слал `SellAtMarket`/`BuyAtMarket` (Open, Bybit `reduceOnly=false`). Hedge: close short через Buy open открывал long на той же бирже → long+short на одном слоте (COW/WAL).
+
+**Защита:**
+1. Flatten только `CloseAtMarket` (`PositionConditionType.Close` → `reduceOnly` на фактический `positionIdx`).
+2. Живой journal той же стороны → `CloseAtMarket` по позиции; остаток без journal — synthetic Close (не в журнал).
+3. Противоположный journal-слот не трогаем. Offline — reconnect, ордер не шлём.
+4. Pure logic + tests: `CarryTradeResidualFlattenLogic`.
+
+> **Память:** без новых Dictionary/таймеров; throttle 30s через существующий `_lastForceCloseAttempt`. **Проверка памяти: чисто.**
 
 ### Carry v1.6.147 / PNL v1.3.136 (2026-08-16) — ComparePositions orphan → Telegram
 

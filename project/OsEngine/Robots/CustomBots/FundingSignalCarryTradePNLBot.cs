@@ -13,6 +13,8 @@
  * v1.3.134: DealController Load/Save retry on sharing violation (screener tab recreate).
  * v1.3.135: WAL/OKX orphan harden — rebind + block clear on exchange residual + flatten.
  * v1.3.136: ComparePositionsModule orphan → Error log + User (Telegram).
+ * v1.3.137: flatten residual — CloseAtMarket / reduceOnly по фактическому слоту, без открытия второй стороны.
+ * v1.3.138: flatten hybrid — journal + один слот limit chase 20s, иначе market reduceOnly.
  */
 using System;
 using System.Collections.Generic;
