@@ -5,10 +5,11 @@
 | Роль | Бот | CSV |
 |------|-----|-----|
 | **Scanner (writer)** | `SmartMoneyDivergenceScannerBot` v1.4.6 | `smart_money_signals.csv` |
-| **Executor (reader)** | `SmartMoneyDivergenceExecutorBot` v1.9.0 | читает тот же файл |
+| **Executor (reader)** | `SmartMoneyDivergenceExecutorBot` v1.9.1 | читает тот же файл |
 
 Связь — только через CSV. Не смешивать с `FundingSignalCarryTradeBot` / `current.csv`.
 
+> **v1.9.1** — Executor: chop-часы не идут при Stale; порог пилы max(0.25R, 0.50%). `ChopClockUtc` на слоте. Без новых таймеров.  
 > **v1.9.0** — Executor: BE-buffer после TP1, chop 20м/0.25R (не Intact), urgency close + slice, ATR-фильтр входа. Без новых таймеров.  
 > **v1.8.0** — Executor: динамический SL (ATR × OI × тезис), SM Exit до ценового стопа, TP в долях R. Память: кольцо mark на open slot.  
 > **v1.4.6** — Scanner: Min Composite **0.55**, Top Min L/S **1.3**, catalog `00:20,12:20`; Snapshot offset default **8**. Память: только defaults.  
@@ -115,7 +116,8 @@ flowchart LR
 | Take Profit (полный) | 3% — только если **TP1 Volume % = 0** и Scale Off |
 | Trailing Stop (полный) | 0% (off) — только если TP1 выключен |
 | **BE Buffer After TP1** | **true** — пол остатка = +Fee% + Buffer% (default 0.05+0.08) |
-| **Chop Exit** | **true** — 20 мин и range &lt; 0.25R, если тезис не Intact |
+| **Chop Exit** | **true** — 20 мин после не-Stale и range &lt; max(0.25R, 0.50%) |
+| Chop Min Range % | **0.50** — пол порога (на R=1.20% не резать при 0.30%) |
 | Close Book Frac | 0.30 — макс. доля стакана за poll |
 | Funding Flip Exit | off |
 | Max Hold | 12 ч |
@@ -127,7 +129,7 @@ SM Exit (v1.5.8, фаза A): при `SM Exit Enabled` — периодичес�
 
 Динамический стоп (v1.8.0): vol-base = clamp(1.5·ATR% по finished-свечам, иначе realized high-low mark слота за 20 мин, 1.2–4.5); ratchet вверх. Тезис цел → ×(1+0.25·oi_align); слабеет → ×0.70; L/S stale → base. Hard cap 5%.
 
-Пакет A (v1.9.0): после TP1 полный SL заменяется на breakeven floor (+fee+0.08%). Chop до Max Hold, если 20 мин range &lt; 0.25R и тезис не Intact. Live close: slip ramp, нарезка по стакану; opening-timeout — limit chase. Вход: ATR/median &gt; 2.5 → блок (нет свечей — не блокирует). Приоритет Evaluate: OnlyClose → **SM Exit** → BE (после TP1) / dyn SL → TP1/TP2 → chop → max hold.
+Пакет A (v1.9.0 / 1.9.1): после TP1 полный SL заменяется на breakeven floor (+fee+0.08%). Chop до Max Hold, если 20 мин после **не-Stale** тезиса range &lt; max(0.25R, Chop Min Range % default 0.50) и тезис не Intact. Пока L/S stale — часы не идут. Live close: slip ramp, нарезка по стакану; opening-timeout — limit chase. Вход: ATR/median &gt; 2.5 → блок (нет свечей — не блокирует). Приоритет Evaluate: OnlyClose → **SM Exit** → BE (после TP1) / dyn SL → TP1/TP2 → chop → max hold.
 
 `Regime = OnlyClose` — закрыть открытую позицию без новых входов.
 
@@ -253,6 +255,7 @@ Offline-connector close hardening (v1.7.1): если вкладка биржи o
 | Chop Exit | **true** |
 | Chop Minutes | 20 |
 | Chop Range Frac | 0.25 |
+| Chop Min Range % | **0.50** |
 | Close Book Frac | 0.30 |
 | Funding Flip Exit | false |
 | Max Hold (hours) | 12 |
@@ -403,6 +406,13 @@ Offline-connector close hardening (v1.7.1): если вкладка биржи o
 ---
 
 ## Changelog
+
+### Executor v1.9.1 (2026-08-17) — chop: часы не Stale + пол порога
+
+- Chop-часы не стартуют, пока `thesis=Stale` (нет live L/S). Intact/Fading/Dead — старт часов; Intact по-прежнему не режется.
+- Порог пилы = max(0.25R, Chop Min Range %); default пол **0.50%**, чтобы на R=1.20% не закрывать шум 0.30%.
+- Paper persist: `ChopClockUtc` (старые строки без поля = часы не armed).
+- **Память:** `ChopClockUtc` на open slot / paper; без таймеров/static.
 
 ### Executor v1.9.0 (2026-08-15) — пакет A + ATR-фильтр входа
 

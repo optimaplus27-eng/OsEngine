@@ -5493,26 +5493,26 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void SmartMoneyChopExitLogic_FiresWhenRangeBelowFracAndNotIntact()
     {
-        DateTime entry = new DateTime(2026, 8, 15, 6, 0, 0, DateTimeKind.Utc);
+        DateTime clock = new DateTime(2026, 8, 15, 6, 0, 0, DateTimeKind.Utc);
         Assert.True(SmartMoneyChopExitLogic.ShouldExit(
-            entry,
-            entry.AddMinutes(21),
+            clock,
+            clock.AddMinutes(21),
             chopMinutes: 20,
             rangePct: 0.40m,
             volBasePct: 3m,
             chopRangeFrac: 0.25m,
             SmartMoneyThesisState.Fading));
         Assert.False(SmartMoneyChopExitLogic.ShouldExit(
-            entry,
-            entry.AddMinutes(21),
+            clock,
+            clock.AddMinutes(21),
             chopMinutes: 20,
             rangePct: 0.40m,
             volBasePct: 3m,
             chopRangeFrac: 0.25m,
             SmartMoneyThesisState.Intact));
         Assert.False(SmartMoneyChopExitLogic.ShouldExit(
-            entry,
-            entry.AddMinutes(10),
+            clock,
+            clock.AddMinutes(10),
             chopMinutes: 20,
             rangePct: 0.40m,
             volBasePct: 3m,
@@ -5521,13 +5521,57 @@ public class FundingSignalCarryTradeSupportTests
     }
 
     [Fact]
+    public void SmartMoneyChopExitLogic_DoesNotStartClockWhileStale()
+    {
+        DateTime now = new DateTime(2026, 8, 17, 6, 0, 0, DateTimeKind.Utc);
+        Assert.Equal(default, SmartMoneyChopExitLogic.ResolveClockUtc(default, SmartMoneyThesisState.Stale, now));
+        DateTime armed = SmartMoneyChopExitLogic.ResolveClockUtc(default, SmartMoneyThesisState.Fading, now);
+        Assert.Equal(now, armed);
+        Assert.Equal(armed, SmartMoneyChopExitLogic.ResolveClockUtc(armed, SmartMoneyThesisState.Stale, now.AddMinutes(5)));
+        Assert.False(SmartMoneyChopExitLogic.ShouldExit(
+            default,
+            now.AddMinutes(21),
+            chopMinutes: 20,
+            rangePct: 0.26m,
+            volBasePct: 1.2m,
+            chopRangeFrac: 0.25m,
+            SmartMoneyThesisState.Stale,
+            chopMinRangePct: 0.50m));
+        Assert.False(SmartMoneyChopExitLogic.ShouldExit(
+            now,
+            now.AddMinutes(10),
+            chopMinutes: 20,
+            rangePct: 0.26m,
+            volBasePct: 1.2m,
+            chopRangeFrac: 0.25m,
+            SmartMoneyThesisState.Fading,
+            chopMinRangePct: 0.50m));
+    }
+
+    [Fact]
+    public void SmartMoneyChopExitLogic_RangeFloorBeatsTightQuarterR()
+    {
+        DateTime clock = new DateTime(2026, 8, 17, 6, 0, 0, DateTimeKind.Utc);
+        DateTime due = clock.AddMinutes(21);
+        Assert.Equal(0.50m, SmartMoneyChopExitLogic.ResolveRangeLimitPct(1.2m, 0.25m, 0.50m));
+        Assert.Equal(0.75m, SmartMoneyChopExitLogic.ResolveRangeLimitPct(3m, 0.25m, 0.50m));
+        Assert.True(SmartMoneyChopExitLogic.ShouldExit(
+            clock, due, 20, 0.40m, 1.2m, 0.25m, SmartMoneyThesisState.Fading, 0.50m));
+        Assert.False(SmartMoneyChopExitLogic.ShouldExit(
+            clock, due, 20, 0.55m, 1.2m, 0.25m, SmartMoneyThesisState.Fading, 0.50m));
+        Assert.True(SmartMoneyChopExitLogic.ShouldExit(
+            clock, due, 20, 0.26m, 1.2m, 0.25m, SmartMoneyThesisState.Fading, 0m));
+    }
+
+    [Fact]
     public void SmartMoneyExitLogic_Chop_TriggersBeforeMaxHold()
     {
+        DateTime now = DateTime.UtcNow;
         SmartMoneyExitDecision decision = SmartMoneyExitLogic.Evaluate(
             SmartMoneyDirection.Long,
             pnlPct: 0.1m,
-            entryUtc: DateTime.UtcNow.AddMinutes(-25),
-            nowUtc: DateTime.UtcNow,
+            entryUtc: now.AddMinutes(-25),
+            nowUtc: now,
             new SmartMoneyExitOptions
             {
                 StopLossPct = 4m,
@@ -5537,11 +5581,38 @@ public class FundingSignalCarryTradeSupportTests
                 ChopRangePct = 0.40m,
                 VolBasePct = 3m,
                 ChopRangeFrac = 0.25m,
-                ThesisState = SmartMoneyThesisState.Stale
+                ChopMinRangePct = 0.50m,
+                ChopClockUtc = now.AddMinutes(-21),
+                ThesisState = SmartMoneyThesisState.Fading
             });
 
         Assert.NotNull(decision);
         Assert.Contains("chop", decision.Reason);
+    }
+
+    [Fact]
+    public void SmartMoneyExitLogic_Chop_SkipsWhileStaleEvenAfterHold()
+    {
+        DateTime now = DateTime.UtcNow;
+        SmartMoneyExitDecision decision = SmartMoneyExitLogic.Evaluate(
+            SmartMoneyDirection.Long,
+            pnlPct: 0.1m,
+            entryUtc: now.AddMinutes(-25),
+            nowUtc: now,
+            new SmartMoneyExitOptions
+            {
+                StopLossPct = 4m,
+                TakeProfitPct = 10m,
+                MaxHoldHours = 12,
+                ChopMinutes = 20,
+                ChopRangePct = 0.26m,
+                VolBasePct = 1.2m,
+                ChopRangeFrac = 0.25m,
+                ChopMinRangePct = 0.50m,
+                ThesisState = SmartMoneyThesisState.Stale
+            });
+
+        Assert.Null(decision);
     }
 
     [Fact]
@@ -5972,7 +6043,8 @@ public class FundingSignalCarryTradeSupportTests
                 CompositeScoreAtEntry = 0.58m,
                 DivScoreAtEntry = 1.28m,
                 VolBaseStopPct = 2.4m,
-                TpRPct = 2.4m
+                TpRPct = 2.4m,
+                ChopClockUtc = entryUtc.AddMinutes(8)
             };
 
             Assert.True(SmartMoneyOpenPositionStore.TrySave(paper, 1.5m, botName));
@@ -5986,6 +6058,7 @@ public class FundingSignalCarryTradeSupportTests
             Assert.Equal(signal.LsRatioTop, loaded.EntrySignal.LsRatioTop);
             Assert.Equal(2.4m, loaded.VolBaseStopPct);
             Assert.Equal(2.4m, loaded.TpRPct);
+            Assert.Equal(entryUtc.AddMinutes(8), loaded.ChopClockUtc);
         }
         finally
         {

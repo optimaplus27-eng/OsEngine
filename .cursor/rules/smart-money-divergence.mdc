@@ -21,11 +21,12 @@ alwaysApply: false
 - Scanner: REST + N `BotTabScreener` = Exchange Count (UI mapping; universe из Catalog; Select All не нужен). Executor: N screener'ов, 1 биржа на вкладку; монеты из CSV — `EnsureCoinProvisioned`.
 - Скоринг в `SmartMoneyDivergenceLogic` + тесты: `div_score = ln(ls_top) - ln(ls_accounts)`. LONG: top ≥ 1.2, accounts ≤ 0.95, div ≥ 0.18. SHORT: top ≤ 0.83, accounts ≥ 1.05, div ≤ -0.18. `composite = 0.45·div + 0.30·funding_align + 0.25·oi_align`.
 - Выход только через `SmartMoneyExitLogic` — не дублировать в боте.
+- Chop: часы не стартуют при `thesis=Stale`; порог = max(0.25R, Chop Min Range % default 0.50); Intact не режется. `ChopClockUtc` на open slot / paper.
 - Paper default **true**. Live: Max Open default **1**; не открывать дубль `symbol@exchange` / одной базы.
 - CSV default: `C:\FundingArbitrageSignalsBot\data\signals\smart_money_signals.csv`. Схема колонок — README; roundtrip-тест при изменении.
 - Telegram (Smart Money) — отдельный token, не OsEngine и не carry.
 - `SharedTradableInstrumentsRegistry` / hub — общие на процесс, **не** Clear в `DeleteBot`.
-- Память: один `_pollTimer`; CTS/timer/TG Dispose в `DeleteBot`; maps Prune + Clear; без static Dictionary без prune.
+- Память: один `_pollTimer`; CTS/timer/TG Dispose в `DeleteBot`; maps Prune + Clear; без static Dictionary без prune. `ChopClockUtc` — DateTime на слоте, GC вместе с `_openSlots`.
 - TradFi: Skip default On; Skip=Off — session/halt. Manual/CoinGlass при Skip On тоже фильтровать.
 - Версии: `VERSION_SmartMoneyDivergence.txt` + README. Тесты в `OsEngine.Tests`. Сборка: `AGENTS.md`.
 
@@ -35,6 +36,7 @@ alwaysApply: false
 - Два executor на один `smart_money_signals.csv`.
 - Слать close на `tab.IsConnected==false` (ждать reconnect, лог 1/мин).
 - Второй poll timer или забытый Dispose.
+- Chop-часы от `EntryUtc` при Stale (L/S ещё нет — ложные 20-мин пилы).
 - Тот же Telegram token, что у carry.
 - `taskkill /F /IM OsEngine.exe` — см. `AGENTS.md`.
 - TradFi при Skip=Off без session/halt; Manual/CoinGlass при Skip On без фильтра TradFi.

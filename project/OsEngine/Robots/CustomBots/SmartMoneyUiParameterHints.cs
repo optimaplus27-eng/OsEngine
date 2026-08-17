@@ -60,9 +60,10 @@ namespace OsEngine.Robots.Arbitrage
             T("BE Buffer After TP1", "После TP1 пол SL = +комиссия + буфер, а не полный динамический стоп. Остаток не отдаёт целый R.");
             T("BE Buffer %", "Микро-отступ безубытка после TP1 (default 0.08). Итог floor = Fee + Buffer.");
             T("BE Fee %", "Оценка комиссии закрытия в % (default 0.05). Вместе с Buffer даёт пол после TP1.");
-            T("Chop Exit", "Выход из «пилы»: нет хода относительно R за N минут, если тезис не Intact.");
-            T("Chop Minutes", "Сколько минут после входа ждать ход. Default 20.");
-            T("Chop Range Frac", "Пила, если range mark < N × vol-base (R). Default 0.25.");
+            T("Chop Exit", "Выход из «пилы»: нет хода относительно max(0.25R, пол %) за N минут после не-Stale тезиса. Intact не режет.");
+            T("Chop Minutes", "Сколько минут после появления live L/S (не Stale) ждать ход. Default 20. Пока thesis=Stale часы не идут.");
+            T("Chop Range Frac", "Пила, если range mark < N × vol-base (R). Default 0.25. Итог порог = max(Frac×R, Chop Min Range %).");
+            T("Chop Min Range %", "Пол порога пилы в %. На R=1.20% доля 0.25R=0.30% слишком узкая — default 0.50. 0 = только доля R.");
             T("Close Book Frac", "Макс. доля top-of-book за один poll при close. 0.30 = не съедать весь стакан PENGU/WLFI.");
             T("Max Hold (hours)", "Максимальное время удержания позиции в часах.");
             T("Close Slippage %", "Базовое проскальзывание лимитного close. Дальше urgency ramp 0.05→0.15→0.30 до chase timeout.");

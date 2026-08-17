@@ -1,8 +1,9 @@
 SmartMoneyDivergenceScannerBot / SmartMoneyDivergenceExecutorBot
-Version: Scanner 1.4.6 / Executor 1.9.0
+Version: Scanner 1.4.6 / Executor 1.9.1
 Platform: OsEngine 2.0.1.8
-Date: 2026-08-15
+Date: 2026-08-17
 
+v1.9.1 Executor: chop-часы не идут при thesis=Stale; порог пилы = max(0.25R, Chop Min Range % default 0.50). Paper persist ChopClockUtc (старые строки валидны). **Память:** DateTime на слот, Clear с `_openSlots`.
 v1.9.0 Executor: пакет A + ATR-фильтр входа. После TP1 пол SL = +fee+buffer (не полный R). Chop: 20 мин и range < 0.25R, если тезис не Intact. Close: urgency slip 0.05→0.15→0.30, нарезка ≤30% top-of-book за poll; opening-timeout — limit chase, не голый market. Вход блок, если ATR/median > 2.5 (мало свечей — fail-open). **Память:** без новых таймеров/static; slice/ramp stateless.
 v1.8.0 Executor: динамический SL (ATR × OI × live-тезис). SM Exit collapse/composite floor **до** ценового стопа. Vol-base = clamp(1.5·ATR% или realized range слота, 1.2, 4.5), ratchet вверх; Intact → ×(1+0.25·oi_align); Fading → ×0.70; stale → base; hard cap 5%. TP1/TP2 в долях R при Scale TP with Stop (default On). Params: Dynamic Stop, ATR Period/Mult, Dyn Stop Min/Max/Hard Cap, OI Widen Max, Fade Stop Mult, Scale TP, TP1/TP2 R Multiple. Кольцо mark (≤240) на open slot; VolBase/TpR persist в paper store (обратная совместимость старых строк). **Память:** кольцо на слот, Clear вместе с `_openSlots`; без static/таймеров.
 v1.7.5 Executor: UI defaults против массовых stop-loss при слабой селекции — Max Open Positions 1; Min Composite 0.70; Max Signal Age 5; Confirm Cycles 3; Reentry Cooldown 120; Max Open Priority Score < 4; Global Coin Mode One coin only; Stop Loss 2.0; TP1 Trigger 1.2; SM Exit Min Composite 0.40; Volume 25; Max Portfolio Exposure 25. Файл `SmartMoneyParametrs.txt` синхронизирован. **Память: чисто** — без новых коллекций/таймеров/static; Max Open 1 снижает потолок `_openSlots`; DeleteBot без изменений (уже Clear всех maps + Dispose timer/CTS).

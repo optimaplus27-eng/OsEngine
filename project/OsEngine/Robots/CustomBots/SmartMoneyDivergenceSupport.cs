@@ -18,7 +18,7 @@ namespace OsEngine.Robots.Arbitrage
     public static class SmartMoneyDivergenceVersion
     {
         public const string ScannerVersion = "1.4.6";
-        public const string ExecutorVersion = "1.9.0";
+        public const string ExecutorVersion = "1.9.1";
         public const string ScannerBotName = "SmartMoneyDivergenceScannerBot";
         public const string ExecutorBotName = "SmartMoneyDivergenceExecutorBot";
     }
@@ -137,6 +137,8 @@ namespace OsEngine.Robots.Arbitrage
         public decimal VolBaseStopPct { get; set; }
         /// <summary>R для TP1/trail (%). 0 = брать UI-пороги.</summary>
         public decimal TpRPct { get; set; }
+        /// <summary>UTC старта chop-часов (тезис перестал быть Stale). Default = часы не запущены.</summary>
+        public DateTime ChopClockUtc { get; set; }
     }
 
     public static class SmartMoneyUniqueComment
@@ -323,16 +325,21 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             if (SmartMoneyChopExitLogic.ShouldExit(
-                    entryUtc,
+                    options.ChopClockUtc,
                     nowUtc,
                     options.ChopMinutes,
                     options.ChopRangePct,
                     options.VolBasePct,
                     options.ChopRangeFrac,
-                    options.ThesisState))
+                    options.ThesisState,
+                    options.ChopMinRangePct))
             {
                 return SmartMoneyExitDecision.Full(
-                    $"chop {options.ChopRangePct:F2}% < {options.ChopRangeFrac:F2}R");
+                    SmartMoneyChopExitLogic.FormatReason(
+                        options.ChopRangePct,
+                        options.VolBasePct,
+                        options.ChopRangeFrac,
+                        options.ChopMinRangePct));
             }
 
             if ((nowUtc - entryUtc).TotalHours >= options.MaxHoldHours)
@@ -491,6 +498,10 @@ namespace OsEngine.Robots.Arbitrage
         public decimal BreakevenFloorPct { get; set; }
         public int ChopMinutes { get; set; }
         public decimal ChopRangeFrac { get; set; } = 0.25m;
+        /// <summary>Пол порога range % (max с 0.25R). 0 = только доля R.</summary>
+        public decimal ChopMinRangePct { get; set; } = 0.50m;
+        /// <summary>UTC старта chop-часов. Default = не armed (Stale).</summary>
+        public DateTime ChopClockUtc { get; set; }
         /// <summary>Realized range % за окно. 0 = нет данных, chop не срабатывает.</summary>
         public decimal ChopRangePct { get; set; }
         public decimal VolBasePct { get; set; }
@@ -565,31 +576,79 @@ namespace OsEngine.Robots.Arbitrage
 
     public static class SmartMoneyChopExitLogic
     {
+        public static DateTime ResolveClockUtc(
+            DateTime existingClockUtc,
+            SmartMoneyThesisState thesis,
+            DateTime nowUtc)
+        {
+            if (existingClockUtc != default)
+            {
+                return existingClockUtc;
+            }
+
+            if (thesis == SmartMoneyThesisState.Stale)
+            {
+                return default;
+            }
+
+            return nowUtc;
+        }
+
+        public static decimal ResolveRangeLimitPct(
+            decimal volBasePct,
+            decimal chopRangeFrac,
+            decimal chopMinRangePct)
+        {
+            decimal fromR = chopRangeFrac * volBasePct;
+            decimal floor = chopMinRangePct < 0m ? 0m : chopMinRangePct;
+            return fromR > floor ? fromR : floor;
+        }
+
+        public static string FormatReason(
+            decimal rangePct,
+            decimal volBasePct,
+            decimal chopRangeFrac,
+            decimal chopMinRangePct)
+        {
+            decimal fromR = chopRangeFrac * volBasePct;
+            decimal limit = ResolveRangeLimitPct(volBasePct, chopRangeFrac, chopMinRangePct);
+            if (chopMinRangePct > 0m && limit > fromR)
+            {
+                return $"chop {rangePct:F2}% < {limit:F2}% (floor; {chopRangeFrac:F2}R={fromR:F2}%)";
+            }
+
+            return $"chop {rangePct:F2}% < {limit:F2}% ({chopRangeFrac:F2}R)";
+        }
+
         public static bool ShouldExit(
-            DateTime entryUtc,
+            DateTime chopClockUtc,
             DateTime nowUtc,
             int chopMinutes,
             decimal rangePct,
             decimal volBasePct,
             decimal chopRangeFrac,
-            SmartMoneyThesisState thesis)
+            SmartMoneyThesisState thesis,
+            decimal chopMinRangePct = 0m)
         {
             if (chopMinutes <= 0 || rangePct <= 0m || volBasePct <= 0m || chopRangeFrac <= 0m)
             {
                 return false;
             }
 
-            if (thesis == SmartMoneyThesisState.Intact)
+            if (chopClockUtc == default ||
+                thesis == SmartMoneyThesisState.Stale ||
+                thesis == SmartMoneyThesisState.Intact)
             {
                 return false;
             }
 
-            if ((nowUtc - entryUtc).TotalMinutes < chopMinutes)
+            if ((nowUtc - chopClockUtc).TotalMinutes < chopMinutes)
             {
                 return false;
             }
 
-            return rangePct < chopRangeFrac * volBasePct;
+            decimal limit = ResolveRangeLimitPct(volBasePct, chopRangeFrac, chopMinRangePct);
+            return rangePct < limit;
         }
     }
 
@@ -2686,6 +2745,8 @@ namespace OsEngine.Robots.Arbitrage
         /// <summary>R для масштаба TP. 0 = UI-пороги.</summary>
         public decimal TpRPct { get; set; }
         public decimal LastLoggedStopPct { get; set; }
+        /// <summary>UTC старта chop-часов. Default = ждать не-Stale тезис.</summary>
+        public DateTime ChopClockUtc { get; set; }
         public SmartMoneyMarkSampleRing MarkSamples { get; set; }
         /// <summary>UTC начала TradFi halt (пустой стакан/offline). MinValue = нет halt.</summary>
         public DateTime TradFiHaltSinceUtc { get; set; }
@@ -3734,7 +3795,8 @@ namespace OsEngine.Robots.Arbitrage
                 paper.Tp1Done ? "1" : "0",
                 initialVolume.ToString(CultureInfo.InvariantCulture),
                 paper.VolBaseStopPct.ToString(CultureInfo.InvariantCulture),
-                paper.TpRPct.ToString(CultureInfo.InvariantCulture)
+                paper.TpRPct.ToString(CultureInfo.InvariantCulture),
+                paper.ChopClockUtc == default ? string.Empty : FormatIso(paper.ChopClockUtc)
             });
         }
 
@@ -3795,7 +3857,8 @@ namespace OsEngine.Robots.Arbitrage
                 Tp1Done = parts.Length > 19 && parts[19] == "1",
                 InitialVolume = parts.Length > 20 ? ParseDecimal(parts[20]) : volume,
                 VolBaseStopPct = parts.Length > 21 ? ParseDecimal(parts[21]) : 0m,
-                TpRPct = parts.Length > 22 ? ParseDecimal(parts[22]) : 0m
+                TpRPct = parts.Length > 22 ? ParseDecimal(parts[22]) : 0m,
+                ChopClockUtc = parts.Length > 23 ? ParseDateTime(parts[23]) ?? default : default
             };
             if (paper.InitialVolume <= 0m)
             {

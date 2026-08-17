@@ -62,6 +62,7 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterBool _chopExitEnabled;
         private StrategyParameterInt _chopMinutes;
         private StrategyParameterDecimal _chopRangeFrac;
+        private StrategyParameterDecimal _chopMinRangePct;
         private StrategyParameterDecimal _closeBookFrac;
         private StrategyParameterBool _atrEntryFilterEnabled;
         private StrategyParameterDecimal _atrEntryMaxRatio;
@@ -226,6 +227,7 @@ namespace OsEngine.Robots.Arbitrage
             _chopExitEnabled = CreateParameter("Chop Exit", true, "Exit");
             _chopMinutes = CreateParameter("Chop Minutes", 20, 5, 120, 1, "Exit");
             _chopRangeFrac = CreateParameter("Chop Range Frac", 0.25m, 0.05m, 1m, 0.05m, "Exit");
+            _chopMinRangePct = CreateParameter("Chop Min Range %", 0.50m, 0m, 2m, 0.05m, "Exit");
             _closeBookFrac = CreateParameter("Close Book Frac", 0.30m, 0m, 1m, 0.05m, "Exit");
             _atrEntryFilterEnabled = CreateParameter("ATR Entry Filter", true, "Open Filters");
             _atrEntryMaxRatio = CreateParameter("ATR Entry Max Ratio", 2.5m, 1m, 10m, 0.1m, "Open Filters");
@@ -1746,6 +1748,28 @@ namespace OsEngine.Robots.Arbitrage
 
             bool tp1Done = paper?.Tp1Done ?? runtimeSlot.Slot.Tp1Done;
             SmartMoneyDynamicStopResult dyn = ResolveDynamicStop(runtimeSlot, tab, direction, entryPrice, mark);
+            DateTime prevChopClock = runtimeSlot.Slot.ChopClockUtc;
+            DateTime armedChopClock = SmartMoneyChopExitLogic.ResolveClockUtc(
+                prevChopClock,
+                dyn.Thesis,
+                DateTime.UtcNow);
+            if (armedChopClock != prevChopClock)
+            {
+                lock (_sync)
+                {
+                    runtimeSlot.Slot.ChopClockUtc = armedChopClock;
+                    if (paper != null)
+                    {
+                        paper.ChopClockUtc = armedChopClock;
+                    }
+                }
+
+                if (paper != null && _usePaperTrading.ValueBool)
+                {
+                    PersistPaperPositions();
+                }
+            }
+
             decimal chopRange = 0m;
             if (_chopExitEnabled.ValueBool &&
                 runtimeSlot.Slot.MarkSamples != null &&
@@ -1792,6 +1816,8 @@ namespace OsEngine.Robots.Arbitrage
                 BreakevenFloorPct = beFloor,
                 ChopMinutes = _chopExitEnabled.ValueBool ? _chopMinutes.ValueInt : 0,
                 ChopRangeFrac = _chopRangeFrac.ValueDecimal,
+                ChopMinRangePct = _chopMinRangePct.ValueDecimal,
+                ChopClockUtc = runtimeSlot.Slot.ChopClockUtc,
                 ChopRangePct = chopRange,
                 VolBasePct = dyn.VolBasePct > 0m ? dyn.VolBasePct : dyn.StopPct,
                 ThesisState = dyn.Thesis
@@ -2698,6 +2724,7 @@ namespace OsEngine.Robots.Arbitrage
                         SmartMoneyPaperPosition p = s.Slot.Paper;
                         p.VolBaseStopPct = s.Slot.VolBaseStopPct;
                         p.TpRPct = s.Slot.TpRPct;
+                        p.ChopClockUtc = s.Slot.ChopClockUtc;
                         return p;
                     })
                     .ToList();
@@ -3823,7 +3850,8 @@ namespace OsEngine.Robots.Arbitrage
                     InitialVolume = paper.InitialVolume > 0m ? paper.InitialVolume : paper.Volume,
                     Tp1Done = paper.Tp1Done,
                     VolBaseStopPct = paper.VolBaseStopPct,
-                    TpRPct = paper.TpRPct
+                    TpRPct = paper.TpRPct,
+                    ChopClockUtc = paper.ChopClockUtc
                 }
             };
 
