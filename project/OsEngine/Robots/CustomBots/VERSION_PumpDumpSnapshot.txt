@@ -1,8 +1,9 @@
 PumpDumpSnapshotCollectorBot
-Version: Collector 0.1.5
+Version: Collector 0.1.6
 Platform: OsEngine 2.0.1.8
-Date: 2026-08-14
+Date: 2026-08-17
 
+v0.1.6: Snapshot L/S — не REST OKX rubik; Bitget L/S только если hub пуст >15 мин (stale-while-revalidate). Offset 12 уже в 0.1.5. Память: без новых коллекций.
 v0.1.5: API load — Phase Offset default 8→12 (:12/:27/:42/:57, дальше от PD :07);
   Max Deep Coins default 0→80 (cap после light). Память: без новых коллекций.
 v0.1.4: Coin Source = Exchange Catalog (default) + Light Pass + Max Deep Coins —

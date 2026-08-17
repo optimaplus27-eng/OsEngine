@@ -98,6 +98,7 @@ namespace OsEngine.Robots.Arbitrage
                         targetPair.LongExIdx,
                         targetPair.ShortExIdx,
                         now,
+                        _connections.ArePairBooksAlive(targetPair),
                         out string healthSkip))
                 {
                     skipReason = healthSkip;
@@ -318,6 +319,7 @@ namespace OsEngine.Robots.Arbitrage
                             pair.LongExIdx,
                             pair.ShortExIdx,
                             now,
+                            _connections.ArePairBooksAlive(pair),
                             out string healthSkip))
                     {
                         skippedReasons[coin] = healthSkip;
@@ -331,6 +333,12 @@ namespace OsEngine.Robots.Arbitrage
                             _lifecycle.HasEmergencySameExchangeLeftoverForCoin(pair.SecurityName)))
                     {
                         skippedReasons[coin] = $"unowned/leftover {pair.SecurityName}";
+                        continue;
+                    }
+
+                    if (_bot.IsCoinEntryLimitBlocked(coin, now, out string coinLimitReason))
+                    {
+                        skippedReasons[coin] = coinLimitReason;
                         continue;
                     }
 
@@ -565,6 +573,15 @@ namespace OsEngine.Robots.Arbitrage
                 skippedReasons[winnerCoin] = "best-pnl-with-open: монета уже с открытыми ногами";
                 _bot.SendBotLog(
                     $"⛔ Best PNL with open: {winner.SecurityName} — повторный вход заблокирован (уже есть open legs)",
+                    LogMessageType.System);
+                return;
+            }
+
+            if (_bot.IsCoinEntryLimitBlocked(winnerCoin, now, out string coinLimitReason))
+            {
+                skippedReasons[winnerCoin] = coinLimitReason;
+                _bot.SendBotLog(
+                    $"⛔ Best PNL with open: {winner.SecurityName} — открытие пропущено — {coinLimitReason}",
                     LogMessageType.System);
                 return;
             }
@@ -1897,7 +1914,8 @@ namespace OsEngine.Robots.Arbitrage
                         minBasis,
                         maxSanity,
                         out decimal signedBasis,
-                        out string basisBlockReason))
+                        out string basisBlockReason,
+                        stopAbsBasisPct: _bot.BasisStopAbsPct))
                 {
                     _bot.SendBotLog(
                         $"⛔ {pair.SecurityName}: basis entry — {basisBlockReason}",
@@ -2852,6 +2870,19 @@ namespace OsEngine.Robots.Arbitrage
                 stdSymbol,
                 MarketMetricsHub.TtlLsRatioSec,
                 out decimal hubLs);
+            if (!hubHit
+                && MarketMetricsHub.IsLsStaleRevalidateExchange(exchangeId)
+                && MarketMetricsHub.TryGetAllowStale(
+                    exchangeId,
+                    "ls_acct",
+                    stdSymbol,
+                    MarketMetricsHub.TtlLsRatioSec,
+                    MarketMetricsHub.TtlLsStaleWhileRevalidateSec,
+                    out hubLs,
+                    out _))
+            {
+                hubHit = true;
+            }
             bool hostInBackoff = ExchangeRestThrottle.IsInBackoff(exchangeId, nowUtc, out _);
             bool inOpenWindow = ExchangeRestThrottle.OpenWindowGuardEnabled &&
                 ExchangeRestThrottle.IsInOpenWindow(

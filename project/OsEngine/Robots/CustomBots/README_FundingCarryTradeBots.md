@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.10`, **Executor PNL `v1.3.140`** (CarryTradeCore `v1.6.151`), FundingSignals `v1.3.3`, **Smart Money Scanner `v1.4.5` / Executor `v1.7.4`**, **PumpDump Scanner `v0.4.5`**, **ManagerBot `v1.0.8`**. MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.11`, **Executor PNL `v1.3.141`** (CarryTradeCore `v1.6.152`), FundingSignals `v1.3.3`, **Smart Money Scanner `v1.4.5` / Executor `v1.7.4`**, **PumpDump Scanner `v0.4.5`**, **ManagerBot `v1.0.8`**. MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -230,7 +230,7 @@ timestamp_utc;exchange;balance_usd
 | **Max Entry Price Spread %** | 0.1–20 (по умолч. **1.5**) | Порог спреда цены ног: `|askLong − bidShort| / mid × 100`; действует только при включённом фильтре |
 | **Basis Shadow Log** | вкл. (default On) | При блоке Max Entry Price Spread писать skip + counterfactual (price-orient net) в `Engine/Log/BasisShadow/basis_shadow.csv` (E→C Phase 0) |
 | **Basis Shadow Max Sanity %** | 1–50 (default **8**) | Помечать garbage basis (разные инструменты и т.п.), если \|spread\| выше порога |
-| **FundingSignalBasisSpreadBot** | отдельный бот **v1.0.4** | Зеркало PricePNL: long дешёвая / short дорогая; edge = basis − fees ± funding; **paper first**. Exit: TP / converge@известный PnL≥0 / soft hold flat+ / **adverse signed stop** / hard hold. CSV: `TradeHistory/basis_trades.csv` |
+| **FundingSignalBasisSpreadBot** | отдельный бот **v1.0.5** | Зеркало PricePNL: long дешёвая / short дорогая; edge = basis − fees ± funding; **paper first**. Exit: TP / converge@известный PnL≥0 / soft hold flat+ / **adverse signed stop** / hard hold. CSV: `TradeHistory/basis_trades.csv` |
 
 **BasisSpread v1.0.2 calibration (2026-08-12, paper N≈135 WR 16.7% → retune):**
 
@@ -248,7 +248,7 @@ timestamp_utc;exchange;balance_usd
 
 Логика: converge и soft time-stop **не** закрывают при `trading PnL &lt; 0` (основной paper bleed). Live — только после paper WR/PF gate.
 
-**BasisSpread v1.0.4 (2026-08-17):** Sanity **2%**. `Allow Best PNL With Open Position=Off`, Max Best-PNL Entries=1 — MaxCoin/24h=1 не обходится extra-входами. Batch/relaxed open проверяют cooldown+24h cap.
+**BasisSpread v1.0.5 (2026-08-17):** inherit core v1.6.152 (Bitget 429 open-gate bypass + hub L/S last-good). Sanity **2%**. `Allow Best PNL With Open Position=Off`, Max Best-PNL Entries=1 — MaxCoin/24h=1 не обходится extra-входами.
 
 **BasisSpread v1.0.3 (2026-08-17):** стоп — `signed ≤ −StopAbs`, не `|basis| ≥ StopAbs` (ложные instant-stop на wide favorable, COW). Вход skip, если signed уже ≥ StopAbs. Converge/soft-hold только при **известном** trading PnL (нет bid/ask ноги → не закрывать как flat 0). ATR/SM DynamicStop не переносился.
 
@@ -819,12 +819,24 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 
 | Компонент | Версия |
 |-----------|--------|
-| FundingShortListSignalCarryTradeBot | **1.8.10** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.151** |
-| FundingSignalCarryTradePNLBot | **1.3.140** |
-| FundingSignalsService | **1.3.2** |
+| FundingShortListSignalCarryTradeBot | **1.8.11** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.152** |
+| FundingSignalCarryTradePNLBot | **1.3.141** |
+| FundingSignalsService | **1.3.3** |
 | SmartMoneyDivergenceScannerBot / ExecutorBot | **1.4.2 / 1.7.4** |
 | Microsoft.Playwright | 1.50.0 |
+
+### Scanner v1.8.11 / Carry v1.6.152 / PNL v1.3.141 (2026-08-17) — stale L/S keep-last-good
+
+**Проблема:** оптимизация API (hub TTL, phase1 CSV без OI/L/S, Bitget 429) оставляла фильтры с нулями: squeeze fail-open, SM/PD bias на Binance, Basis open-gate резал пары с ногой Bitget.
+
+**Fix:**
+1. v140 phase1: `SignalCsvKeepLastGoodMetricsLogic` — нули OI/L/S не затирают предыдущие метрики той же пары.
+2. Hub: Bitget/OKX L/S last-good до 15 мин при 429 (`TryGetAllowStale`); Set(0) по-прежнему no-op.
+3. PD Snapshot: не REST OKX L/S; Bitget L/S только если hub пуст >15 мин. Offset 12 уже был.
+4. Open-gate: Bitget 429 не блокирует пару, если оба стакана живы (WS).
+
+> **Память:** чисто — эфемерный Dictionary на CSV export; hub тот же ConcurrentDictionary; prune cutoff = 15 мин. Без новых таймеров/полей. **Проверка памяти (finalize): чисто.**
 
 ### Carry v1.6.151 / PNL v1.3.140 (2026-08-17) — Journal leftover без биржевого слота
 

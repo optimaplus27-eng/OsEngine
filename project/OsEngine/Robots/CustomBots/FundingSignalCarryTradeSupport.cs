@@ -14,12 +14,13 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using Newtonsoft.Json;
 using OsEngine.Logging;
+using OsEngine.Robots.Arbitrage.FundingSignals;
 
 namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.151";
+        public const string Version = "1.6.152";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -46,7 +47,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.140";
+        public const string Version = "1.3.141";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -2618,6 +2619,109 @@ namespace OsEngine.Robots.Arbitrage
             bool previousCsvExists)
         {
             return isFallbackOrBaselineOnly && previousCsvExists;
+        }
+    }
+
+    /// <summary>
+    /// Phase1 пишет current.csv без OI/L/S (нули). Пока phase2 не дописал — не затираем
+    /// прошлые метрики той же пары. Phase2 поверх пишет свежие; нули после 429 тоже
+    /// не вытесняют last-good.
+    /// </summary>
+    public static class SignalCsvKeepLastGoodMetricsLogic
+    {
+        public static string PairKey(string symbol, string longExchange, string shortExchange)
+        {
+            return string.Concat(
+                (symbol ?? string.Empty).Trim(),
+                "|",
+                (longExchange ?? string.Empty).Trim().ToLowerInvariant(),
+                "|",
+                (shortExchange ?? string.Empty).Trim().ToLowerInvariant());
+        }
+
+        /// <summary>
+        /// Копирует OI/L/S/liquidity из previous, если incoming поле пустое.
+        /// Возвращает число заполненных полей.
+        /// </summary>
+        public static int MergeMissingMetrics(
+            IList<ArbitrageSignalRecord> incoming,
+            IReadOnlyList<SignalCsvRecord> previous)
+        {
+            if (incoming == null || incoming.Count == 0 || previous == null || previous.Count == 0)
+            {
+                return 0;
+            }
+
+            var map = new Dictionary<string, SignalCsvRecord>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < previous.Count; i++)
+            {
+                SignalCsvRecord prev = previous[i];
+                if (prev == null)
+                {
+                    continue;
+                }
+
+                string key = PairKey(prev.Symbol, prev.LegLongExchange, prev.LegShortExchange);
+                if (key.Length <= 2)
+                {
+                    continue;
+                }
+
+                map[key] = prev;
+            }
+
+            if (map.Count == 0)
+            {
+                return 0;
+            }
+
+            int filled = 0;
+            for (int i = 0; i < incoming.Count; i++)
+            {
+                ArbitrageSignalRecord row = incoming[i];
+                if (row == null)
+                {
+                    continue;
+                }
+
+                string key = PairKey(row.Symbol, row.LegLongExchange, row.LegShortExchange);
+                if (!map.TryGetValue(key, out SignalCsvRecord prev))
+                {
+                    continue;
+                }
+
+                filled += CopyPositive(row.LsRatioAccounts, prev.LsRatioAccounts, v => row.LsRatioAccounts = v);
+                filled += CopyPositive(row.LsRatioTop, prev.LsRatioTop, v => row.LsRatioTop = v);
+                filled += CopyPositive(row.LsRatioAccountsLong, prev.LsRatioAccountsLong, v => row.LsRatioAccountsLong = v);
+                filled += CopyPositive(row.LsRatioTopLong, prev.LsRatioTopLong, v => row.LsRatioTopLong = v);
+                filled += CopyPositive(row.LiquidityScore, prev.LiquidityScore, v => row.LiquidityScore = v);
+                filled += CopyNonZero(row.OiChange24hPct, prev.OiChange24hPct, v => row.OiChange24hPct = v);
+                filled += CopyNonZero(row.OiChange24hPctLong, prev.OiChange24hPctLong, v => row.OiChange24hPctLong = v);
+            }
+
+            return filled;
+        }
+
+        private static int CopyPositive(decimal dest, decimal src, Action<decimal> assign)
+        {
+            if (dest <= 0m && src > 0m)
+            {
+                assign(src);
+                return 1;
+            }
+
+            return 0;
+        }
+
+        private static int CopyNonZero(decimal dest, decimal src, Action<decimal> assign)
+        {
+            if (dest == 0m && src != 0m)
+            {
+                assign(src);
+                return 1;
+            }
+
+            return 0;
         }
     }
 
@@ -7829,6 +7933,38 @@ namespace OsEngine.Robots.Arbitrage
 
             double left = Math.Max(0, (backoffUntilUtc - nowUtc).TotalSeconds);
             reason = $"REST 429 backoff {left:F0}s";
+            return true;
+        }
+
+        public static bool IsBitgetExchange(string exchangeId)
+        {
+            return string.Equals(exchangeId?.Trim(), "bitget", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// Bitget 429 не блокирует open, если оба стакана живы (WS). 429 на других биржах
+        /// по-прежнему режет пару.
+        /// </summary>
+        public static bool ShouldBypassBitgetBackoff(
+            bool longInBackoff,
+            string longExchangeId,
+            bool shortInBackoff,
+            string shortExchangeId,
+            bool bothBooksAlive)
+        {
+            if (!bothBooksAlive || (!longInBackoff && !shortInBackoff))
+            {
+                return false;
+            }
+
+            bool nonBitgetBackoff =
+                (longInBackoff && !IsBitgetExchange(longExchangeId))
+                || (shortInBackoff && !IsBitgetExchange(shortExchangeId));
+            if (nonBitgetBackoff)
+            {
+                return false;
+            }
+
             return true;
         }
 

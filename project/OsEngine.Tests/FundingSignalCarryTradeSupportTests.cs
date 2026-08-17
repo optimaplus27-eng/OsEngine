@@ -18,21 +18,21 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.151", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.152", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.140", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.141", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
     [Fact]
     public void BasisBotVersion_IsSet()
     {
-        Assert.Equal("1.0.4", FundingSignalBasisBotVersion.Version);
+        Assert.Equal("1.0.5", FundingSignalBasisBotVersion.Version);
         Assert.Equal("FundingSignalBasisSpreadBot", FundingSignalBasisBotVersion.BotName);
     }
 
@@ -1539,6 +1539,115 @@ public class FundingSignalCarryTradeSupportTests
             backoffUntilUtc: t0,
             nowUtc: t0.AddSeconds(1),
             out _));
+    }
+
+    [Fact]
+    public void OpenHealthGate_BypassesBitgetBackoffWhenBooksAlive()
+    {
+        Assert.True(CarryTradeOpenHealthGateLogic.IsBitgetExchange("BitGet"));
+        Assert.False(CarryTradeOpenHealthGateLogic.IsBitgetExchange("okx"));
+
+        Assert.True(CarryTradeOpenHealthGateLogic.ShouldBypassBitgetBackoff(
+            longInBackoff: true,
+            longExchangeId: "bitget",
+            shortInBackoff: false,
+            shortExchangeId: "bybit",
+            bothBooksAlive: true));
+
+        Assert.False(CarryTradeOpenHealthGateLogic.ShouldBypassBitgetBackoff(
+            longInBackoff: true,
+            longExchangeId: "bitget",
+            shortInBackoff: false,
+            shortExchangeId: "bybit",
+            bothBooksAlive: false));
+
+        Assert.False(CarryTradeOpenHealthGateLogic.ShouldBypassBitgetBackoff(
+            longInBackoff: true,
+            longExchangeId: "okx",
+            shortInBackoff: false,
+            shortExchangeId: "bybit",
+            bothBooksAlive: true));
+
+        Assert.False(CarryTradeOpenHealthGateLogic.ShouldBypassBitgetBackoff(
+            longInBackoff: true,
+            longExchangeId: "bitget",
+            shortInBackoff: true,
+            shortExchangeId: "okx",
+            bothBooksAlive: true));
+    }
+
+    [Fact]
+    public void SignalCsv_KeepLastGood_FillsZeroLsFromPreviousPair()
+    {
+        var incoming = new List<ArbitrageSignalRecord>
+        {
+            new ArbitrageSignalRecord
+            {
+                Symbol = "ACE/USDT",
+                LegLongExchange = "binance",
+                LegShortExchange = "bitget",
+                FundingRateLong = 0.001m,
+                LsRatioAccounts = 0m,
+                LsRatioAccountsLong = 0m,
+                OiChange24hPctLong = 0m,
+                LiquidityScore = 0m
+            }
+        };
+        var previous = new List<SignalCsvRecord>
+        {
+            new SignalCsvRecord
+            {
+                Symbol = "ACE/USDT",
+                LegLongExchange = "binance",
+                LegShortExchange = "bitget",
+                LsRatioAccounts = 1.40m,
+                LsRatioAccountsLong = 0.85m,
+                OiChange24hPctLong = -12.3m,
+                LiquidityScore = 0.4m
+            }
+        };
+
+        int filled = SignalCsvKeepLastGoodMetricsLogic.MergeMissingMetrics(incoming, previous);
+
+        Assert.Equal(4, filled);
+        Assert.Equal(1.40m, incoming[0].LsRatioAccounts);
+        Assert.Equal(0.85m, incoming[0].LsRatioAccountsLong);
+        Assert.Equal(-12.3m, incoming[0].OiChange24hPctLong);
+        Assert.Equal(0.4m, incoming[0].LiquidityScore);
+        Assert.Equal(0.001m, incoming[0].FundingRateLong);
+    }
+
+    [Fact]
+    public void SignalCsv_KeepLastGood_DoesNotOverwriteFreshMetrics()
+    {
+        var incoming = new List<ArbitrageSignalRecord>
+        {
+            new ArbitrageSignalRecord
+            {
+                Symbol = "ACE/USDT",
+                LegLongExchange = "binance",
+                LegShortExchange = "bybit",
+                LsRatioAccounts = 1.1m,
+                LsRatioAccountsLong = 0.9m
+            }
+        };
+        var previous = new List<SignalCsvRecord>
+        {
+            new SignalCsvRecord
+            {
+                Symbol = "ACE/USDT",
+                LegLongExchange = "binance",
+                LegShortExchange = "bybit",
+                LsRatioAccounts = 9m,
+                LsRatioAccountsLong = 9m
+            }
+        };
+
+        int filled = SignalCsvKeepLastGoodMetricsLogic.MergeMissingMetrics(incoming, previous);
+
+        Assert.Equal(0, filled);
+        Assert.Equal(1.1m, incoming[0].LsRatioAccounts);
+        Assert.Equal(0.9m, incoming[0].LsRatioAccountsLong);
     }
 
     [Fact]

@@ -15,7 +15,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBasisBotVersion
     {
-        public const string Version = "1.0.2";
+        public const string Version = "1.0.5";
         public const string BotName = "FundingSignalBasisSpreadBot";
         public const string LogName = "BasisSpread";
     }
@@ -71,7 +71,8 @@ namespace OsEngine.Robots.Arbitrage
             maxSanityPct > 0m && absBasisPct > maxSanityPct;
 
         /// <summary>
-        /// Нужен ли вход basis-бота: favorable signed basis в [minBasis, maxSanity], не garbage.
+        /// Нужен ли вход basis-бота: favorable signed basis в [minBasis, stopAbs), не garbage.
+        /// stopAbs=0 — без верхней отсечки (только min + sanity).
         /// </summary>
         public static bool ShouldEnterBasis(
             decimal askLong,
@@ -79,7 +80,8 @@ namespace OsEngine.Robots.Arbitrage
             decimal minBasisPct,
             decimal maxSanityPct,
             out decimal signedBasisPct,
-            out string blockReason)
+            out string blockReason,
+            decimal stopAbsBasisPct = 0m)
         {
             signedBasisPct = CalculateSignedBasisPct(askLong, bidShort);
             blockReason = string.Empty;
@@ -102,6 +104,14 @@ namespace OsEngine.Robots.Arbitrage
                 blockReason =
                     $"basis {signedBasisPct:F3}% < Min Basis {minBasisPct:F3}% " +
                     $"(нужен favorable askLong &lt; bidShort)";
+                return false;
+            }
+
+            if (stopAbsBasisPct > 0m && signedBasisPct >= stopAbsBasisPct)
+            {
+                blockReason =
+                    $"basis {signedBasisPct:F3}% ≥ Stop Abs {stopAbsBasisPct:F3}% " +
+                    "(вход уже в зоне стопа)";
                 return false;
             }
 
@@ -189,11 +199,11 @@ namespace OsEngine.Robots.Arbitrage
         }
 
         /// <summary>
-        /// Exit (v1.0.2 calibration):
-        /// 1) abs basis stop;
-        /// 2) TP по trading PnL;
-        /// 3) converge только при non-negative trading (не кристаллизовать fees);
-        /// 4) soft time-stop — только flat-or-better;
+        /// Exit (v1.0.3):
+        /// 1) adverse signed stop (basis развернулся против позиции);
+        /// 2) TP по trading PnL (только если оценка известна);
+        /// 3) converge только при известном non-negative trading;
+        /// 4) soft time-stop — только при известном flat-or-better;
         /// 5) hard time-stop — безусловный потолок hold (0=off).
         /// </summary>
         public static bool ShouldCloseBasisPosition(
@@ -207,25 +217,28 @@ namespace OsEngine.Robots.Arbitrage
             out string reason,
             decimal hardMaxHoldMinutes = 0m,
             bool convergeRequireNonNegativePnl = true,
-            bool softTimeStopRequireNonNegativePnl = true)
+            bool softTimeStopRequireNonNegativePnl = true,
+            bool pnlKnown = true)
         {
             reason = string.Empty;
 
-            if (stopAbsBasisPct > 0m && Math.Abs(signedBasisPctNow) >= stopAbsBasisPct)
+            if (stopAbsBasisPct > 0m && signedBasisPctNow <= -stopAbsBasisPct)
             {
-                reason = $"basis stop |{signedBasisPctNow:F3}|% ≥ {stopAbsBasisPct:F3}%";
+                reason = $"basis stop {signedBasisPctNow:F3}% ≤ -{stopAbsBasisPct:F3}%";
                 return true;
             }
 
-            if (pnlTradingUsdt > minTradingProfitUsdt)
+            if (pnlKnown && pnlTradingUsdt > minTradingProfitUsdt)
             {
                 reason = $"basis TP trading PnL {pnlTradingUsdt:F4} > {minTradingProfitUsdt:F4}";
                 return true;
             }
 
-            // Favorable entry сходится к 0 — не закрывать в минус по trading (paper bleed).
+            // Favorable entry сходится к 0 — не закрывать без известного PnL и не в минус.
             bool convergeOk = signedBasisPctNow <= exitBasisPct;
-            if (convergeOk && (!convergeRequireNonNegativePnl || pnlTradingUsdt >= 0m))
+            if (convergeOk &&
+                pnlKnown &&
+                (!convergeRequireNonNegativePnl || pnlTradingUsdt >= 0m))
             {
                 reason = $"basis converged {signedBasisPctNow:F3}% ≤ exit {exitBasisPct:F3}%";
                 return true;
@@ -233,7 +246,8 @@ namespace OsEngine.Robots.Arbitrage
 
             if (maxHoldMinutes > 0m && holdMinutes >= maxHoldMinutes)
             {
-                if (!softTimeStopRequireNonNegativePnl || pnlTradingUsdt >= 0m)
+                if (pnlKnown &&
+                    (!softTimeStopRequireNonNegativePnl || pnlTradingUsdt >= 0m))
                 {
                     reason = softTimeStopRequireNonNegativePnl
                         ? $"basis time-stop hold={holdMinutes:F0}m ≥ {maxHoldMinutes:F0}m (flat+)"

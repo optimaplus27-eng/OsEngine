@@ -33,11 +33,60 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
             bool haveAcct = MarketMetricsHub.TryGet(exId, "ls_acct", row.Symbol, MarketMetricsHub.TtlLsRatioSec, out decimal cAcct);
             bool haveTop = MarketMetricsHub.TryGet(exId, "ls_top", row.Symbol, MarketMetricsHub.TtlLsRatioSec, out decimal cTop);
 
+            bool haveAcctStale = false;
+            bool haveTopStale = false;
+            decimal staleAcct = 0m;
+            decimal staleTop = 0m;
+            if (MarketMetricsHub.IsLsStaleRevalidateExchange(exId))
+            {
+                if (!haveAcct)
+                {
+                    haveAcctStale = MarketMetricsHub.TryGetAllowStale(
+                        exId, "ls_acct", row.Symbol,
+                        MarketMetricsHub.TtlLsRatioSec,
+                        MarketMetricsHub.TtlLsStaleWhileRevalidateSec,
+                        out staleAcct,
+                        out _);
+                }
+
+                if (!haveTop)
+                {
+                    haveTopStale = MarketMetricsHub.TryGetAllowStale(
+                        exId, "ls_top", row.Symbol,
+                        MarketMetricsHub.TtlLsRatioSec,
+                        MarketMetricsHub.TtlLsStaleWhileRevalidateSec,
+                        out staleTop,
+                        out _);
+                }
+            }
+
+            bool background = ExchangeRestThrottle.IsBackgroundScope;
+            if (background)
+            {
+                if (haveAcctStale)
+                {
+                    haveAcct = true;
+                    cAcct = staleAcct;
+                }
+
+                if (haveTopStale)
+                {
+                    haveTop = true;
+                    cTop = staleTop;
+                }
+            }
+
             MarketMetricsHubEnrichLogic.ApplyHubHits(
                 row, haveOi, cOi, haveVol, cVol, haveAcct, cAcct, haveTop, cTop);
 
             MarketMetricsEnrichNeeds needs = MarketMetricsHubEnrichLogic.ComputeNeeds(
                 haveOi, haveVol, haveAcct, haveTop);
+            needs = MarketMetricsSnapshotLsPolicy.Apply(
+                exId,
+                background,
+                haveAcct,
+                haveTop,
+                needs);
 
             if (needs.NeedAny)
             {
@@ -62,6 +111,16 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
                 MarketMetricsHub.Set(exId, "vol24h", row.Symbol, row.Volume24h);
                 MarketMetricsHub.Set(exId, "ls_acct", row.Symbol, row.LsRatioAccounts);
                 MarketMetricsHub.Set(exId, "ls_top", row.Symbol, row.LsRatioTop);
+            }
+
+            if (row.LsRatioAccounts <= 0m && haveAcctStale)
+            {
+                row.LsRatioAccounts = staleAcct;
+            }
+
+            if (row.LsRatioTop <= 0m && haveTopStale)
+            {
+                row.LsRatioTop = staleTop;
             }
 
             if (row.OpenInterest > 0m && oiBatch != null)
@@ -708,9 +767,22 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
                 return cachedLs;
             }
 
-            // Уже в 429-backoff — не добиваем хост (типичный storm: entry-squeeze-ls|bitget).
-            if (ExchangeRestThrottle.IsInBackoff(ex, DateTime.UtcNow, out _))
+            bool hostInBackoff = ExchangeRestThrottle.IsInBackoff(ex, DateTime.UtcNow, out _);
+            if (hostInBackoff)
             {
+                if (MarketMetricsHub.IsLsStaleRevalidateExchange(ex)
+                    && MarketMetricsHub.TryGetAllowStale(
+                        ex,
+                        "ls_acct",
+                        standardSymbol,
+                        MarketMetricsHub.TtlLsRatioSec,
+                        MarketMetricsHub.TtlLsStaleWhileRevalidateSec,
+                        out cachedLs,
+                        out _))
+                {
+                    return cachedLs;
+                }
+
                 return 0m;
             }
 
@@ -729,11 +801,42 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
                     _ => 0m
                 };
 
-                MarketMetricsHub.Set(ex, "ls_acct", standardSymbol, ls);
-                return ls;
+                if (ls > 0m)
+                {
+                    MarketMetricsHub.Set(ex, "ls_acct", standardSymbol, ls);
+                    return ls;
+                }
+
+                if (MarketMetricsHub.IsLsStaleRevalidateExchange(ex)
+                    && MarketMetricsHub.TryGetAllowStale(
+                        ex,
+                        "ls_acct",
+                        standardSymbol,
+                        MarketMetricsHub.TtlLsRatioSec,
+                        MarketMetricsHub.TtlLsStaleWhileRevalidateSec,
+                        out cachedLs,
+                        out _))
+                {
+                    return cachedLs;
+                }
+
+                return 0m;
             }
             catch
             {
+                if (MarketMetricsHub.IsLsStaleRevalidateExchange(ex)
+                    && MarketMetricsHub.TryGetAllowStale(
+                        ex,
+                        "ls_acct",
+                        standardSymbol,
+                        MarketMetricsHub.TtlLsRatioSec,
+                        MarketMetricsHub.TtlLsStaleWhileRevalidateSec,
+                        out cachedLs,
+                        out _))
+                {
+                    return cachedLs;
+                }
+
                 return 0m;
             }
         }

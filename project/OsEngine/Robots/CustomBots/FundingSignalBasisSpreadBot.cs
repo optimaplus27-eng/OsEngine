@@ -5,6 +5,10 @@
  * Funding учитывается в net как налог/бонус, не как HOLD-gate.
  * Использует тот же execution-стек (screener, volume, limit open/close).
  *
+ * v1.0.5: inherit core v1.6.152 (Bitget 429 open-gate bypass + hub L/S last-good).
+ * v1.0.4: Sanity 2%; Best-PNL-with-open Off (MaxCoin/24h=1 не обходится).
+ * v1.0.3: adverse signed stop (не |basis|); skip entry if already ≥ Stop Abs;
+ *   converge/soft-hold только при известном trading PnL.
  * v1.0.2 calibration (paper): выше Min Entry / Min Net; converge и soft time-stop
  * не кристаллизуют минус по trading; hard max-hold потолок; basis_trades.csv.
  */
@@ -35,7 +39,9 @@ namespace OsEngine.Robots.Arbitrage
 
         internal override decimal BasisMinEntryPct => _basisMinEntryPct?.ValueDecimal ?? 0.50m;
 
-        internal override decimal BasisMaxSanityPct => _basisMaxSanityPct?.ValueDecimal ?? 5m;
+        internal override decimal BasisMaxSanityPct => _basisMaxSanityPct?.ValueDecimal ?? 2m;
+
+        internal override decimal BasisStopAbsPct => _basisStopAbsPct?.ValueDecimal ?? 1.5m;
 
         public FundingSignalBasisSpreadBot(string name, StartProgram startProgram)
             : base(name, startProgram)
@@ -48,7 +54,7 @@ namespace OsEngine.Robots.Arbitrage
             const string tab = "Basis";
             // v1.0.2 defaults — paper calibration vs N=135 closes (WR 16.7% → retune).
             _basisMinEntryPct = CreateParameter("Basis Min Entry %", 0.50m, 0.01m, 5m, 0.01m, tab);
-            _basisMaxSanityPct = CreateParameter("Basis Max Sanity %", 5m, 1m, 50m, 0.5m, tab);
+            _basisMaxSanityPct = CreateParameter("Basis Max Sanity %", 2m, 1m, 50m, 0.5m, tab);
             _basisExitPct = CreateParameter("Basis Exit %", 0.05m, -1m, 2m, 0.01m, tab);
             _basisStopAbsPct = CreateParameter("Basis Stop Abs %", 1.5m, 0.5m, 20m, 0.1m, tab);
             _basisMaxHoldMinutes = CreateParameter("Basis Max Hold (min)", 45, 0, 1440, 5, tab);
@@ -62,7 +68,7 @@ namespace OsEngine.Robots.Arbitrage
                 _basisMinTradingProfitUsdt.ValueDecimal == 0.015m)
             {
                 _basisMinEntryPct.ValueDecimal = 0.50m;
-                _basisMaxSanityPct.ValueDecimal = 5m;
+                _basisMaxSanityPct.ValueDecimal = 2m;
                 _basisExitPct.ValueDecimal = 0.05m;
                 _basisStopAbsPct.ValueDecimal = 1.5m;
                 _basisMaxHoldMinutes.ValueInt = 45;
@@ -71,6 +77,15 @@ namespace OsEngine.Robots.Arbitrage
                 SendBotLog(
                     "📐 Migrated Basis UI defaults → v1.0.2 calibration " +
                     "(MinEntry 0.50 / SoftHold 45 / HardHold 180 / MinTrade 0.04)",
+                    LogMessageType.System);
+            }
+
+            // v1.0.2 disk still had Sanity 5 — tighten after signed-stop fix (COW 2–5% garbage).
+            if (_basisMaxSanityPct.ValueDecimal == 5m)
+            {
+                _basisMaxSanityPct.ValueDecimal = 2m;
+                SendBotLog(
+                    "📐 Migrated Basis Max Sanity 5% → 2% (v1.0.4, post signed-stop)",
                     LogMessageType.System);
             }
 
@@ -83,6 +98,16 @@ namespace OsEngine.Robots.Arbitrage
             if (MaxCoinEntriesPer24h != null)
             {
                 MaxCoinEntriesPer24h.ValueInt = 1;
+            }
+
+            if (AllowBestPnlWithOpenPosition != null)
+            {
+                AllowBestPnlWithOpenPosition.ValueBool = false;
+            }
+
+            if (MaxBestPnlEntriesWithOpen != null)
+            {
+                MaxBestPnlEntriesWithOpen.ValueInt = 1;
             }
 
             // Fees≈0.11% med shadow → Min Net выше thin-edge 0.03.
@@ -104,13 +129,13 @@ namespace OsEngine.Robots.Arbitrage
                 $"✅ {FundingSignalBasisBotVersion.BotName} v{FundingSignalBasisBotVersion.Version} — " +
                 $"basis mean-reversion (funding=tax); MinBasis={_basisMinEntryPct.ValueDecimal:F2}% " +
                 $"Sanity≤{_basisMaxSanityPct.ValueDecimal:F1}% Exit≤{_basisExitPct.ValueDecimal:F2}% " +
-                $"Stop|{_basisStopAbsPct.ValueDecimal:F1}|% SoftHold={_basisMaxHoldMinutes.ValueInt}m " +
+                $"Stop≤-{_basisStopAbsPct.ValueDecimal:F1}% SoftHold={_basisMaxHoldMinutes.ValueInt}m " +
                 $"(flat+) HardHold={_basisHardMaxHoldMinutes.ValueInt}m MinTrade={_basisMinTradingProfitUsdt.ValueDecimal:F3}; " +
                 $"TradeHistory=basis_trades.csv; core {FundingSignalBotVersion.LogName} v{FundingSignalBotVersion.Version}",
                 LogMessageType.System);
             SendBotLog(
-                "📐 Calibration v1.0.2: converge/soft-hold не закрывают trading<0; " +
-                "если бот создан ранее — сверьте UI Basis-параметры с defaults выше.",
+                "📐 Calibration v1.0.4: Sanity 2%; Best-PNL-with-open Off; MaxCoin/24h=1; " +
+                "adverse signed stop; converge/soft-hold только при известном PnL≥0.",
                 LogMessageType.System);
         }
 
@@ -170,7 +195,7 @@ namespace OsEngine.Robots.Arbitrage
             decimal bidShort = tShort?.PriceBestBid ?? 0m;
             decimal signedBasis = CarryTradeBasisSpreadLogic.CalculateSignedBasisPct(askLong, bidShort);
 
-            TryEstimateTradingPnl(pair, tLong, tShort, out decimal tradingPnl);
+            bool pnlKnown = TryEstimateTradingPnl(pair, tLong, tShort, out decimal tradingPnl);
 
             if (CarryTradeBasisSpreadLogic.ShouldCloseBasisPosition(
                     signedBasis,
@@ -183,11 +208,12 @@ namespace OsEngine.Robots.Arbitrage
                     out reason,
                     hardMaxHoldMinutes: _basisHardMaxHoldMinutes.ValueInt,
                     convergeRequireNonNegativePnl: true,
-                    softTimeStopRequireNonNegativePnl: true))
+                    softTimeStopRequireNonNegativePnl: true,
+                    pnlKnown: pnlKnown))
             {
                 SendBotLog(
                     $"🎯 {pair.SecurityName}: basis exit — {reason} " +
-                    $"(basis={signedBasis:F3}% tradePnL={tradingPnl:F4} hold={holdMin:F0}m)",
+                    $"(basis={signedBasis:F3}% tradePnL={(pnlKnown ? tradingPnl.ToString("F4") : "n/a")} hold={holdMin:F0}m)",
                     LogMessageType.System);
                 return true;
             }
@@ -217,13 +243,14 @@ namespace OsEngine.Robots.Arbitrage
             Hint("Basis Min Entry %",
                 "Мин. favorable signed basis % для входа (long дешевле short). v1.0.2 default 0.50 — отсекает thin edge.");
             Hint("Basis Max Sanity %",
-                "Потолок |basis| % (garbage/mismatched instruments). Выше — skip.");
+                "Потолок |basis| % (garbage/mismatched). v1.0.4 default 2 — режет COW-кластер 2–5%.");
             Hint("Basis Exit %",
-                "Порог converge: закрыть когда signed basis ≤ Exit, но только при trading PnL ≥ 0.");
+                "Порог converge: закрыть когда signed basis ≤ Exit, только при известном trading PnL ≥ 0.");
             Hint("Basis Stop Abs %",
-                "Абс. стоп по |basis| % (расширение против позиции).");
+                "Adverse signed стоп: закрыть когда basis ≤ −StopAbs (разворот против позиции). " +
+                "Favorable |basis| выше порога на входе — skip, не мгновенный стоп.");
             Hint("Basis Max Hold (min)",
-                "Soft time-stop: при hold≥N закрыть только если trading PnL ≥ 0 (0=выкл).");
+                "Soft time-stop: при hold≥N закрыть только если trading PnL известен и ≥ 0 (0=выкл).");
             Hint("Basis Hard Max Hold (min)",
                 "Hard time-stop: безусловное закрытие при hold≥N (0=выкл). Защита от вечных позиций.");
             Hint("Basis Min Trading Profit USDT",

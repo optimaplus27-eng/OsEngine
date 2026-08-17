@@ -6,6 +6,7 @@
  *                                    Единая точка: FundingRestFetcher.GetJsonDocumentAsync проходит здесь,
  *                                    поэтому все боты процесса автоматически делят бюджет лимитов биржи.
  *   2. MarketMetricsHub            — общий кэш метрик (L/S, OI, volume) с TTL по типу метрики.
+ *                                    L/S fresh 300с; Bitget/OKX при 429 — last-good 15 мин (не писать 0).
  *                                    Убирает дубли live-запросов executor-ов к данным, которые сканер
  *                                    уже получил (данные L/S на биржах обновляются раз в ~5 мин).
  *   3. SharedTradableInstrumentsRegistry — один общий TradableInstrumentsCache на процесс
@@ -486,6 +487,8 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
         public const int TtlLsRatioSec = 300;   // L/S период 5m
         public const int TtlOpenInterestSec = 120;
         public const int TtlFundingSec = 60;
+        /// <summary>Last-good L/S на Bitget/OKX при 429 (длиннее нативного 5m шага).</summary>
+        public const int TtlLsStaleWhileRevalidateSec = 900;
 
         private const int MaxEntries = 20000;
 
@@ -527,6 +530,59 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
             return true;
         }
 
+        /// <summary>
+        /// Свежее значение, иначе last-good не старше staleTtlSeconds (isStale=true).
+        /// false — нет записи или оба TTL просрочены. 0 не хранится.
+        /// </summary>
+        public static bool TryGetAllowStale(
+            string exchange,
+            string metric,
+            string symbol,
+            int freshTtlSeconds,
+            int staleTtlSeconds,
+            out decimal value,
+            out bool isStale)
+        {
+            value = 0m;
+            isStale = false;
+            if (!Enabled || string.IsNullOrWhiteSpace(exchange) || string.IsNullOrWhiteSpace(symbol))
+            {
+                return false;
+            }
+
+            if (!Cache.TryGetValue(Key(exchange, metric, symbol), out Entry entry))
+            {
+                return false;
+            }
+
+            double ageSec = (DateTime.UtcNow - entry.Utc).TotalSeconds;
+            if (freshTtlSeconds >= 0 && ageSec <= freshTtlSeconds)
+            {
+                value = entry.Value;
+                return true;
+            }
+
+            if (staleTtlSeconds >= 0 && ageSec <= staleTtlSeconds)
+            {
+                value = entry.Value;
+                isStale = true;
+                return true;
+            }
+
+            return false;
+        }
+
+        public static bool IsLsStaleRevalidateExchange(string exchangeId)
+        {
+            if (string.IsNullOrWhiteSpace(exchangeId))
+            {
+                return false;
+            }
+
+            string ex = exchangeId.Trim().ToLowerInvariant();
+            return ex == "bitget" || ex == "okx";
+        }
+
         /// <summary>Положить значение в кэш (только валидное &gt; 0).</summary>
         public static void Set(string exchange, string metric, string symbol, decimal value)
         {
@@ -545,7 +601,8 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
 
         private static void Prune()
         {
-            DateTime cutoff = DateTime.UtcNow.AddSeconds(-Math.Max(TtlLsRatioSec, TtlOpenInterestSec) - 60);
+            DateTime cutoff = DateTime.UtcNow.AddSeconds(
+                -Math.Max(TtlLsStaleWhileRevalidateSec, TtlOpenInterestSec) - 60);
             foreach (var kv in Cache)
             {
                 if (kv.Value.Utc < cutoff)
@@ -585,6 +642,39 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
 
         public static MarketMetricsEnrichNeeds All => new MarketMetricsEnrichNeeds(true, true);
         public static MarketMetricsEnrichNeeds None => new MarketMetricsEnrichNeeds(false, false);
+    }
+
+    /// <summary>
+    /// PD Snapshot (BeginBackgroundScope): не бить OKX rubik L/S (всегда пусто);
+    /// Bitget L/S REST только если hub пуст дольше stale-TTL.
+    /// </summary>
+    public static class MarketMetricsSnapshotLsPolicy
+    {
+        public static MarketMetricsEnrichNeeds Apply(
+            string exchangeId,
+            bool isBackground,
+            bool haveAcct,
+            bool haveTop,
+            MarketMetricsEnrichNeeds needs)
+        {
+            if (!isBackground || !needs.NeedLs)
+            {
+                return needs;
+            }
+
+            string ex = exchangeId?.Trim().ToLowerInvariant();
+            if (ex == "okx")
+            {
+                return new MarketMetricsEnrichNeeds(needs.NeedOiVol, needLs: false);
+            }
+
+            if (ex == "bitget" && (haveAcct || haveTop))
+            {
+                return new MarketMetricsEnrichNeeds(needs.NeedOiVol, needLs: false);
+            }
+
+            return needs;
+        }
     }
 
     public static class MarketMetricsHubEnrichLogic

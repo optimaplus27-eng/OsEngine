@@ -25,7 +25,7 @@ alwaysApply: false
 - Paper default **true**. Live: Max Open default **1**; не открывать дубль `symbol@exchange` / одной базы.
 - CSV default: `C:\FundingArbitrageSignalsBot\data\signals\smart_money_signals.csv`. Схема колонок — README; roundtrip-тест при изменении.
 - Telegram (Smart Money) — отдельный token, не OsEngine и не carry.
-- `SharedTradableInstrumentsRegistry` / hub — общие на процесс, **не** Clear в `DeleteBot`.
+- `SharedTradableInstrumentsRegistry` / hub — общие на процесс, **не** Clear в `DeleteBot`. Bitget/OKX L/S: fresh 300с, при 429 last-good до 15 мин (shared `MarketMetricsHub`).
 - Память: один `_pollTimer`; CTS/timer/TG Dispose в `DeleteBot`; maps Prune + Clear; без static Dictionary без prune. `ChopClockUtc` — DateTime на слоте, GC вместе с `_openSlots`.
 - TradFi: Skip default On; Skip=Off — session/halt. Manual/CoinGlass при Skip On тоже фильтровать.
 - Версии: `VERSION_SmartMoneyDivergence.txt` + README. Тесты в `OsEngine.Tests`. Сборка: `AGENTS.md`.

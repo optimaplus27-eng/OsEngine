@@ -21,7 +21,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class PumpDumpSnapshotArchiveVersion
     {
-        public const string Version = "0.1.5";
+        public const string Version = "0.1.6";
         public const string ModuleName = "PumpDumpSnapshotCollector";
         public const string CollectorBotName = "PumpDumpSnapshotCollectorBot";
     }

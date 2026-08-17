@@ -1,5 +1,5 @@
 /**
- * FundingShortListSignalCarryTradeBot v1.4.1 — SCANNER (writer only).
+ * FundingShortListSignalCarryTradeBot v1.8.11 — SCANNER (writer only).
  *
  * Гибридная схема:
  *   FundingShortListSignalCarryTradeBot  →  current.csv  →  FundingSignalCarryTradeBot
@@ -1350,6 +1350,15 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             string path = _signalsOutputPath.ValueString;
+            var previousCsv = SignalCsvParser.ParseFile(path);
+            int keptMetrics = SignalCsvKeepLastGoodMetricsLogic.MergeMissingMetrics(signals, previousCsv);
+            if (keptMetrics > 0)
+            {
+                SendLog(
+                    $"ℹ️ CSV keep-last-good: {keptMetrics} полей OI/L/S из предыдущего файла",
+                    LogMessageType.System);
+            }
+
             var csvRecords = signals.Select(s => s.ToCsvRecord()).ToList();
             if (SignalCsvBaselineFallbackLogic.ShouldSkipCsvExportToPreservePrevious(
                     SignalCsvBaselineFallbackLogic.ContainsOnlyBaselineCoins(csvRecords, string.Empty),
@@ -2036,7 +2045,7 @@ namespace OsEngine.Robots.Arbitrage
 
     public static class ShortListScannerVersion
     {
-        public const string Version = "1.8.10";
+        public const string Version = "1.8.11";
         public const string BotName = "FundingShortListSignalCarryTradeBot";
     }
 

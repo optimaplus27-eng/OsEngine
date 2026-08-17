@@ -381,7 +381,7 @@ Offline-connector close hardening (v1.7.1): если вкладка биржи o
 | Компонент | Что делает |
 |-----------|-----------|
 | `ExchangeRestThrottle` | Глобальный per-host троттл в единой точке `FundingRestFetcher.GetJsonDocumentAsync` + backoff на 429/418. Min-интервалы: binance 40мс (~25/s), bybit 50мс (~20/s), **okx 130мс (~7.7/s — узкое место, лимит 10/s IP)**, bitget 60мс (~16/s). |
-| `MarketMetricsHub` | Общий кэш L/S / OI / volume с TTL = гранулярности данных биржи (L/S 300с = период 5m, OI/vol 120с). Read-through/write-through в `EnrichRowAsync` и `TryFetchLsRatioAccounts`/`TryFetchOpenInterestContracts`. Убирает дубли live-запросов executor↔scanner. |
+| `MarketMetricsHub` | Общий кэш L/S / OI / volume. Fresh TTL: L/S **300с**, OI/vol **120с**. Bitget/OKX L/S при 429 — last-good до **15 мин** (`TryGetAllowStale`). `Set(≤0)` no-op. Prune cutoff ≥ stale TTL, cap 20000. Read-through/write-through в `EnrichRowAsync` и `TryFetchLsRatioAccounts`/`TryFetchOpenInterestContracts`. |
 | `SharedTradableInstrumentsRegistry` | Один общий `TradableInstrumentsCache` на процесс — каталоги инструментов тянутся 1×, а не по разу на каждого сканера. |
 
 ### Разнесение расписаний сканов (single-instance)

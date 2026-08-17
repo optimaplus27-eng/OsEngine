@@ -22,11 +22,11 @@ alwaysApply: false
 - Scanner: REST + N `BotTabScreener` = Exchange Count (UI mapping; Catalog; без Select All). Collector — REST-only. Executor: 1 биржа на screener; CSV-монеты — `EnsureCoinProvisioned`.
 - Логика паттернов только в `PumpDumpLeadingSignalLogic` + тесты. `FundingRate` — raw доля (REST), не OsEngine ×100. WeakPumpTrap / WeakDumpCover — не торговать.
 - Сигналы: `C:\FundingArbitrageSignalsBot\data\signals\pump_dump_signals.csv`. Писать только `IsTradeable`. `PumpLeading`→Long, `DumpLeading`→Short.
-- Snapshot dir: `C:\FundingArbitrageSignalsBot\data\snapshots\pump_dump\` — append-only, **не** signals CSV. Collector: Catalog + Light Pass; Phase Offset **12**, Max Deep **80** (API load).
+- Snapshot dir: `C:\FundingArbitrageSignalsBot\data\snapshots\pump_dump\` — append-only, **не** signals CSV. Collector: Catalog + Light Pass; Phase Offset **12**, Max Deep **80** (API load). Background: **не** REST OKX L/S; Bitget L/S только если hub пуст >15 мин (v0.1.6).
 - Paper default **true**. Exit: `PumpDumpExitLogic` (SL/TP/max hold/bias collapse).
 - TradFi: Skip default On; Skip=Off — session/halt. Crypto+TradFi вместе можно; лимит — Max TradFi Open.
 - Hub/catalog общие на процесс — **не** Clear в `DeleteBot`. Один poll-timer; CTS/timer Dispose; maps Prune+Clear.
-- Версии: `VERSION_PumpDumpLeading.txt` / `VERSION_PumpDumpSnapshot.txt`. Тесты: `FullyQualifiedName~PumpDump`. Сборка: `AGENTS.md`.
+- Версии: `VERSION_PumpDumpLeading.txt` / `VERSION_PumpDumpSnapshot.txt` (collector **0.1.6**). Тесты: `FullyQualifiedName~PumpDump`. Сборка: `AGENTS.md`.
 
 ## Антипаттерны
 

@@ -32,8 +32,11 @@ Smart Money / PumpDump — свои CSV и свои rules, не смешиват
 - Hedge только если нога исчезла из **journal**, не по `IsConnected`. Disconnect ≠ hedge.
 - Screener: on-demand `EnsureCoinProvisioned`, без Select All. Safe trim при open/unowned — **без** `TryReLoadTabs`.
 - `SharedTradableInstrumentsRegistry` / `MarketDataHub` — общие на процесс; **не** Clear в `DeleteBot`.
-- Память: один poll-timer на бот; CTS/timer/`HttpClient` Dispose в `DeleteBot`; Dictionary только с prune; без лишних event-подписок.
-- CoinGlass fallback (BTC/ETH/SOL): **не** перезаписывать существующий `current.csv` (scanner v1.8.10). Cold start без файла — fallback CSV можно писать.
+- Hub L/S: fresh TTL **300с**; Bitget/OKX при 429 — last-good до **15 мин** (`TryGetAllowStale`). `Set(≤0)` no-op. Prune cutoff ≥ stale TTL; cap 20000.
+- Scanner phase1 CSV: **keep-last-good** OI/L/S (`SignalCsvKeepLastGoodMetricsLogic`) — нули не затирают предыдущие метрики той же пары (v1.8.11).
+- Open-gate: Bitget 429 **не** блокирует пару, если оба стакана живы (WS). 429 на OKX/Binance/Bybit — по-прежнему блок.
+- Память: один poll-timer на бот; CTS/timer/`HttpClient` Dispose в `DeleteBot`; Dictionary только с prune; без лишних event-подписок. Keep-last-good — эфемерный Dictionary на экспорт, не поле бота.
+- CoinGlass fallback (BTC/ETH/SOL): **не** перезаписывать существующий `current.csv` (scanner v1.8.10+). Cold start без файла — fallback CSV можно писать.
 - Skip TradFi default **On**. Skip=Off — session + halt + Activ/book на обеих ногах. Не торговать TradFi без этих гейтов.
 - SoftWake health: только stale books (`forceWake:false` + `bypassThrottle`); OKX throttle 3м / soft max 8 tabs. Не force-ReconnectHard по всем EventsIsOn (инцидент 14.08 WS storm).
 - `StartThisSecurity` / `CandleSeries`: если `TimeFrameBuilder`/`CandleSeriesRealization` null после tab Delete — silent null, не NRE Error (screener refresh race 14.08 06:04).
@@ -62,4 +65,6 @@ Smart Money / PumpDump — свои CSV и свои rules, не смешиват
 - `ToDictionary` по coin при overlap recovery+CSV. OrphanSweep на HOLD/ARMED после CSV reload.
 - Резолв вкладки только по coin без journal binding.
 - CoinGlass fallback (BTC/ETH/SOL) не должен перезаписывать предыдущий `current.csv`. Нет файла (cold start) — fallback CSV можно писать.
+- Phase1 CSV с нулями OI/L/S без keep-last-good (squeeze fail-open у funding-границы).
+- Open-gate режет пару по Bitget 429 при живых стаканах (WS).
 - `taskkill /F /IM OsEngine.exe` — см. `AGENTS.md`.

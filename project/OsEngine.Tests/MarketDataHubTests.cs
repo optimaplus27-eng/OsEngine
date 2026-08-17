@@ -317,4 +317,63 @@ public class MarketDataHubTests
         Assert.Equal(0.8m, row.LsRatioTop);
         Assert.Equal(0m, row.OpenInterest);
     }
+
+    [Fact]
+    public void MetricsHub_TryGetAllowStale_FreshThenStaleThenMiss()
+    {
+        MarketMetricsHub.Clear();
+        MarketMetricsHub.Set("bitget", "ls_acct", "ACE/USDT", 1.37m);
+
+        Assert.True(MarketMetricsHub.TryGetAllowStale(
+            "bitget", "ls_acct", "ACE/USDT",
+            freshTtlSeconds: 1000,
+            staleTtlSeconds: 2000,
+            out decimal fresh,
+            out bool isStaleFresh));
+        Assert.False(isStaleFresh);
+        Assert.Equal(1.37m, fresh);
+
+        Assert.True(MarketMetricsHub.TryGetAllowStale(
+            "bitget", "ls_acct", "ACE/USDT",
+            freshTtlSeconds: -1,
+            staleTtlSeconds: 2000,
+            out decimal stale,
+            out bool isStale));
+        Assert.True(isStale);
+        Assert.Equal(1.37m, stale);
+
+        Assert.False(MarketMetricsHub.TryGetAllowStale(
+            "bitget", "ls_acct", "ACE/USDT",
+            freshTtlSeconds: 0,
+            staleTtlSeconds: 0,
+            out _,
+            out _));
+    }
+
+    [Fact]
+    public void SnapshotLsPolicy_SkipsOkxLsAndBitgetWhenHubWarm()
+    {
+        Assert.True(MarketMetricsHub.IsLsStaleRevalidateExchange("bitget"));
+        Assert.True(MarketMetricsHub.IsLsStaleRevalidateExchange("OKX"));
+        Assert.False(MarketMetricsHub.IsLsStaleRevalidateExchange("binance"));
+
+        MarketMetricsEnrichNeeds needAll = MarketMetricsEnrichNeeds.All;
+
+        MarketMetricsEnrichNeeds okxBg = MarketMetricsSnapshotLsPolicy.Apply(
+            "okx", isBackground: true, haveAcct: false, haveTop: false, needAll);
+        Assert.True(okxBg.NeedOiVol);
+        Assert.False(okxBg.NeedLs);
+
+        MarketMetricsEnrichNeeds bitgetWarm = MarketMetricsSnapshotLsPolicy.Apply(
+            "bitget", isBackground: true, haveAcct: true, haveTop: false, needAll);
+        Assert.False(bitgetWarm.NeedLs);
+
+        MarketMetricsEnrichNeeds bitgetEmpty = MarketMetricsSnapshotLsPolicy.Apply(
+            "bitget", isBackground: true, haveAcct: false, haveTop: false, needAll);
+        Assert.True(bitgetEmpty.NeedLs);
+
+        MarketMetricsEnrichNeeds okxFg = MarketMetricsSnapshotLsPolicy.Apply(
+            "okx", isBackground: false, haveAcct: false, haveTop: false, needAll);
+        Assert.True(okxFg.NeedLs);
+    }
 }

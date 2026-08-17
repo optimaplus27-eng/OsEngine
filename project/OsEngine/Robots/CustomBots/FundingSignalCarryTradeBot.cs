@@ -261,6 +261,9 @@ namespace OsEngine.Robots.Arbitrage
         /// <summary>Max |basis| sanity % для BasisMeanReversion (наследник переопределяет).</summary>
         internal virtual decimal BasisMaxSanityPct =>
             _basisShadowMaxSanityPct?.ValueDecimal ?? 8m;
+
+        /// <summary>Adverse signed stop % для BasisMeanReversion (наследник переопределяет). 0 = off.</summary>
+        internal virtual decimal BasisStopAbsPct => 0m;
         internal StrategyParameterBool EnableShortLegSqueezeFilter => _enableShortLegSqueezeFilter;
         internal StrategyParameterDecimal ShortLegSqueezeMinLsAccounts => _shortLegSqueezeMinLsAccounts;
         internal StrategyParameterDecimal ShortLegSqueezeMaxFundingPct => _shortLegSqueezeMaxFundingPct;

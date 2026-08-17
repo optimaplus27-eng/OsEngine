@@ -6,8 +6,9 @@
 |------|-----|--------|--------|
 | **Scanner (writer)** | `PumpDumpLeadingScannerBot` | **0.4.5** | `pump_dump_signals.csv` |
 | **Executor (reader)** | `PumpDumpLeadingExecutorBot` | **0.5.4** | читает тот же CSV |
-| **Snapshot collector** | `PumpDumpSnapshotCollectorBot` | **0.1.5** | `snapshots_yyyyMMdd.csv` |
+| **Snapshot collector** | `PumpDumpSnapshotCollectorBot` | **0.1.6** | `snapshots_yyyyMMdd.csv` |
 
+> **v0.1.6** — Snapshot: не REST OKX L/S; Bitget L/S только если hub пуст >15 мин.
 > **v0.1.5** — Snapshot API load: Phase Offset **12** (:12/:27/…) + Max Deep Coins **80**.
 > **v0.1.4** — Snapshot: `Coin Source=Exchange Catalog` (default) + Light Pass + Max Deep — universe как у PD Scanner, не только Manual majors.
 > **v0.4.5** — FundingSignals 1.3.3 partial hub + catalog `00:25,12:25`; Snapshot offset **12** + Background.
@@ -168,6 +169,13 @@ dotnet test project/OsEngine.Tests/OsEngine.Tests.csproj --filter "FullyQualifie
 ---
 
 ## Changelog
+
+### 0.1.6 (2026-08-17) — Snapshot L/S не долбить OKX/Bitget зря
+
+- Background collect: **не** REST OKX rubik L/S (цикл был 100% пустой)
+- Bitget L/S REST только если hub пуст дольше 15 мин (last-good)
+- Phase Offset **12** без изменений (уже v0.1.5)
+- Память: без новых коллекций
 
 ### 0.1.5 (2026-08-14) — Snapshot API load quick-fix
 

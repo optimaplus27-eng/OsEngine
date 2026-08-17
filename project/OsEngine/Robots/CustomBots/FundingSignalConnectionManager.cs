@@ -4238,6 +4238,7 @@ namespace OsEngine.Robots.Arbitrage
             int longExIdx,
             int shortExIdx,
             DateTime nowUtc,
+            bool bothBooksAlive,
             out string reason)
         {
             reason = string.Empty;
@@ -4262,6 +4263,17 @@ namespace OsEngine.Robots.Arbitrage
                 && ExchangeRestThrottle.IsInBackoff(longEx, nowUtc, out longUntil);
             bool shortBackoff = !string.IsNullOrEmpty(shortEx)
                 && ExchangeRestThrottle.IsInBackoff(shortEx, nowUtc, out shortUntil);
+
+            if (CarryTradeOpenHealthGateLogic.ShouldBypassBitgetBackoff(
+                    longBackoff,
+                    longEx,
+                    shortBackoff,
+                    shortEx,
+                    bothBooksAlive))
+            {
+                return false;
+            }
+
             DateTime until = CarryTradeOpenHealthGateLogic.MaxUtc(
                 longBackoff ? longUntil : DateTime.MinValue,
                 shortBackoff ? shortUntil : DateTime.MinValue);
@@ -4271,6 +4283,26 @@ namespace OsEngine.Robots.Arbitrage
                 until,
                 nowUtc,
                 out reason);
+        }
+
+        public bool ArePairBooksAlive(CarryTradePair pair)
+        {
+            if (pair == null)
+            {
+                return false;
+            }
+
+            ResolvePairTabs(pair, out BotTabSimple tLong, out BotTabSimple tShort);
+            if (tLong == null || tShort == null)
+            {
+                return false;
+            }
+
+            return CarryTradeDeadBookLogic.IsBookAlive(
+                tLong.PriceBestAsk,
+                tLong.PriceBestBid,
+                tShort.PriceBestAsk,
+                tShort.PriceBestBid);
         }
 
         private void PruneExchangeHealthMaps(DateTime nowUtc)
