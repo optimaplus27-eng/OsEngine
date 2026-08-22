@@ -4,11 +4,13 @@
 
 | Роль | Бот | CSV |
 |------|-----|-----|
-| **Scanner (writer)** | `SmartMoneyDivergenceScannerBot` v1.4.6 | `smart_money_signals.csv` |
-| **Executor (reader)** | `SmartMoneyDivergenceExecutorBot` v1.9.1 | читает тот же файл |
+| **Scanner (writer)** | `SmartMoneyDivergenceScannerBot` v1.4.7 | `smart_money_signals.csv` |
+| **Executor (reader)** | `SmartMoneyDivergenceExecutorBot` v1.9.2 | читает тот же файл |
 
 Связь — только через CSV. Не смешивать с `FundingSignalCarryTradeBot` / `current.csv`.
 
+> **v1.4.7** — Scanner: Bitget L/S только `BitgetLsOwner` (пакет E). Без новых полей сканера.  
+> **v1.9.2** — Executor: persist reentry cooldown; ATR fail-open/pass лог; CSV remainder после TP1.  
 > **v1.9.1** — Executor: chop-часы не идут при Stale; порог пилы max(0.25R, 0.50%). `ChopClockUtc` на слоте. Без новых таймеров.  
 > **v1.9.0** — Executor: BE-buffer после TP1, chop 20м/0.25R (не Intact), urgency close + slice, ATR-фильтр входа. Без новых таймеров.  
 > **v1.8.0** — Executor: динамический SL (ATR × OI × тезис), SM Exit до ценового стопа, TP в долях R. Память: кольцо mark на open slot.  
@@ -366,8 +368,9 @@ Offline-connector close hardening (v1.7.1): если вкладка биржи o
 | `_screeners` (executor + scanner) | List N ≤ Exchange Count; **Clear** в `DeleteBot` (executor v1.6.1 / scanner v1.4.3) |
 | `_lastReloadSecuritiesUtc` | `Dictionary<int,DateTime>` per screener; **Clear** в `DeleteBot` |
 | `_lastOfflineCloseWarnUtc` (v1.7.1) | `Dictionary<tabName,DateTime>` — bounded числом вкладок; **Clear** в `DeleteBot` |
-| Confirm-log / refetch / SM-exit queues | Clear в `DeleteBot`; `_isDisposed` guard |
+| Confirm-log / ATR-regime log / refetch / SM-exit queues | Clear в `DeleteBot`; `_isDisposed` guard; ATR keys prune вместе с confirm |
 | `_openSlots` / `TradFiHaltSinceUtc` | Clear в `DeleteBot` — halt-таймер живёт только на слоте |
+| Reentry persist (v1.9.2) | `smart_money_reentry_{bot}.txt`; DeleteBot **не** удаляет файл |
 | Telegram / UI / tooltips | Dispose / GC с ботом |
 
 Аудит v1.4.3 scanner: утечек не найдено — `_screeners` bounded Exchange Count (≤8), Clear в DeleteBot; TabCreate без новых таймеров/подписок; скан по-прежнему REST Catalog. Аудит v1.7.2 executor: утечек не найдено (v1.7.1 bounds сохранены; v1.7.2 — только статический `BackgroundQuietFactor`). Общий throttle-агрегат `_throttleHits` в `MarketDataHub` ограничен конечным набором ключей `tag|host|endpoint` (даже без `DrainThrottleReport`).
@@ -381,7 +384,7 @@ Offline-connector close hardening (v1.7.1): если вкладка биржи o
 | Компонент | Что делает |
 |-----------|-----------|
 | `ExchangeRestThrottle` | Глобальный per-host троттл в единой точке `FundingRestFetcher.GetJsonDocumentAsync` + backoff на 429/418. Min-интервалы: binance 40мс (~25/s), bybit 50мс (~20/s), **okx 130мс (~7.7/s — узкое место, лимит 10/s IP)**, bitget 60мс (~16/s). |
-| `MarketMetricsHub` | Общий кэш L/S / OI / volume. Fresh TTL: L/S **300с**, OI/vol **120с**. Bitget/OKX L/S при 429 — last-good до **15 мин** (`TryGetAllowStale`). `Set(≤0)` no-op. Prune cutoff ≥ stale TTL, cap 20000. Read-through/write-through в `EnrichRowAsync` и `TryFetchLsRatioAccounts`/`TryFetchOpenInterestContracts`. |
+| `MarketMetricsHub` | Общий кэш L/S / OI / volume. Fresh TTL: L/S **300с**, OI/vol **120с**. Bitget/OKX L/S при 429 — last-good до **15 мин** (`TryGetAllowStale`). Bitget L/S REST — только `BitgetLsOwner` (2 с, вне funding-окна). `Set(≤0)` no-op. Prune cutoff ≥ stale TTL, cap 20000. |
 | `SharedTradableInstrumentsRegistry` | Один общий `TradableInstrumentsCache` на процесс — каталоги инструментов тянутся 1×, а не по разу на каждого сканера. |
 
 ### Разнесение расписаний сканов (single-instance)
@@ -406,6 +409,13 @@ Offline-connector close hardening (v1.7.1): если вкладка биржи o
 ---
 
 ## Changelog
+
+### Executor v1.9.2 (2026-08-22) — persist cooldown + ATR лог + CSV remainder
+
+- Reentry cooldown 120 мин пишется в `Engine/Log/TradeHistory/smart_money_reentry_{bot}.txt` (`key|untilIso`). Reload на старте; prune expired. `DeleteBot` чистит map в RAM, **файл не удаляет**.
+- ATR-фильтр: лог fail-open (`candles`/`need`) и pass (`ratio × median`); троттл пока текст не сменится.
+- TradeHistory: идемпотентность = `unique_comment` + `close_time_utc`. Строка TP1 не считается полным close — remainder (TP2/stop/chop) пишется второй строкой; paper restore после TP1+restart не дропает остаток.
+- **Память:** тот же `_reentryBlockedUntilByCoin` + overwrite одного файла; `_lastAtrRegimeLogKeys` prune с confirm keys, Clear в DeleteBot; CSV без новых коллекций.
 
 ### Executor v1.9.1 (2026-08-17) — chop: часы не Stale + пол порога
 
@@ -623,7 +633,7 @@ Offline-connector close hardening (v1.7.1): если вкладка биржи o
 ### Executor v1.3.0 (2026-07-11)
 
 - **Signals** UI — таблица CSV-сигналов + status bar (regime, confirm, reentry)
-- **TradeHistory** — `Engine/Log/TradeHistory/smart_money_trades.csv` при close
+- **TradeHistory** — `Engine/Log/TradeHistory/smart_money_trades.csv` при close (v1.9.2: TP1 + remainder — две строки)
 - **PNL Report** — вкладка + окно (KPI, таблица, export CSV)
 - `SmartMoneyTradeHistoryStore`, `SmartMoneyPnlReportCollector`, `SmartMoneySignalsUiLogic`
 

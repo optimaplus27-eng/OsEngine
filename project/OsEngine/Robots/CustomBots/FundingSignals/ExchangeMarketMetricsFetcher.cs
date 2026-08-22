@@ -61,7 +61,11 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
             }
 
             bool background = ExchangeRestThrottle.IsBackgroundScope;
-            if (background)
+            bool haveAcctFresh = haveAcct;
+            bool haveTopFresh = haveTop;
+            // Bitget L/S REST только у BitgetLsOwner — stale применяем и во foreground.
+            bool applyLsStale = background || BitgetLsOwnerLogic.IsBitget(exId);
+            if (applyLsStale)
             {
                 if (haveAcctStale)
                 {
@@ -81,12 +85,18 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
 
             MarketMetricsEnrichNeeds needs = MarketMetricsHubEnrichLogic.ComputeNeeds(
                 haveOi, haveVol, haveAcct, haveTop);
+            bool bitgetLsGap = BitgetLsOwnerLogic.IsBitget(exId) && (!haveAcctFresh || !haveTopFresh);
             needs = MarketMetricsSnapshotLsPolicy.Apply(
                 exId,
                 background,
                 haveAcct,
                 haveTop,
                 needs);
+
+            if (bitgetLsGap && !BitgetLsOwner.IsOwnerScope)
+            {
+                BitgetLsOwner.Enqueue(row.Symbol);
+            }
 
             if (needs.NeedAny)
             {
@@ -412,7 +422,7 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
                 }
             }
 
-            if (!needs.NeedLs)
+            if (!needs.NeedLs || !BitgetLsOwner.IsOwnerScope)
             {
                 return;
             }
@@ -767,6 +777,24 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
                 return cachedLs;
             }
 
+            if (BitgetLsOwnerLogic.IsBitget(ex) && !BitgetLsOwner.IsOwnerScope)
+            {
+                BitgetLsOwner.Enqueue(standardSymbol);
+                if (MarketMetricsHub.TryGetAllowStale(
+                        ex,
+                        "ls_acct",
+                        standardSymbol,
+                        MarketMetricsHub.TtlLsRatioSec,
+                        MarketMetricsHub.TtlLsStaleWhileRevalidateSec,
+                        out cachedLs,
+                        out _))
+                {
+                    return cachedLs;
+                }
+
+                return 0m;
+            }
+
             bool hostInBackoff = ExchangeRestThrottle.IsInBackoff(ex, DateTime.UtcNow, out _);
             if (hostInBackoff)
             {
@@ -922,6 +950,54 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
                 .ConfigureAwait(false);
             JsonElement item = GetBitgetLatestDataItem(doc.RootElement);
             return ParseBitgetAccountRatio(item);
+        }
+
+        /// <summary>Только Bitget L/S → hub. Вызывать из <see cref="BitgetLsOwner"/>.</summary>
+        public static async Task RefreshBitgetLsOwnedAsync(
+            string standardSymbol,
+            FundingRestFetchOptions options,
+            CancellationToken cancellationToken = default)
+        {
+            if (string.IsNullOrWhiteSpace(standardSymbol))
+            {
+                return;
+            }
+
+            options ??= new FundingRestFetchOptions();
+            decimal acct = await FetchBitgetLsRatioAccountsAsync(standardSymbol, options, cancellationToken)
+                .ConfigureAwait(false);
+            if (acct > 0m)
+            {
+                MarketMetricsHub.Set("bitget", "ls_acct", standardSymbol, acct);
+            }
+
+            await Task.Delay(BitgetLsOwnerLogic.IntervalMs, cancellationToken).ConfigureAwait(false);
+
+            decimal top = await FetchBitgetLsRatioTopAsync(standardSymbol, options, cancellationToken)
+                .ConfigureAwait(false);
+            if (top > 0m)
+            {
+                MarketMetricsHub.Set("bitget", "ls_top", standardSymbol, top);
+            }
+        }
+
+        private static async Task<decimal> FetchBitgetLsRatioTopAsync(
+            string standardSymbol,
+            FundingRestFetchOptions options,
+            CancellationToken cancellationToken)
+        {
+            string market = FundingRestFetcher.ToMarketSymbol("bitget", standardSymbol);
+            if (string.IsNullOrEmpty(market))
+            {
+                return 0m;
+            }
+
+            string url =
+                $"https://api.bitget.com/api/v2/mix/market/position-long-short?symbol={Uri.EscapeDataString(market)}&productType=USDT-FUTURES&period=5m";
+            using JsonDocument doc = await FundingRestFetcher.GetJsonDocumentAsync(url, options.TimeoutSeconds, cancellationToken)
+                .ConfigureAwait(false);
+            JsonElement item = GetBitgetLatestDataItem(doc.RootElement);
+            return ParseBitgetPositionRatio(item);
         }
     }
 }

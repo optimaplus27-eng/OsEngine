@@ -19,7 +19,7 @@ namespace OsEngine.Robots.Arbitrage
     public static class PumpDumpLeadingSignalVersion
     {
         public const string Version = "0.5.5";
-        public const string ScannerVersion = "0.4.6";
+        public const string ScannerVersion = "0.4.7";
         public const string ExecutorVersion = "0.5.5";
         public const string ModuleName = "PumpDumpLeadingSignal";
         public const string ScannerBotName = "PumpDumpLeadingScannerBot";

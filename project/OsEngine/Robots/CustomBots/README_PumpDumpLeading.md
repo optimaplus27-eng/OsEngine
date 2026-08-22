@@ -4,10 +4,11 @@
 
 | Роль | Бот | Версия | Данные |
 |------|-----|--------|--------|
-| **Scanner (writer)** | `PumpDumpLeadingScannerBot` | **0.4.5** | `pump_dump_signals.csv` |
-| **Executor (reader)** | `PumpDumpLeadingExecutorBot` | **0.5.4** | читает тот же CSV |
-| **Snapshot collector** | `PumpDumpSnapshotCollectorBot` | **0.1.6** | `snapshots_yyyyMMdd.csv` |
+| **Scanner (writer)** | `PumpDumpLeadingScannerBot` | **0.4.7** | `pump_dump_signals.csv` |
+| **Executor (reader)** | `PumpDumpLeadingExecutorBot` | **0.5.5** | читает тот же CSV |
+| **Snapshot collector** | `PumpDumpSnapshotCollectorBot` | **0.1.7** | `snapshots_yyyyMMdd.csv` |
 
+> **v0.1.7 / 0.4.7** — пакет E: Bitget L/S не REST из snapshot/deep; очередь `BitgetLsOwner`.
 > **v0.1.6** — Snapshot: не REST OKX L/S; Bitget L/S только если hub пуст >15 мин.
 > **v0.1.5** — Snapshot API load: Phase Offset **12** (:12/:27/…) + Max Deep Coins **80**.
 > **v0.1.4** — Snapshot: `Coin Source=Exchange Catalog` (default) + Light Pass + Max Deep — universe как у PD Scanner, не только Manual majors.
@@ -169,6 +170,11 @@ dotnet test project/OsEngine.Tests/OsEngine.Tests.csproj --filter "FullyQualifie
 ---
 
 ## Changelog
+
+### 0.1.7 (2026-08-22) — Bitget L/S owner
+
+- Snapshot больше не REST Bitget `account-long-short`; enqueue в process-wide crawler
+- Память: без новых коллекций коллектора
 
 ### 0.1.6 (2026-08-17) — Snapshot L/S не долбить OKX/Bitget зря
 

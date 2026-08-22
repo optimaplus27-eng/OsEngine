@@ -138,6 +138,7 @@ namespace OsEngine.Robots.Arbitrage
         private string _lastLoggedFingerprint = string.Empty;
         private readonly Dictionary<string, string> _lastConfirmLogKeys = new Dictionary<string, string>(StringComparer.Ordinal);
         private readonly Dictionary<string, string> _lastConfirmReadyLogKeys = new Dictionary<string, string>(StringComparer.Ordinal);
+        private readonly Dictionary<string, string> _lastAtrRegimeLogKeys = new Dictionary<string, string>(StringComparer.Ordinal);
         private volatile bool _refetchInProgress;
         private volatile bool _smExitMetricsInProgress;
         private bool _isDisposed;
@@ -308,6 +309,7 @@ namespace OsEngine.Robots.Arbitrage
             ParametrsChangeByUser += OnParametersChangedByUser;
             ConfigureSmartMoneyTelegram();
             TryRestoreAllOpenPaperPositions();
+            TryRestoreReentryCooldowns();
             TryRestoreUntrackedLivePositions();
             DeleteEvent += DeleteBot;
             _refetchCts = new CancellationTokenSource();
@@ -619,7 +621,12 @@ namespace OsEngine.Robots.Arbitrage
         private void RunPollTickWork()
         {
             DateTime now = DateTime.UtcNow;
+            int reentryCount = _reentryBlockedUntilByCoin.Count;
             SmartMoneyReentryGuard.Prune(_reentryBlockedUntilByCoin, now);
+            if (_reentryBlockedUntilByCoin.Count != reentryCount)
+            {
+                PersistReentryCooldowns();
+            }
 
             if (!_usePaperTrading.ValueBool)
             {
@@ -1135,6 +1142,7 @@ namespace OsEngine.Robots.Arbitrage
                         _confirmStates.Remove(key);
                         _lastConfirmLogKeys.Remove(key);
                         _lastConfirmReadyLogKeys.Remove(key);
+                        _lastAtrRegimeLogKeys.Remove(key);
                     }
                 }
             }
@@ -2644,6 +2652,7 @@ namespace OsEngine.Robots.Arbitrage
                     exchangeIdForCooldown,
                     DateTime.UtcNow,
                     _reentryCooldownMin.ValueInt);
+                PersistReentryCooldowns();
             }
         }
 
@@ -3530,13 +3539,18 @@ namespace OsEngine.Robots.Arbitrage
                 return false;
             }
 
+            int period = _atrPeriod.ValueInt;
+            int medianWindow = _atrMedianWindow.ValueInt;
+            int need = period + medianWindow;
             if (!TryGetAtrRegimeFromTab(
                     tab,
-                    _atrPeriod.ValueInt,
-                    _atrMedianWindow.ValueInt,
+                    period,
+                    medianWindow,
                     out decimal atrPct,
-                    out decimal medianPct))
+                    out decimal medianPct,
+                    out int candleCount))
             {
+                MaybeLogAtrRegime(signal, SmartMoneyAtrRegimeLogic.FormatFailOpen(candleCount, need));
                 return false;
             }
 
@@ -3546,6 +3560,8 @@ namespace OsEngine.Robots.Arbitrage
                     _atrEntryMaxRatio.ValueDecimal,
                     out string reason))
             {
+                decimal ratio = medianPct > 0m ? atrPct / medianPct : 0m;
+                MaybeLogAtrRegime(signal, SmartMoneyAtrRegimeLogic.FormatPass(atrPct, medianPct, ratio));
                 return false;
             }
 
@@ -3559,15 +3575,46 @@ namespace OsEngine.Robots.Arbitrage
             return true;
         }
 
+        private void MaybeLogAtrRegime(SmartMoneySignalRecord signal, string message)
+        {
+            if (signal == null || string.IsNullOrWhiteSpace(message))
+            {
+                return;
+            }
+
+            string signalKey = SmartMoneyConfirmLogic.BuildSignalKey(signal);
+            if (string.IsNullOrEmpty(signalKey))
+            {
+                return;
+            }
+
+            lock (_sync)
+            {
+                if (_lastAtrRegimeLogKeys.TryGetValue(signalKey, out string prev) &&
+                    string.Equals(prev, message, StringComparison.Ordinal))
+                {
+                    return;
+                }
+
+                _lastAtrRegimeLogKeys[signalKey] = message;
+            }
+
+            SendNewLogMessage(
+                $"🔬 SmartMoney {message}: {signal.Symbol} @ {signal.ExchangeId}",
+                LogMessageType.System);
+        }
+
         private static bool TryGetAtrRegimeFromTab(
             BotTabSimple tab,
             int period,
             int medianWindow,
             out decimal atrPct,
-            out decimal medianPct)
+            out decimal medianPct,
+            out int candleCount)
         {
             atrPct = 0m;
             medianPct = 0m;
+            candleCount = 0;
             if (tab == null)
             {
                 return false;
@@ -3583,6 +3630,7 @@ namespace OsEngine.Robots.Arbitrage
                 return false;
             }
 
+            candleCount = candles?.Count ?? 0;
             int need = period + medianWindow;
             if (candles == null || candles.Count < need)
             {
@@ -3693,6 +3741,34 @@ namespace OsEngine.Robots.Arbitrage
             return string.Equals(direction, "Short", StringComparison.OrdinalIgnoreCase)
                 ? SmartMoneyDirection.Short
                 : SmartMoneyDirection.Long;
+        }
+
+        private void TryRestoreReentryCooldowns()
+        {
+            if (string.IsNullOrWhiteSpace(_botInstanceName))
+            {
+                return;
+            }
+
+            SmartMoneyReentryStore.TryLoad(_reentryBlockedUntilByCoin, _botInstanceName);
+            SmartMoneyReentryGuard.Prune(_reentryBlockedUntilByCoin, DateTime.UtcNow);
+            PersistReentryCooldowns();
+            if (_reentryBlockedUntilByCoin.Count > 0)
+            {
+                SendNewLogMessage(
+                    $"♻️ SmartMoney reentry cooldown restored: {_reentryBlockedUntilByCoin.Count} key(s)",
+                    LogMessageType.System);
+            }
+        }
+
+        private void PersistReentryCooldowns()
+        {
+            if (string.IsNullOrWhiteSpace(_botInstanceName))
+            {
+                return;
+            }
+
+            SmartMoneyReentryStore.TrySave(_reentryBlockedUntilByCoin, _botInstanceName);
         }
 
         private void TryRestoreAllOpenPaperPositions()
@@ -3959,6 +4035,7 @@ namespace OsEngine.Robots.Arbitrage
             _reentryBlockedUntilByCoin.Clear();
             _lastConfirmLogKeys.Clear();
             _lastConfirmReadyLogKeys.Clear();
+            _lastAtrRegimeLogKeys.Clear();
             lock (_sync)
             {
                 _confirmStates.Clear();

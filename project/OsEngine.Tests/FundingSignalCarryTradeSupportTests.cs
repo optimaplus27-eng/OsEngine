@@ -18,14 +18,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.152", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.153", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.141", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.142", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -5945,6 +5945,8 @@ public class FundingSignalCarryTradeSupportTests
         Assert.Contains("ATR regime", reason);
         Assert.False(SmartMoneyAtrRegimeLogic.ShouldBlockEntry(2.0m, 1.0m, 2.5m, out _));
         Assert.False(SmartMoneyAtrRegimeLogic.ShouldBlockEntry(0m, 1.0m, 2.5m, out _));
+        Assert.Equal("ATR fail-open candles=12 need=34", SmartMoneyAtrRegimeLogic.FormatFailOpen(12, 34));
+        Assert.Equal("ATR 1.40× median (1.20% / 0.86%) pass", SmartMoneyAtrRegimeLogic.FormatPass(1.20m, 0.86m, 1.40m));
     }
 
     [Fact]
@@ -6388,6 +6390,45 @@ public class FundingSignalCarryTradeSupportTests
     }
 
     [Fact]
+    public void SmartMoneyReentryStore_Roundtrip_PrunesExpired()
+    {
+        string botName = "UnitTest_reentry_" + Guid.NewGuid().ToString("N");
+        try
+        {
+            DateTime now = DateTime.UtcNow;
+            string liveKey = SmartMoneyReentryGuard.BuildReentryKey("INJ/USDT", "binance");
+            string expiredKey = SmartMoneyReentryGuard.BuildReentryKey("KAITO/USDT", "binance");
+            var map = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase)
+            {
+                [liveKey] = now.AddMinutes(120),
+                [expiredKey] = now.AddMinutes(-1)
+            };
+
+            Assert.True(SmartMoneyReentryStore.TrySave(map, botName));
+
+            var loaded = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+            Assert.True(SmartMoneyReentryStore.TryLoad(loaded, botName));
+            Assert.True(loaded.ContainsKey(liveKey));
+            Assert.False(loaded.ContainsKey(expiredKey));
+            Assert.True(loaded[liveKey] > now);
+
+            var onlyExpired = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase)
+            {
+                [expiredKey] = now.AddMinutes(-5)
+            };
+            Assert.True(SmartMoneyReentryStore.TrySave(onlyExpired, botName));
+
+            var empty = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+            Assert.False(SmartMoneyReentryStore.TryLoad(empty, botName));
+            Assert.Empty(empty);
+        }
+        finally
+        {
+            SmartMoneyReentryStore.TryClear(botName);
+        }
+    }
+
+    [Fact]
     public void SmartMoneyOpenEntryGuard_BlocksDuplicateBaseCoinAcrossExchanges()
     {
         var openCoins = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "BTC" };
@@ -6525,6 +6566,69 @@ public class FundingSignalCarryTradeSupportTests
         Assert.Equal(row.Symbol, parsed.Symbol);
         Assert.Equal(row.PnlPct, parsed.PnlPct);
         Assert.Equal(row.ExitReason, parsed.ExitReason);
+    }
+
+    [Fact]
+    public void SmartMoneyTradeHistory_AllowsRemainderAfterTp1_SameComment()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "sm_th_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(dir);
+            DateTime openUtc = new DateTime(2026, 8, 16, 5, 0, 0, DateTimeKind.Utc);
+            DateTime tp1Utc = new DateTime(2026, 8, 16, 5, 40, 0, DateTimeKind.Utc);
+            DateTime closeUtc = new DateTime(2026, 8, 16, 6, 10, 0, DateTimeKind.Utc);
+            var tp1 = CreateSmartMoneyHistoryRow("SM_INJ_test", "TP1 50% @ +1,11%", openUtc, tp1Utc);
+            var remainder = CreateSmartMoneyHistoryRow("SM_INJ_test", "TP2 trailing 0.80%", openUtc, closeUtc);
+
+            Assert.True(SmartMoneyTradeHistoryStore.IsPartialTp1Exit(tp1.ExitReason));
+            Assert.False(SmartMoneyTradeHistoryStore.IsPartialTp1Exit(remainder.ExitReason));
+            Assert.True(SmartMoneyTradeHistoryStore.TryAppend(tp1, dir));
+            Assert.False(SmartMoneyTradeHistoryStore.IsUniqueCommentArchived("SM_INJ_test", dir));
+            Assert.True(SmartMoneyTradeHistoryStore.TryAppend(remainder, dir));
+            Assert.True(SmartMoneyTradeHistoryStore.IsUniqueCommentArchived("SM_INJ_test", dir));
+            Assert.False(SmartMoneyTradeHistoryStore.TryAppend(remainder, dir));
+
+            List<SmartMoneyTradeHistoryRow> rows = SmartMoneyTradeHistoryStore.ReadAll(dir);
+            Assert.Equal(2, rows.Count);
+            Assert.Equal("TP1 50% @ +1,11%", rows[0].ExitReason);
+            Assert.Equal("TP2 trailing 0.80%", rows[1].ExitReason);
+        }
+        finally
+        {
+            if (Directory.Exists(dir))
+            {
+                Directory.Delete(dir, true);
+            }
+        }
+    }
+
+    private static SmartMoneyTradeHistoryRow CreateSmartMoneyHistoryRow(
+        string uniqueComment,
+        string exitReason,
+        DateTime openUtc,
+        DateTime closeUtc)
+    {
+        return new SmartMoneyTradeHistoryRow
+        {
+            UniqueComment = uniqueComment,
+            Symbol = "INJ/USDT",
+            ExchangeId = "binance",
+            Direction = "Long",
+            OpenTimeUtc = openUtc,
+            CloseTimeUtc = closeUtc,
+            HoldMinutes = (decimal)(closeUtc - openUtc).TotalMinutes,
+            Volume = 1m,
+            EntryPrice = 10m,
+            ExitPrice = 10.1m,
+            PnlPct = 1m,
+            PnlUsdt = 0.1m,
+            CompositeAtEntry = 0.7m,
+            DivAtEntry = 0.3m,
+            FundingAtEntry = -0.0001m,
+            ExitReason = exitReason,
+            IsPaper = true
+        };
     }
 
     [Fact]

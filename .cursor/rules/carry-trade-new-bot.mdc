@@ -20,7 +20,7 @@ Smart Money / PumpDump — свои CSV и свои rules, не смешиват
 | PNL executor | `FundingSignalCarryTradePNLBot.cs` |
 | Basis | `FundingSignalBasisSpreadBot.cs`, `CarryTradeBasisSpreadLogic.cs` |
 | Manager (не торгует) | `ManagerBot.cs`, `ManagerBotSupportCore.cs` |
-| REST/hub | `FundingSignals/MarketDataHub.cs`, `FundingRestFetcher.cs` |
+| REST/hub | `FundingSignals/MarketDataHub.cs`, `FundingRestFetcher.cs`, `BitgetLsOwner.cs` |
 
 ## Инварианты
 
@@ -33,9 +33,10 @@ Smart Money / PumpDump — свои CSV и свои rules, не смешиват
 - Screener: on-demand `EnsureCoinProvisioned`, без Select All. Safe trim при open/unowned — **без** `TryReLoadTabs`.
 - `SharedTradableInstrumentsRegistry` / `MarketDataHub` — общие на процесс; **не** Clear в `DeleteBot`.
 - Hub L/S: fresh TTL **300с**; Bitget/OKX при 429 — last-good до **15 мин** (`TryGetAllowStale`). `Set(≤0)` no-op. Prune cutoff ≥ stale TTL; cap 20000.
+- Bitget L/S REST — только `BitgetLsOwner` (2 с/запрос, пауза в funding-окне, очередь cap 400). Сканеры/snapshot/squeeze: hub + enqueue, без `account-long-short`.
 - Scanner phase1 CSV: **keep-last-good** OI/L/S (`SignalCsvKeepLastGoodMetricsLogic`) — нули не затирают предыдущие метрики той же пары (v1.8.11).
 - Open-gate: Bitget 429 **не** блокирует пару, если оба стакана живы (WS). 429 на OKX/Binance/Bybit — по-прежнему блок.
-- Память: один poll-timer на бот; CTS/timer/`HttpClient` Dispose в `DeleteBot`; Dictionary только с prune; без лишних event-подписок. Keep-last-good — эфемерный Dictionary на экспорт, не поле бота.
+- Память: один poll-timer на бот; CTS/timer/`HttpClient` Dispose в `DeleteBot`; Dictionary только с prune; без лишних event-подписок. Keep-last-good — эфемерный Dictionary на экспорт, не поле бота. `BitgetLsOwner` — process-wide Task+очередь, **не** Clear/Dispose в `DeleteBot`.
 - CoinGlass fallback (BTC/ETH/SOL): **не** перезаписывать существующий `current.csv` (scanner v1.8.10+). Cold start без файла — fallback CSV можно писать.
 - Skip TradFi default **On**. Skip=Off — session + halt + Activ/book на обеих ногах. Не торговать TradFi без этих гейтов.
 - SoftWake health: только stale books (`forceWake:false` + `bypassThrottle`); OKX throttle 3м / soft max 8 tabs. Не force-ReconnectHard по всем EventsIsOn (инцидент 14.08 WS storm).
@@ -44,6 +45,8 @@ Smart Money / PumpDump — свои CSV и свои rules, не смешиват
 - Predictive Shadow (Phase 0): observe CSV velocity/kill-zone **без** trade gate; только active pairs; zero-new-REST. Не писать полный catalog.
 - Recovery single-leg: перед force-close — `TryRebindMissingJournalLegs` по UniqueComment. `ClearBothGone` / close-complete **не** сбрасывать ownership при `PositionsOnBoard` residual по монете; flatten `CarryTradeExchangeResidualFlatten` (инцидент WAL/OKX 15.08).
 - Flatten residual: только Close / `reduceOnly` по фактическому hedge-слоту (`CloseAtMarket` / `CloseAtLimit`). **Не** `BuyAtMarket`/`SellAtMarket` (Open, Bybit `reduceOnly=false` → вторая сторона на той же бирже, COW/WAL 16.08). Гибрид: journal + один слот → `SubmitCloseOrder` chase **20 с**; оба слота (board **или** journal Buy+Sell) / нет journal / synthetic remainder → market reduceOnly. Offline — reconnect, ордер не слать.
+- Closing без ног: `State=Closing` и нет owned carry-ног → `WaitingFunding` (`CarryTradeClosingStateRecoveryLogic`). Не держать цикл в Closing часами.
+- Archive trading PnL: не подставлять entry вместо missing exit (`CarryTradeArchiveTradingPnlLogic`); `exit=0` → `pnl_unknown`, не фейковый плюс.
 - Emergency leftover (не UniqueComment): pin вкладки с flatten-signal или dual non-carry Buy+Sell в OnlyClose **и** On; `SweepEmergencySameExchangeResiduals` — если `PositionsOnBoard`=0, `DeletePosition` фейкового journal (в т.ч. Opening+Fail vol=0), **без** ордера; иначе market reduceOnly оба слота, без recovery-пары. **Не** расширять `IsCarryTradeOpenSignal` на flatten-signal (recovery склеит ALICE+WAL+COW). Не открывать ту же монету поверх leftover. UniqueComment на слоте не закрывать synthetic board-volume.
 - ComparePositionsModule: orphan = robots 0 + portfolio≠0 → Error лог + User (Telegram); без галочки — orphan-only scan всех портфелей; с галочкой — полный compare; User throttle 15м. Не игнорировать UI Error «Модуль сравнения позиций» (WAL/OKX 15–16.08).
 - Версии: `VERSION_*.txt` + README changelog. Новая логика — тест в `FundingSignalCarryTradeSupportTests.cs`. После правок: `dotnet build OsEngine.sln` (процесс: `AGENTS.md`).
@@ -67,4 +70,5 @@ Smart Money / PumpDump — свои CSV и свои rules, не смешиват
 - CoinGlass fallback (BTC/ETH/SOL) не должен перезаписывать предыдущий `current.csv`. Нет файла (cold start) — fallback CSV можно писать.
 - Phase1 CSV с нулями OI/L/S без keep-last-good (squeeze fail-open у funding-границы).
 - Open-gate режет пару по Bitget 429 при живых стаканах (WS).
+- Bitget `account-long-short` из SM/PD/v140/snapshot/squeeze параллельно (stampede → hub пустой).
 - `taskkill /F /IM OsEngine.exe` — см. `AGENTS.md`.

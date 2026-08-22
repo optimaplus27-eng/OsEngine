@@ -1,10 +1,11 @@
 FundingSignalCarryTradePNLBot (production executor)
-Version: 1.3.141
+Version: 1.3.142
 Platform: OsEngine 2.0.1.8
-Date: 2026-08-17
+Date: 2026-08-22
 
-Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.152
+Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.153
 
+Changes: v1.3.142 — core v1.6.153: Bitget L/S owner crawler (пакет E). [Проверка памяти: без новых коллекций на боте.]
 Changes: v1.3.141 — core v1.6.152: Bitget/OKX L/S stale-while-revalidate 15 мин; open-gate Bitget 429 не блокирует при живых стаканах. [Проверка памяти: чисто — без новых коллекций/таймеров.]
 Changes: v1.3.140 — core v1.6.151: journal leftover при board=0 удаляется локально, без ордера. [Проверка памяти: чисто — без новых коллекций/таймеров.]
 Changes: v1.3.139 — core v1.6.150: emergency same-exchange leftover flatten (pin + market reduceOnly, без UniqueComment/recovery). [Проверка памяти: чисто — без новых коллекций/таймеров; reuse throttle maps.]

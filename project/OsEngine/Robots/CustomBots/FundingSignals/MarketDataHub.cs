@@ -9,7 +9,9 @@
  *                                    L/S fresh 300с; Bitget/OKX при 429 — last-good 15 мин (не писать 0).
  *                                    Убирает дубли live-запросов executor-ов к данным, которые сканер
  *                                    уже получил (данные L/S на биржах обновляются раз в ~5 мин).
- *   3. SharedTradableInstrumentsRegistry — один общий TradableInstrumentsCache на процесс
+ *   3. BitgetLsOwner               — один crawler Bitget L/S (2 с/запрос, вне funding-окна).
+ *                                    Остальные боты только hub + очередь, без account-long-short.
+ *   4. SharedTradableInstrumentsRegistry — один общий TradableInstrumentsCache на процесс
  *                                    (каталоги инструментов тянутся 1×, а не 3× по числу сканеров).
  *
  * Топология: single-instance — координируются только боты ВНУТРИ одного процесса OsEngine.exe.
@@ -645,8 +647,8 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
     }
 
     /// <summary>
-    /// PD Snapshot (BeginBackgroundScope): не бить OKX rubik L/S (всегда пусто);
-    /// Bitget L/S REST только если hub пуст дольше stale-TTL.
+    /// PD Snapshot (BeginBackgroundScope): не бить OKX rubik L/S (всегда пусто).
+    /// Bitget L/S REST — только <see cref="BitgetLsOwner"/> (пакет E); здесь NeedLs всегда false.
     /// </summary>
     public static class MarketMetricsSnapshotLsPolicy
     {
@@ -657,18 +659,20 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
             bool haveTop,
             MarketMetricsEnrichNeeds needs)
         {
-            if (!isBackground || !needs.NeedLs)
+            _ = haveAcct;
+            _ = haveTop;
+            if (!needs.NeedLs)
             {
                 return needs;
             }
 
             string ex = exchangeId?.Trim().ToLowerInvariant();
-            if (ex == "okx")
+            if (ex == "bitget")
             {
                 return new MarketMetricsEnrichNeeds(needs.NeedOiVol, needLs: false);
             }
 
-            if (ex == "bitget" && (haveAcct || haveTop))
+            if (isBackground && ex == "okx")
             {
                 return new MarketMetricsEnrichNeeds(needs.NeedOiVol, needLs: false);
             }

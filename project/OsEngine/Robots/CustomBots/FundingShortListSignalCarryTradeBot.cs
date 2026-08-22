@@ -1,5 +1,5 @@
 /**
- * FundingShortListSignalCarryTradeBot v1.8.11 — SCANNER (writer only).
+ * FundingShortListSignalCarryTradeBot v1.8.12 — SCANNER (writer only).
  *
  * Гибридная схема:
  *   FundingShortListSignalCarryTradeBot  →  current.csv  →  FundingSignalCarryTradeBot
@@ -2045,7 +2045,7 @@ namespace OsEngine.Robots.Arbitrage
 
     public static class ShortListScannerVersion
     {
-        public const string Version = "1.8.11";
+        public const string Version = "1.8.12";
         public const string BotName = "FundingShortListSignalCarryTradeBot";
     }
 

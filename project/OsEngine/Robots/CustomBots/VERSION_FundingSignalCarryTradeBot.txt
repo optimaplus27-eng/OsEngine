@@ -1,9 +1,10 @@
 FundingSignalCarryTradeBot (CarryTradeCore)
-Version: 1.6.152
+Version: 1.6.153
 Platform: OsEngine 2.0.1.8
-Date: 2026-08-17
+Date: 2026-08-22
 
 Base bot: FundingSignalCarryTradeBot
+Changes: v1.6.153 — пакет E: squeeze/entry Bitget L/S не бьёт REST; очередь в `BitgetLsOwner`. Closing→WaitingFunding при 0 owned ног; archive без фейкового trading PnL (exit=0 → pnl_unknown). [Проверка памяти: один process-wide Task+очередь cap 400; без полей бота; recovery/archive — stateless. Finalize: утечек нет.]
 Changes: v1.6.152 — API stale-data A–D: hub L/S last-good 15 мин на Bitget/OKX при 429; open-gate не режет пару по Bitget 429, если оба стакана живы. [Проверка памяти: чисто — без новых коллекций/таймеров; TryGetAllowStale на существующем ConcurrentDictionary.]
 Changes: v1.6.151 — Emergency leftover: если PositionsOnBoard=0, journal flatten/Opening-Fail — DeletePosition, без CloseAtMarket. [Проверка памяти: чисто — без новых коллекций/таймеров; throttle через _lastForceCloseAttempt.]
 Changes: v1.6.150 — Emergency same-exchange leftover flatten: pin вкладок с flatten-signal / dual non-carry Buy+Sell; market reduceOnly оба слота без UniqueComment и без recovery-пары; journal-both = both slots (не limit chase); open-guard той же монеты. [Проверка памяти: чисто — без новых коллекций/таймеров; pin/scan per-tick journal; throttle через существующий _lastForceCloseAttempt.]

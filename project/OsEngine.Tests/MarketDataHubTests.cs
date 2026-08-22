@@ -370,10 +370,142 @@ public class MarketDataHubTests
 
         MarketMetricsEnrichNeeds bitgetEmpty = MarketMetricsSnapshotLsPolicy.Apply(
             "bitget", isBackground: true, haveAcct: false, haveTop: false, needAll);
-        Assert.True(bitgetEmpty.NeedLs);
+        Assert.False(bitgetEmpty.NeedLs);
+
+        MarketMetricsEnrichNeeds bitgetFg = MarketMetricsSnapshotLsPolicy.Apply(
+            "bitget", isBackground: false, haveAcct: false, haveTop: false, needAll);
+        Assert.False(bitgetFg.NeedLs);
 
         MarketMetricsEnrichNeeds okxFg = MarketMetricsSnapshotLsPolicy.Apply(
             "okx", isBackground: false, haveAcct: false, haveTop: false, needAll);
         Assert.True(okxFg.NeedLs);
+    }
+
+    [Fact]
+    public void BitgetLsOwnerLogic_DirectRestOnlyInOwnerScope()
+    {
+        Assert.False(BitgetLsOwnerLogic.ShouldAllowDirectLsRest("bitget", isOwnerScope: false));
+        Assert.True(BitgetLsOwnerLogic.ShouldAllowDirectLsRest("bitget", isOwnerScope: true));
+        Assert.True(BitgetLsOwnerLogic.ShouldAllowDirectLsRest("okx", isOwnerScope: false));
+        Assert.True(BitgetLsOwnerLogic.ShouldAllowDirectLsRest("binance", isOwnerScope: false));
+    }
+
+    [Fact]
+    public void BitgetLsOwnerLogic_PausesInOpenWindow()
+    {
+        DateTime boundary = new DateTime(2026, 8, 22, 8, 0, 0, DateTimeKind.Utc);
+        Assert.True(BitgetLsOwnerLogic.ShouldPauseCrawl(
+            boundary,
+            openWindowGuardEnabled: true,
+            intervalHours: 8,
+            pre: TimeSpan.FromMinutes(7),
+            post: TimeSpan.FromMinutes(3)));
+        Assert.False(BitgetLsOwnerLogic.ShouldPauseCrawl(
+            boundary.AddHours(2),
+            openWindowGuardEnabled: true,
+            intervalHours: 8,
+            pre: TimeSpan.FromMinutes(7),
+            post: TimeSpan.FromMinutes(3)));
+        Assert.False(BitgetLsOwnerLogic.ShouldPauseCrawl(
+            boundary,
+            openWindowGuardEnabled: false,
+            intervalHours: 8,
+            pre: TimeSpan.FromMinutes(7),
+            post: TimeSpan.FromMinutes(3)));
+    }
+
+    [Fact]
+    public void BitgetLsOwnerQueue_OfferDedupesCapAndExpires()
+    {
+        var q = new BitgetLsOwnerQueue();
+        DateTime t0 = new DateTime(2026, 8, 22, 6, 0, 0, DateTimeKind.Utc);
+        Assert.True(q.Offer("btc/usdt", t0, maxQueue: 2, maxAgeSec: 60));
+        Assert.False(q.Offer("BTC/USDT", t0.AddSeconds(1), maxQueue: 2, maxAgeSec: 60));
+        Assert.True(q.Offer("ETH/USDT", t0, maxQueue: 2, maxAgeSec: 60));
+        Assert.True(q.Offer("SOL/USDT", t0, maxQueue: 2, maxAgeSec: 60));
+        Assert.Equal(2, q.Count);
+        Assert.False(q.Contains("BTC/USDT"));
+        Assert.True(q.Contains("SOL/USDT"));
+
+        Assert.True(q.TryTake(t0.AddSeconds(1), maxAgeSec: 60, out string first));
+        Assert.Equal("ETH/USDT", first);
+
+        q.Clear();
+        Assert.True(q.Offer("ACE/USDT", t0, maxQueue: 10, maxAgeSec: 30));
+        Assert.False(q.TryTake(t0.AddSeconds(31), maxAgeSec: 30, out _));
+    }
+
+    [Fact]
+    public async Task TryFetchLs_BitgetMiss_EnqueuesWithoutOwnerRest()
+    {
+        bool prev = BitgetLsOwner.AutoStart;
+        BitgetLsOwner.AutoStart = false;
+        BitgetLsOwner.ClearPending();
+        MarketMetricsHub.Clear();
+        try
+        {
+            decimal ls = await ExchangeMarketMetricsFetcher.TryFetchLsRatioAccountsAsync(
+                "bitget",
+                "ACE/USDT",
+                new FundingRestFetchOptions { TimeoutSeconds = 1 },
+                CancellationToken.None);
+            Assert.Equal(0m, ls);
+            Assert.Equal(1, BitgetLsOwner.PendingCount);
+        }
+        finally
+        {
+            BitgetLsOwner.ClearPending();
+            BitgetLsOwner.AutoStart = prev;
+        }
+    }
+
+    [Fact]
+    public async Task EnrichRowAsync_BitgetLsGap_EnqueuesAndKeepsStale()
+    {
+        bool prev = BitgetLsOwner.AutoStart;
+        BitgetLsOwner.AutoStart = false;
+        BitgetLsOwner.ClearPending();
+        MarketMetricsHub.Clear();
+        try
+        {
+            MarketMetricsHub.Set("bitget", "oi_contracts", "DOGE/USDT", 12m);
+            MarketMetricsHub.Set("bitget", "vol24h", "DOGE/USDT", 1000m);
+            MarketMetricsHub.Set("bitget", "ls_acct", "DOGE/USDT", 0.95m);
+            MarketMetricsHub.Set("bitget", "ls_top", "DOGE/USDT", 1.05m);
+
+            var row = new FundingMetricsRow
+            {
+                ExchangeId = "bitget",
+                Symbol = "DOGE/USDT",
+                MarkPrice = 0.1m
+            };
+
+            await ExchangeMarketMetricsFetcher.EnrichRowAsync(
+                row,
+                new FundingRestFetchOptions { TimeoutSeconds = 1, RequestDelayMs = 0 },
+                oiBatch: null,
+                CancellationToken.None);
+
+            Assert.Equal(0.95m, row.LsRatioAccounts);
+            Assert.Equal(0, BitgetLsOwner.PendingCount);
+
+            MarketMetricsHub.Clear();
+            MarketMetricsHub.Set("bitget", "oi_contracts", "DOGE/USDT", 12m);
+            MarketMetricsHub.Set("bitget", "vol24h", "DOGE/USDT", 1000m);
+
+            await ExchangeMarketMetricsFetcher.EnrichRowAsync(
+                row,
+                new FundingRestFetchOptions { TimeoutSeconds = 1, RequestDelayMs = 0 },
+                oiBatch: null,
+                CancellationToken.None);
+
+            Assert.Equal(1, BitgetLsOwner.PendingCount);
+            Assert.Equal(12m, row.OpenInterest);
+        }
+        finally
+        {
+            BitgetLsOwner.ClearPending();
+            BitgetLsOwner.AutoStart = prev;
+        }
     }
 }

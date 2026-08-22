@@ -1,6 +1,8 @@
 FundingShortListSignalCarryTradeBot
-Version: 1.8.11
+Version: 1.8.12
 Role: Scanner — CoinGlass shortlist → REST funding + OI/L/S metrics → CSV export + Balance Report module
+Changes: v1.8.12 — пакет E: Bitget L/S REST только `BitgetLsOwner` (очередь cap 400, 2с/запрос, пауза в funding-окне). Phase2/enqueue, без stampede account-long-short.
+Memory audit (v1.8.12): `BitgetLsOwner` process-wide Queue+Dictionary cap 400, один Task+CTS на процесс (не Dispose в DeleteBot, как hub). Enqueue без новых полей сканера. Утечек не найдено.
 Changes: v1.8.11 — phase1 CSV keep-last-good OI/L/S: нули не затирают предыдущие метрики той же пары до phase2 / после 429.
 Memory audit (v1.8.11): `SignalCsvKeepLastGoodMetricsLogic` — stateless; `MergeMissingMetrics` эфемерный Dictionary на экспорт (ParseFile уже был); без новых полей/таймеров/CTS/static. Hub `TryGetAllowStale` на существующем ConcurrentDictionary; prune cutoff 15 мин, cap 20000. Утечек не найдено.
 Changes: v1.8.10 — CoinGlass fallback не перезаписывает предыдущий current.csv (BTC/ETH/SOL не затирают shortlist). Cold start без файла — fallback CSV разрешён.

@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.11`, **Executor PNL `v1.3.141`** (CarryTradeCore `v1.6.152`), FundingSignals `v1.3.3`, **Smart Money Scanner `v1.4.5` / Executor `v1.7.4`**, **PumpDump Scanner `v0.4.5`**, **ManagerBot `v1.0.8`**. MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.12`, **Executor PNL `v1.3.142`** (CarryTradeCore `v1.6.153`), FundingSignals `v1.3.3`, **Smart Money Scanner `v1.4.7` / Executor `v1.9.2`**, **PumpDump Scanner `v0.4.7`**, **ManagerBot `v1.0.8`**. MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -32,6 +32,7 @@
 | `SmartMoneyDivergenceScannerBot.cs` / `SmartMoneyDivergenceExecutorBot.cs` | Отдельная схема Smart Money Divergence (single-leg, `smart_money_signals.csv`) |
 | `SmartMoneyDivergenceSupport.cs` | Логика divergence, CSV writer/parser |
 | `FundingSignals/ExchangeMarketMetricsFetcher.cs` | OI, volume24h, L/S ratios (REST) |
+| `FundingSignals/BitgetLsOwner.cs` | Process-wide Bitget L/S REST (пакет E): очередь cap 400, 2 с, пауза в funding-окне |
 | `FundingSignals/OiSnapshotStore.cs` | Снимки OI → `oi_24h_change` (batch на цикл скана) |
 | `ManagerBot.cs` / `ManagerBotSupportCore.cs` (+ `ManagerBotSupport.cs` OsTrader adapter) | Управление OsEngine/сервером (не торгует): Telegram/UI СТОП, РЕ-СТАРТ, СЕРВЕР, СТАТУС, **БОТЫ** (краткий отчёт carry-trade) |
 | `DynamicCarryTradeBot.cs` | **НЕ эталон кода.** Legacy-монолит (скан + торговля в одном боте); только для ручной отладки и сравнения поведения, не для копирования логики в executor |
@@ -250,7 +251,7 @@ timestamp_utc;exchange;balance_usd
 
 **BasisSpread v1.0.7 (2026-08-22):** estimate trading PnL с Close Slippage % (long bid×(1−slip), short ask×(1+slip)) — soft/TP не закрывают по голому MTM (ONG).
 
-**BasisSpread v1.0.6 (2026-08-22):** post-fix eval. Hard 180м — только если signed ≤ Exit или нет котировок (не кристаллизовать fees на still-favorable). Absolute hold **720м**. Min Entry **0.65%**. Skip тикеров вроде `4`. Archive: `pnl_unknown` вместо фейкового PnL при `exit=0`. Closing → WaitingFunding при 0 owned ног. Sanity **2%**. Best-PNL-with-open Off / MaxCoin=1.
+**BasisSpread v1.0.6 (2026-08-22):** post-fix eval. Hard 180м — только если signed ≤ Exit или нет котировок (не кристаллизовать fees на still-favorable). Absolute hold **720м**. Min Entry **0.65%**. Skip тикеров вроде `4`. Archive: `pnl_unknown` вместо фейкового PnL при `exit=0`. Closing → WaitingFunding при 0 owned ног. inherit core v1.6.153 (`BitgetLsOwner`). Sanity **2%**. Best-PNL-with-open Off / MaxCoin=1.
 
 **BasisSpread v1.0.5 (2026-08-17):** inherit core v1.6.152 (Bitget 429 open-gate bypass + hub L/S last-good). Sanity **2%**. `Allow Best PNL With Open Position=Off`, Max Best-PNL Entries=1 — MaxCoin/24h=1 не обходится extra-входами.
 
@@ -823,12 +824,20 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 
 | Компонент | Версия |
 |-----------|--------|
-| FundingShortListSignalCarryTradeBot | **1.8.11** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.152** |
-| FundingSignalCarryTradePNLBot | **1.3.141** |
+| FundingShortListSignalCarryTradeBot | **1.8.12** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.153** |
+| FundingSignalCarryTradePNLBot | **1.3.142** |
 | FundingSignalsService | **1.3.3** |
-| SmartMoneyDivergenceScannerBot / ExecutorBot | **1.4.2 / 1.7.4** |
+| SmartMoneyDivergenceScannerBot / ExecutorBot | **1.4.7 / 1.9.2** |
 | Microsoft.Playwright | 1.50.0 |
+
+### Scanner v1.8.12 / Carry v1.6.153 / PNL v1.3.142 (2026-08-22) — Bitget L/S owner
+
+**Проблема:** A–D не заполнили hub Bitget L/S: пять ботов stampede `account-long-short` → 429 → `Set(0)` no-op → C снова REST.
+
+**Fix (пакет E):** один `BitgetLsOwner` на процесс (2 с/запрос, пауза в funding-окне, очередь cap 400). SM/PD/v140/snapshot/squeeze только hub + enqueue. Тег 429: `bitget-ls-owner`.
+
+> **Память:** Queue+Dictionary cap 400; один LongRunning Task + CTS на процесс (не Dispose в DeleteBot). AutoStart=false в тестах. **Проверка памяти: чисто.**
 
 ### Scanner v1.8.11 / Carry v1.6.152 / PNL v1.3.141 (2026-08-17) — stale L/S keep-last-good
 

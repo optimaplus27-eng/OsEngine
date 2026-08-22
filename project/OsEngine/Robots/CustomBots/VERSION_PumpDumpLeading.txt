@@ -2,11 +2,13 @@ PumpDump Leading Signals
 Platform: OsEngine 2.0.1.8
 Date: 2026-07-28
 
-Scanner: PumpDumpLeadingScannerBot 0.4.5
-Executor: PumpDumpLeadingExecutorBot 0.5.4
+Scanner: PumpDumpLeadingScannerBot 0.4.7
+Executor: PumpDumpLeadingExecutorBot 0.5.5
 Support: PumpDumpLeadingSignalSupport / PumpDumpExecutorSupport
 
 CSV: C:\FundingArbitrageSignalsBot\data\signals\pump_dump_signals.csv
+
+v0.4.7 Scanner: пакет E — Bitget L/S через `BitgetLsOwner`, не pd-scan-deep REST. Память: без новых instance-коллекций.
 
 v0.4.5 Scanner / FundingSignals 1.3.3: partial hub enrich; catalog default `00:25,12:25`; Snapshot offset 8 + BackgroundScope. Память: shared catalog SemaphoreSlim; без новых instance-коллекций.
 v0.4.4 Scanner: `Scan Phase Offset (min)` default 7 → UTC :07/:22/:37/:52 (SM :00/:15). Разносит deep-L/S BitGet с SmartMoney. Память: один int-параметр.

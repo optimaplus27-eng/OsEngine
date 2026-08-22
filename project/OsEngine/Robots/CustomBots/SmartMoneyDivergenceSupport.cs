@@ -17,8 +17,8 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class SmartMoneyDivergenceVersion
     {
-        public const string ScannerVersion = "1.4.6";
-        public const string ExecutorVersion = "1.9.1";
+        public const string ScannerVersion = "1.4.7";
+        public const string ExecutorVersion = "1.9.2";
         public const string ScannerBotName = "SmartMoneyDivergenceScannerBot";
         public const string ExecutorBotName = "SmartMoneyDivergenceExecutorBot";
     }
@@ -772,6 +772,17 @@ namespace OsEngine.Robots.Arbitrage
             reason = $"ATR regime {ratio:F2}× median ({atrPct:F2}% / {medianAtrPct:F2}%)";
             return true;
         }
+
+        public static string FormatFailOpen(int candleCount, int need) =>
+            $"ATR fail-open candles={candleCount} need={need}";
+
+        public static string FormatPass(decimal atrPct, decimal medianPct, decimal ratio) =>
+            string.Format(
+                CultureInfo.InvariantCulture,
+                "ATR {0:0.00}× median ({1:0.00}% / {2:0.00}%) pass",
+                ratio,
+                atrPct,
+                medianPct);
     }
 
     public static class SmartMoneyFundingFlipLogic
@@ -3410,7 +3421,7 @@ namespace OsEngine.Robots.Arbitrage
                     File.WriteAllText(path, Header + Environment.NewLine, Encoding.UTF8);
                 }
 
-                if (ContainsComment(path, row.UniqueComment))
+                if (ContainsClose(path, row.UniqueComment, row.CloseTimeUtc))
                 {
                     return false;
                 }
@@ -3471,8 +3482,19 @@ namespace OsEngine.Robots.Arbitrage
 
             lock (FileSync)
             {
-                return ContainsComment(path, uniqueComment);
+                return ContainsFullClose(path, uniqueComment);
             }
+        }
+
+        public static bool IsPartialTp1Exit(string exitReason)
+        {
+            if (string.IsNullOrWhiteSpace(exitReason))
+            {
+                return false;
+            }
+
+            string text = exitReason.Trim().Trim('"');
+            return text.StartsWith("TP1", StringComparison.OrdinalIgnoreCase);
         }
 
         public static string FormatRow(SmartMoneyTradeHistoryRow row)
@@ -3536,7 +3558,39 @@ namespace OsEngine.Robots.Arbitrage
 
         private static string[] SplitCsvLine(string line)
         {
-            return line.Split(',');
+            var parts = new List<string>();
+            var sb = new StringBuilder();
+            bool inQuotes = false;
+            for (int i = 0; i < line.Length; i++)
+            {
+                char c = line[i];
+                if (c == '"')
+                {
+                    if (inQuotes && i + 1 < line.Length && line[i + 1] == '"')
+                    {
+                        sb.Append('"');
+                        i++;
+                    }
+                    else
+                    {
+                        inQuotes = !inQuotes;
+                    }
+
+                    continue;
+                }
+
+                if (c == ',' && !inQuotes)
+                {
+                    parts.Add(sb.ToString());
+                    sb.Clear();
+                    continue;
+                }
+
+                sb.Append(c);
+            }
+
+            parts.Add(sb.ToString());
+            return parts.ToArray();
         }
 
         private static string EscapeCsv(string value)
@@ -3550,7 +3604,33 @@ namespace OsEngine.Robots.Arbitrage
             return text;
         }
 
-        private static bool ContainsComment(string path, string uniqueComment)
+        private static bool ContainsClose(string path, string uniqueComment, DateTime closeUtc)
+        {
+            string closeIso = FormatIso(closeUtc);
+            foreach (string line in File.ReadAllLines(path, Encoding.UTF8))
+            {
+                if (string.IsNullOrWhiteSpace(line) ||
+                    line.StartsWith("unique_comment", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                if (!TryParseRow(line, out SmartMoneyTradeHistoryRow existing) ||
+                    !string.Equals(existing.UniqueComment, uniqueComment, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                if (string.Equals(FormatIso(existing.CloseTimeUtc), closeIso, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static bool ContainsFullClose(string path, string uniqueComment)
         {
             foreach (string line in File.ReadAllLines(path, Encoding.UTF8))
             {
@@ -3560,7 +3640,13 @@ namespace OsEngine.Robots.Arbitrage
                     continue;
                 }
 
-                if (line.StartsWith(uniqueComment + ",", StringComparison.Ordinal))
+                if (!TryParseRow(line, out SmartMoneyTradeHistoryRow existing) ||
+                    !string.Equals(existing.UniqueComment, uniqueComment, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                if (!IsPartialTp1Exit(existing.ExitReason))
                 {
                     return true;
                 }
@@ -3912,6 +3998,165 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return null;
+        }
+
+        private static string FormatIso(DateTime dt) =>
+            dt.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>
+    /// Persist reentry cooldown across executor restarts (same directory as paper store).
+    /// DeleteBot clears the in-memory map; the file stays so the next start reloads it.
+    /// </summary>
+    public static class SmartMoneyReentryStore
+    {
+        private static readonly object FileSync = new object();
+
+        public static string BuildPath(string botInstanceName)
+        {
+            string safe = SanitizeBotName(botInstanceName);
+            return Path.Combine(SmartMoneyTradeHistoryStore.DefaultDirectory, $"smart_money_reentry_{safe}.txt");
+        }
+
+        public static bool TryLoad(IDictionary<string, DateTime> target, string botInstanceName)
+        {
+            if (target == null || string.IsNullOrWhiteSpace(botInstanceName))
+            {
+                return false;
+            }
+
+            string path = BuildPath(botInstanceName);
+            if (!File.Exists(path))
+            {
+                return false;
+            }
+
+            try
+            {
+                string[] lines;
+                lock (FileSync)
+                {
+                    lines = File.ReadAllLines(path, Encoding.UTF8);
+                }
+
+                DateTime nowUtc = DateTime.UtcNow;
+                foreach (string line in lines)
+                {
+                    if (string.IsNullOrWhiteSpace(line))
+                    {
+                        continue;
+                    }
+
+                    int sep = line.IndexOf('|');
+                    if (sep <= 0 || sep >= line.Length - 1)
+                    {
+                        continue;
+                    }
+
+                    string key = line.Substring(0, sep).Trim();
+                    string iso = line.Substring(sep + 1).Trim();
+                    if (string.IsNullOrEmpty(key) ||
+                        !DateTimeOffset.TryParse(
+                            iso,
+                            CultureInfo.InvariantCulture,
+                            DateTimeStyles.AssumeUniversal,
+                            out DateTimeOffset dto))
+                    {
+                        continue;
+                    }
+
+                    DateTime untilUtc = dto.UtcDateTime;
+                    if (untilUtc <= nowUtc)
+                    {
+                        continue;
+                    }
+
+                    target[key] = untilUtc;
+                }
+
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public static bool TrySave(IReadOnlyDictionary<string, DateTime> blockedUntilByKey, string botInstanceName)
+        {
+            if (string.IsNullOrWhiteSpace(botInstanceName))
+            {
+                return false;
+            }
+
+            var lines = new List<string>();
+            DateTime nowUtc = DateTime.UtcNow;
+            if (blockedUntilByKey != null)
+            {
+                foreach (KeyValuePair<string, DateTime> kvp in blockedUntilByKey)
+                {
+                    if (string.IsNullOrWhiteSpace(kvp.Key) || kvp.Value <= nowUtc)
+                    {
+                        continue;
+                    }
+
+                    lines.Add(kvp.Key + "|" + FormatIso(kvp.Value));
+                }
+            }
+
+            if (lines.Count == 0)
+            {
+                TryClear(botInstanceName);
+                return true;
+            }
+
+            string path = BuildPath(botInstanceName);
+            string dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+
+            try
+            {
+                lock (FileSync)
+                {
+                    File.WriteAllLines(path, lines, Encoding.UTF8);
+                }
+
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public static void TryClear(string botInstanceName)
+        {
+            if (string.IsNullOrWhiteSpace(botInstanceName))
+            {
+                return;
+            }
+
+            string path = BuildPath(botInstanceName);
+            lock (FileSync)
+            {
+                if (File.Exists(path))
+                {
+                    File.Delete(path);
+                }
+            }
+        }
+
+        private static string SanitizeBotName(string botInstanceName)
+        {
+            foreach (char c in Path.GetInvalidFileNameChars())
+            {
+                botInstanceName = botInstanceName.Replace(c, '_');
+            }
+
+            return botInstanceName.Trim();
         }
 
         private static string FormatIso(DateTime dt) =>
