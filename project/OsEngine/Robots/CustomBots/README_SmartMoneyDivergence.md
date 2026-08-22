@@ -368,12 +368,12 @@ Offline-connector close hardening (v1.7.1): если вкладка биржи o
 | `_screeners` (executor + scanner) | List N ≤ Exchange Count; **Clear** в `DeleteBot` (executor v1.6.1 / scanner v1.4.3) |
 | `_lastReloadSecuritiesUtc` | `Dictionary<int,DateTime>` per screener; **Clear** в `DeleteBot` |
 | `_lastOfflineCloseWarnUtc` (v1.7.1) | `Dictionary<tabName,DateTime>` — bounded числом вкладок; **Clear** в `DeleteBot` |
-| Confirm-log / ATR-regime log / refetch / SM-exit queues | Clear в `DeleteBot`; `_isDisposed` guard; ATR keys prune вместе с confirm |
+| Confirm-log / ATR-regime log / refetch / SM-exit queues | Clear в `DeleteBot`; `_isDisposed` guard; ATR keys prune по live CSV seenKeys (не только confirm.Keys) |
 | `_openSlots` / `TradFiHaltSinceUtc` | Clear в `DeleteBot` — halt-таймер живёт только на слоте |
 | Reentry persist (v1.9.2) | `smart_money_reentry_{bot}.txt`; DeleteBot **не** удаляет файл |
 | Telegram / UI / tooltips | Dispose / GC с ботом |
 
-Аудит v1.4.3 scanner: утечек не найдено — `_screeners` bounded Exchange Count (≤8), Clear в DeleteBot; TabCreate без новых таймеров/подписок; скан по-прежнему REST Catalog. Аудит v1.7.2 executor: утечек не найдено (v1.7.1 bounds сохранены; v1.7.2 — только статический `BackgroundQuietFactor`). Общий throttle-агрегат `_throttleHits` в `MarketDataHub` ограничен конечным набором ключей `tag|host|endpoint` (даже без `DrainThrottleReport`).
+Аудит v1.4.3 scanner: утечек не найдено — `_screeners` bounded Exchange Count (≤8), Clear в DeleteBot; TabCreate без новых таймеров/подписок; скан по-прежнему REST Catalog. Аудит v1.7.2 executor: утечек не найдено (v1.7.1 bounds сохранены; v1.7.2 — только статический `BackgroundQuietFactor`). Аудит v1.9.2 executor: утечек не найдено — reentry тот же Dictionary + prune expired + один файл; ATR-log bounded live CSV fingerprint, prune по seenKeys. Общий throttle-агрегат `_throttleHits` в `MarketDataHub` ограничен конечным набором ключей `tag|host|endpoint` (даже без `DrainThrottleReport`).
 
 ---
 
@@ -415,7 +415,7 @@ Offline-connector close hardening (v1.7.1): если вкладка биржи o
 - Reentry cooldown 120 мин пишется в `Engine/Log/TradeHistory/smart_money_reentry_{bot}.txt` (`key|untilIso`). Reload на старте; prune expired. `DeleteBot` чистит map в RAM, **файл не удаляет**.
 - ATR-фильтр: лог fail-open (`candles`/`need`) и pass (`ratio × median`); троттл пока текст не сменится.
 - TradeHistory: идемпотентность = `unique_comment` + `close_time_utc`. Строка TP1 не считается полным close — remainder (TP2/stop/chop) пишется второй строкой; paper restore после TP1+restart не дропает остаток.
-- **Память:** тот же `_reentryBlockedUntilByCoin` + overwrite одного файла; `_lastAtrRegimeLogKeys` prune с confirm keys, Clear в DeleteBot; CSV без новых коллекций.
+- **Память: чисто** — тот же `_reentryBlockedUntilByCoin` + overwrite одного файла (DeleteBot Clear map, файл не удаляет); `_lastAtrRegimeLogKeys` prune по live CSV seenKeys + ResetConfirm + Clear DeleteBot; CSV без новых коллекций/таймеров/static.
 
 ### Executor v1.9.1 (2026-08-17) — chop: часы не Stale + пол порога
 

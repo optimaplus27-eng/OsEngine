@@ -1142,6 +1142,13 @@ namespace OsEngine.Robots.Arbitrage
                         _confirmStates.Remove(key);
                         _lastConfirmLogKeys.Remove(key);
                         _lastConfirmReadyLogKeys.Remove(key);
+                    }
+                }
+
+                foreach (string key in _lastAtrRegimeLogKeys.Keys.ToList())
+                {
+                    if (!seenKeys.Contains(key))
+                    {
                         _lastAtrRegimeLogKeys.Remove(key);
                     }
                 }
@@ -1387,6 +1394,7 @@ namespace OsEngine.Robots.Arbitrage
 
                 _lastConfirmLogKeys.Remove(signalKey);
                 _lastConfirmReadyLogKeys.Remove(signalKey);
+                _lastAtrRegimeLogKeys.Remove(signalKey);
             }
         }
 
