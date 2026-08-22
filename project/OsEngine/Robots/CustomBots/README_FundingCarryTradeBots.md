@@ -6,13 +6,14 @@
 |------|-----|--------|
 | **Scanner (writer)** | `FundingShortListSignalCarryTradeBot` | Сканирует рынки → пишет `current.csv` |
 | **Executor (reader)** | `FundingSignalCarryTradePNLBot` | Production: двухфазный PNL-выход + post-settlement отчёт |
+| **Executor (paper sibling)** | `FundingSignalPredictiveCarryTradeBot` | Predictive-вход + PNL-выход. Тот же `current.csv`; Paper XOR Live с PricePNL |
 | **Core** | `FundingSignalCarryTradeBot` / **CarryTradeCore** | CSV, connect, open, lifecycle; `[Bot]` сохранён, закрытие — override в PNL |
 
 Один бот **не торгует**, другой **не сканирует**. Связь — только через CSV-файл.
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.12`, **Executor PNL `v1.3.144`** (CarryTradeCore `v1.6.155`), **BasisSpread `v1.0.7`**, FundingSignals `v1.3.3`, **Smart Money Scanner `v1.4.7` / Executor `v1.9.2`**, **PumpDump Scanner `v0.4.7`**, **ManagerBot `v1.0.8`**. MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.12`, **Executor PNL `v1.3.145`** (CarryTradeCore `v1.6.156`), **Predictive `v0.1.2`** (paper XOR live), **BasisSpread `v1.0.7`**, FundingSignals `v1.3.3`, **Smart Money Scanner `v1.4.7` / Executor `v1.9.2`**, **PumpDump Scanner `v0.4.7`**, **ManagerBot `v1.0.8`**. MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -20,6 +21,7 @@
 |------|--------|
 | `FundingSignalCarryTradeBot.cs` | **Production executor — оркестрация** (параметры, CSV poll, lifecycle); закрытие вынесено в `protected virtual ShouldCloseOpenPair` |
 | `FundingSignalCarryTradePNLBot.cs` | **Executor-наследник:** двухфазный выход + post-settlement Telegram-отчёт (v1.3) |
+| `FundingSignalPredictiveCarryTradeBot.cs` | **Sibling:** predictive-вход + PNL-выход; тот же `current.csv`; один Live |
 | `FundingSignalCarryTradePnlReportSupport.cs` | PNL Report: сбор сделок, фильтры, агрегации, CSV |
 | `FundingSignalCarryTradePnlReportUi.cs` | WinForms: вкладка **PNL Report** + окно отчёта (таблицы, диаграммы) |
 | `FundingSignalCarryTradeTradeHistoryArchiver.cs` | Архив закрытых сделок в TradeHistory + перенос funding ledger |
@@ -826,12 +828,25 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.12** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.155** |
-| FundingSignalCarryTradePNLBot | **1.3.144** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.156** |
+| FundingSignalCarryTradePNLBot | **1.3.145** |
+| FundingSignalPredictiveCarryTradeBot | **0.1.2** |
 | FundingSignalBasisSpreadBot | **1.0.7** |
 | FundingSignalsService | **1.3.3** |
 | SmartMoneyDivergenceScannerBot / ExecutorBot | **1.4.7 / 1.9.2** |
 | Microsoft.Playwright | 1.50.0 |
+
+### Carry v1.6.156 / PNL v1.3.145 / Predictive v0.1.2 (2026-08-22) — sibling Predictive
+
+**Цель:** отдельный executor рядом с PricePNL. Вход — `EvaluateBotGate` (velocity/accel + kill-zone), не clock 5–60м. Выход — тот же PNL HOLD/ARMED.
+
+**CSV:** оба читают один `current.csv` (scanner — единственный writer). Файл от двух reader'ов не портится.
+
+**Запрет двух Live:** не про путь к файлу. Два Live на одном счёте откроют ту же пару дважды (два long+short), гонка UniqueComment/recovery, двойной Connect/API. Схема: Predictive Paper + PricePNL Live, или наоборот. Paper всё ещё греет вкладки (API), ордера на биржу не шлёт.
+
+**Инварианты:** Warm Tier 240м; shadow `Engine/Log/PredictiveBotShadow`; TimeNormalizedEdge не в gate; Δvelocity checkbox Off; zero-new-REST. PricePNL вход не менялся (virtual hook default = clock).
+
+> **Память (v0.1.2 finalize):** чисто. Нет своих Dictionary/таймеров/подписок; reuse `_predictiveFundingHistory` (prune keep-set+age, max 60/ключ, Clear в `DeleteBot`); `recordNow:false` на poll; ShadowStore file-only.
 
 ### Carry v1.6.155 / PNL v1.3.144 (2026-08-22) — restore Done не в Active
 
@@ -3320,6 +3335,7 @@ CustomBots/
 ├── BalanceReportSupport.cs                  # Слепки балансов бирж, CSV, отчёты
 ├── FundingSignalCarryTradeBot.cs            # Executor — оркестрация (выход по времени)
 ├── FundingSignalCarryTradePNLBot.cs         # Executor-наследник — PNL gate + armed + settlement-отчёт
+├── FundingSignalPredictiveCarryTradeBot.cs  # Paper sibling — predictive entry + PNL exit
 ├── FundingSignalConnectionManager.cs        # Connect, caches, funding
 ├── FundingSignalCarryTradeUi.cs             # WinForms UI
 ├── FundingSignalTradeExecutor.cs            # Open/close/PnL

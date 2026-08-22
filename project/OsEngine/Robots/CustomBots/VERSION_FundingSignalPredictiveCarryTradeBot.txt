@@ -1,0 +1,10 @@
+FundingSignalPredictiveCarryTradeBot (Predictive)
+Version: 0.1.2
+Platform: OsEngine 2.0.1.8
+Date: 2026-08-22
+
+Base bot: FundingSignalCarryTradePNLBot v1.3.145 (CarryTradeCore v1.6.156)
+
+Changes: v0.1.2 — проверка памяти: чисто. Нет своих Dictionary/таймеров/подписок; reuse `_predictiveFundingHistory` Core (prune keep-set+age, max 60/ключ, Clear в DeleteBot); EvaluateBotGate `recordNow:false` (не растит ring на poll); ShadowStore file-only. [Проверка памяти (finalize): чисто.]
+Changes: v0.1.1 — один `current.csv` со сканером и PricePNL. Запрет только двух Live (двойные ордера на ту же пару). Paper XOR Live. [Проверка памяти: без новых коллекций.]
+Changes: v0.1.0 — sibling PricePNL: вход по funding velocity/accel + kill-zone (−30m/+15m), выход HOLD/ARMED как PNL. Paper default; shadow `Engine/Log/PredictiveBotShadow`. TimeNormalizedEdge только в shadow, не в gate. Cross-ex Δvelocity checkbox Off. Zero-new-REST. [Проверка памяти: без новых коллекций/таймеров; reuse `_predictiveFundingHistory` Core (prune + Clear DeleteBot); ShadowStore file-only.]

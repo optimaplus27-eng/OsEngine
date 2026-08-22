@@ -155,5 +155,40 @@ namespace OsEngine.Robots.Arbitrage
             Hint("OI Cascade Sample Interval (min)",
                 "Как часто обновлять снимок OI для cascade-фильтра (мин).");
         }
+
+        public static void ApplyPredictive(ParamGuiSettings settings)
+        {
+            if (settings == null)
+            {
+                return;
+            }
+
+            void Hint(string name, string text) => settings.SetParameterTooltip(name, text);
+
+            Hint("Signals Path",
+                "Тот же current.csv, что у сканера и PricePNL. Файл читают оба — это нормально. " +
+                "Запрет: два Live сразу (двойные ордера на ту же пару / тот же счёт). " +
+                "Схема: Predictive Paper + PricePNL Live, или наоборот.");
+            Hint("Paper Trading",
+                "Predictive по умолчанию Paper. Live — только если PricePNL не Live.");
+            Hint("Max Minutes Before Funding",
+                "Clock PricePNL. У Predictive вход не по этому окну.");
+            Hint("Open At Minutes Before Funding",
+                "Clock PricePNL. У Predictive вход не по этому окну.");
+            Hint("Min Velocity (15m)",
+                "Минимальный разгон спреда funding за 15 мин. Ниже — velocity_low.");
+            Hint("Max Velocity (15m)",
+                "Верх разгона: выше — «уже пик» (velocity_hot).");
+            Hint("Min Acceleration",
+                "Δvelocity за 15 мин. Ниже порога — accel_neg.");
+            Hint("Kill Zone Before (min)",
+                "Не входить за N минут до funding tick.");
+            Hint("Kill Zone After (min)",
+                "Не входить N минут после tick.");
+            Hint("Require Cross-Ex Δvelocity",
+                "AND: velocity short > velocity long (дивергенция формируется). Default Off.");
+            Hint("Predictive Shadow Log",
+                "1×/мин active пар → Engine/Log/PredictiveBotShadow. Нужен для warm-up буфера.");
+        }
     }
 }

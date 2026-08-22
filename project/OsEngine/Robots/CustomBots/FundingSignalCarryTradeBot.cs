@@ -255,6 +255,19 @@ namespace OsEngine.Robots.Arbitrage
         /// </summary>
         internal virtual CarryTradeEntryThesis EntryThesis => CarryTradeEntryThesis.FundingCarry;
 
+        /// <summary>PNL-выход (HOLD/ARMED). PNL + Predictive = true.</summary>
+        internal virtual bool UsesPnlExit => false;
+
+        /// <summary>Вход по velocity/kill-zone вместо clock-окна.</summary>
+        internal virtual bool UsesPredictiveEntry => false;
+
+        /// <summary>Clock требует settlement в ближайший час; Predictive — нет.</summary>
+        internal virtual bool RequiresFundingSettlementInNearestHour => true;
+
+        /// <summary>Каталог shadow CSV. Predictive пишет в свою папку.</summary>
+        internal virtual string PredictiveShadowLogDirectory =>
+            PredictiveFundingShadowStore.DefaultDirectory;
+
         /// <summary>Min favorable signed basis % для BasisMeanReversion (наследник переопределяет).</summary>
         internal virtual decimal BasisMinEntryPct => 0.15m;
 
@@ -329,7 +342,14 @@ namespace OsEngine.Robots.Arbitrage
             SendBotLog($"✅ {FundingSignalBotVersion.LogName} v{FundingSignalBotVersion.Version} инициализирован", LogMessageType.System);
             SendBotLog($"📁 Signals Path: {_signalsPath.ValueString}", LogMessageType.System);
             SendBotLog("🔌 Старт: все монеты Disconnect — Connect только по сигналу из CSV", LogMessageType.System);
-            if (this is FundingSignalCarryTradePNLBot)
+            if (UsesPredictiveEntry)
+            {
+                SendBotLog(
+                    "⏱️ Вход — predictive (velocity/accel + kill-zone), не clock 5–60м; " +
+                    "выход — двухфазный PNL (см. PNL Exit Before Minute Of Hour)",
+                    LogMessageType.System);
+            }
+            else if (UsesPnlExit)
             {
                 SendBotLog(
                     $"⏱️ Вход за {_openAtMinutesBeforeFunding.ValueInt}–{_maxMinutesBeforeFunding.ValueInt} мин до funding (точное NextFundingTime обязательно); выход — двухфазный PNL (см. PNL Exit Before Minute Of Hour)",
@@ -484,7 +504,7 @@ namespace OsEngine.Robots.Arbitrage
             _maxMinutesBeforeFunding = CreateParameter("Max Minutes Before Funding", 60, 1, 120, 1, tab);
             _openAtMinutesBeforeFunding = CreateParameter("Open At Minutes Before Funding", 5, 1, 60, 1, tab);
             _fundingLegToleranceMinutes = CreateParameter("Funding Leg Tolerance (min)", 60, 1, 240, 1, tab);
-            if (this is not FundingSignalCarryTradePNLBot)
+            if (!UsesPnlExit)
             {
                 _exitAfterHourMinutes = CreateParameter("Exit After Hour (min)", 10, 10, 15, 1, tab);
             }
@@ -637,7 +657,7 @@ namespace OsEngine.Robots.Arbitrage
 
             CarryTradeParameterUiHints.Apply(
                 ParamGuiSettings,
-                isPnlExecutor: this is FundingSignalCarryTradePNLBot);
+                isPnlExecutor: UsesPnlExit);
         }
 
         private void ConfigureSecondaryTelegram()
@@ -2099,11 +2119,11 @@ namespace OsEngine.Robots.Arbitrage
                 return;
             }
 
-            int written = PredictiveFundingShadowStore.TryAppendMany(rows);
+            int written = PredictiveFundingShadowStore.TryAppendMany(rows, PredictiveShadowLogDirectory);
             if (written > 0 && ShouldLogDebug)
             {
                 SendBotLog(
-                    $"📈 Predictive shadow: {written} rows → {PredictiveFundingShadowStore.DefaultDirectory}",
+                    $"📈 Predictive shadow: {written} rows → {PredictiveShadowLogDirectory}",
                     LogMessageType.System);
             }
         }
@@ -2198,9 +2218,7 @@ namespace OsEngine.Robots.Arbitrage
                             .Distinct(StringComparer.OrdinalIgnoreCase)
                             .OrderBy(s => s, StringComparer.OrdinalIgnoreCase));
                     SendBotLog(
-                        $"⏰ {now:HH:mm} UTC — settlement {targetFunding:HH:mm} UTC, " +
-                        $"окно {_openAtMinutesBeforeFunding.ValueInt}–{_maxMinutesBeforeFunding.ValueInt} мин; " +
-                        $"batch {pairsInSettlement.Count} пар ({coins})",
+                        FormatOpenWindowLog(now, targetFunding, pairsInSettlement.Count, coins),
                         LogMessageType.System);
                 }
 
@@ -2247,6 +2265,87 @@ namespace OsEngine.Robots.Arbitrage
         }
 
         /// <summary>
+        /// Default: clock window. Predictive overrides (velocity + kill-zone).
+        /// skipReason пустой = тихий skip (как «не в окне»).
+        /// </summary>
+        protected virtual bool IsPairEligibleForOpen(
+            CarryTradePair pair,
+            DateTime nowUtc,
+            double minutesToNearestFunding,
+            out string skipReason)
+        {
+            skipReason = null;
+            return FundingTimingLogic.ShouldOpenBeforeFunding(
+                minutesToNearestFunding,
+                _maxMinutesBeforeFunding.ValueInt,
+                _openAtMinutesBeforeFunding.ValueInt,
+                pairAlreadyOpened: false);
+        }
+
+        protected virtual string FormatOpenWindowLog(
+            DateTime nowUtc,
+            DateTime targetFundingUtc,
+            int batchCount,
+            string coins)
+        {
+            return
+                $"⏰ {nowUtc:HH:mm} UTC — settlement {targetFundingUtc:HH:mm} UTC, " +
+                $"окно {_openAtMinutesBeforeFunding.ValueInt}–{_maxMinutesBeforeFunding.ValueInt} мин; " +
+                $"batch {batchCount} пар ({coins})";
+        }
+
+        protected PredictiveFundingHistoryStore PredictiveHistory => _predictiveFundingHistory;
+
+        protected bool TryGetLiveFundingRates(
+            CarryTradePair pair,
+            out decimal rateLong,
+            out decimal rateShort,
+            out int periodHours)
+        {
+            rateLong = pair?.FundingLong ?? 0m;
+            rateShort = pair?.FundingShort ?? 0m;
+            periodHours = 0;
+            if (pair == null || string.IsNullOrWhiteSpace(pair.SecurityName))
+            {
+                return false;
+            }
+
+            if (pair.LongExIdx >= 0 &&
+                pair.LongExIdx < _shared.FundingCaches.Count &&
+                _shared.FundingCaches[pair.LongExIdx].TryGetValue(pair.SecurityName, out var fl) &&
+                fl != null)
+            {
+                if (fl.CurrentValue != 0m)
+                {
+                    rateLong = fl.CurrentValue;
+                }
+
+                if (fl.FundingIntervalHours > 0)
+                {
+                    periodHours = fl.FundingIntervalHours;
+                }
+            }
+
+            if (pair.ShortExIdx >= 0 &&
+                pair.ShortExIdx < _shared.FundingCaches.Count &&
+                _shared.FundingCaches[pair.ShortExIdx].TryGetValue(pair.SecurityName, out var fs) &&
+                fs != null)
+            {
+                if (fs.CurrentValue != 0m)
+                {
+                    rateShort = fs.CurrentValue;
+                }
+
+                if (periodHours <= 0 && fs.FundingIntervalHours > 0)
+                {
+                    periodHours = fs.FundingIntervalHours;
+                }
+            }
+
+            return true;
+        }
+
+        /// <summary>
         /// Pre-check funding-окна без открытия: окно времени, reentry, diagnostics.
         /// </summary>
         private bool TryCollectFundingWindowPair(
@@ -2278,7 +2377,10 @@ namespace OsEngine.Robots.Arbitrage
                 return false;
             }
 
-            if (!Connections.TryGetFundingDiagnostics(pair, out string fundingReason))
+            if (!Connections.TryGetFundingDiagnostics(
+                    pair,
+                    out string fundingReason,
+                    RequiresFundingSettlementInNearestHour))
             {
                 if (ShouldLogDebug &&
                     !string.IsNullOrEmpty(fundingReason) &&
@@ -2310,12 +2412,18 @@ namespace OsEngine.Robots.Arbitrage
                 return false;
             }
 
-            if (!FundingTimingLogic.ShouldOpenBeforeFunding(
-                    mins,
-                    _maxMinutesBeforeFunding.ValueInt,
-                    _openAtMinutesBeforeFunding.ValueInt,
-                    pairAlreadyOpened: false))
+            if (!IsPairEligibleForOpen(pair, now, mins, out string gateReason))
             {
+                if (!string.IsNullOrEmpty(gateReason))
+                {
+                    skippedReasons[coin] = gateReason;
+                    inWindowCoins.Add(coin);
+                    if (ShouldLogDebug && LogThrottlePassed(_lastEntryWaitLog, coin))
+                    {
+                        SendBotLog($"⛔ {coin}: вход заблокирован — {gateReason}", LogMessageType.System);
+                    }
+                }
+
                 return false;
             }
 
@@ -2632,7 +2740,10 @@ namespace OsEngine.Robots.Arbitrage
 
             if (!SignalCycleRecoveryLogic.AllPairsBlockedForEntry(
                     Connections.GetActiveTradePairsSnapshot(),
-                    pair => Connections.TryGetFundingDiagnostics(pair, out _)))
+                    pair => Connections.TryGetFundingDiagnostics(
+                        pair,
+                        out _,
+                        RequiresFundingSettlementInNearestHour)))
             {
                 _shared.StaleWaitingFundingSinceUtc = DateTime.MinValue;
                 return false;

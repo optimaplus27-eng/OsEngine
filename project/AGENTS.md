@@ -8,7 +8,7 @@
 
 | Схема | Rule | README |
 |-------|------|--------|
-| Carry / PricePNL / Basis | [`.cursor/rules/carry-trade-new-bot.mdc`](../.cursor/rules/carry-trade-new-bot.mdc) | `README_FundingCarryTradeBots.md` |
+| Carry / PricePNL / Predictive / Basis | [`.cursor/rules/carry-trade-new-bot.mdc`](../.cursor/rules/carry-trade-new-bot.mdc) | `README_FundingCarryTradeBots.md` |
 | Smart Money Divergence | [`.cursor/rules/smart-money-divergence.mdc`](../.cursor/rules/smart-money-divergence.mdc) | `README_SmartMoneyDivergence.md` |
 | Pump/Dump Leading | [`.cursor/rules/pump-dump-leading.mdc`](../.cursor/rules/pump-dump-leading.mdc) | `README_PumpDumpLeading.md` |
 

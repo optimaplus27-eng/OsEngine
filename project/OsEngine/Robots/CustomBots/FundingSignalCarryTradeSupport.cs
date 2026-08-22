@@ -20,7 +20,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.155";
+        public const string Version = "1.6.156";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -47,8 +47,22 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.144";
+        public const string Version = "1.3.145";
         public const string BotName = "FundingSignalCarryTradePNLBot";
+    }
+
+    /// <summary>
+    /// Paper sibling executor: predictive entry + PNL exit.
+    /// Тот же current.csv, что PricePNL. Запрет только на два Live одновременно.
+    /// </summary>
+    public static class FundingSignalPredictiveBotVersion
+    {
+        public const string Version = "0.1.2";
+        public const string BotName = "FundingSignalPredictiveCarryTradeBot";
+        public const string LogName = "Predictive";
+        public const string DefaultSignalsPath =
+            @"C:\FundingArbitrageSignalsBot\data\signals\current.csv";
+        public const string ShadowDirectory = @"Engine\Log\PredictiveBotShadow";
     }
 
     /// <summary>
@@ -2236,6 +2250,40 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return GetBaseCoinName(symbol.Trim().ToUpperInvariant(), suffixesToStrip);
+        }
+    }
+
+    /// <summary>
+    /// UI «Skip Coins (CSV)»: база монеты из сигнала против списка (INJ, HOME).
+    /// Stateless — без коллекций на боте.
+    /// </summary>
+    public static class CoinSkipListLogic
+    {
+        public static bool IsSkipped(string symbol, string skipCsv, string suffixesToStrip)
+        {
+            if (string.IsNullOrWhiteSpace(skipCsv) || string.IsNullOrWhiteSpace(symbol))
+            {
+                return false;
+            }
+
+            string coin = CoinNameNormalizer.GetBaseCoinFromSignalSymbol(symbol, suffixesToStrip);
+            if (string.IsNullOrWhiteSpace(coin))
+            {
+                return false;
+            }
+
+            string[] parts = skipCsv.Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 0; i < parts.Length; i++)
+            {
+                string skip = CoinNameNormalizer.GetBaseCoinFromSignalSymbol(parts[i].Trim(), suffixesToStrip);
+                if (!string.IsNullOrEmpty(skip) &&
+                    string.Equals(skip, coin, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
     }
 
@@ -11223,7 +11271,48 @@ namespace OsEngine.Robots.Arbitrage
     }
 
     /// <summary>
-    /// Phase 0: предиктивный вход по funding velocity — только observe/shadow, без trade gate.
+    /// Снимок velocity/accel по ring-buffer (без решения enter/skip).
+    /// </summary>
+    public readonly struct PredictiveCarrySnapshot
+    {
+        public decimal Spread { get; }
+        public decimal SpreadVelocity { get; }
+        public decimal SpreadAcceleration { get; }
+        public decimal VelLong { get; }
+        public decimal VelShort { get; }
+        public decimal AccelLong { get; }
+        public decimal AccelShort { get; }
+        public int SecsToFunding { get; }
+        public int PeriodSec { get; }
+        public bool HistoryWarm { get; }
+
+        public PredictiveCarrySnapshot(
+            decimal spread,
+            decimal spreadVelocity,
+            decimal spreadAcceleration,
+            decimal velLong,
+            decimal velShort,
+            decimal accelLong,
+            decimal accelShort,
+            int secsToFunding,
+            int periodSec,
+            bool historyWarm)
+        {
+            Spread = spread;
+            SpreadVelocity = spreadVelocity;
+            SpreadAcceleration = spreadAcceleration;
+            VelLong = velLong;
+            VelShort = velShort;
+            AccelLong = accelLong;
+            AccelShort = accelShort;
+            SecsToFunding = secsToFunding;
+            PeriodSec = periodSec;
+            HistoryWarm = historyWarm;
+        }
+    }
+
+    /// <summary>
+    /// Phase 0: предиктивный вход по funding velocity — observe/shadow; bot-gate — EvaluateBotGate.
     /// </summary>
     public readonly struct PredictiveFundingSignalResult
     {
@@ -11331,7 +11420,8 @@ namespace OsEngine.Robots.Arbitrage
             decimal minAcceleration = default,
             decimal minTimeNormalizedEdge = default,
             int killZoneBeforeSec = DefaultKillZoneBeforeSec,
-            int killZoneAfterSec = DefaultKillZoneAfterSec)
+            int killZoneAfterSec = DefaultKillZoneAfterSec,
+            bool applyEdgeFloor = true)
         {
             if (minVelocity == default) minVelocity = DefaultMinVelocity;
             if (maxVelocity == default) maxVelocity = DefaultMaxVelocity;
@@ -11363,7 +11453,7 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             decimal edge = TimeNormalizedEdge(spreadNow, secondsToNearestFunding, periodSeconds);
-            if (edge < minTimeNormalizedEdge)
+            if (applyEdgeFloor && edge < minTimeNormalizedEdge)
             {
                 return PredictiveFundingSignalResult.NoEntry("edge_thin");
             }
@@ -11372,6 +11462,139 @@ namespace OsEngine.Robots.Arbitrage
                 ? Math.Min(1m, Math.Abs(spreadVelocity) / maxVelocity)
                 : 0m;
             return PredictiveFundingSignalResult.Enter(confidence, edge * 10000m);
+        }
+
+        /// <summary>
+        /// Long-low / short-high: short velocity растёт быстрее long. Off = всегда pass.
+        /// </summary>
+        public static bool PassesCrossExDeltaVelocity(
+            decimal velLong,
+            decimal velShort,
+            bool requireDivergence)
+        {
+            if (!requireDivergence)
+            {
+                return true;
+            }
+
+            return velShort - velLong > 0m;
+        }
+
+        /// <summary>
+        /// Trade-gate v1: velocity + kill + accel; TimeNormalizedEdge только в лог (applyEdgeFloor=false).
+        /// </summary>
+        public static PredictiveFundingSignalResult EvaluateBotGate(
+            decimal spreadNow,
+            decimal spreadVelocity,
+            decimal spreadAcceleration,
+            decimal velLong,
+            decimal velShort,
+            int secondsToNearestFunding,
+            int periodSeconds,
+            bool historyWarm,
+            decimal minVelocity,
+            decimal maxVelocity,
+            decimal minAcceleration,
+            int killZoneBeforeSec,
+            int killZoneAfterSec,
+            bool requireCrossExDeltaVelocity)
+        {
+            PredictiveFundingSignalResult core = EvaluateCarry(
+                spreadNow,
+                spreadVelocity,
+                spreadAcceleration,
+                secondsToNearestFunding,
+                periodSeconds,
+                historyWarm,
+                minVelocity,
+                maxVelocity,
+                minAcceleration,
+                minTimeNormalizedEdge: DefaultMinTimeNormalizedEdge,
+                killZoneBeforeSec,
+                killZoneAfterSec,
+                applyEdgeFloor: false);
+
+            if (!core.ShouldEnter)
+            {
+                return core;
+            }
+
+            if (!PassesCrossExDeltaVelocity(velLong, velShort, requireCrossExDeltaVelocity))
+            {
+                return PredictiveFundingSignalResult.NoEntry("div_velocity");
+            }
+
+            return core;
+        }
+
+        public static PredictiveCarrySnapshot BuildSnapshot(
+            PredictiveFundingHistoryStore history,
+            string longExchange,
+            string shortExchange,
+            string securityName,
+            decimal rateLong,
+            decimal rateShort,
+            DateTime nextFundingUtc,
+            int periodSeconds,
+            DateTime nowUtc,
+            bool recordNow = true)
+        {
+            if (history == null)
+            {
+                return new PredictiveCarrySnapshot(
+                    rateShort - rateLong, 0m, 0m, 0m, 0m, 0m, 0m, -1,
+                    periodSeconds > 0 ? periodSeconds : DefaultPeriodSeconds,
+                    historyWarm: false);
+            }
+
+            string keyLong = PredictiveFundingHistoryStore.MakeKey(longExchange, securityName);
+            string keyShort = PredictiveFundingHistoryStore.MakeKey(shortExchange, securityName);
+            int lookback = DefaultLookbackMinutes;
+
+            if (recordNow)
+            {
+                history.Add(keyLong, nowUtc, rateLong);
+                history.Add(keyShort, nowUtc, rateShort);
+            }
+
+            bool warmLong = history.TryGetRateMinutesAgo(keyLong, nowUtc, lookback, out decimal rateLongAgo);
+            bool warmShort = history.TryGetRateMinutesAgo(keyShort, nowUtc, lookback, out decimal rateShortAgo);
+            bool warmLong30 = history.TryGetRateMinutesAgo(keyLong, nowUtc, lookback * 2, out decimal rateLongAgo30);
+            bool warmShort30 = history.TryGetRateMinutesAgo(keyShort, nowUtc, lookback * 2, out decimal rateShortAgo30);
+
+            decimal velLong = warmLong ? rateLong - rateLongAgo : 0m;
+            decimal velShort = warmShort ? rateShort - rateShortAgo : 0m;
+            decimal velLongPrev = warmLong && warmLong30 ? rateLongAgo - rateLongAgo30 : 0m;
+            decimal velShortPrev = warmShort && warmShort30 ? rateShortAgo - rateShortAgo30 : 0m;
+            decimal accelLong = warmLong && warmLong30 ? velLong - velLongPrev : 0m;
+            decimal accelShort = warmShort && warmShort30 ? velShort - velShortPrev : 0m;
+
+            decimal spread = rateShort - rateLong;
+            decimal spreadAgo = warmLong && warmShort ? rateShortAgo - rateLongAgo : 0m;
+            decimal spreadAgo30 = warmLong30 && warmShort30 ? rateShortAgo30 - rateLongAgo30 : 0m;
+            decimal spreadVel = warmLong && warmShort ? spread - spreadAgo : 0m;
+            decimal spreadVelPrev = warmLong && warmShort && warmLong30 && warmShort30
+                ? spreadAgo - spreadAgo30
+                : 0m;
+            decimal spreadAccel = warmLong && warmShort && warmLong30 && warmShort30
+                ? spreadVel - spreadVelPrev
+                : 0m;
+
+            int secsTo = SecondsToFunding(nowUtc, nextFundingUtc);
+            int period = periodSeconds > 0 ? periodSeconds : DefaultPeriodSeconds;
+            bool historyWarm = warmLong && warmShort && warmLong30 && warmShort30;
+
+            return new PredictiveCarrySnapshot(
+                spread,
+                spreadVel,
+                spreadAccel,
+                velLong,
+                velShort,
+                accelLong,
+                accelShort,
+                secsTo,
+                period,
+                historyWarm);
         }
     }
 
@@ -11696,54 +11919,30 @@ namespace OsEngine.Robots.Arbitrage
             int periodSeconds,
             DateTime nowUtc)
         {
-            string keyLong = PredictiveFundingHistoryStore.MakeKey(longExchange, securityName);
-            string keyShort = PredictiveFundingHistoryStore.MakeKey(shortExchange, securityName);
-            int lookback = PredictiveFundingSignalLogic.DefaultLookbackMinutes;
+            PredictiveCarrySnapshot snap = PredictiveFundingSignalLogic.BuildSnapshot(
+                history,
+                longExchange,
+                shortExchange,
+                securityName,
+                rateLong,
+                rateShort,
+                nextFundingUtc,
+                periodSeconds,
+                nowUtc);
 
-            history.Add(keyLong, nowUtc, rateLong);
-            history.Add(keyShort, nowUtc, rateShort);
-
-            bool warmLong = history.TryGetRateMinutesAgo(keyLong, nowUtc, lookback, out decimal rateLongAgo);
-            bool warmShort = history.TryGetRateMinutesAgo(keyShort, nowUtc, lookback, out decimal rateShortAgo);
-            bool warmLong30 = history.TryGetRateMinutesAgo(keyLong, nowUtc, lookback * 2, out decimal rateLongAgo30);
-            bool warmShort30 = history.TryGetRateMinutesAgo(keyShort, nowUtc, lookback * 2, out decimal rateShortAgo30);
-
-            decimal velLong = warmLong ? rateLong - rateLongAgo : 0m;
-            decimal velShort = warmShort ? rateShort - rateShortAgo : 0m;
-            decimal velLongPrev = warmLong && warmLong30 ? rateLongAgo - rateLongAgo30 : 0m;
-            decimal velShortPrev = warmShort && warmShort30 ? rateShortAgo - rateShortAgo30 : 0m;
-            decimal accelLong = warmLong && warmLong30 ? velLong - velLongPrev : 0m;
-            decimal accelShort = warmShort && warmShort30 ? velShort - velShortPrev : 0m;
-
-            decimal spread = rateShort - rateLong;
-            decimal spreadAgo = warmLong && warmShort ? rateShortAgo - rateLongAgo : 0m;
-            decimal spreadAgo30 = warmLong30 && warmShort30 ? rateShortAgo30 - rateLongAgo30 : 0m;
-            decimal spreadVel = warmLong && warmShort ? spread - spreadAgo : 0m;
-            decimal spreadVelPrev = warmLong && warmShort && warmLong30 && warmShort30
-                ? spreadAgo - spreadAgo30
-                : 0m;
-            decimal spreadAccel = warmLong && warmShort && warmLong30 && warmShort30
-                ? spreadVel - spreadVelPrev
-                : 0m;
-
-            bool historyWarm = warmLong && warmShort && warmLong30 && warmShort30;
-            int secsTo = PredictiveFundingSignalLogic.SecondsToFunding(nowUtc, nextFundingUtc);
-            int period = periodSeconds > 0
-                ? periodSeconds
-                : PredictiveFundingSignalLogic.DefaultPeriodSeconds;
             bool kill = PredictiveFundingSignalLogic.IsInKillZone(
-                secsTo,
-                period,
+                snap.SecsToFunding,
+                snap.PeriodSec,
                 PredictiveFundingSignalLogic.DefaultKillZoneBeforeSec,
                 PredictiveFundingSignalLogic.DefaultKillZoneAfterSec);
 
             PredictiveFundingSignalResult signal = PredictiveFundingSignalLogic.EvaluateCarry(
-                spread,
-                spreadVel,
-                spreadAccel,
-                secsTo,
-                period,
-                historyWarm);
+                snap.Spread,
+                snap.SpreadVelocity,
+                snap.SpreadAcceleration,
+                snap.SecsToFunding,
+                snap.PeriodSec,
+                snap.HistoryWarm);
 
             return new PredictiveFundingShadowRow
             {
@@ -11754,17 +11953,17 @@ namespace OsEngine.Robots.Arbitrage
                 SecurityName = securityName ?? string.Empty,
                 RateLong = rateLong,
                 RateShort = rateShort,
-                SpreadFund = spread,
-                VelLong = velLong,
-                VelShort = velShort,
-                AccelLong = accelLong,
-                AccelShort = accelShort,
-                SpreadVelocity = spreadVel,
-                SpreadAcceleration = spreadAccel,
-                SecsToFunding = secsTo,
-                PeriodSec = period,
+                SpreadFund = snap.Spread,
+                VelLong = snap.VelLong,
+                VelShort = snap.VelShort,
+                AccelLong = snap.AccelLong,
+                AccelShort = snap.AccelShort,
+                SpreadVelocity = snap.SpreadVelocity,
+                SpreadAcceleration = snap.SpreadAcceleration,
+                SecsToFunding = snap.SecsToFunding,
+                PeriodSec = snap.PeriodSec,
                 InKillZone = kill,
-                HistoryWarm = historyWarm,
+                HistoryWarm = snap.HistoryWarm,
                 SignalEnter = signal.ShouldEnter,
                 SignalReason = signal.Reason,
                 Confidence = signal.Confidence,

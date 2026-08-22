@@ -48,6 +48,8 @@ namespace OsEngine.Robots.Arbitrage
         internal override string ExecutorDisplayVersion =>
             $"{FundingSignalPnlBotVersion.Version} ({FundingSignalBotVersion.LogName} {FundingSignalBotVersion.Version})";
 
+        internal override bool UsesPnlExit => true;
+
         private StrategyParameterInt _pnlExitBeforeMinuteOfHour;
         private StrategyParameterInt _maxHoldHours;
         private StrategyParameterInt _deadBookForceCloseMinutes;

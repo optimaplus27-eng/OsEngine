@@ -3280,6 +3280,14 @@ namespace OsEngine.Robots.Arbitrage
 
         public bool TryGetFundingDiagnostics(CarryTradePair pair, out string message)
         {
+            return TryGetFundingDiagnostics(pair, out message, requireNearestHour: true);
+        }
+
+        public bool TryGetFundingDiagnostics(
+            CarryTradePair pair,
+            out string message,
+            bool requireNearestHour)
+        {
             message = string.Empty;
 
             if (!CarryTradePairCoinGuard.TryGetCoin(pair, out _))
@@ -3302,7 +3310,8 @@ namespace OsEngine.Robots.Arbitrage
                 return false;
             }
 
-            if (!FundingTimingLogic.HasFundingSettlementInNearestHour(
+            if (requireNearestHour &&
+                !FundingTimingLogic.HasFundingSettlementInNearestHour(
                     now,
                     pair.NextFundingTimeLong,
                     pair.NextFundingTimeShort))

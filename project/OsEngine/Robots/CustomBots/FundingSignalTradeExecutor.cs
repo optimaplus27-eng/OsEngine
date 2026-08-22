@@ -1791,7 +1791,10 @@ namespace OsEngine.Robots.Arbitrage
                 return false;
             }
 
-            if (!_connections.TryGetFundingDiagnostics(pair, out string fundingReason))
+            if (!_connections.TryGetFundingDiagnostics(
+                    pair,
+                    out string fundingReason,
+                    _bot.RequiresFundingSettlementInNearestHour))
             {
                 skipReason = fundingReason;
                 return false;

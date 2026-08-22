@@ -37,6 +37,19 @@ public class FundingSignalCarryTradeSupportTests
     }
 
     [Fact]
+    public void CoinSkipList_MatchesBaseCoinAndIgnoresEmpty()
+    {
+        const string suffixes = ".P, -USDT-SWAP, USDT, /USDT";
+        Assert.True(CoinSkipListLogic.IsSkipped("INJ/USDT", "INJ, HOME", suffixes));
+        Assert.True(CoinSkipListLogic.IsSkipped("HOMEUSDT", "INJ, HOME", suffixes));
+        Assert.True(CoinSkipListLogic.IsSkipped("BEAT-USDT-SWAP", "BEAT, H", suffixes));
+        Assert.True(CoinSkipListLogic.IsSkipped("H/USDT", "BEAT, ZEREBRO, FARTCOIN, H", suffixes));
+        Assert.False(CoinSkipListLogic.IsSkipped("KAITO/USDT", "INJ, HOME", suffixes));
+        Assert.False(CoinSkipListLogic.IsSkipped("XMR/USDT", "", suffixes));
+        Assert.False(CoinSkipListLogic.IsSkipped("INJ/USDT", "   ", suffixes));
+    }
+
+    [Fact]
     public void BasisSpread_SignedAndGarbage()
     {
         // ask 101, bid 100 → adverse signed ≈ -0.995%
@@ -7760,6 +7773,117 @@ public class FundingSignalCarryTradeSupportTests
         store.PruneKeysNotIn(new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "other" });
         Assert.Equal(0, store.KeyCount);
         store.Clear();
+    }
+
+    [Fact]
+    public void PredictiveBotGate_SkipsEdgeFloor_AndReportsSkipReasons()
+    {
+        decimal thinSpread = 0.00001m;
+        decimal okVel = PredictiveFundingSignalLogic.DefaultMinVelocity * 2m;
+
+        Assert.Equal("edge_thin", PredictiveFundingSignalLogic.EvaluateCarry(
+            thinSpread, okVel, 0.000001m,
+            secondsToNearestFunding: 2 * 3600, periodSeconds: 8 * 3600,
+            historyWarm: true).Reason);
+
+        Assert.True(PredictiveFundingSignalLogic.EvaluateBotGate(
+            thinSpread, okVel, 0.000001m,
+            velLong: 0m, velShort: okVel,
+            secondsToNearestFunding: 2 * 3600, periodSeconds: 8 * 3600,
+            historyWarm: true,
+            PredictiveFundingSignalLogic.DefaultMinVelocity,
+            PredictiveFundingSignalLogic.DefaultMaxVelocity,
+            PredictiveFundingSignalLogic.DefaultMinAcceleration,
+            PredictiveFundingSignalLogic.DefaultKillZoneBeforeSec,
+            PredictiveFundingSignalLogic.DefaultKillZoneAfterSec,
+            requireCrossExDeltaVelocity: false).ShouldEnter);
+
+        Assert.Equal("warmup", PredictiveFundingSignalLogic.EvaluateBotGate(
+            thinSpread, okVel, 0.000001m, 0m, okVel,
+            2 * 3600, 8 * 3600, historyWarm: false,
+            PredictiveFundingSignalLogic.DefaultMinVelocity,
+            PredictiveFundingSignalLogic.DefaultMaxVelocity,
+            0m, 30 * 60, 15 * 60, false).Reason);
+
+        Assert.Equal("kill_zone", PredictiveFundingSignalLogic.EvaluateBotGate(
+            thinSpread, okVel, 0.000001m, 0m, okVel,
+            10 * 60, 8 * 3600, historyWarm: true,
+            PredictiveFundingSignalLogic.DefaultMinVelocity,
+            PredictiveFundingSignalLogic.DefaultMaxVelocity,
+            0m, 30 * 60, 15 * 60, false).Reason);
+
+        Assert.Equal("velocity_low", PredictiveFundingSignalLogic.EvaluateBotGate(
+            thinSpread, 0.000001m, 0.000001m, 0m, 0.000001m,
+            2 * 3600, 8 * 3600, historyWarm: true,
+            PredictiveFundingSignalLogic.DefaultMinVelocity,
+            PredictiveFundingSignalLogic.DefaultMaxVelocity,
+            0m, 30 * 60, 15 * 60, false).Reason);
+
+        Assert.Equal("velocity_hot", PredictiveFundingSignalLogic.EvaluateBotGate(
+            thinSpread, PredictiveFundingSignalLogic.DefaultMaxVelocity * 2m, 0.000001m,
+            0m, PredictiveFundingSignalLogic.DefaultMaxVelocity * 2m,
+            2 * 3600, 8 * 3600, historyWarm: true,
+            PredictiveFundingSignalLogic.DefaultMinVelocity,
+            PredictiveFundingSignalLogic.DefaultMaxVelocity,
+            0m, 30 * 60, 15 * 60, false).Reason);
+
+        Assert.Equal("accel_neg", PredictiveFundingSignalLogic.EvaluateBotGate(
+            thinSpread, okVel, -0.00001m, 0m, okVel,
+            2 * 3600, 8 * 3600, historyWarm: true,
+            PredictiveFundingSignalLogic.DefaultMinVelocity,
+            PredictiveFundingSignalLogic.DefaultMaxVelocity,
+            0m, 30 * 60, 15 * 60, false).Reason);
+    }
+
+    [Fact]
+    public void PredictiveBotGate_CrossExDeltaVelocity_OffByDefault()
+    {
+        decimal okVel = PredictiveFundingSignalLogic.DefaultMinVelocity * 2m;
+
+        Assert.True(PredictiveFundingSignalLogic.PassesCrossExDeltaVelocity(
+            velLong: 0.001m, velShort: 0m, requireDivergence: false));
+        Assert.False(PredictiveFundingSignalLogic.PassesCrossExDeltaVelocity(
+            velLong: 0.001m, velShort: 0m, requireDivergence: true));
+        Assert.True(PredictiveFundingSignalLogic.PassesCrossExDeltaVelocity(
+            velLong: 0m, velShort: 0.001m, requireDivergence: true));
+
+        Assert.True(PredictiveFundingSignalLogic.EvaluateBotGate(
+            0.001m, okVel, 0.000001m,
+            velLong: 0.001m, velShort: 0m,
+            2 * 3600, 8 * 3600, historyWarm: true,
+            PredictiveFundingSignalLogic.DefaultMinVelocity,
+            PredictiveFundingSignalLogic.DefaultMaxVelocity,
+            0m, 30 * 60, 15 * 60,
+            requireCrossExDeltaVelocity: false).ShouldEnter);
+
+        Assert.Equal("div_velocity", PredictiveFundingSignalLogic.EvaluateBotGate(
+            0.001m, okVel, 0.000001m,
+            velLong: 0.001m, velShort: 0m,
+            2 * 3600, 8 * 3600, historyWarm: true,
+            PredictiveFundingSignalLogic.DefaultMinVelocity,
+            PredictiveFundingSignalLogic.DefaultMaxVelocity,
+            0m, 30 * 60, 15 * 60,
+            requireCrossExDeltaVelocity: true).Reason);
+    }
+
+    [Fact]
+    public void PredictiveClockDefault_Unchanged()
+    {
+        Assert.True(FundingTimingLogic.ShouldOpenBeforeFunding(
+            minutesToNearestFunding: 4,
+            maxMinutesBeforeFunding: 60,
+            openAtMinutesBeforeFunding: 5,
+            pairAlreadyOpened: false));
+        Assert.False(FundingTimingLogic.ShouldOpenBeforeFunding(
+            minutesToNearestFunding: 90,
+            maxMinutesBeforeFunding: 60,
+            openAtMinutesBeforeFunding: 5,
+            pairAlreadyOpened: false));
+        Assert.False(FundingTimingLogic.ShouldOpenBeforeFunding(
+            minutesToNearestFunding: 10,
+            maxMinutesBeforeFunding: 60,
+            openAtMinutesBeforeFunding: 5,
+            pairAlreadyOpened: false));
     }
 
     [Fact]
