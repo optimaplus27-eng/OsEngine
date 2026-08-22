@@ -2102,6 +2102,18 @@ namespace OsEngine.Robots.Arbitrage
         Cooldown
     }
 
+    /// <summary>
+    /// Close успешен → State=Closing, но цикл не complete (другие пары ждут funding)
+    /// → часы Closing при 0 owned ног. Сброс в WaitingFunding.
+    /// </summary>
+    public static class CarryTradeClosingStateRecoveryLogic
+    {
+        public static bool ShouldRecoverFromStuckClosing(
+            SignalBotState state,
+            bool hasOwnedOpenCarryLegs) =>
+            state == SignalBotState.Closing && !hasOwnedOpenCarryLegs;
+    }
+
     public static class SignalCycleRecoveryLogic
     {
         public static bool AllPairsBlockedForEntry<TPair>(
@@ -10510,6 +10522,68 @@ namespace OsEngine.Robots.Arbitrage
                 reason = string.IsNullOrEmpty(reason) ? note : reason + "; " + note;
                 exitLong = entryLong;
             }
+        }
+    }
+
+    /// <summary>
+    /// Архивный trading PnL только при известных exit обеих ног.
+    /// Не подставлять entry вместо missing exit (инцидент «4»: +1.36 при exit_short=0).
+    /// </summary>
+    public static class CarryTradeArchiveTradingPnlLogic
+    {
+        public const string UnknownPrefix = "pnl_unknown";
+
+        public static bool TryCalculate(
+            decimal entryLong,
+            decimal entryShort,
+            decimal exitLong,
+            decimal exitShort,
+            decimal volume,
+            decimal commissionLongFraction,
+            decimal commissionShortFraction,
+            out decimal pnlTrading,
+            out string unknownReason)
+        {
+            pnlTrading = 0m;
+            unknownReason = string.Empty;
+
+            if (volume <= 0m || entryLong <= 0m || entryShort <= 0m)
+            {
+                unknownReason = UnknownPrefix + ": missing entry/volume";
+                return false;
+            }
+
+            if (exitLong <= 0m || exitShort <= 0m)
+            {
+                unknownReason = UnknownPrefix + ": missing exit price";
+                return false;
+            }
+
+            pnlTrading = CarryTradeClosePnlLogic.CalculateTradePnl(
+                entryLong,
+                exitLong,
+                volume,
+                commissionLongFraction,
+                entryShort,
+                exitShort,
+                volume,
+                commissionShortFraction);
+            return true;
+        }
+
+        public static string AppendUnknownFlag(string exitDetail, string unknownReason)
+        {
+            if (string.IsNullOrWhiteSpace(unknownReason))
+            {
+                return exitDetail ?? string.Empty;
+            }
+
+            if (string.IsNullOrWhiteSpace(exitDetail))
+            {
+                return unknownReason;
+            }
+
+            return unknownReason + "; " + exitDetail;
         }
     }
 

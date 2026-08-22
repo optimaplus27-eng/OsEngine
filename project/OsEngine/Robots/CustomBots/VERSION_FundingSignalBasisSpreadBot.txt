@@ -1,11 +1,17 @@
 FundingSignalBasisSpreadBot (basis mean-reversion / mirror of PricePNL)
-Version: 1.0.5
+Version: 1.0.6
 Platform: OsEngine 2.0.1.8
-Date: 2026-08-17
+Date: 2026-08-22
 
 Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.152
 
 Changes:
+  v1.0.6 — Post-fix bleed + integrity (22.08 eval):
+    Hard 180м closes only if thesis dead (signed ≤ Exit) or quotes unknown;
+    absolute hold 12h frees MaxCoin. Min Entry 0.50 → 0.65 (TP cluster).
+    Skip single-char / numeric tickers. Archive: no fake trading PnL when
+    an exit leg is 0 (flag pnl_unknown). Closing → WaitingFunding if no owned legs.
+    inherit core v1.6.152 (unchanged).
   v1.0.5 — inherit core v1.6.152: Bitget 429 open-gate bypass при живых стаканах; hub L/S last-good 15 мин.
   v1.0.4 — Sanity 2% (COW-like 2–5% = garbage). Best-PNL-with-open Off / Max entries 1,
     so MaxCoin/24h=1 is not bypassed. Batch + relaxed Best-PNL paths also check

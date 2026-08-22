@@ -1906,6 +1906,21 @@ namespace OsEngine.Robots.Arbitrage
 
             if (basisThesis)
             {
+                string ticker = pair.SecurityName;
+                if (CarryTradePairCoinGuard.TryGetCoin(pair, out string coinName))
+                {
+                    ticker = coinName;
+                }
+
+                if (CarryTradeBasisSpreadLogic.IsUntradeableTicker(ticker))
+                {
+                    _bot.SendBotLog(
+                        $"⛔ {pair.SecurityName}: basis entry — untradeable ticker",
+                        LogMessageType.System);
+                    skipReason = "untradeable ticker";
+                    return false;
+                }
+
                 decimal minBasis = _bot.BasisMinEntryPct;
                 decimal maxSanity = _bot.BasisMaxSanityPct;
                 if (!CarryTradeBasisSpreadLogic.ShouldEnterBasis(

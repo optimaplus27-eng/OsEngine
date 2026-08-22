@@ -60,19 +60,21 @@ namespace OsEngine.Robots.Arbitrage
             decimal commissionShort = GetCommissionFraction(bot, pair.ShortExIdx);
 
             decimal pnlTrading = 0m;
-            if (volume > 0m && pair.EntryPriceLong > 0m && pair.EntryPriceShort > 0m)
-            {
-                decimal exitL = exitLong > 0m ? exitLong : pair.EntryPriceLong;
-                decimal exitS = exitShort > 0m ? exitShort : pair.EntryPriceShort;
-                pnlTrading = CarryTradeClosePnlLogic.CalculateTradePnl(
+            string pnlUnknownReason = string.Empty;
+            if (!CarryTradeArchiveTradingPnlLogic.TryCalculate(
                     pair.EntryPriceLong,
-                    exitL,
+                    pair.EntryPriceShort,
+                    exitLong,
+                    exitShort,
                     volume,
                     commissionLong,
-                    pair.EntryPriceShort,
-                    exitS,
-                    volume,
-                    commissionShort);
+                    commissionShort,
+                    out pnlTrading,
+                    out pnlUnknownReason))
+            {
+                bot.SendBotLog(
+                    $"⚠️ {pair.SecurityName}: archive {pnlUnknownReason} — trading PnL not counted",
+                    LogMessageType.System);
             }
 
             decimal pnlFunding = pair.AccumulatedFundingNetUsdt;
@@ -93,6 +95,12 @@ namespace OsEngine.Robots.Arbitrage
             string exitDetail = !string.IsNullOrWhiteSpace(pair.LastCloseReason)
                 ? pair.LastCloseReason
                 : hedgeHint;
+            if (!string.IsNullOrEmpty(pnlUnknownReason))
+            {
+                exitDetail = CarryTradeArchiveTradingPnlLogic.AppendUnknownFlag(
+                    exitDetail,
+                    pnlUnknownReason);
+            }
             string exitKind = exitKindOverride != null
                 ? exitKindOverride(exitDetail ?? string.Empty)
                 : CarryTradeTradeHistoryArchiveLogic.ClassifyExitKind(

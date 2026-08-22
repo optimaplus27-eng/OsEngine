@@ -5,6 +5,9 @@
  * Funding учитывается в net как налог/бонус, не как HOLD-gate.
  * Использует тот же execution-стек (screener, volume, limit open/close).
  *
+ * v1.0.6: Min Entry 0.65%; hard 180м только thesis-dead / no quotes; absolute 12h;
+ *   skip односимвольных/цифровых тикеров; archive pnl_unknown без фейкового PnL.
+ *   inherit core v1.6.152.
  * v1.0.5: inherit core v1.6.152 (Bitget 429 open-gate bypass + hub L/S last-good).
  * v1.0.4: Sanity 2%; Best-PNL-with-open Off (MaxCoin/24h=1 не обходится).
  * v1.0.3: adverse signed stop (не |basis|); skip entry if already ≥ Stop Abs;
@@ -30,6 +33,7 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterDecimal _basisStopAbsPct;
         private StrategyParameterInt _basisMaxHoldMinutes;
         private StrategyParameterInt _basisHardMaxHoldMinutes;
+        private StrategyParameterInt _basisAbsoluteMaxHoldMinutes;
         private StrategyParameterDecimal _basisMinTradingProfitUsdt;
 
         internal override string ExecutorDisplayVersion =>
@@ -37,7 +41,7 @@ namespace OsEngine.Robots.Arbitrage
 
         internal override CarryTradeEntryThesis EntryThesis => CarryTradeEntryThesis.BasisMeanReversion;
 
-        internal override decimal BasisMinEntryPct => _basisMinEntryPct?.ValueDecimal ?? 0.50m;
+        internal override decimal BasisMinEntryPct => _basisMinEntryPct?.ValueDecimal ?? 0.65m;
 
         internal override decimal BasisMaxSanityPct => _basisMaxSanityPct?.ValueDecimal ?? 2m;
 
@@ -52,13 +56,15 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             const string tab = "Basis";
-            // v1.0.2 defaults — paper calibration vs N=135 closes (WR 16.7% → retune).
-            _basisMinEntryPct = CreateParameter("Basis Min Entry %", 0.50m, 0.01m, 5m, 0.01m, tab);
+            // v1.0.6 defaults — Min Entry 0.65 (TP cluster); hard 180м только thesis-dead.
+            _basisMinEntryPct = CreateParameter("Basis Min Entry %", 0.65m, 0.01m, 5m, 0.01m, tab);
             _basisMaxSanityPct = CreateParameter("Basis Max Sanity %", 2m, 1m, 50m, 0.5m, tab);
             _basisExitPct = CreateParameter("Basis Exit %", 0.05m, -1m, 2m, 0.01m, tab);
             _basisStopAbsPct = CreateParameter("Basis Stop Abs %", 1.5m, 0.5m, 20m, 0.1m, tab);
             _basisMaxHoldMinutes = CreateParameter("Basis Max Hold (min)", 45, 0, 1440, 5, tab);
             _basisHardMaxHoldMinutes = CreateParameter("Basis Hard Max Hold (min)", 180, 0, 2880, 15, tab);
+            _basisAbsoluteMaxHoldMinutes = CreateParameter(
+                "Basis Absolute Max Hold (min)", 720, 0, 2880, 30, tab);
             _basisMinTradingProfitUsdt = CreateParameter(
                 "Basis Min Trading Profit USDT", 0.04m, 0m, 10m, 0.01m, tab);
 
@@ -86,6 +92,15 @@ namespace OsEngine.Robots.Arbitrage
                 _basisMaxSanityPct.ValueDecimal = 2m;
                 SendBotLog(
                     "📐 Migrated Basis Max Sanity 5% → 2% (v1.0.4, post signed-stop)",
+                    LogMessageType.System);
+            }
+
+            // Thin 0.38–0.54% net (CSV) сидели на Min Entry 0.50 signed → hard-loss cluster.
+            if (_basisMinEntryPct.ValueDecimal == 0.50m)
+            {
+                _basisMinEntryPct.ValueDecimal = 0.65m;
+                SendBotLog(
+                    "📐 Migrated Basis Min Entry 0.50% → 0.65% (v1.0.6, TP cluster ACE/TREE)",
                     LogMessageType.System);
             }
 
@@ -130,12 +145,13 @@ namespace OsEngine.Robots.Arbitrage
                 $"basis mean-reversion (funding=tax); MinBasis={_basisMinEntryPct.ValueDecimal:F2}% " +
                 $"Sanity≤{_basisMaxSanityPct.ValueDecimal:F1}% Exit≤{_basisExitPct.ValueDecimal:F2}% " +
                 $"Stop≤-{_basisStopAbsPct.ValueDecimal:F1}% SoftHold={_basisMaxHoldMinutes.ValueInt}m " +
-                $"(flat+) HardHold={_basisHardMaxHoldMinutes.ValueInt}m MinTrade={_basisMinTradingProfitUsdt.ValueDecimal:F3}; " +
+                $"(flat+) HardHold={_basisHardMaxHoldMinutes.ValueInt}m " +
+                $"AbsHold={_basisAbsoluteMaxHoldMinutes.ValueInt}m MinTrade={_basisMinTradingProfitUsdt.ValueDecimal:F3}; " +
                 $"TradeHistory=basis_trades.csv; core {FundingSignalBotVersion.LogName} v{FundingSignalBotVersion.Version}",
                 LogMessageType.System);
             SendBotLog(
-                "📐 Calibration v1.0.4: Sanity 2%; Best-PNL-with-open Off; MaxCoin/24h=1; " +
-                "adverse signed stop; converge/soft-hold только при известном PnL≥0.",
+                "📐 Calibration v1.0.6: Min Entry 0.65%; hard 180м только thesis-dead/no quotes; " +
+                "absolute 12h; ticker filter; archive pnl_unknown без фейкового PnL.",
                 LogMessageType.System);
         }
 
@@ -209,7 +225,8 @@ namespace OsEngine.Robots.Arbitrage
                     hardMaxHoldMinutes: _basisHardMaxHoldMinutes.ValueInt,
                     convergeRequireNonNegativePnl: true,
                     softTimeStopRequireNonNegativePnl: true,
-                    pnlKnown: pnlKnown))
+                    pnlKnown: pnlKnown,
+                    absoluteMaxHoldMinutes: _basisAbsoluteMaxHoldMinutes.ValueInt))
             {
                 SendBotLog(
                     $"🎯 {pair.SecurityName}: basis exit — {reason} " +
@@ -241,7 +258,7 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             Hint("Basis Min Entry %",
-                "Мин. favorable signed basis % для входа (long дешевле short). v1.0.2 default 0.50 — отсекает thin edge.");
+                "Мин. favorable signed basis % для входа (long дешевле short). v1.0.6 default 0.65 — зона TP ACE/TREE.");
             Hint("Basis Max Sanity %",
                 "Потолок |basis| % (garbage/mismatched). v1.0.4 default 2 — режет COW-кластер 2–5%.");
             Hint("Basis Exit %",
@@ -252,7 +269,9 @@ namespace OsEngine.Robots.Arbitrage
             Hint("Basis Max Hold (min)",
                 "Soft time-stop: при hold≥N закрыть только если trading PnL известен и ≥ 0 (0=выкл).");
             Hint("Basis Hard Max Hold (min)",
-                "Hard time-stop: безусловное закрытие при hold≥N (0=выкл). Защита от вечных позиций.");
+                "Hard time-stop: при hold≥N закрыть только если basis уже ≤ Exit (тезис мёртв) или нет котировок. Favorable не кристаллизует fees. 0=выкл.");
+            Hint("Basis Absolute Max Hold (min)",
+                "Безусловный потолок hold (default 720м / 12ч), чтобы освободить слот MaxCoin. 0=выкл.");
             Hint("Basis Min Trading Profit USDT",
                 "TP: закрыть когда mark-to-market trading PnL > порога (после fees модели).");
         }

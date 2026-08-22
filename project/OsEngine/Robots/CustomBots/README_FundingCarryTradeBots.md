@@ -230,7 +230,7 @@ timestamp_utc;exchange;balance_usd
 | **Max Entry Price Spread %** | 0.1–20 (по умолч. **1.5**) | Порог спреда цены ног: `|askLong − bidShort| / mid × 100`; действует только при включённом фильтре |
 | **Basis Shadow Log** | вкл. (default On) | При блоке Max Entry Price Spread писать skip + counterfactual (price-orient net) в `Engine/Log/BasisShadow/basis_shadow.csv` (E→C Phase 0) |
 | **Basis Shadow Max Sanity %** | 1–50 (default **8**) | Помечать garbage basis (разные инструменты и т.п.), если \|spread\| выше порога |
-| **FundingSignalBasisSpreadBot** | отдельный бот **v1.0.5** | Зеркало PricePNL: long дешёвая / short дорогая; edge = basis − fees ± funding; **paper first**. Exit: TP / converge@известный PnL≥0 / soft hold flat+ / **adverse signed stop** / hard hold. CSV: `TradeHistory/basis_trades.csv` |
+| **FundingSignalBasisSpreadBot** | отдельный бот **v1.0.6** | Зеркало PricePNL: long дешёвая / short дорогая; edge = basis − fees ± funding; **paper first**. Exit: TP / converge@известный PnL≥0 / soft hold flat+ / **adverse signed stop** / hard 180м только thesis-dead / **absolute 12h**. CSV: `TradeHistory/basis_trades.csv` |
 
 **BasisSpread v1.0.2 calibration (2026-08-12, paper N≈135 WR 16.7% → retune):**
 
@@ -247,6 +247,8 @@ timestamp_utc;exchange;balance_usd
 | Coin Reentry (min) | 120 | **180** | меньше churn |
 
 Логика: converge и soft time-stop **не** закрывают при `trading PnL &lt; 0` (основной paper bleed). Live — только после paper WR/PF gate.
+
+**BasisSpread v1.0.6 (2026-08-22):** post-fix eval. Hard 180м — только если signed ≤ Exit или нет котировок (не кристаллизовать fees на still-favorable). Absolute hold **720м**. Min Entry **0.65%**. Skip тикеров вроде `4`. Archive: `pnl_unknown` вместо фейкового PnL при `exit=0`. Closing → WaitingFunding при 0 owned ног. Sanity **2%**. Best-PNL-with-open Off / MaxCoin=1.
 
 **BasisSpread v1.0.5 (2026-08-17):** inherit core v1.6.152 (Bitget 429 open-gate bypass + hub L/S last-good). Sanity **2%**. `Allow Best PNL With Open Position=Off`, Max Best-PNL Entries=1 — MaxCoin/24h=1 не обходится extra-входами.
 

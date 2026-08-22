@@ -15,7 +15,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBasisBotVersion
     {
-        public const string Version = "1.0.5";
+        public const string Version = "1.0.6";
         public const string BotName = "FundingSignalBasisSpreadBot";
         public const string LogName = "BasisSpread";
     }
@@ -199,12 +199,40 @@ namespace OsEngine.Robots.Arbitrage
         }
 
         /// <summary>
-        /// Exit (v1.0.3):
+        /// Односимвольный или чисто цифровой тикер (пример «4») — не торговать.
+        /// </summary>
+        public static bool IsUntradeableTicker(string coin)
+        {
+            if (string.IsNullOrWhiteSpace(coin))
+            {
+                return true;
+            }
+
+            string ticker = coin.Trim();
+            if (ticker.Length <= 1)
+            {
+                return true;
+            }
+
+            for (int i = 0; i < ticker.Length; i++)
+            {
+                if (!char.IsDigit(ticker[i]))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Exit (v1.0.6):
         /// 1) adverse signed stop (basis развернулся против позиции);
         /// 2) TP по trading PnL (только если оценка известна);
         /// 3) converge только при известном non-negative trading;
         /// 4) soft time-stop — только при известном flat-or-better;
-        /// 5) hard time-stop — безусловный потолок hold (0=off).
+        /// 5) hard time-stop — только если тезис мёртв (signed ≤ exit) или нет котировок;
+        /// 6) absolute time-stop — безусловный потолок hold, чтобы освободить MaxCoin (0=off).
         /// </summary>
         public static bool ShouldCloseBasisPosition(
             decimal signedBasisPctNow,
@@ -218,7 +246,8 @@ namespace OsEngine.Robots.Arbitrage
             decimal hardMaxHoldMinutes = 0m,
             bool convergeRequireNonNegativePnl = true,
             bool softTimeStopRequireNonNegativePnl = true,
-            bool pnlKnown = true)
+            bool pnlKnown = true,
+            decimal absoluteMaxHoldMinutes = 0m)
         {
             reason = string.Empty;
 
@@ -258,7 +287,20 @@ namespace OsEngine.Robots.Arbitrage
 
             if (hardMaxHoldMinutes > 0m && holdMinutes >= hardMaxHoldMinutes)
             {
-                reason = $"basis hard time-stop hold={holdMinutes:F0}m ≥ {hardMaxHoldMinutes:F0}m";
+                bool thesisDead = signedBasisPctNow <= exitBasisPct;
+                if (!pnlKnown || thesisDead)
+                {
+                    reason = !pnlKnown
+                        ? $"basis hard time-stop hold={holdMinutes:F0}m ≥ {hardMaxHoldMinutes:F0}m (quotes unknown)"
+                        : $"basis hard time-stop hold={holdMinutes:F0}m ≥ {hardMaxHoldMinutes:F0}m (thesis dead)";
+                    return true;
+                }
+            }
+
+            if (absoluteMaxHoldMinutes > 0m && holdMinutes >= absoluteMaxHoldMinutes)
+            {
+                reason =
+                    $"basis hard time-stop (absolute) hold={holdMinutes:F0}m ≥ {absoluteMaxHoldMinutes:F0}m";
                 return true;
             }
 

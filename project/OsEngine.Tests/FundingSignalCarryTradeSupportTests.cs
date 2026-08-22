@@ -32,7 +32,7 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void BasisBotVersion_IsSet()
     {
-        Assert.Equal("1.0.5", FundingSignalBasisBotVersion.Version);
+        Assert.Equal("1.0.6", FundingSignalBasisBotVersion.Version);
         Assert.Equal("FundingSignalBasisSpreadBot", FundingSignalBasisBotVersion.BotName);
     }
 
@@ -122,7 +122,7 @@ public class FundingSignalCarryTradeSupportTests
             out _,
             hardMaxHoldMinutes: 180m));
 
-        // Soft time-stop with loss — hold for hard ceiling.
+        // Soft time-stop with loss — hold; hard 180м does not fire while still favorable.
         Assert.False(CarryTradeBasisSpreadLogic.ShouldCloseBasisPosition(
             signedBasisPctNow: 0.40m,
             exitBasisPct: 0.05m,
@@ -148,8 +148,8 @@ public class FundingSignalCarryTradeSupportTests
         Assert.Contains("time-stop", softReason, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("flat", softReason, StringComparison.OrdinalIgnoreCase);
 
-        // Hard time-stop — unconditional.
-        Assert.True(CarryTradeBasisSpreadLogic.ShouldCloseBasisPosition(
+        // Hard 180м while still favorable — do not crystallize fees (v1.0.6).
+        Assert.False(CarryTradeBasisSpreadLogic.ShouldCloseBasisPosition(
             signedBasisPctNow: 0.40m,
             exitBasisPct: 0.05m,
             pnlTradingUsdt: -0.20m,
@@ -157,9 +157,24 @@ public class FundingSignalCarryTradeSupportTests
             holdMinutes: 180m,
             maxHoldMinutes: 45m,
             stopAbsBasisPct: 1.5m,
+            out _,
+            hardMaxHoldMinutes: 180m,
+            absoluteMaxHoldMinutes: 720m));
+
+        // Hard 180м when thesis dead (signed ≤ exit) and trading loss.
+        Assert.True(CarryTradeBasisSpreadLogic.ShouldCloseBasisPosition(
+            signedBasisPctNow: 0.01m,
+            exitBasisPct: 0.05m,
+            pnlTradingUsdt: -0.20m,
+            minTradingProfitUsdt: 0.04m,
+            holdMinutes: 180m,
+            maxHoldMinutes: 45m,
+            stopAbsBasisPct: 1.5m,
             out string hardReason,
-            hardMaxHoldMinutes: 180m));
+            hardMaxHoldMinutes: 180m,
+            absoluteMaxHoldMinutes: 720m));
         Assert.Contains("hard time-stop", hardReason, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("thesis dead", hardReason, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -187,7 +202,9 @@ public class FundingSignalCarryTradeSupportTests
         Assert.Equal("BasisTimeStop", CarryTradeBasisSpreadLogic.ClassifyBasisExitKind(
             "basis time-stop hold=60m ≥ 45m (flat+)"));
         Assert.Equal("BasisHardTimeStop", CarryTradeBasisSpreadLogic.ClassifyBasisExitKind(
-            "basis hard time-stop hold=180m ≥ 180m"));
+            "basis hard time-stop hold=180m ≥ 180m (thesis dead)"));
+        Assert.Equal("BasisHardTimeStop", CarryTradeBasisSpreadLogic.ClassifyBasisExitKind(
+            "basis hard time-stop (absolute) hold=720m ≥ 720m"));
         Assert.Equal("BasisStop", CarryTradeBasisSpreadLogic.ClassifyBasisExitKind(
             "basis stop -1.600% ≤ -1.500%"));
     }
@@ -278,6 +295,92 @@ public class FundingSignalCarryTradeSupportTests
             hardMaxHoldMinutes: 180m,
             pnlKnown: true));
         Assert.Contains("converged", knownReason, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void BasisSpread_IsUntradeableTicker_SkipsNumericAndSingleChar()
+    {
+        Assert.True(CarryTradeBasisSpreadLogic.IsUntradeableTicker("4"));
+        Assert.True(CarryTradeBasisSpreadLogic.IsUntradeableTicker("X"));
+        Assert.True(CarryTradeBasisSpreadLogic.IsUntradeableTicker(""));
+        Assert.True(CarryTradeBasisSpreadLogic.IsUntradeableTicker("42"));
+        Assert.False(CarryTradeBasisSpreadLogic.IsUntradeableTicker("COW"));
+        Assert.False(CarryTradeBasisSpreadLogic.IsUntradeableTicker("1INCH"));
+        Assert.False(CarryTradeBasisSpreadLogic.IsUntradeableTicker("1000SATS"));
+    }
+
+    [Fact]
+    public void BasisSpread_ShouldClose_HardUnknownQuotesAndAbsoluteCeiling()
+    {
+        Assert.True(CarryTradeBasisSpreadLogic.ShouldCloseBasisPosition(
+            signedBasisPctNow: 0.40m,
+            exitBasisPct: 0.05m,
+            pnlTradingUsdt: 0m,
+            minTradingProfitUsdt: 0.04m,
+            holdMinutes: 180m,
+            maxHoldMinutes: 45m,
+            stopAbsBasisPct: 1.5m,
+            out string unknownReason,
+            hardMaxHoldMinutes: 180m,
+            pnlKnown: false,
+            absoluteMaxHoldMinutes: 720m));
+        Assert.Contains("quotes unknown", unknownReason, StringComparison.OrdinalIgnoreCase);
+
+        Assert.True(CarryTradeBasisSpreadLogic.ShouldCloseBasisPosition(
+            signedBasisPctNow: 0.40m,
+            exitBasisPct: 0.05m,
+            pnlTradingUsdt: -0.08m,
+            minTradingProfitUsdt: 0.04m,
+            holdMinutes: 720m,
+            maxHoldMinutes: 45m,
+            stopAbsBasisPct: 1.5m,
+            out string absReason,
+            hardMaxHoldMinutes: 180m,
+            pnlKnown: true,
+            absoluteMaxHoldMinutes: 720m));
+        Assert.Contains("absolute", absReason, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void ArchiveTradingPnl_MissingExit_IsUnknownNotFakeFill()
+    {
+        Assert.False(CarryTradeArchiveTradingPnlLogic.TryCalculate(
+            entryLong: 1m,
+            entryShort: 1.01m,
+            exitLong: 1.02m,
+            exitShort: 0m,
+            volume: 50m,
+            commissionLongFraction: 0.001m,
+            commissionShortFraction: 0.001m,
+            out decimal pnlMissing,
+            out string missingReason));
+        Assert.Equal(0m, pnlMissing);
+        Assert.Contains("pnl_unknown", missingReason, StringComparison.OrdinalIgnoreCase);
+
+        Assert.True(CarryTradeArchiveTradingPnlLogic.TryCalculate(
+            1m, 1.01m, 1.002m, 1.008m, 50m, 0.001m, 0.001m,
+            out decimal pnlOk,
+            out string okReason));
+        Assert.Equal(string.Empty, okReason);
+        Assert.NotEqual(0m, pnlOk);
+
+        Assert.Contains(
+            "pnl_unknown",
+            CarryTradeArchiveTradingPnlLogic.AppendUnknownFlag(
+                "basis hard time-stop hold=180m ≥ 180m (thesis dead)",
+                "pnl_unknown: missing exit price"),
+            StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void ClosingState_RecoversWhenNoOwnedLegs()
+    {
+        Assert.True(CarryTradeClosingStateRecoveryLogic.ShouldRecoverFromStuckClosing(
+            SignalBotState.Closing, hasOwnedOpenCarryLegs: false));
+        Assert.False(CarryTradeClosingStateRecoveryLogic.ShouldRecoverFromStuckClosing(
+            SignalBotState.Closing, hasOwnedOpenCarryLegs: true));
+        Assert.False(CarryTradeClosingStateRecoveryLogic.ShouldRecoverFromStuckClosing(
+            SignalBotState.WaitingFunding, hasOwnedOpenCarryLegs: false));
     }
 
     [Fact]

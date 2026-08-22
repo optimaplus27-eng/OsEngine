@@ -2136,6 +2136,7 @@ namespace OsEngine.Robots.Arbitrage
                 // Сначала settlement/закрытие открытых позиций — иначе долгий вход в funding-окне
                 // блокирует post-settlement PNL и armed-режим (см. v1.6.66).
                 TryClosePairsPastExitDeadline(now);
+                RecoverStuckClosingStateIfFlat();
                 TryOpenPairsInFundingWindow(now);
                 TryCompleteSignalCycle(now);
             }
@@ -2449,6 +2450,25 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             OnAfterClosePairsCheck(now);
+        }
+
+        /// <summary>
+        /// Close оставляет State=Closing; если owned ног уже нет — не держать Closing часами
+        /// (другие пары ждут funding → цикл не complete).
+        /// </summary>
+        private void RecoverStuckClosingStateIfFlat()
+        {
+            if (!CarryTradeClosingStateRecoveryLogic.ShouldRecoverFromStuckClosing(
+                    _shared.State,
+                    PositionLifecycle.HasOwnedOpenCarryLegs()))
+            {
+                return;
+            }
+
+            _shared.State = SignalBotState.WaitingFunding;
+            SendBotLog(
+                "♻️ Closing → WaitingFunding: owned ног нет",
+                LogMessageType.System);
         }
 
         /// <summary>
