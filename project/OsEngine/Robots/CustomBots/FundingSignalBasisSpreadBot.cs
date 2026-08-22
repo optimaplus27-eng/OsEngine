@@ -8,7 +8,7 @@
  * v1.0.7: TryEstimateTradingPnl закладывает Close Slippage % (ONG: MTM vs realized).
  * v1.0.6: Min Entry 0.65%; hard 180м только thesis-dead / no quotes; absolute 12h;
  *   skip односимвольных/цифровых тикеров; archive pnl_unknown без фейкового PnL.
- *   inherit core v1.6.152.
+ *   inherit core v1.6.154.
  * v1.0.5: inherit core v1.6.152 (Bitget 429 open-gate bypass + hub L/S last-good).
  * v1.0.4: Sanity 2%; Best-PNL-with-open Off (MaxCoin/24h=1 не обходится).
  * v1.0.3: adverse signed stop (не |basis|); skip entry if already ≥ Stop Abs;
