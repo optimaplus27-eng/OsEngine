@@ -15,7 +15,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBasisBotVersion
     {
-        public const string Version = "1.0.6";
+        public const string Version = "1.0.7";
         public const string BotName = "FundingSignalBasisSpreadBot";
         public const string LogName = "BasisSpread";
     }
@@ -116,6 +116,35 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return true;
+        }
+
+        /// <summary>
+        /// Mark-to-market close: long sell у bid×(1−slip), short buy у ask×(1+slip).
+        /// Совпадает с CarryTradeLimitCloseLogic, без округления шага цены.
+        /// </summary>
+        public static bool TryApplyCloseSlippageMarks(
+            decimal bestBidLong,
+            decimal bestAskShort,
+            decimal closeSlippagePercent,
+            out decimal exitLong,
+            out decimal exitShort)
+        {
+            exitLong = 0m;
+            exitShort = 0m;
+            if (bestBidLong <= 0m || bestAskShort <= 0m)
+            {
+                return false;
+            }
+
+            decimal slip = closeSlippagePercent / 100m;
+            if (slip < 0m)
+            {
+                slip = 0m;
+            }
+
+            exitLong = bestBidLong * (1m - slip);
+            exitShort = bestAskShort * (1m + slip);
+            return exitLong > 0m && exitShort > 0m;
         }
 
         /// <summary>

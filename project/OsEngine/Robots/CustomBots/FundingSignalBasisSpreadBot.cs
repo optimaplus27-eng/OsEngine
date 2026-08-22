@@ -5,6 +5,7 @@
  * Funding учитывается в net как налог/бонус, не как HOLD-gate.
  * Использует тот же execution-стек (screener, volume, limit open/close).
  *
+ * v1.0.7: TryEstimateTradingPnl закладывает Close Slippage % (ONG: MTM vs realized).
  * v1.0.6: Min Entry 0.65%; hard 180м только thesis-dead / no quotes; absolute 12h;
  *   skip односимвольных/цифровых тикеров; archive pnl_unknown без фейкового PnL.
  *   inherit core v1.6.152.
@@ -273,7 +274,7 @@ namespace OsEngine.Robots.Arbitrage
             Hint("Basis Absolute Max Hold (min)",
                 "Безусловный потолок hold (default 720м / 12ч), чтобы освободить слот MaxCoin. 0=выкл.");
             Hint("Basis Min Trading Profit USDT",
-                "TP: закрыть когда mark-to-market trading PnL > порога (после fees модели).");
+                "TP: закрыть когда trading PnL > порога после fees и Close Slippage % (v1.0.7).");
         }
 
         private bool TryEstimateTradingPnl(
@@ -293,9 +294,12 @@ namespace OsEngine.Robots.Arbitrage
                 return false;
             }
 
-            decimal exitLong = tLong.PriceBestBid;
-            decimal exitShort = tShort.PriceBestAsk;
-            if (exitLong <= 0m || exitShort <= 0m)
+            if (!CarryTradeBasisSpreadLogic.TryApplyCloseSlippageMarks(
+                    tLong.PriceBestBid,
+                    tShort.PriceBestAsk,
+                    CloseSlippagePct?.ValueDecimal ?? 0.05m,
+                    out decimal exitLong,
+                    out decimal exitShort))
             {
                 return false;
             }

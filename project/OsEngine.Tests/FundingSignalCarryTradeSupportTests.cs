@@ -32,7 +32,7 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void BasisBotVersion_IsSet()
     {
-        Assert.Equal("1.0.6", FundingSignalBasisBotVersion.Version);
+        Assert.Equal("1.0.7", FundingSignalBasisBotVersion.Version);
         Assert.Equal("FundingSignalBasisSpreadBot", FundingSignalBasisBotVersion.BotName);
     }
 
