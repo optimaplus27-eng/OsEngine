@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.12`, **Executor PNL `v1.3.142`** (CarryTradeCore `v1.6.153`), FundingSignals `v1.3.3`, **Smart Money Scanner `v1.4.7` / Executor `v1.9.2`**, **PumpDump Scanner `v0.4.7`**, **ManagerBot `v1.0.8`**. MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.12`, **Executor PNL `v1.3.143`** (CarryTradeCore `v1.6.154`), FundingSignals `v1.3.3`, **Smart Money Scanner `v1.4.7` / Executor `v1.9.2`**, **PumpDump Scanner `v0.4.7`**, **ManagerBot `v1.0.8`**. MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -830,6 +830,17 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | FundingSignalsService | **1.3.3** |
 | SmartMoneyDivergenceScannerBot / ExecutorBot | **1.4.7 / 1.9.2** |
 | Microsoft.Playwright | 1.50.0 |
+
+### Carry v1.6.154 / PNL v1.3.143 (2026-08-22) — Predictive Shadow IC eval → keep_shadow_only
+
+**Цель:** offline join shadow OK-эпизодов с funding ticks + clock@5m (~7 суток, ~700k rows).
+
+**Результат (не код-gate):**
+1. Trade gate / Dual **не** включать. Funding на settlement; early Pred print в 68.6% сжимается к tick.
+2. Fair tradable (clock spread ≥ p70): Pred settle lift **отрицательный**; velocity/confidence Spearman IC ≈ 0.
+3. Сырой edge→settle IC (+0.45) = persistence спреда, не alpha velocity. Shadow Log оставить On; следующий кандидат — residual `settle−clock`.
+
+> **Память:** без новых коллекций/таймеров; `_predictiveFundingHistory` prune keep-set+age, Clear в `DeleteBot`; `PredictiveFundingShadowStore` file-only; per-sample List/HashSet эфемерны. **Проверка памяти (finalize): чисто.**
 
 ### Scanner v1.8.12 / Carry v1.6.153 / PNL v1.3.142 (2026-08-22) — Bitget L/S owner
 
