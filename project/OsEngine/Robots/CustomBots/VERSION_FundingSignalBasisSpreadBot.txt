@@ -3,7 +3,7 @@ Version: 1.0.7
 Platform: OsEngine 2.0.1.8
 Date: 2026-08-22
 
-Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.154
+Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.155
 
 Changes:
   v1.0.7 — TryEstimateTradingPnl applies Close Slippage % to exit marks
@@ -14,7 +14,7 @@ Changes:
     absolute hold 12h frees MaxCoin. Min Entry 0.50 → 0.65 (TP cluster).
     Skip single-char / numeric tickers. Archive: no fake trading PnL when
     an exit leg is 0 (flag pnl_unknown). Closing → WaitingFunding if no owned legs.
-    inherit core v1.6.154.
+    inherit core v1.6.155.
   v1.0.5 — inherit core v1.6.152: Bitget 429 open-gate bypass при живых стаканах; hub L/S last-good 15 мин.
   v1.0.4 — Sanity 2% (COW-like 2–5% = garbage). Best-PNL-with-open Off / Max entries 1,
     so MaxCoin/24h=1 is not bypassed. Batch + relaxed Best-PNL paths also check

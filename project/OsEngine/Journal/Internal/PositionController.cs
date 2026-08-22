@@ -532,13 +532,27 @@ namespace OsEngine.Journal.Internal
                     }
                 }
 
-                _openPositions.Add(newPosition);
+                // Done / OpeningFail belong in ClosePositions only.
+                // ScreenerJournalArchive.TryRestoreIntoJournal used SetNewDeal for closed
+                // history; adding them here left ghosts in the Active positions grid.
+                if (newPosition.State != PositionStateType.Done
+                    && newPosition.State != PositionStateType.OpeningFail)
+                {
+                    _openPositions.Add(newPosition);
+                }
             }
 
             ProcessPosition(newPosition);
             _lastPositionChange = true;
 
-            if (newPosition.Direction == Side.Buy)
+            if (newPosition.State == PositionStateType.Done
+                || newPosition.State == PositionStateType.OpeningFail)
+            {
+                _closePositionChanged = true;
+                _closeShortChanged = true;
+                _closeLongChanged = true;
+            }
+            else if (newPosition.Direction == Side.Buy)
             {
                 _openLongChanged = true;
             }

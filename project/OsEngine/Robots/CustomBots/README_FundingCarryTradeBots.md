@@ -12,7 +12,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.12`, **Executor PNL `v1.3.143`** (CarryTradeCore `v1.6.154`), **BasisSpread `v1.0.7`**, FundingSignals `v1.3.3`, **Smart Money Scanner `v1.4.7` / Executor `v1.9.2`**, **PumpDump Scanner `v0.4.7`**, **ManagerBot `v1.0.8`**. MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.12`, **Executor PNL `v1.3.144`** (CarryTradeCore `v1.6.155`), **BasisSpread `v1.0.7`**, FundingSignals `v1.3.3`, **Smart Money Scanner `v1.4.7` / Executor `v1.9.2`**, **PumpDump Scanner `v0.4.7`**, **ManagerBot `v1.0.8`**. MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -252,7 +252,7 @@ timestamp_utc;exchange;balance_usd
 
 **BasisSpread v1.0.7 (2026-08-22):** estimate trading PnL с Close Slippage % (long bid×(1−slip), short ask×(1+slip)) — soft/TP не закрывают по голому MTM (ONG). **Память: чисто.**
 
-**BasisSpread v1.0.6 (2026-08-22):** post-fix eval. Hard 180м — только если signed ≤ Exit или нет котировок (не кристаллизовать fees на still-favorable). Absolute hold **720м**. Min Entry **0.65%**. Skip тикеров вроде `4`. Archive: `pnl_unknown` вместо фейкового PnL при `exit=0`. Closing → WaitingFunding при 0 owned ног. Sanity **2%**. Best-PNL-with-open Off / MaxCoin=1. inherit core **v1.6.154**. **Память: чисто** (static helpers, без новых коллекций).
+**BasisSpread v1.0.6 (2026-08-22):** post-fix eval. Hard 180м — только если signed ≤ Exit или нет котировок (не кристаллизовать fees на still-favorable). Absolute hold **720м**. Min Entry **0.65%**. Skip тикеров вроде `4`. Archive: `pnl_unknown` вместо фейкового PnL при `exit=0`. Closing → WaitingFunding при 0 owned ног. Sanity **2%**. Best-PNL-with-open Off / MaxCoin=1. inherit core **v1.6.155**. **Память: чисто** (static helpers, без новых коллекций).
 
 **BasisSpread v1.0.5 (2026-08-17):** inherit core v1.6.152 (Bitget 429 open-gate bypass + hub L/S last-good). Sanity **2%**. `Allow Best PNL With Open Position=Off`, Max Best-PNL Entries=1 — MaxCoin/24h=1 не обходится extra-входами.
 
@@ -826,12 +826,20 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.12** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.154** |
-| FundingSignalCarryTradePNLBot | **1.3.143** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.155** |
+| FundingSignalCarryTradePNLBot | **1.3.144** |
 | FundingSignalBasisSpreadBot | **1.0.7** |
 | FundingSignalsService | **1.3.3** |
 | SmartMoneyDivergenceScannerBot / ExecutorBot | **1.4.7 / 1.9.2** |
 | Microsoft.Playwright | 1.50.0 |
+
+### Carry v1.6.155 / PNL v1.3.144 (2026-08-22) — restore Done не в Active
+
+**Проблема:** после screener trim `ScreenerJournalArchive.TryRestoreIntoJournal` поднимал закрытые сделки через `SetNewDeal` → `SetNewPosition` всегда клал их в `_openPositions`. Done-нога (COTI #863, 13.08, vol=0) висела в «Активные».
+
+**Fix:** `SetNewPosition` не добавляет `Done` / `OpeningFail` в OpenPositions (только ClosePositions); после restore — `NeedToUpdateStatePositions`.
+
+> **Память:** чисто — без новых коллекций/таймеров/подписок; reuse `_openPositions` и `_close*Changed`. **Проверка памяти (finalize): чисто.**
 
 ### Carry v1.6.154 / PNL v1.3.143 (2026-08-22) — Predictive Shadow IC eval → keep_shadow_only
 

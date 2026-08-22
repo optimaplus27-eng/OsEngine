@@ -245,6 +245,8 @@ namespace OsEngine.Journal.Internal
 
                 if (restored > 0)
                 {
+                    // SetNewDeal used to put Done deals into OpenPositions (Active grid).
+                    journal.NeedToUpdateStatePositions();
                     journal.Save();
                 }
 

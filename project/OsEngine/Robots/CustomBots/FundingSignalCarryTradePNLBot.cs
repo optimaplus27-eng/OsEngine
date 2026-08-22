@@ -16,6 +16,7 @@
  * v1.3.137: flatten residual — CloseAtMarket / reduceOnly по фактическому слоту, без открытия второй стороны.
  * v1.3.138: flatten hybrid — journal + один слот limit chase 20s, иначе market reduceOnly.
  * v1.3.139: emergency leftover — pin dual-side / flatten-signal вкладок, market reduceOnly без UniqueComment.
+ * v1.3.144: core v1.6.155 — restore Done-истории не в Active (COTI #863 ghost).
  * v1.3.142: core v1.6.153 — Bitget L/S только BitgetLsOwner (очередь + crawler 2с).
  * v1.3.141: core v1.6.152 — Bitget/OKX L/S last-good 15 мин; open-gate Bitget 429 при живых стаканах.
  * v1.3.140: journal leftover при PositionsOnBoard=0 — DeletePosition, без ордера на биржу.
