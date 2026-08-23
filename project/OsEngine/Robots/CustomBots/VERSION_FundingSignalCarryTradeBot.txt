@@ -1,9 +1,10 @@
 FundingSignalCarryTradeBot (CarryTradeCore)
-Version: 1.6.156
+Version: 1.6.157
 Platform: OsEngine 2.0.1.8
-Date: 2026-08-22
+Date: 2026-08-23
 
 Base bot: FundingSignalCarryTradeBot
+Changes: v1.6.157 — Predictive warm: null-safe Open At; cap rank `PreferPredictiveGate`/`AbsSpreadVelocity`; shadow `gate_reason` + seed history; skip-log только смена причины. Clock PricePNL imminent без изменений. [Проверка памяти: +1 Dictionary skip-reason (prune keep-set, Clear DeleteBot); seed/hour list эфемерны.]
 Changes: v1.6.156 — virtual open hook (`IsPairEligibleForOpen`, `UsesPnlExit`, `UsesPredictiveEntry`, `RequiresFundingSettlementInNearestHour`) для sibling Predictive; clock PricePNL без изменений. [Проверка памяти: чисто — без новых коллекций/таймеров.]
 Changes: v1.6.155 — ScreenerJournalArchive restore: SetNewPosition не кладёт Done/OpeningFail в OpenPositions (Active ghost COTI #863); после restore — NeedToUpdateStatePositions. [Проверка памяти: чисто — без новых коллекций/таймеров/подписок; reuse существующих _openPositions/_close*Changed. Finalize: утечек нет.]
 Changes: v1.6.154 — Predictive Shadow Phase 0 IC eval (~7d): keep_shadow_only — trade gate/Dual не включать; velocity/conf IC≈0; fair tradable settle lift отрицательный; early Pred print mean-reverts к tick. Shadow Log On. [Проверка памяти: без новых коллекций/таймеров; `_predictiveFundingHistory` — prune keep-set+age, Clear в DeleteBot; ShadowStore file-only; эфемерные List/HashSet на сэмпл. Finalize: утечек нет.]

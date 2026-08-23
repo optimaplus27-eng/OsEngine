@@ -13,7 +13,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.12`, **Executor PNL `v1.3.145`** (CarryTradeCore `v1.6.156`), **Predictive `v0.1.2`** (paper XOR live), **BasisSpread `v1.0.7`**, FundingSignals `v1.3.3`, **Smart Money Scanner `v1.4.7` / Executor `v1.9.2`**, **PumpDump Scanner `v0.4.7`**, **ManagerBot `v1.0.8`**. MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.12`, **Executor PNL `v1.3.145`** (CarryTradeCore `v1.6.157`), **Predictive `v0.1.5`** (paper XOR live), **BasisSpread `v1.0.7`**, FundingSignals `v1.3.3`, **Smart Money Scanner `v1.4.7` / Executor `v1.9.2`**, **PumpDump Scanner `v0.4.7`**, **ManagerBot `v1.0.8`**. MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -828,13 +828,37 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.12** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.156** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.157** |
 | FundingSignalCarryTradePNLBot | **1.3.145** |
-| FundingSignalPredictiveCarryTradeBot | **0.1.2** |
+| FundingSignalPredictiveCarryTradeBot | **0.1.5** |
 | FundingSignalBasisSpreadBot | **1.0.7** |
 | FundingSignalsService | **1.3.3** |
 | SmartMoneyDivergenceScannerBot / ExecutorBot | **1.4.7 / 1.9.2** |
 | Microsoft.Playwright | 1.50.0 |
+
+### Predictive v0.1.5 (2026-08-23) — Warm Tier 240 + journal lock
+
+**Warm Tier:** ctor ставит 240, если в файле &lt; 240 (буфер 15м + kill −30м).
+
+**Journal:** `PositionController.Activate` без lock — `InvalidOperationException` (Task.Start дважды) при старте многих вкладок. Lock как у `Log.Activate`; snapshot списка в watcher.
+
+> **Память (finalize):** чисто. `_lastPredictiveSkipReason` prune keep-set + Clear DeleteBot/cycle; ring Core; seed/hour/ToArray эфемерны; без новых таймеров.
+
+### Carry v1.6.157 / Predictive v0.1.4 (2026-08-23) — warm/gate после 0 open
+
+**Ночь 22–23.08:** гейт 245 batch, 0 paper open. Причины: clock-imminent внутри kill; `ready-бирж 0/4`; warmup 30м после рестарта; спам ⛔.
+
+**Fix:** Predictive warm-cap без clock-imminent, rank `|velocity|`; gate warm 15м (30м только если Min Accel>0); seed ring из `PredictiveBotShadow`; shadow `gate_enter/gate_reason`; Max Velocity 0=off; cap 24; hourly p50/p90; ⛔ только смена причины. Порог 0.05 не меняли. PricePNL imminent 15м без изменений.
+
+> **Память:** +1 Dictionary skip-reason (prune keep-set, Clear DeleteBot/cycle). Seed/hour — эфемерные списки. **Проверка памяти: чисто.**
+
+### Predictive v0.1.3 (2026-08-22) — UI параметры
+
+**Проблема после подключения:** вкладка Predictive показывала `0,000005` / `0,00005`; на Settings висели clock `Max/Open At Minutes` (вход по ним не идёт); Warm 8 / Tabs 6 — меньше вселенной PricePNL.
+
+**Fix:** пороги в `bp/15m` (0.05–0.50 = те же 0.000005–0.00005); clock-параметры не создаются при `UsesPredictiveEntry`; checkbox `Require Cross-Ex Div Velocity`; one-shot 8→50 / 6→12 / 120→240. Volume/комиссии/Regime не трогаем.
+
+> **Память:** без новых коллекций/таймеров. **Проверка памяти: чисто.**
 
 ### Carry v1.6.156 / PNL v1.3.145 / Predictive v0.1.2 (2026-08-22) — sibling Predictive
 

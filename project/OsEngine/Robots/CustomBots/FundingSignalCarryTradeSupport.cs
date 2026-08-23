@@ -20,7 +20,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.156";
+        public const string Version = "1.6.157";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -57,7 +57,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPredictiveBotVersion
     {
-        public const string Version = "0.1.2";
+        public const string Version = "0.1.5";
         public const string BotName = "FundingSignalPredictiveCarryTradeBot";
         public const string LogName = "Predictive";
         public const string DefaultSignalsPath =
@@ -3719,6 +3719,8 @@ namespace OsEngine.Robots.Arbitrage
         public bool HasOpenLegs { get; set; }
         public bool IsAlreadyWarm { get; set; }
         public bool BothLegsReady { get; set; }
+        public bool PreferPredictiveGate { get; set; }
+        public decimal AbsSpreadVelocity { get; set; }
     }
 
     /// <summary>
@@ -3797,6 +3799,8 @@ namespace OsEngine.Robots.Arbitrage
                     p.NextFundingTimeShort,
                     openAtMinutesBeforeFunding,
                     imminentBufferMinutes))
+                .ThenByDescending(p => p.PreferPredictiveGate)
+                .ThenByDescending(p => p.AbsSpreadVelocity)
                 .ThenBy(p => FundingWindowBucket(nowUtc, p.NextFundingTimeLong, p.NextFundingTimeShort))
                 .ThenByDescending(p => p.BothLegsReady)
                 .ThenByDescending(p => p.IsAlreadyWarm)
@@ -11285,6 +11289,8 @@ namespace OsEngine.Robots.Arbitrage
         public int SecsToFunding { get; }
         public int PeriodSec { get; }
         public bool HistoryWarm { get; }
+        public bool Warm15 { get; }
+        public bool Warm30 { get; }
 
         public PredictiveCarrySnapshot(
             decimal spread,
@@ -11296,7 +11302,9 @@ namespace OsEngine.Robots.Arbitrage
             decimal accelShort,
             int secsToFunding,
             int periodSec,
-            bool historyWarm)
+            bool historyWarm,
+            bool warm15 = false,
+            bool warm30 = false)
         {
             Spread = spread;
             SpreadVelocity = spreadVelocity;
@@ -11308,6 +11316,8 @@ namespace OsEngine.Robots.Arbitrage
             SecsToFunding = secsToFunding;
             PeriodSec = periodSec;
             HistoryWarm = historyWarm;
+            Warm15 = warm15;
+            Warm30 = warm30;
         }
     }
 
@@ -11342,14 +11352,31 @@ namespace OsEngine.Robots.Arbitrage
 
     public static class PredictiveFundingSignalLogic
     {
-        public static readonly decimal DefaultMinVelocity = 0.000005m;   // 0.5 bp / 15m
-        public static readonly decimal DefaultMaxVelocity = 0.00005m;    // 5 bp / 15m
+        public static readonly decimal DefaultMinVelocity = 0.000005m;   // 0.05 bp / 15m
+        public static readonly decimal DefaultMaxVelocity = 0.00005m;    // 0.50 bp / 15m
         public static readonly decimal DefaultMinAcceleration = 0m;
+        public static readonly decimal DefaultMinVelocityBp = 0.05m;
+        public static readonly decimal DefaultMaxVelocityBp = 0.50m;
+        public static readonly decimal DefaultMinAccelerationBp = 0m;
         public static readonly decimal DefaultMinTimeNormalizedEdge = 0.0002m; // 2 bp
+        public const decimal RateToBpFactor = 10000m;
         public const int DefaultKillZoneBeforeSec = 30 * 60;
         public const int DefaultKillZoneAfterSec = 15 * 60;
         public const int DefaultLookbackMinutes = 15;
         public const int DefaultPeriodSeconds = 8 * 3600;
+
+        public static decimal BpToRate(decimal bp) => bp / RateToBpFactor;
+
+        public static decimal RateToBp(decimal rate) => rate * RateToBpFactor;
+
+        /// <summary>
+        /// Гейт: 15м достаточно для velocity. 30м — только если Min Accel &gt; 0.
+        /// </summary>
+        public static bool IsGateHistoryWarm(bool warm15, bool warm30, decimal minAcceleration) =>
+            warm15 && (minAcceleration <= 0m || warm30);
+
+        public static decimal ResolveGateMaxVelocity(decimal maxVelocity) =>
+            maxVelocity <= 0m ? decimal.MaxValue : maxVelocity;
 
         public static int ResolvePeriodSeconds(int fundingIntervalHours)
         {
@@ -11442,7 +11469,7 @@ namespace OsEngine.Robots.Arbitrage
                 return PredictiveFundingSignalResult.NoEntry("velocity_low");
             }
 
-            if (spreadVelocity > maxVelocity)
+            if (maxVelocity > 0m && spreadVelocity > maxVelocity)
             {
                 return PredictiveFundingSignalResult.NoEntry("velocity_hot");
             }
@@ -11507,7 +11534,7 @@ namespace OsEngine.Robots.Arbitrage
                 periodSeconds,
                 historyWarm,
                 minVelocity,
-                maxVelocity,
+                ResolveGateMaxVelocity(maxVelocity),
                 minAcceleration,
                 minTimeNormalizedEdge: DefaultMinTimeNormalizedEdge,
                 killZoneBeforeSec,
@@ -11544,7 +11571,9 @@ namespace OsEngine.Robots.Arbitrage
                 return new PredictiveCarrySnapshot(
                     rateShort - rateLong, 0m, 0m, 0m, 0m, 0m, 0m, -1,
                     periodSeconds > 0 ? periodSeconds : DefaultPeriodSeconds,
-                    historyWarm: false);
+                    historyWarm: false,
+                    warm15: false,
+                    warm30: false);
             }
 
             string keyLong = PredictiveFundingHistoryStore.MakeKey(longExchange, securityName);
@@ -11582,7 +11611,8 @@ namespace OsEngine.Robots.Arbitrage
 
             int secsTo = SecondsToFunding(nowUtc, nextFundingUtc);
             int period = periodSeconds > 0 ? periodSeconds : DefaultPeriodSeconds;
-            bool historyWarm = warmLong && warmShort && warmLong30 && warmShort30;
+            bool warm15 = warmLong && warmShort;
+            bool warm30 = warmLong && warmShort && warmLong30 && warmShort30;
 
             return new PredictiveCarrySnapshot(
                 spread,
@@ -11594,7 +11624,27 @@ namespace OsEngine.Robots.Arbitrage
                 accelShort,
                 secsTo,
                 period,
-                historyWarm);
+                historyWarm: warm30,
+                warm15: warm15,
+                warm30: warm30);
+        }
+
+        public static bool TryAbsVelocityPercentiles(
+            IReadOnlyList<decimal> absVelocities,
+            out decimal p50,
+            out decimal p90)
+        {
+            p50 = 0m;
+            p90 = 0m;
+            if (absVelocities == null || absVelocities.Count == 0)
+            {
+                return false;
+            }
+
+            decimal[] sorted = absVelocities.OrderBy(v => v).ToArray();
+            p50 = sorted[(sorted.Length - 1) / 2];
+            p90 = sorted[(int)Math.Min(sorted.Length - 1, Math.Floor(sorted.Length * 0.9m))];
+            return true;
         }
     }
 
@@ -11801,6 +11851,8 @@ namespace OsEngine.Robots.Arbitrage
         public bool HistoryWarm { get; set; }
         public bool SignalEnter { get; set; }
         public string SignalReason { get; set; } = string.Empty;
+        public bool GateEnter { get; set; }
+        public string GateReason { get; set; } = string.Empty;
         public decimal Confidence { get; set; }
         public decimal ExpectedEdgeBps { get; set; }
     }
@@ -11818,7 +11870,8 @@ namespace OsEngine.Robots.Arbitrage
             "vel_long,vel_short,accel_long,accel_short," +
             "spread_velocity,spread_acceleration," +
             "secs_to_funding,period_sec,in_kill_zone,history_warm," +
-            "signal_enter,signal_reason,confidence,expected_edge_bps";
+            "signal_enter,signal_reason,confidence,expected_edge_bps," +
+            "gate_enter,gate_reason";
 
         private static readonly object FileSync = new object();
 
@@ -11848,7 +11901,10 @@ namespace OsEngine.Robots.Arbitrage
                     File.WriteAllText(path, Header + Environment.NewLine, Encoding.UTF8);
                 }
 
-                File.AppendAllText(path, FormatRow(row) + Environment.NewLine, Encoding.UTF8);
+                File.AppendAllText(
+                    path,
+                    FormatRow(row, includeGateColumns: HeaderHasGateColumns(path)) + Environment.NewLine,
+                    Encoding.UTF8);
             }
 
             return true;
@@ -11873,7 +11929,26 @@ namespace OsEngine.Robots.Arbitrage
             return written;
         }
 
-        public static string FormatRow(PredictiveFundingShadowRow row)
+        public static bool HeaderHasGateColumns(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+            {
+                return true;
+            }
+
+            try
+            {
+                using var reader = new StreamReader(path, Encoding.UTF8);
+                string first = reader.ReadLine() ?? string.Empty;
+                return first.IndexOf("gate_reason", StringComparison.OrdinalIgnoreCase) >= 0;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public static string FormatRow(PredictiveFundingShadowRow row, bool includeGateColumns = true)
         {
             string Esc(string s) =>
                 string.IsNullOrEmpty(s) ? string.Empty : s.Replace(',', ';').Replace('\n', ' ');
@@ -11882,7 +11957,7 @@ namespace OsEngine.Robots.Arbitrage
             string T(DateTime utc) =>
                 utc.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
 
-            return string.Join(",",
+            string core = string.Join(",",
                 T(row.EventUtc),
                 Esc(row.Coin),
                 Esc(row.LongExchange),
@@ -11905,6 +11980,13 @@ namespace OsEngine.Robots.Arbitrage
                 Esc(row.SignalReason),
                 D(row.Confidence),
                 D(row.ExpectedEdgeBps));
+
+            if (!includeGateColumns)
+            {
+                return core;
+            }
+
+            return core + "," + (row.GateEnter ? "1" : "0") + "," + Esc(row.GateReason);
         }
 
         public static PredictiveFundingShadowRow BuildRow(
@@ -11917,7 +11999,8 @@ namespace OsEngine.Robots.Arbitrage
             decimal rateShort,
             DateTime nextFundingUtc,
             int periodSeconds,
-            DateTime nowUtc)
+            DateTime nowUtc,
+            PredictiveBotGateParams? gateParams = null)
         {
             PredictiveCarrySnapshot snap = PredictiveFundingSignalLogic.BuildSnapshot(
                 history,
@@ -11930,11 +12013,13 @@ namespace OsEngine.Robots.Arbitrage
                 periodSeconds,
                 nowUtc);
 
+            PredictiveBotGateParams gate = gateParams ?? PredictiveBotGateParams.Default;
+
             bool kill = PredictiveFundingSignalLogic.IsInKillZone(
                 snap.SecsToFunding,
                 snap.PeriodSec,
-                PredictiveFundingSignalLogic.DefaultKillZoneBeforeSec,
-                PredictiveFundingSignalLogic.DefaultKillZoneAfterSec);
+                gate.KillBeforeSec,
+                gate.KillAfterSec);
 
             PredictiveFundingSignalResult signal = PredictiveFundingSignalLogic.EvaluateCarry(
                 snap.Spread,
@@ -11943,6 +12028,27 @@ namespace OsEngine.Robots.Arbitrage
                 snap.SecsToFunding,
                 snap.PeriodSec,
                 snap.HistoryWarm);
+
+            bool gateWarm = PredictiveFundingSignalLogic.IsGateHistoryWarm(
+                snap.Warm15,
+                snap.Warm30,
+                gate.MinAcceleration);
+
+            PredictiveFundingSignalResult botGate = PredictiveFundingSignalLogic.EvaluateBotGate(
+                snap.Spread,
+                snap.SpreadVelocity,
+                snap.SpreadAcceleration,
+                snap.VelLong,
+                snap.VelShort,
+                snap.SecsToFunding,
+                snap.PeriodSec,
+                gateWarm,
+                gate.MinVelocity,
+                gate.MaxVelocity,
+                gate.MinAcceleration,
+                gate.KillBeforeSec,
+                gate.KillAfterSec,
+                gate.RequireDiv);
 
             return new PredictiveFundingShadowRow
             {
@@ -11966,9 +12072,144 @@ namespace OsEngine.Robots.Arbitrage
                 HistoryWarm = snap.HistoryWarm,
                 SignalEnter = signal.ShouldEnter,
                 SignalReason = signal.Reason,
+                GateEnter = botGate.ShouldEnter,
+                GateReason = botGate.Reason,
                 Confidence = signal.Confidence,
                 ExpectedEdgeBps = signal.ExpectedEdgeBps
             };
         }
+
+        /// <summary>
+        /// Досев ring из shadow CSV (file-only, без REST). Ключи как в файле (LongEx|security).
+        /// </summary>
+        public static int TrySeedHistory(
+            PredictiveFundingHistoryStore store,
+            string directory,
+            DateTime nowUtc,
+            TimeSpan lookback)
+        {
+            if (store == null || lookback <= TimeSpan.Zero)
+            {
+                return 0;
+            }
+
+            DateTime fromUtc = nowUtc.ToUniversalTime() - lookback;
+            int added = 0;
+            DateTime[] days = { fromUtc.Date, nowUtc.ToUniversalTime().Date };
+            var seenDays = new HashSet<DateTime>();
+
+            foreach (DateTime day in days)
+            {
+                if (!seenDays.Add(day))
+                {
+                    continue;
+                }
+
+                string path = BuildCsvPath(day, directory);
+                if (!File.Exists(path))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                    using var reader = new StreamReader(fs, Encoding.UTF8);
+                    string header = reader.ReadLine();
+                    if (string.IsNullOrEmpty(header))
+                    {
+                        continue;
+                    }
+
+                    string[] names = header.Split(',');
+                    int iUtc = IndexOf(names, "event_utc");
+                    int iLong = IndexOf(names, "long_exchange");
+                    int iShort = IndexOf(names, "short_exchange");
+                    int iSec = IndexOf(names, "security");
+                    int iRl = IndexOf(names, "rate_long");
+                    int iRs = IndexOf(names, "rate_short");
+                    if (iUtc < 0 || iLong < 0 || iShort < 0 || iSec < 0 || iRl < 0 || iRs < 0)
+                    {
+                        continue;
+                    }
+
+                    while (!reader.EndOfStream)
+                    {
+                        string line = reader.ReadLine();
+                        if (string.IsNullOrWhiteSpace(line))
+                        {
+                            continue;
+                        }
+
+                        string[] parts = line.Split(',');
+                        if (parts.Length <= Math.Max(iUtc, Math.Max(iRs, iSec)))
+                        {
+                            continue;
+                        }
+
+                        if (!DateTime.TryParse(
+                                parts[iUtc],
+                                CultureInfo.InvariantCulture,
+                                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
+                                out DateTime eventUtc)
+                            || eventUtc < fromUtc)
+                        {
+                            continue;
+                        }
+
+                        string security = parts[iSec].Trim();
+                        if (string.IsNullOrEmpty(security))
+                        {
+                            continue;
+                        }
+
+                        decimal.TryParse(parts[iRl], NumberStyles.Float, CultureInfo.InvariantCulture, out decimal rateLong);
+                        decimal.TryParse(parts[iRs], NumberStyles.Float, CultureInfo.InvariantCulture, out decimal rateShort);
+                        store.Add(PredictiveFundingHistoryStore.MakeKey(parts[iLong], security), eventUtc, rateLong);
+                        store.Add(PredictiveFundingHistoryStore.MakeKey(parts[iShort], security), eventUtc, rateShort);
+                        added += 2;
+                    }
+                }
+                catch
+                {
+                    // файл занят / битая строка — не валим старт
+                }
+            }
+
+            return added;
+        }
+
+        private static int IndexOf(string[] names, string column)
+        {
+            for (int i = 0; i < names.Length; i++)
+            {
+                if (string.Equals(names[i].Trim(), column, StringComparison.OrdinalIgnoreCase))
+                {
+                    return i;
+                }
+            }
+
+            return -1;
+        }
+    }
+
+    public readonly struct PredictiveBotGateParams
+    {
+        public decimal MinVelocity { get; init; }
+        public decimal MaxVelocity { get; init; }
+        public decimal MinAcceleration { get; init; }
+        public int KillBeforeSec { get; init; }
+        public int KillAfterSec { get; init; }
+        public bool RequireDiv { get; init; }
+
+        public static PredictiveBotGateParams Default => new PredictiveBotGateParams
+        {
+            MinVelocity = PredictiveFundingSignalLogic.DefaultMinVelocity,
+            MaxVelocity = PredictiveFundingSignalLogic.DefaultMaxVelocity,
+            MinAcceleration = PredictiveFundingSignalLogic.DefaultMinAcceleration,
+            KillBeforeSec = PredictiveFundingSignalLogic.DefaultKillZoneBeforeSec,
+            KillAfterSec = PredictiveFundingSignalLogic.DefaultKillZoneAfterSec,
+            RequireDiv = false
+        };
     }
 }

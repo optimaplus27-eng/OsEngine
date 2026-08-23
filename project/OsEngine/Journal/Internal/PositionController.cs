@@ -30,10 +30,17 @@ namespace OsEngine.Journal.Internal
 
         public static List<PositionController> ControllersToCheck = new List<PositionController>();
 
+        private static readonly object _activatorLocker = new object();
+
         public static void Activate()
         {
-            if (_worker == null)
+            lock (_activatorLocker)
             {
+                if (_worker != null)
+                {
+                    return;
+                }
+
                 _currentCulture = OsLocalization.CurCulture;
                 _worker = new Task(WatcherHome);
                 _worker.Start();
@@ -51,9 +58,15 @@ namespace OsEngine.Journal.Internal
             {
                 try
                 {
-                    for (int i = 0; i < ControllersToCheck.Count; i++)
+                    PositionController[] snapshot;
+                    lock (_activatorLocker)
                     {
-                        PositionController controller = ControllersToCheck[i];
+                        snapshot = ControllersToCheck.ToArray();
+                    }
+
+                    for (int i = 0; i < snapshot.Length; i++)
+                    {
+                        PositionController controller = snapshot[i];
 
                         if (controller == null)
                         {
@@ -91,7 +104,11 @@ namespace OsEngine.Journal.Internal
 
             if (_startProgram != StartProgram.IsOsOptimizer)
             {
-                ControllersToCheck.Add(this);
+                lock (_activatorLocker)
+                {
+                    ControllersToCheck.Add(this);
+                }
+
                 Load();
             }
 
@@ -247,18 +264,21 @@ namespace OsEngine.Journal.Internal
 
                 if (_startProgram != StartProgram.IsOsOptimizer)
                 {
-                    for (int i = 0; i < ControllersToCheck.Count; i++)
+                    lock (_activatorLocker)
                     {
-                        if (ControllersToCheck[i] == null)
+                        for (int i = 0; i < ControllersToCheck.Count; i++)
                         {
-                            ControllersToCheck.RemoveAt(i);
-                            i--;
-                            continue;
-                        }
-                        if (ControllersToCheck[i]._name == _name)
-                        {
-                            ControllersToCheck.RemoveAt(i);
-                            return;
+                            if (ControllersToCheck[i] == null)
+                            {
+                                ControllersToCheck.RemoveAt(i);
+                                i--;
+                                continue;
+                            }
+                            if (ControllersToCheck[i]._name == _name)
+                            {
+                                ControllersToCheck.RemoveAt(i);
+                                return;
+                            }
                         }
                     }
                 }

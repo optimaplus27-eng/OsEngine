@@ -18,7 +18,7 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.155", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.157", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
@@ -7711,6 +7711,109 @@ public class FundingSignalCarryTradeSupportTests
                 File.Delete(tmp);
             }
         }
+    }
+
+    [Fact]
+    public void PredictiveGate_Warm15_EnoughWhenMinAccelZero()
+    {
+        Assert.True(PredictiveFundingSignalLogic.IsGateHistoryWarm(
+            warm15: true, warm30: false, minAcceleration: 0m));
+        Assert.False(PredictiveFundingSignalLogic.IsGateHistoryWarm(
+            warm15: true, warm30: false, minAcceleration: 0.000001m));
+        Assert.False(PredictiveFundingSignalLogic.IsGateHistoryWarm(
+            warm15: false, warm30: true, minAcceleration: 0m));
+    }
+
+    [Fact]
+    public void PredictiveBotGate_MaxVelocityZero_SkipsHotCap()
+    {
+        decimal hot = PredictiveFundingSignalLogic.DefaultMaxVelocity * 3m;
+        Assert.Equal("velocity_hot", PredictiveFundingSignalLogic.EvaluateBotGate(
+            0.001m, hot, 0.000001m, 0m, hot,
+            2 * 3600, 8 * 3600, historyWarm: true,
+            PredictiveFundingSignalLogic.DefaultMinVelocity,
+            PredictiveFundingSignalLogic.DefaultMaxVelocity,
+            0m, 30 * 60, 15 * 60, false).Reason);
+
+        Assert.True(PredictiveFundingSignalLogic.EvaluateBotGate(
+            0.001m, hot, 0.000001m, 0m, hot,
+            2 * 3600, 8 * 3600, historyWarm: true,
+            PredictiveFundingSignalLogic.DefaultMinVelocity,
+            maxVelocity: 0m,
+            0m, 30 * 60, 15 * 60, false).ShouldEnter);
+    }
+
+    [Fact]
+    public void WarmPairSelection_PredictiveVelocityRank_WhenOpenAtZero()
+    {
+        var now = new DateTime(2026, 8, 23, 7, 0, 0, DateTimeKind.Utc);
+        var slowNear = BuildWarmRankInput("SLOW", now, minutesToFunding: 20, fundingSpread: 0.5m);
+        slowNear.AbsSpreadVelocity = 0.000001m;
+        var fastFar = BuildWarmRankInput("FAST", now, minutesToFunding: 80, fundingSpread: 0.001m);
+        fastFar.PreferPredictiveGate = true;
+        fastFar.AbsSpreadVelocity = 0.00002m;
+
+        var selection = WarmPairSelectionLogic.Select(
+            new[] { slowNear, fastFar },
+            cap: 1,
+            now,
+            openAtMinutesBeforeFunding: 0);
+
+        Assert.Equal("FAST", selection.Selected[0].Coin);
+    }
+
+    [Fact]
+    public void PredictiveShadow_SeedHistory_ReadsLastWindow()
+    {
+        var store = new PredictiveFundingHistoryStore(TimeSpan.FromMinutes(45), maxSamplesPerKey: 60);
+        string dir = Path.Combine(Path.GetTempPath(), "pred_seed_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        DateTime now = new DateTime(2026, 8, 23, 7, 10, 0, DateTimeKind.Utc);
+        var row = new PredictiveFundingShadowRow
+        {
+            EventUtc = now.AddMinutes(-20),
+            Coin = "HEI",
+            LongExchange = "Predictive tab0",
+            ShortExchange = "Predictive tab1",
+            SecurityName = "HEI",
+            RateLong = 0.0001m,
+            RateShort = 0.0002m,
+            SignalReason = "warmup",
+            GateReason = "warmup"
+        };
+        Assert.True(PredictiveFundingShadowStore.TryAppend(row, dir));
+
+        int added = PredictiveFundingShadowStore.TrySeedHistory(store, dir, now, TimeSpan.FromMinutes(45));
+        Assert.True(added >= 2);
+        Assert.True(store.TryGetRateMinutesAgo(
+            PredictiveFundingHistoryStore.MakeKey("Predictive tab0", "HEI"),
+            now,
+            20,
+            out decimal rateLong));
+        Assert.Equal(0.0001m, rateLong);
+        try
+        {
+            Directory.Delete(dir, true);
+        }
+        catch
+        {
+            // temp
+        }
+    }
+
+    [Fact]
+    public void PredictiveUi_BpToRate_MatchesGateDefaults()
+    {
+        Assert.Equal(
+            PredictiveFundingSignalLogic.DefaultMinVelocity,
+            PredictiveFundingSignalLogic.BpToRate(PredictiveFundingSignalLogic.DefaultMinVelocityBp));
+        Assert.Equal(
+            PredictiveFundingSignalLogic.DefaultMaxVelocity,
+            PredictiveFundingSignalLogic.BpToRate(PredictiveFundingSignalLogic.DefaultMaxVelocityBp));
+        Assert.Equal(
+            PredictiveFundingSignalLogic.DefaultMinVelocityBp,
+            PredictiveFundingSignalLogic.RateToBp(PredictiveFundingSignalLogic.DefaultMinVelocity));
+        Assert.Equal(0m, PredictiveFundingSignalLogic.BpToRate(0m));
     }
 
     [Fact]

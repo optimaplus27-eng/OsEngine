@@ -1364,23 +1364,28 @@ namespace OsEngine.Robots.Arbitrage
                 0,
                 cap - CarryTradeWarmPairResolutionLogic.CountDistinctWarmCoins(openLegPairs));
 
-            var rankInputs = discretionaryEligible.Select(p => new WarmPairRankInput
+            var rankInputs = discretionaryEligible.Select(p =>
             {
-                Coin = p.SecurityName,
-                NextFundingTimeLong = p.NextFundingTimeLong,
-                NextFundingTimeShort = p.NextFundingTimeShort,
-                FundingLong = p.FundingLong,
-                FundingShort = p.FundingShort,
-                HasOpenLegs = false,
-                IsAlreadyWarm = IsPairWarm(p),
-                BothLegsReady = IsLegReady(p.LongExIdx, p.SecurityName) && IsLegReady(p.ShortExIdx, p.SecurityName)
+                var input = new WarmPairRankInput
+                {
+                    Coin = p.SecurityName,
+                    NextFundingTimeLong = p.NextFundingTimeLong,
+                    NextFundingTimeShort = p.NextFundingTimeShort,
+                    FundingLong = p.FundingLong,
+                    FundingShort = p.FundingShort,
+                    HasOpenLegs = false,
+                    IsAlreadyWarm = IsPairWarm(p),
+                    BothLegsReady = IsLegReady(p.LongExIdx, p.SecurityName) && IsLegReady(p.ShortExIdx, p.SecurityName)
+                };
+                _bot.PopulatePredictiveWarmRank(input, p, now);
+                return input;
             }).ToList();
 
             var selection = WarmPairSelectionLogic.Select(
                 rankInputs,
                 discretionaryCap,
                 now,
-                _bot.OpenAtMinutesBeforeFunding.ValueInt);
+                _bot.WarmOpenAtMinutesForCap);
 
             List<CarryTradePair> result = CarryTradeWarmPairResolutionLogic.MergePreservedAndSelectedWarmPairs(
                 eligible,

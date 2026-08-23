@@ -149,6 +149,9 @@ namespace OsEngine.Robots.Arbitrage
         private DateTime _lastPollWorkUtc = DateTime.MinValue;
         private DateTime _lastPollRecoveryUtc = DateTime.MinValue;
         private DateTime _lastPredictiveShadowSampleUtc = DateTime.MinValue;
+        private DateTime _lastPredictiveVelStatsUtc = DateTime.MinValue;
+        private readonly Dictionary<string, string> _lastPredictiveSkipReason =
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         private static readonly TimeSpan PredictiveShadowSampleInterval = TimeSpan.FromMinutes(1);
         private readonly PredictiveFundingHistoryStore _predictiveFundingHistory =
             new PredictiveFundingHistoryStore();
@@ -263,6 +266,19 @@ namespace OsEngine.Robots.Arbitrage
 
         /// <summary>Clock требует settlement в ближайший час; Predictive — нет.</summary>
         internal virtual bool RequiresFundingSettlementInNearestHour => true;
+
+        /// <summary>
+        /// Open At для warm-cap imminent. 0 = без clock-imminent (Predictive: rank по velocity).
+        /// </summary>
+        internal virtual int WarmOpenAtMinutesForCap =>
+            _openAtMinutesBeforeFunding?.ValueInt ?? 5;
+
+        internal virtual PredictiveBotGateParams ResolvePredictiveGateParams() =>
+            PredictiveBotGateParams.Default;
+
+        internal virtual void PopulatePredictiveWarmRank(WarmPairRankInput input, CarryTradePair pair, DateTime nowUtc)
+        {
+        }
 
         /// <summary>Каталог shadow CSV. Predictive пишет в свою папку.</summary>
         internal virtual string PredictiveShadowLogDirectory =>
@@ -501,8 +517,11 @@ namespace OsEngine.Robots.Arbitrage
             _signalsPath = CreateParameter("Signals Path", @"C:\FundingArbitrageSignalsBot\data\signals\current.csv", tab);
             _signalPollIntervalSec = CreateParameter("Signal Poll Interval (sec)", 10, 5, 120, 5, tab);
             _minPnlPercent = CreateParameter("Min PNL % (after fees)", 0.02m, 0.01m, 5m, 0.01m, tab);
-            _maxMinutesBeforeFunding = CreateParameter("Max Minutes Before Funding", 60, 1, 120, 1, tab);
-            _openAtMinutesBeforeFunding = CreateParameter("Open At Minutes Before Funding", 5, 1, 60, 1, tab);
+            if (!UsesPredictiveEntry)
+            {
+                _maxMinutesBeforeFunding = CreateParameter("Max Minutes Before Funding", 60, 1, 120, 1, tab);
+                _openAtMinutesBeforeFunding = CreateParameter("Open At Minutes Before Funding", 5, 1, 60, 1, tab);
+            }
             _fundingLegToleranceMinutes = CreateParameter("Funding Leg Tolerance (min)", 60, 1, 240, 1, tab);
             if (!UsesPnlExit)
             {
@@ -578,15 +597,33 @@ namespace OsEngine.Robots.Arbitrage
             // на десятках инструментов (4 биржи × N) перегружает rate-limited загрузку candle-series,
             // и к окну входа большинство ног «не ready». При лимите капитала бот всё равно открывает
             // 1–2 пары, поэтому держим тёплыми только топ-N (ближайший funding → лучший спред). 0 = все.
-            _maxWarmCoins = CreateParameter("Max Warm Coins (0=all)", 8, 0, 100, 1, openFilters);
+            _maxWarmCoins = CreateParameter(
+                "Max Warm Coins (0=all)",
+                UsesPredictiveEntry ? 24 : 8,
+                0,
+                100,
+                1,
+                openFilters);
             // Трёхтировый прогрев по времени до фандинга (экономия ресурсов/API). Прогреваем
             // (держим подключёнными) только монеты, у которых ближайший settlement наступит в пределах
             // Warm Tier Minutes; остальные — Cold (Disconnect, ждём новый .csv). Внутри warm-тира всё
             // ещё действует кап Max Warm Coins и приоритет hot-монет (ближайший funding). Решение о тире
             // берётся по next_funding_*_time (реальные данные биржи); funding_interval из CSV не нужен.
             // 0 = тиринг выключен (поведение как раньше: только кап по количеству).
-            _warmTierMinutes = CreateParameter("Warm Tier Minutes (0=off)", 120, 0, 1440, 1, openFilters);
-            _maxTabsPerExchange = CreateParameter("Max Tabs Per Exchange (0=off)", 6, 0, 50, 1, openFilters);
+            _warmTierMinutes = CreateParameter(
+                "Warm Tier Minutes (0=off)",
+                UsesPredictiveEntry ? 240 : 120,
+                0,
+                1440,
+                1,
+                openFilters);
+            _maxTabsPerExchange = CreateParameter(
+                "Max Tabs Per Exchange (0=off)",
+                UsesPredictiveEntry ? 12 : 6,
+                0,
+                50,
+                1,
+                openFilters);
             _enableMaxEntryPriceSpreadFilter = CreateParameter("Max Entry Price Spread Filter", false, openFilters);
             _maxEntryPriceSpreadPct = CreateParameter("Max Entry Price Spread %", 1.5m, 0.1m, 20m, 0.1m, openFilters);
             // E→C Phase 0: при блоке Max Entry Price Spread пишем counterfactual (price-orient) в BasisShadow CSV.
@@ -2109,10 +2146,12 @@ namespace OsEngine.Robots.Arbitrage
                     rateShort,
                     nextFunding,
                     PredictiveFundingSignalLogic.ResolvePeriodSeconds(periodHours),
-                    now));
+                    now,
+                    ResolvePredictiveGateParams()));
             }
 
             _predictiveFundingHistory.PruneKeysNotIn(keepKeys);
+            MaybeLogPredictiveVelocityHourly(now, rows);
 
             if (rows.Count == 0)
             {
@@ -2126,6 +2165,49 @@ namespace OsEngine.Robots.Arbitrage
                     $"📈 Predictive shadow: {written} rows → {PredictiveShadowLogDirectory}",
                     LogMessageType.System);
             }
+        }
+
+        private void MaybeLogPredictiveVelocityHourly(
+            DateTime nowUtc,
+            List<PredictiveFundingShadowRow> rows)
+        {
+            if (!UsesPredictiveEntry || rows == null || rows.Count == 0)
+            {
+                return;
+            }
+
+            if (_lastPredictiveVelStatsUtc.Year > 1970 &&
+                (nowUtc - _lastPredictiveVelStatsUtc) < TimeSpan.FromHours(1))
+            {
+                return;
+            }
+
+            var absVel = new List<decimal>(rows.Count);
+            int gateOk = 0;
+            for (int i = 0; i < rows.Count; i++)
+            {
+                if (!string.Equals(rows[i].GateReason, "warmup", StringComparison.Ordinal))
+                {
+                    absVel.Add(Math.Abs(rows[i].SpreadVelocity));
+                }
+
+                if (rows[i].GateEnter)
+                {
+                    gateOk++;
+                }
+            }
+
+            _lastPredictiveVelStatsUtc = nowUtc;
+            if (!PredictiveFundingSignalLogic.TryAbsVelocityPercentiles(absVel, out decimal p50, out decimal p90))
+            {
+                return;
+            }
+
+            SendBotLog(
+                $"📐 Predictive |vel| 15m p50={PredictiveFundingSignalLogic.RateToBp(p50):0.###} " +
+                $"p90={PredictiveFundingSignalLogic.RateToBp(p90):0.###} bp " +
+                $"(n={absVel.Count}, gate_ok={gateOk}/{rows.Count})",
+                LogMessageType.System);
         }
 
         #endregion
@@ -2232,6 +2314,46 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             LogFundingWindowDiagnostics(now, inWindowCoins, openedCoins, skippedReasons);
+            PrunePredictiveSkipReasons(inWindowCoins);
+        }
+
+        private bool ShouldLogPredictiveSkip(string coin, string reason)
+        {
+            if (!UsesPredictiveEntry)
+            {
+                return LogThrottlePassed(_lastEntryWaitLog, coin);
+            }
+
+            if (_lastPredictiveSkipReason.TryGetValue(coin, out string prev) &&
+                string.Equals(prev, reason, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            _lastPredictiveSkipReason[coin] = reason ?? string.Empty;
+            return true;
+        }
+
+        private void PrunePredictiveSkipReasons(HashSet<string> keepCoins)
+        {
+            if (!UsesPredictiveEntry || _lastPredictiveSkipReason.Count == 0)
+            {
+                return;
+            }
+
+            var stale = new List<string>();
+            foreach (string key in _lastPredictiveSkipReason.Keys)
+            {
+                if (keepCoins == null || !keepCoins.Contains(key))
+                {
+                    stale.Add(key);
+                }
+            }
+
+            for (int i = 0; i < stale.Count; i++)
+            {
+                _lastPredictiveSkipReason.Remove(stale[i]);
+            }
         }
 
         private HashSet<string> GetBookRejectedCoinsForSettlement(DateTime settlementUtc)
@@ -2277,8 +2399,8 @@ namespace OsEngine.Robots.Arbitrage
             skipReason = null;
             return FundingTimingLogic.ShouldOpenBeforeFunding(
                 minutesToNearestFunding,
-                _maxMinutesBeforeFunding.ValueInt,
-                _openAtMinutesBeforeFunding.ValueInt,
+                _maxMinutesBeforeFunding?.ValueInt ?? 60,
+                _openAtMinutesBeforeFunding?.ValueInt ?? 5,
                 pairAlreadyOpened: false);
         }
 
@@ -2290,7 +2412,7 @@ namespace OsEngine.Robots.Arbitrage
         {
             return
                 $"⏰ {nowUtc:HH:mm} UTC — settlement {targetFundingUtc:HH:mm} UTC, " +
-                $"окно {_openAtMinutesBeforeFunding.ValueInt}–{_maxMinutesBeforeFunding.ValueInt} мин; " +
+                $"окно {_openAtMinutesBeforeFunding?.ValueInt ?? 5}–{_maxMinutesBeforeFunding?.ValueInt ?? 60} мин; " +
                 $"batch {batchCount} пар ({coins})";
         }
 
@@ -2418,7 +2540,7 @@ namespace OsEngine.Robots.Arbitrage
                 {
                     skippedReasons[coin] = gateReason;
                     inWindowCoins.Add(coin);
-                    if (ShouldLogDebug && LogThrottlePassed(_lastEntryWaitLog, coin))
+                    if (ShouldLogDebug && ShouldLogPredictiveSkip(coin, gateReason))
                     {
                         SendBotLog($"⛔ {coin}: вход заблокирован — {gateReason}", LogMessageType.System);
                     }
@@ -2689,6 +2811,7 @@ namespace OsEngine.Robots.Arbitrage
             _shared.StaleWaitingFundingSinceUtc = DateTime.MinValue;
             _shared.TradePairs.Clear();
             _lastEntryWaitLog.Clear();
+            _lastPredictiveSkipReason.Clear();
             _lastFundingWindowAttemptLog.Clear();
             _lastCloseIncompleteLog.Clear();
             _lastCloseDeadlineLog.Clear();
@@ -3246,7 +3369,8 @@ namespace OsEngine.Robots.Arbitrage
                 _shared.ConnectedTabs.Clear();
                 Connections.ClearFundingCaches();
                 _lastEntryWaitLog.Clear();
-            _lastFundingWindowAttemptLog.Clear();
+                _lastPredictiveSkipReason.Clear();
+                _lastFundingWindowAttemptLog.Clear();
                 _lastCloseIncompleteLog.Clear();
                 _lastCloseDeadlineLog.Clear();
                 _coinLastCloseUtc.Clear();

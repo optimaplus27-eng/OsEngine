@@ -171,24 +171,26 @@ namespace OsEngine.Robots.Arbitrage
                 "Схема: Predictive Paper + PricePNL Live, или наоборот.");
             Hint("Paper Trading",
                 "Predictive по умолчанию Paper. Live — только если PricePNL не Live.");
-            Hint("Max Minutes Before Funding",
-                "Clock PricePNL. У Predictive вход не по этому окну.");
-            Hint("Open At Minutes Before Funding",
-                "Clock PricePNL. У Predictive вход не по этому окну.");
-            Hint("Min Velocity (15m)",
-                "Минимальный разгон спреда funding за 15 мин. Ниже — velocity_low.");
-            Hint("Max Velocity (15m)",
-                "Верх разгона: выше — «уже пик» (velocity_hot).");
-            Hint("Min Acceleration",
-                "Δvelocity за 15 мин. Ниже порога — accel_neg.");
+            Hint("Max Warm Coins (0=all)",
+                "Predictive paper: 24 (PricePNL Live уже 50). Rank по velocity, не clock-imminent.");
+            Hint("Warm Tier Minutes (0=off)",
+                "Predictive: 240 мин. Нужны буфер 15м + kill −30м, иначе velocity не успеет.");
+            Hint("Max Tabs Per Exchange (0=off)",
+                "Predictive: 12, как у PricePNL. 6 вкладок режут те же монеты, что смотрит Live.");
+            Hint("Min Velocity (bp/15m)",
+                "Минимальный разгон спреда funding за 15 мин, в bp (1 bp = 0.01%). Default 0.05. Ниже — velocity_low.");
+            Hint("Max Velocity (bp/15m)",
+                "Верх разгона в bp/15м. 0 = выкл (не резать velocity_hot). Default 0.50.");
+            Hint("Min Accel (bp/15m)",
+                "Δvelocity за 15 мин, в bp. Ниже порога — accel_neg. Default 0.");
             Hint("Kill Zone Before (min)",
                 "Не входить за N минут до funding tick.");
             Hint("Kill Zone After (min)",
                 "Не входить N минут после tick.");
-            Hint("Require Cross-Ex Δvelocity",
+            Hint("Require Cross-Ex Div Velocity",
                 "AND: velocity short > velocity long (дивергенция формируется). Default Off.");
             Hint("Predictive Shadow Log",
-                "1×/мин active пар → Engine/Log/PredictiveBotShadow. Нужен для warm-up буфера.");
+                "1×/мин active пар → Engine/Log/PredictiveBotShadow. Только лог, не буфер warm-up.");
         }
     }
 }
