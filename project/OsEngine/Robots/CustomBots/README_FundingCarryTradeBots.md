@@ -13,7 +13,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.12`, **Executor PNL `v1.3.145`** (CarryTradeCore `v1.6.157`), **Predictive `v0.1.5`** (paper XOR live), **BasisSpread `v1.0.7`**, FundingSignals `v1.3.3`, **Smart Money Scanner `v1.4.7` / Executor `v1.9.2`**, **PumpDump Scanner `v0.4.7`**, **ManagerBot `v1.0.8`**. MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.12`, **Executor PNL `v1.3.146`** (CarryTradeCore `v1.6.158`), **Predictive `v0.1.5`** (paper XOR live), **BasisSpread `v1.0.7`**, FundingSignals `v1.3.3`, **Smart Money Scanner `v1.4.7` / Executor `v1.9.2`**, **PumpDump Scanner `v0.4.7`**, **ManagerBot `v1.0.8`**. MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -843,6 +843,19 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 **Journal:** `PositionController.Activate` без lock — `InvalidOperationException` (Task.Start дважды) при старте многих вкладок. Lock как у `Log.Activate`; snapshot списка в watcher.
 
 > **Память (finalize):** чисто. `_lastPredictiveSkipReason` prune keep-set + Clear DeleteBot/cycle; ring Core; seed/hour/ToArray эфемерны; без новых таймеров.
+
+### Carry v1.6.158 / PNL v1.3.146 (2026-08-24) — BICO opening-rollback leftover
+
+**Инцидент 24.08 11:58 UTC:** PricePNL `EXECUTE BICO` long Bybit #3175 + short OKX #3176. Short partial 7447 vs long 9646 (grace 15 с истек). Rollback закрыл short (`CarryTradeVolumeMismatchRollback`, −0.37 USDT); long остался. Bybit Disconnect в 11:59:06; poll NRE `TabMayHaveOpenPositions`. Integrity suppress hedge: short Done ботом. Opening flags сброшены → residual sweep остановился. Settlement `PNL_funding≥0 → держим` naked long.
+
+**Fix:**
+1. `ShouldSuppressSurvivorHedge` — не suppress по Done пропавшей ноги; только Closing выжившей / `ClosingSinceUtc`.
+2. `NeedsRollbackResidualSweep` — sweep после `ClearOpeningInProgressFlagsOnly`.
+3. PNL `ShouldCloseRollbackResidual` — не HOLD остаток rollback.
+4. Partial-fill grace 15→60 с.
+5. `TabMayHaveOpenPositions` — один snapshot `PositionsAll`, catch любой Exception.
+
+> **Память (finalize):** чисто. Нет новых Dictionary/List-полей, CTS, timer, event-подписок. `NeedsRollbackResidualSweep` / `ShouldCloseRollbackResidual` — stateless. `TabMayHaveOpenPositions` — локальный snapshot `PositionsAll`, не кэш. `MonitorOpeningInProgress` — per-tick `ToList` по существующему `TradePairs`, не удерживается. **Проверка памяти: чисто.**
 
 ### Carry v1.6.157 / Predictive v0.1.4 (2026-08-23) — warm/gate после 0 open
 

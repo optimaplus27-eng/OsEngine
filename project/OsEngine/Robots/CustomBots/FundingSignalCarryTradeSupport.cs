@@ -20,7 +20,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.157";
+        public const string Version = "1.6.158";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -47,7 +47,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.145";
+        public const string Version = "1.3.146";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -6947,8 +6947,10 @@ namespace OsEngine.Robots.Arbitrage
         }
 
         /// <summary>
-        /// Не hedge-ить выжившую ногу, если пропавшая закрыта ботом (CarryTradeClose/Rollback)
-        /// или пара уже в штатном закрытии (TryClosePair / ClosingSinceUtc).
+        /// Не hedge-ить выжившую ногу, пока её уже закрывает бот (Closing) или идёт
+        /// штатный TryClosePair (ClosingSinceUtc). Пропавшая нога Done (rollback/close)
+        /// сама по себе не suppress: иначе остаток opening-rollback (BICO 24.08 —
+        /// short закрыт, long остался) никогда не хеджируется.
         /// </summary>
         public static bool ShouldSuppressSurvivorHedge(
             IntegrityAction action,
@@ -6973,10 +6975,10 @@ namespace OsEngine.Robots.Arbitrage
 
             if (action == IntegrityAction.CloseShortSurvivor)
             {
-                return journal.LongDoneBotClosed || journal.ShortClosingBotInitiated;
+                return journal.ShortClosingBotInitiated;
             }
 
-            return journal.ShortDoneBotClosed || journal.LongClosingBotInitiated;
+            return journal.LongClosingBotInitiated;
         }
 
         /// <summary>
@@ -8131,6 +8133,15 @@ namespace OsEngine.Robots.Arbitrage
 
         public static bool ShouldRollbackOnOpeningTimeout(CarryTradePair pair, DateTime nowUtc) =>
             IsOpeningInProgress(pair) && IsTimedOut(pair, nowUtc);
+
+        /// <summary>
+        /// После ClearOpeningInProgressFlagsOnly rollback может оставить живую ногу
+        /// (BICO 24.08: short Done, long Open). Sweep должен продолжаться.
+        /// </summary>
+        public static bool NeedsRollbackResidualSweep(CarryTradePair pair)
+        {
+            return pair != null && pair.OpenRollbackAttemptedUtc != DateTime.MinValue;
+        }
     }
 
     /// <summary>
@@ -8138,7 +8149,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class CarryTradeOpeningConfirmLogic
     {
-        public static readonly TimeSpan PartialFillGracePeriod = TimeSpan.FromSeconds(15);
+        public static readonly TimeSpan PartialFillGracePeriod = TimeSpan.FromSeconds(60);
 
         public enum ConfirmStatus
         {
@@ -8268,6 +8279,23 @@ namespace OsEngine.Robots.Arbitrage
 
         public static string ResolveCloseSignal(bool volumeMismatch) =>
             volumeMismatch ? VolumeMismatchCloseSignal : OpeningTimeoutCloseSignal;
+
+        /// <summary>
+        /// Opening-rollback не добил ногу: PNL HOLD не должен держать сироту.
+        /// </summary>
+        public static bool ShouldCloseRollbackResidual(
+            DateTime openRollbackAttemptedUtc,
+            int posLong,
+            int posShort,
+            bool hasOpenPosition)
+        {
+            if (openRollbackAttemptedUtc == DateTime.MinValue)
+            {
+                return false;
+            }
+
+            return hasOpenPosition || posLong > 0 || posShort > 0;
+        }
 
         public static bool IsActiveOpenOrderState(int orderStateCode) =>
             orderStateCode == OrderStateActive

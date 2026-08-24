@@ -31,7 +31,7 @@ Smart Money / PumpDump — свои CSV и свои rules, не смешиват
 - OsEngine rate: `FromOsEngineValue(v) = v / 100`. `SpreadFund = fundingShort − fundingLong` по **live** `tab.Funding`. Min PNL % после fees default **0.02**.
 - PNL bot: HOLD → ARMED → close по `PNL_trading` / `:50` UTC. После hold сдвигать `TargetFundingUtc`. Funding ledger — **модель**, не факт биржи.
 - Мутации `TradePairs` / fingerprint / open-state — `lock (_bot.Sync)`. Open: **long first**, rollback short. `UniqueComment`: `COIN_yyyyMMdd_HHmmssfff_SEQ`. Opening timeout **120s**.
-- Hedge только если нога исчезла из **journal**, не по `IsConnected`. Disconnect ≠ hedge.
+- Hedge только если нога исчезла из **journal**, не по `IsConnected`. Disconnect ≠ hedge. **Не** suppress hedge только потому что пропавшая нога `CarryTrade*` Done — выжившая Open = сирота (BICO 24.08). Opening rollback residual sweep после `ClearOpeningInProgressFlagsOnly`. Partial-fill grace **60s**.
 - Screener: on-demand `EnsureCoinProvisioned`, без Select All. Safe trim при open/unowned — **без** `TryReLoadTabs`.
 - `SharedTradableInstrumentsRegistry` / `MarketDataHub` — общие на процесс; **не** Clear в `DeleteBot`.
 - Hub L/S: fresh TTL **300с**; Bitget/OKX при 429 — last-good до **15 мин** (`TryGetAllowStale`). `Set(≤0)` no-op. Prune cutoff ≥ stale TTL; cap 20000.
@@ -67,6 +67,7 @@ Smart Money / PumpDump — свои CSV и свои rules, не смешиват
 - SoftWake / Exchange health с `forceWake:true` на OKX → ReconnectHard storm → remote WS close → fake `channel:trade … doesn't exist` (в т.ч. BTC). Unsubscribe channel должен быть `trades` (как subscribe).
 - Screener refresh / tab `Delete` параллельно с Subscribe → NRE в `CandleSeries` ctor (`CandleSeriesRealization == null`). Guard в `StartThisSecurity`, не Error-шторм.
 - Включать predictive trade gate / Dual по «Pred spread > Clock» или сырому edge IC (persistence). Phase 0 = CSV observe; gate только после fair settle-lift >0 и conf/residual IC.
+- Suppress hedge только потому что пропавшая нога `CarryTrade*` Done, а выжившая ещё Open (BICO 24.08 naked long Bybit). Residual sweep не останавливать после `ClearOpeningInProgressFlagsOnly`.
 - Слать `CloseAtMarket` / `CloseAtLimit` при `tab.IsConnected==false` (спам «нет подключения», пара зависает в close). Ждать reconnect, ордер не слать.
 - Flatten residual через `BuyAtMarket`/`SellAtMarket` на hedge (инцидент 16.08: close short = open long, оба слота на одной бирже). Только Close/reduceOnly по фактическому слоту.
 - Flatten leftover `CarryTradeExchangeResidualFlatten` / dual non-carry Buy+Sell вне UniqueComment-pin: OnlyClose гасит `EventsIsOn`, sweep не вызывается. Не расширять `IsCarryTradeOpenSignal` (recovery склеит монеты). Pin + `SweepEmergencySameExchangeResiduals`, без recovery-пары. `CloseAtMarket` при `PositionsOnBoard`=0 — фейковый journal (Opening+Fail); удалять локально, ордер не слать.

@@ -582,16 +582,14 @@ namespace OsEngine.Robots.Arbitrage
 
         private static bool TabMayHaveOpenPositions(BotTabSimple tab)
         {
-            if (tab?.PositionsAll == null)
-            {
-                return false;
-            }
-
             try
             {
-                return tab.PositionsAll.Count > 0;
+                // PositionsAll getter may return null (Journal.AllPosition catch)
+                // or NRE on a second call if the journal is mid-rebuild (BICO 24.08 poll).
+                List<Position> all = tab?.PositionsAll;
+                return all != null && all.Count > 0;
             }
-            catch (InvalidOperationException)
+            catch (Exception)
             {
                 return false;
             }

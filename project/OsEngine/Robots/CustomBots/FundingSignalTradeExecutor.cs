@@ -747,7 +747,8 @@ namespace OsEngine.Robots.Arbitrage
         }
 
         /// <summary>
-        /// Poll: подтвердить in-flight open или откатить по таймауту (120 с).
+        /// Poll: подтвердить in-flight open, откатить по таймауту (120 с),
+        /// добить residual после ClearOpeningInProgressFlagsOnly.
         /// </summary>
         public void MonitorOpeningInProgress()
         {
@@ -761,7 +762,8 @@ namespace OsEngine.Robots.Arbitrage
             lock (_bot.Sync)
             {
                 pending = _shared.TradePairs
-                    .Where(CarryTradeOpeningInProgressLogic.IsOpeningInProgress)
+                    .Where(p => CarryTradeOpeningInProgressLogic.IsOpeningInProgress(p)
+                        || CarryTradeOpeningInProgressLogic.NeedsRollbackResidualSweep(p))
                     .ToList();
             }
 
@@ -771,6 +773,13 @@ namespace OsEngine.Robots.Arbitrage
                 {
                     if (!CarryTradeOpeningInProgressLogic.IsOpeningInProgress(pair))
                     {
+                        if (CarryTradeOpeningInProgressLogic.NeedsRollbackResidualSweep(pair))
+                        {
+                            TryCompleteOpeningRollbackCleanup(pair, volumeMismatch: true);
+                            _bot.Ui.UpdatePairsTable();
+                            _bot.SavePairsTable();
+                        }
+
                         continue;
                     }
 

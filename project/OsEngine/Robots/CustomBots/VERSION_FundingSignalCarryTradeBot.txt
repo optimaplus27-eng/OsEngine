@@ -1,9 +1,10 @@
 FundingSignalCarryTradeBot (CarryTradeCore)
-Version: 1.6.157
+Version: 1.6.158
 Platform: OsEngine 2.0.1.8
-Date: 2026-08-23
+Date: 2026-08-24
 
 Base bot: FundingSignalCarryTradeBot
+Changes: v1.6.158 — BICO orphan 24.08: hedge не suppress по Done bot-close пропавшей ноги; rollback residual sweep после ClearOpeningInProgressFlagsOnly; partial-fill grace 15→60s; TabMayHaveOpenPositions NRE-safe. [Проверка памяти (finalize): чисто — без новых коллекций/таймеров/подписок; stateless helpers; per-tick ToList не удерживается.]
 Changes: v1.6.157 — Predictive warm: null-safe Open At; cap rank `PreferPredictiveGate`/`AbsSpreadVelocity`; shadow `gate_reason` + seed history; skip-log только смена причины. Clock PricePNL imminent без изменений. [Проверка памяти: +1 Dictionary skip-reason (prune keep-set, Clear DeleteBot); seed/hour list эфемерны.]
 Changes: v1.6.156 — virtual open hook (`IsPairEligibleForOpen`, `UsesPnlExit`, `UsesPredictiveEntry`, `RequiresFundingSettlementInNearestHour`) для sibling Predictive; clock PricePNL без изменений. [Проверка памяти: чисто — без новых коллекций/таймеров.]
 Changes: v1.6.155 — ScreenerJournalArchive restore: SetNewPosition не кладёт Done/OpeningFail в OpenPositions (Active ghost COTI #863); после restore — NeedToUpdateStatePositions. [Проверка памяти: чисто — без новых коллекций/таймеров/подписок; reuse существующих _openPositions/_close*Changed. Finalize: утечек нет.]

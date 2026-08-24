@@ -236,6 +236,21 @@ namespace OsEngine.Robots.Arbitrage
         {
             reason = string.Empty;
 
+            if (CarryTradeOpeningRollbackLogic.ShouldCloseRollbackResidual(
+                    pair.OpenRollbackAttemptedUtc,
+                    pair.PosLong,
+                    pair.PosShort,
+                    pair.HasOpenPosition))
+            {
+                reason = "opening rollback residual";
+                SendBotLog(
+                    $"🛑 {pair.SecurityName}: форс-закрытие остатка opening-rollback " +
+                    $"(long#{pair.PosLong} short#{pair.PosShort})",
+                    LogMessageType.System);
+                pair.FundingOpenWindowMissed = true;
+                return true;
+            }
+
             if (CarryTradeRecoveryCloseLogic.ShouldForceCloseSingleLeg(
                     pair.IsRecoveryOnly,
                     pair.PosLong,

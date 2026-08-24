@@ -18,14 +18,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.157", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.158", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.144", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.146", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -5277,7 +5277,8 @@ public class FundingSignalCarryTradeSupportTests
             LongDoneBotClosed = true
         };
 
-        Assert.True(CarryTradeLegIntegrityLogic.ShouldSuppressSurvivorHedge(
+        // Missing leg Done by bot is not enough — survivor still Open must be hedged (BICO 24.08).
+        Assert.False(CarryTradeLegIntegrityLogic.ShouldSuppressSurvivorHedge(
             CarryTradeLegIntegrityLogic.IntegrityAction.CloseShortSurvivor,
             pairCloseInProgress: false,
             journal));
@@ -5314,6 +5315,46 @@ public class FundingSignalCarryTradeSupportTests
             CarryTradeLegIntegrityLogic.IntegrityAction.ClearBothGone,
             pairCloseInProgress: true,
             journal));
+    }
+
+    [Fact]
+    public void LegIntegrity_ShouldNotSuppressHedge_WhenRollbackLeftSurvivorOpen()
+    {
+        var journal = new CarryTradeLegIntegrityLogic.PairLegJournalSnapshot
+        {
+            ShortDoneBotClosed = true
+        };
+
+        Assert.False(CarryTradeLegIntegrityLogic.ShouldSuppressSurvivorHedge(
+            CarryTradeLegIntegrityLogic.IntegrityAction.CloseLongSurvivor,
+            pairCloseInProgress: false,
+            journal));
+    }
+
+    [Fact]
+    public void OpeningRollback_NeedsResidualSweep_AfterFlagsCleared()
+    {
+        var pair = new CarryTradePair
+        {
+            OpenRollbackAttemptedUtc = new DateTime(2026, 8, 24, 11, 59, 17, DateTimeKind.Utc),
+            OpenInProgressUtc = DateTime.MinValue,
+            HasOpenPosition = false,
+            PosLong = 3175,
+            PosShort = 3176
+        };
+
+        Assert.False(CarryTradeOpeningInProgressLogic.IsOpeningInProgress(pair));
+        Assert.True(CarryTradeOpeningInProgressLogic.NeedsRollbackResidualSweep(pair));
+        Assert.True(CarryTradeOpeningRollbackLogic.ShouldCloseRollbackResidual(
+            pair.OpenRollbackAttemptedUtc,
+            pair.PosLong,
+            pair.PosShort,
+            pair.HasOpenPosition));
+        Assert.False(CarryTradeOpeningRollbackLogic.ShouldCloseRollbackResidual(
+            DateTime.MinValue,
+            posLong: 3175,
+            posShort: 0,
+            hasOpenPosition: true));
     }
 
     [Fact]
