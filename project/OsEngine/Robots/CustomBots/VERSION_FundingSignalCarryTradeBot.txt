@@ -1,9 +1,10 @@
 FundingSignalCarryTradeBot (CarryTradeCore)
-Version: 1.6.158
+Version: 1.6.159
 Platform: OsEngine 2.0.1.8
-Date: 2026-08-24
+Date: 2026-08-25
 
 Base bot: FundingSignalCarryTradeBot
+Changes: v1.6.159 — NextFundingTime: observe later past slot (CSV 08:00 бьёт кэш 04:00); roll-forward 1/4/8h если слот просрочен ≤60м (не CSV 480); warm-tier grace 20м после :00 пока нет будущего слота. Лог «просрочен HH:mm» vs «нет». [Проверка памяти (finalize): чисто — stateless helpers; без новых коллекций/таймеров/подписок.]
 Changes: v1.6.158 — BICO orphan 24.08: hedge не suppress по Done bot-close пропавшей ноги; rollback residual sweep после ClearOpeningInProgressFlagsOnly; partial-fill grace 15→60s; TabMayHaveOpenPositions NRE-safe. [Проверка памяти (finalize): чисто — без новых коллекций/таймеров/подписок; stateless helpers; per-tick ToList не удерживается.]
 Changes: v1.6.157 — Predictive warm: null-safe Open At; cap rank `PreferPredictiveGate`/`AbsSpreadVelocity`; shadow `gate_reason` + seed history; skip-log только смена причины. Clock PricePNL imminent без изменений. [Проверка памяти: +1 Dictionary skip-reason (prune keep-set, Clear DeleteBot); seed/hour list эфемерны.]
 Changes: v1.6.156 — virtual open hook (`IsPairEligibleForOpen`, `UsesPnlExit`, `UsesPredictiveEntry`, `RequiresFundingSettlementInNearestHour`) для sibling Predictive; clock PricePNL без изменений. [Проверка памяти: чисто — без новых коллекций/таймеров.]

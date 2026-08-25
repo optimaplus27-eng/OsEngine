@@ -174,7 +174,7 @@ namespace OsEngine.Robots.Arbitrage
             Hint("Max Warm Coins (0=all)",
                 "Predictive paper: 24 (PricePNL Live уже 50). Rank по velocity, не clock-imminent.");
             Hint("Warm Tier Minutes (0=off)",
-                "Predictive: 240 мин. Нужны буфер 15м + kill −30м, иначе velocity не успеет.");
+                "Predictive: 480 мин (полный 8h цикл). Нужны буфер 15м + kill −30м, иначе velocity не успеет.");
             Hint("Max Tabs Per Exchange (0=off)",
                 "Predictive: 12, как у PricePNL. 6 вкладок режут те же монеты, что смотрит Live.");
             Hint("Min Velocity (bp/15m)",

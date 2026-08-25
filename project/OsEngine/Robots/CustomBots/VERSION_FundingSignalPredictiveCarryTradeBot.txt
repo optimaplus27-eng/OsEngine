@@ -1,10 +1,11 @@
 FundingSignalPredictiveCarryTradeBot (Predictive)
-Version: 0.1.5
+Version: 0.1.6
 Platform: OsEngine 2.0.1.8
-Date: 2026-08-23
+Date: 2026-08-25
 
-Base bot: FundingSignalCarryTradePNLBot v1.3.146 (CarryTradeCore v1.6.158)
+Base bot: FundingSignalCarryTradePNLBot v1.3.146 (CarryTradeCore v1.6.159)
 
+Changes: v0.1.6 — Warm Tier ctor 240→480 (8h монеты не Cold в щели после settlement). Core roll-forward NextFundingTime + grace 20м. [Проверка памяти (finalize): чисто — без новых коллекций/таймеров; bump параметра Warm Tier.]
 Changes: v0.1.5 — Warm Tier ctor 120→240; Journal `PositionController.Activate` lock (гонка Task.Start при старте многих вкладок). [Проверка памяти (finalize): чисто — +1 Dictionary `_lastPredictiveSkipReason` prune keep-set + Clear DeleteBot/cycle; ring Core max 60/ключ; seed/hour/ToArray эфемерны; без новых таймеров/подписок.]
 Changes: v0.1.4 — warm rank по velocity (clock-imminent Off); gate warm 15м; seed ring из PredictiveBotShadow; Max Velocity 0=off; cap 24; ⛔ только смена причины; hourly |vel| p50/p90. Порог 0.05 не трогали. [Проверка памяти: reuse Core skip-dict + ring; seed file-only.]
 Changes: v0.1.3 — UI: velocity/accel в bp/15m (0.05–0.50, не 0.000005); clock Max/Open At Minutes скрыт (вход не по 5–60м); checkbox ASCII `Require Cross-Ex Div Velocity`; one-shot warm 8→50 / tabs 6→12 / tier 120→240 как у PricePNL. Пороги те же. [Проверка памяти: без новых коллекций.]

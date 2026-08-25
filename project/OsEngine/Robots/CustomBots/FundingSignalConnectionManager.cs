@@ -1413,8 +1413,9 @@ namespace OsEngine.Robots.Arbitrage
         // Трёхтировый прогрев по времени до фандинга. Оставляем монеты, у которых ближайший settlement
         // наступит в пределах Warm Tier Minutes (Warm/Hot), и пары с открытыми ногами (всегда). Остальные
         // — Cold: не прогреваем (Disconnect через EnforceSelectiveConnection), ждём новый .csv. Решение
-        // берётся по NextFundingTime* (из CSV-сидов next_funding_*_time + live tab.Funding) — без
-        // ненадёжного funding_interval из CSV. WarmTierMinutes=0 → тиринг выключен, возвращаем как есть.
+        // берётся по NextFundingTime* (CSV + live tab.Funding + roll-forward 1/4/8h с кэша вкладки;
+        // не CSV funding_interval). Grace 20м после :00, если будущего слота ещё нет.
+        // WarmTierMinutes=0 → тиринг выключен, возвращаем как есть.
         private List<CarryTradePair> FilterByWarmTier(List<CarryTradePair> pairs, DateTime now)
         {
             int warmTier = _bot.WarmTierMinutes.ValueInt;
@@ -1433,8 +1434,14 @@ namespace OsEngine.Robots.Arbitrage
                     continue;
                 }
 
+                RefreshPairFundingTimes(pair);
+
                 if (FundingTimingLogic.IsWithinWarmTier(
-                        now, pair.NextFundingTimeLong, pair.NextFundingTimeShort, warmTier))
+                        now,
+                        pair.NextFundingTimeLong,
+                        pair.NextFundingTimeShort,
+                        warmTier,
+                        CarryTradeFundingTimeLogic.PostSettlementWarmGraceMinutes))
                 {
                     eligible.Add(pair);
                 }
@@ -3211,7 +3218,11 @@ namespace OsEngine.Robots.Arbitrage
                 cache.CurrentValue = rate;
             }
 
-            CarryTradeFundingTimeLogic.TryApplyNextFundingTime(ref cache.NextFundingTime, nextFundingUtc, DateTime.UtcNow);
+            CarryTradeFundingTimeLogic.TryObserveFundingTime(ref cache.NextFundingTime, nextFundingUtc, DateTime.UtcNow);
+            CarryTradeFundingTimeLogic.TryRollForwardExpiredFundingTime(
+                ref cache.NextFundingTime,
+                cache.FundingIntervalHours,
+                DateTime.UtcNow);
             cache.TimeUpdate = DateTime.UtcNow;
         }
 
@@ -3222,23 +3233,49 @@ namespace OsEngine.Robots.Arbitrage
                 return;
             }
 
-            if (_shared.FundingCaches[pair.LongExIdx].TryGetValue(coin, out var longFunding) &&
-                CarryTradeFundingTimeLogic.IsKnownFundingTime(longFunding.NextFundingTime))
+            DateTime now = DateTime.UtcNow;
+            RefreshLegFundingTime(pair, coin, pair.LongExIdx, isLong: true, now);
+            RefreshLegFundingTime(pair, coin, pair.ShortExIdx, isLong: false, now);
+        }
+
+        private void RefreshLegFundingTime(CarryTradePair pair, string coin, int exIdx, bool isLong, DateTime nowUtc)
+        {
+            if (exIdx < 0 || exIdx >= _shared.FundingCaches.Count)
             {
-                pair.NextFundingTimeLong = longFunding.NextFundingTime.ToUniversalTime();
-                if (longFunding.CurrentValue != 0)
-                {
-                    pair.FundingLong = longFunding.CurrentValue;
-                }
+                return;
             }
 
-            if (_shared.FundingCaches[pair.ShortExIdx].TryGetValue(coin, out var shortFunding) &&
-                CarryTradeFundingTimeLogic.IsKnownFundingTime(shortFunding.NextFundingTime))
+            if (!_shared.FundingCaches[exIdx].TryGetValue(coin, out var cache))
             {
-                pair.NextFundingTimeShort = shortFunding.NextFundingTime.ToUniversalTime();
-                if (shortFunding.CurrentValue != 0)
+                return;
+            }
+
+            DateTime observed = isLong ? pair.NextFundingTimeLong : pair.NextFundingTimeShort;
+            CarryTradeFundingTimeLogic.TryObserveFundingTime(ref observed, cache.NextFundingTime, nowUtc);
+            CarryTradeFundingTimeLogic.TryObserveFundingTime(
+                ref observed,
+                isLong ? pair.NextFundingTimeLong : pair.NextFundingTimeShort,
+                nowUtc);
+            CarryTradeFundingTimeLogic.TryRollForwardExpiredFundingTime(
+                ref observed,
+                cache.FundingIntervalHours,
+                nowUtc);
+
+            cache.NextFundingTime = observed;
+            if (isLong)
+            {
+                pair.NextFundingTimeLong = observed;
+                if (cache.CurrentValue != 0)
                 {
-                    pair.FundingShort = shortFunding.CurrentValue;
+                    pair.FundingLong = cache.CurrentValue;
+                }
+            }
+            else
+            {
+                pair.NextFundingTimeShort = observed;
+                if (cache.CurrentValue != 0)
+                {
+                    pair.FundingShort = cache.CurrentValue;
                 }
             }
         }
@@ -3307,9 +3344,15 @@ namespace OsEngine.Robots.Arbitrage
 
             if (!longOk && !shortOk)
             {
-                message =
-                    $"нет точного NextFundingTime (long {FormatFundingTime(pair.LongExName, pair.NextFundingTimeLong)}, " +
-                    $"short {FormatFundingTime(pair.ShortExName, pair.NextFundingTimeShort)})";
+                bool anyKnown =
+                    CarryTradeFundingTimeLogic.IsKnownFundingTime(pair.NextFundingTimeLong) ||
+                    CarryTradeFundingTimeLogic.IsKnownFundingTime(pair.NextFundingTimeShort);
+                string body =
+                    $"long {FormatFundingTime(pair.LongExName, pair.NextFundingTimeLong, now)}, " +
+                    $"short {FormatFundingTime(pair.ShortExName, pair.NextFundingTimeShort, now)}";
+                message = anyKnown
+                    ? $"NextFundingTime просрочен ({body})"
+                    : $"нет точного NextFundingTime ({body})";
                 return false;
             }
 
@@ -3330,14 +3373,20 @@ namespace OsEngine.Robots.Arbitrage
             return true;
         }
 
-        private static string FormatFundingTime(string exchange, DateTime utc)
+        private static string FormatFundingTime(string exchange, DateTime utc, DateTime nowUtc)
         {
             if (!CarryTradeFundingTimeLogic.IsKnownFundingTime(utc))
             {
                 return $"{exchange}:нет";
             }
 
-            return $"{exchange}:{utc.ToUniversalTime():HH:mm} UTC";
+            DateTime u = utc.ToUniversalTime();
+            if (u <= nowUtc.ToUniversalTime())
+            {
+                return $"{exchange}:просрочен {u:HH:mm} UTC";
+            }
+
+            return $"{exchange}:{u:HH:mm} UTC";
         }
 
         public void UpdateFundingFromOsEngine(BotTabSimple tab, string securityName, int screenerIdx)
@@ -3371,9 +3420,10 @@ namespace OsEngine.Robots.Arbitrage
                 }
 
                 bool timePinned = false;
+                bool rolled = false;
                 if (CarryTradeFundingTimeLogic.IsKnownFundingTime(funding.NextFundingTime))
                 {
-                    timePinned = CarryTradeFundingTimeLogic.TryApplyNextFundingTime(
+                    timePinned = CarryTradeFundingTimeLogic.TryObserveFundingTime(
                         ref cache.NextFundingTime,
                         funding.NextFundingTime,
                         nowUtc);
@@ -3389,7 +3439,12 @@ namespace OsEngine.Robots.Arbitrage
                     cache.FundingIntervalHours = funding.FundingIntervalHours;
                 }
 
-                if (timePinned || funding.CurrentValue != 0)
+                rolled = CarryTradeFundingTimeLogic.TryRollForwardExpiredFundingTime(
+                    ref cache.NextFundingTime,
+                    cache.FundingIntervalHours,
+                    nowUtc);
+
+                if (timePinned || rolled || funding.CurrentValue != 0)
                 {
                     cache.TimeUpdate = DateTime.UtcNow;
 

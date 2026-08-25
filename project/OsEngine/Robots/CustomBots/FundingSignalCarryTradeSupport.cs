@@ -20,7 +20,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.158";
+        public const string Version = "1.6.159";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -57,7 +57,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPredictiveBotVersion
     {
-        public const string Version = "0.1.5";
+        public const string Version = "0.1.6";
         public const string BotName = "FundingSignalPredictiveCarryTradeBot";
         public const string LogName = "Predictive";
         public const string DefaultSignalsPath =
@@ -3024,6 +3024,21 @@ namespace OsEngine.Robots.Arbitrage
     {
         private static readonly DateTime Epoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
+        /// <summary>
+        /// После :00 держим пару тёплой, пока WS не пришлёт следующий NextFundingTime.
+        /// </summary>
+        public const int PostSettlementWarmGraceMinutes = 20;
+
+        /// <summary>
+        /// Roll-forward только для слота, который только что прошёл — не из пина часовой давности.
+        /// </summary>
+        public const int RollForwardMaxExpiredAgeMinutes = 60;
+
+        public static bool IsTrustedFundingIntervalHours(int intervalHours)
+        {
+            return intervalHours == 1 || intervalHours == 4 || intervalHours == 8;
+        }
+
         public static bool IsKnownFundingTime(DateTime fundingUtc)
         {
             return fundingUtc.ToUniversalTime().Year > 1970;
@@ -3075,6 +3090,109 @@ namespace OsEngine.Robots.Arbitrage
             {
                 cachedNextFundingUtc = candidate;
                 return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Будущий кандидат — как <see cref="TryApplyNextFundingTime"/>.
+        /// Прошедший — оставляем более поздний слот (CSV 08:00 бьёт кэш 04:00), чтобы roll-forward
+        /// шёл от только что прошедшего settlement, не от старого пина.
+        /// </summary>
+        public static bool TryObserveFundingTime(ref DateTime cachedNextFundingUtc, DateTime candidateUtc, DateTime nowUtc)
+        {
+            if (!IsKnownFundingTime(candidateUtc))
+            {
+                return false;
+            }
+
+            DateTime candidate = candidateUtc.ToUniversalTime();
+            DateTime now = nowUtc.ToUniversalTime();
+            if (candidate > now)
+            {
+                return TryApplyNextFundingTime(ref cachedNextFundingUtc, candidate, now);
+            }
+
+            if (!IsKnownFundingTime(cachedNextFundingUtc) ||
+                candidate > cachedNextFundingUtc.ToUniversalTime())
+            {
+                cachedNextFundingUtc = candidate;
+                return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Если pinned ≤ now и interval 1/4/8h — сдвигает на следующий слот.
+        /// Не использует CSV 480 вслепую. Слишком старый пин не крутит.
+        /// </summary>
+        public static bool TryRollForwardExpiredFundingTime(
+            ref DateTime cachedNextFundingUtc,
+            int intervalHours,
+            DateTime nowUtc)
+        {
+            if (!IsTrustedFundingIntervalHours(intervalHours) ||
+                !IsKnownFundingTime(cachedNextFundingUtc))
+            {
+                return false;
+            }
+
+            DateTime now = nowUtc.ToUniversalTime();
+            DateTime pinned = cachedNextFundingUtc.ToUniversalTime();
+            if (pinned > now)
+            {
+                return false;
+            }
+
+            double ageMinutes = (now - pinned).TotalMinutes;
+            if (ageMinutes > RollForwardMaxExpiredAgeMinutes)
+            {
+                return false;
+            }
+
+            DateTime next = pinned.AddHours(intervalHours);
+            int guard = 0;
+            while (next <= now && guard < 24)
+            {
+                next = next.AddHours(intervalHours);
+                guard++;
+            }
+
+            if (next <= now)
+            {
+                return false;
+            }
+
+            cachedNextFundingUtc = next;
+            return true;
+        }
+
+        public static bool IsExpiredFundingWithinGrace(
+            DateTime nowUtc,
+            DateTime longFundingUtc,
+            DateTime shortFundingUtc,
+            int graceMinutes)
+        {
+            if (graceMinutes <= 0)
+            {
+                return false;
+            }
+
+            DateTime now = nowUtc.ToUniversalTime();
+            foreach (DateTime fundingUtc in new[] { longFundingUtc, shortFundingUtc })
+            {
+                if (!IsKnownFundingTime(fundingUtc))
+                {
+                    continue;
+                }
+
+                double ageMinutes = (now - fundingUtc.ToUniversalTime()).TotalMinutes;
+                if (ageMinutes >= 0 && ageMinutes <= graceMinutes)
+                {
+                    return true;
+                }
             }
 
             return false;
@@ -3314,7 +3432,8 @@ namespace OsEngine.Robots.Arbitrage
         /// <summary>
         /// Трёхтировый прогрев: монета входит в warm-тир (её стоит держать подключённой), если
         /// ближайший settlement наступит в пределах warmTierMinutes. warmTierMinutes ≤ 0 — тиринг
-        /// выключен, монета считается eligible. Время с неизвестным/прошедшим settlement → не eligible.
+        /// выключен, монета считается eligible. Время с неизвестным/прошедшим settlement → не eligible,
+        /// кроме grace после :00 (нет будущего слота, но прошедший известен и свежий).
         /// </summary>
         public static bool IsWithinWarmTier(
             DateTime nowUtc,
@@ -3322,13 +3441,42 @@ namespace OsEngine.Robots.Arbitrage
             DateTime shortFundingUtc,
             int warmTierMinutes)
         {
+            return IsWithinWarmTier(
+                nowUtc,
+                longFundingUtc,
+                shortFundingUtc,
+                warmTierMinutes,
+                postSettlementGraceMinutes: 0);
+        }
+
+        public static bool IsWithinWarmTier(
+            DateTime nowUtc,
+            DateTime longFundingUtc,
+            DateTime shortFundingUtc,
+            int warmTierMinutes,
+            int postSettlementGraceMinutes)
+        {
             if (warmTierMinutes <= 0)
             {
                 return true;
             }
 
             double mins = MinutesToNearestFunding(nowUtc, longFundingUtc, shortFundingUtc);
-            return mins > 0 && mins <= warmTierMinutes;
+            if (mins > 0 && mins <= warmTierMinutes)
+            {
+                return true;
+            }
+
+            if (mins > 0)
+            {
+                return false;
+            }
+
+            return CarryTradeFundingTimeLogic.IsExpiredFundingWithinGrace(
+                nowUtc,
+                longFundingUtc,
+                shortFundingUtc,
+                postSettlementGraceMinutes);
         }
 
         /// <summary>

@@ -6,6 +6,7 @@
  * Тот же current.csv, что PricePNL. Один Live, второй Paper (или Off).
  * Два Live на одном счёте — двойные ордера на ту же пару.
  *
+ * v0.1.6: Warm Tier ctor 480 (8h gap); roll-forward NextFundingTime 1/4/8h + grace 20м (core).
  * v0.1.5: Warm Tier 240 (ctor); память finalize.
  * v0.1.4: warm по velocity; gate 15м; seed shadow; hot=0 off; cap 24; меньше ⛔.
  * v0.1.3: UI — velocity/accel в bp/15m; clock 5–60м скрыт; warm 50/240/12.
@@ -156,12 +157,12 @@ namespace OsEngine.Robots.Arbitrage
                 MaxTabsPerExchange.ValueInt = 12;
             }
 
-            if (WarmTierMinutes != null && WarmTierMinutes.ValueInt < 240)
+            if (WarmTierMinutes != null && WarmTierMinutes.ValueInt < 480)
             {
                 int was = WarmTierMinutes.ValueInt;
-                WarmTierMinutes.ValueInt = 240;
+                WarmTierMinutes.ValueInt = 480;
                 SendBotLog(
-                    $"📐 Warm Tier {was} → 240 мин (буфер 15м + kill −30м).",
+                    $"📐 Warm Tier {was} → 480 мин (8h cycle + буфер 15м + kill −30м).",
                     LogMessageType.System);
             }
 

@@ -612,7 +612,7 @@ namespace OsEngine.Robots.Arbitrage
             // 0 = тиринг выключен (поведение как раньше: только кап по количеству).
             _warmTierMinutes = CreateParameter(
                 "Warm Tier Minutes (0=off)",
-                UsesPredictiveEntry ? 240 : 120,
+                UsesPredictiveEntry ? 480 : 120,
                 0,
                 1440,
                 1,

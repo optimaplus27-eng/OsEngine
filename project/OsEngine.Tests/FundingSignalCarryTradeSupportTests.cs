@@ -18,7 +18,7 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.158", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.159", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
@@ -711,6 +711,92 @@ public class FundingSignalCarryTradeSupportTests
         // both unknown/past → not eligible (cold)
         Assert.False(FundingTimingLogic.IsWithinWarmTier(now, past, DateTime.MinValue, 120));
         Assert.False(FundingTimingLogic.IsWithinWarmTier(now, DateTime.MinValue, DateTime.MinValue, 120));
+    }
+
+    [Fact]
+    public void TryObserveFundingTime_KeepsLaterPastSlot()
+    {
+        DateTime cached = new DateTime(2026, 8, 25, 4, 0, 0, DateTimeKind.Utc);
+        var now = new DateTime(2026, 8, 25, 8, 16, 0, DateTimeKind.Utc);
+        var csvSlot = new DateTime(2026, 8, 25, 8, 0, 0, DateTimeKind.Utc);
+
+        Assert.True(CarryTradeFundingTimeLogic.TryObserveFundingTime(ref cached, csvSlot, now));
+        Assert.Equal(csvSlot, cached.ToUniversalTime());
+    }
+
+    [Fact]
+    public void TryObserveFundingTime_DoesNotRegressFutureEstimateWithPastTick()
+    {
+        DateTime cached = new DateTime(2026, 8, 25, 16, 0, 0, DateTimeKind.Utc);
+        var now = new DateTime(2026, 8, 25, 8, 16, 0, DateTimeKind.Utc);
+        var stale = new DateTime(2026, 8, 25, 8, 0, 0, DateTimeKind.Utc);
+
+        Assert.False(CarryTradeFundingTimeLogic.TryObserveFundingTime(ref cached, stale, now));
+        Assert.Equal(new DateTime(2026, 8, 25, 16, 0, 0, DateTimeKind.Utc), cached.ToUniversalTime());
+    }
+
+    [Fact]
+    public void TryRollForwardExpiredFundingTime_8hFromJustPassedSlot()
+    {
+        DateTime cached = new DateTime(2026, 8, 25, 8, 0, 0, DateTimeKind.Utc);
+        var now = new DateTime(2026, 8, 25, 8, 16, 0, DateTimeKind.Utc);
+
+        Assert.True(CarryTradeFundingTimeLogic.TryRollForwardExpiredFundingTime(ref cached, 8, now));
+        Assert.Equal(new DateTime(2026, 8, 25, 16, 0, 0, DateTimeKind.Utc), cached.ToUniversalTime());
+    }
+
+    [Fact]
+    public void TryRollForwardExpiredFundingTime_1hAnd4h()
+    {
+        var now = new DateTime(2026, 8, 25, 8, 16, 0, DateTimeKind.Utc);
+        DateTime hourly = new DateTime(2026, 8, 25, 8, 0, 0, DateTimeKind.Utc);
+        DateTime four = new DateTime(2026, 8, 25, 8, 0, 0, DateTimeKind.Utc);
+
+        Assert.True(CarryTradeFundingTimeLogic.TryRollForwardExpiredFundingTime(ref hourly, 1, now));
+        Assert.Equal(new DateTime(2026, 8, 25, 9, 0, 0, DateTimeKind.Utc), hourly.ToUniversalTime());
+        Assert.True(CarryTradeFundingTimeLogic.TryRollForwardExpiredFundingTime(ref four, 4, now));
+        Assert.Equal(new DateTime(2026, 8, 25, 12, 0, 0, DateTimeKind.Utc), four.ToUniversalTime());
+    }
+
+    [Fact]
+    public void TryRollForwardExpiredFundingTime_RejectsUntrustedIntervalAndStalePin()
+    {
+        var now = new DateTime(2026, 8, 25, 8, 16, 0, DateTimeKind.Utc);
+        DateTime justPassed = new DateTime(2026, 8, 25, 8, 0, 0, DateTimeKind.Utc);
+        DateTime stale = new DateTime(2026, 8, 25, 4, 0, 0, DateTimeKind.Utc);
+        DateTime future = new DateTime(2026, 8, 25, 16, 0, 0, DateTimeKind.Utc);
+
+        Assert.False(CarryTradeFundingTimeLogic.TryRollForwardExpiredFundingTime(ref justPassed, 3, now));
+        Assert.Equal(new DateTime(2026, 8, 25, 8, 0, 0, DateTimeKind.Utc), justPassed.ToUniversalTime());
+        Assert.False(CarryTradeFundingTimeLogic.TryRollForwardExpiredFundingTime(ref stale, 8, now));
+        Assert.False(CarryTradeFundingTimeLogic.TryRollForwardExpiredFundingTime(ref future, 8, now));
+    }
+
+    [Fact]
+    public void IsWithinWarmTier_GraceKeepsJustExpiredWhenNoFutureSlot()
+    {
+        var now = new DateTime(2026, 8, 25, 8, 16, 0, DateTimeKind.Utc);
+        var expired = new DateTime(2026, 8, 25, 8, 0, 0, DateTimeKind.Utc);
+
+        Assert.True(FundingTimingLogic.IsWithinWarmTier(
+            now, expired, DateTime.MinValue, 120, 20));
+        Assert.False(FundingTimingLogic.IsWithinWarmTier(
+            now, expired, DateTime.MinValue, 120, 0));
+    }
+
+    [Fact]
+    public void IsWithinWarmTier_GraceDoesNotKeepOldExpiredOrFarFuture()
+    {
+        var now = new DateTime(2026, 8, 25, 8, 25, 0, DateTimeKind.Utc);
+        var expired = new DateTime(2026, 8, 25, 8, 0, 0, DateTimeKind.Utc);
+        var next8h = new DateTime(2026, 8, 25, 16, 0, 0, DateTimeKind.Utc);
+
+        Assert.False(FundingTimingLogic.IsWithinWarmTier(
+            now, expired, DateTime.MinValue, 120, 20));
+        Assert.False(FundingTimingLogic.IsWithinWarmTier(
+            now, next8h, DateTime.MinValue, 120, 20));
+        Assert.True(FundingTimingLogic.IsWithinWarmTier(
+            now, next8h, DateTime.MinValue, 480, 20));
     }
 
     [Fact]

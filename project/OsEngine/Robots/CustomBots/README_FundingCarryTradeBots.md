@@ -13,7 +13,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.12`, **Executor PNL `v1.3.146`** (CarryTradeCore `v1.6.158`), **Predictive `v0.1.5`** (paper XOR live), **BasisSpread `v1.0.7`**, FundingSignals `v1.3.3`, **Smart Money Scanner `v1.4.7` / Executor `v1.9.2`**, **PumpDump Scanner `v0.4.7`**, **ManagerBot `v1.0.8`**. MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.12`, **Executor PNL `v1.3.146`** (CarryTradeCore `v1.6.159`), **Predictive `v0.1.6`** (paper XOR live), **BasisSpread `v1.0.7`**, FundingSignals `v1.3.3`, **Smart Money Scanner `v1.4.7` / Executor `v1.9.2`**, **PumpDump Scanner `v0.4.7`**, **ManagerBot `v1.0.8`**. MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -828,13 +828,26 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.12** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.157** |
-| FundingSignalCarryTradePNLBot | **1.3.145** |
-| FundingSignalPredictiveCarryTradeBot | **0.1.5** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.159** |
+| FundingSignalCarryTradePNLBot | **1.3.146** |
+| FundingSignalPredictiveCarryTradeBot | **0.1.6** |
 | FundingSignalBasisSpreadBot | **1.0.7** |
 | FundingSignalsService | **1.3.3** |
 | SmartMoneyDivergenceScannerBot / ExecutorBot | **1.4.7 / 1.9.2** |
 | Microsoft.Playwright | 1.50.0 |
+
+### Predictive v0.1.6 / Carry v1.6.159 (2026-08-25) — NextFundingTime roll-forward + Warm Tier 480
+
+**Инцидент:** Predictive без входов: лог «нет точного NextFundingTime (…:08:00 UTC)» в 08:16. Время не отсутствовало — просроченный слот. CSV 07:36 ещё с 08:00. Warm Tier: прошедшее → Cold → WS не обновляет next → пин отвергает прошлое.
+
+**Fix (A+C, без REST):**
+1. `TryObserveFundingTime` — прошедший более поздний слот (CSV 08:00) бьёт старый пин 04:00.
+2. `TryRollForwardExpiredFundingTime` — interval 1/4/8h с вкладки/кэша, только если слот просрочен ≤60м. Не CSV `480`.
+3. Warm-tier grace 20м после :00, если будущего слота ещё нет (вкладки остаются On, WS успевает прийти).
+4. Predictive Warm Tier ctor/default **480** (8h цикл). PricePNL 120 без изменений.
+5. Лог: `просрочен HH:mm` vs `нет`.
+
+> **Память (finalize):** чисто. Нет новых полей на боте/ConnectionManager. Helpers stateless. `RefreshLegFundingTime` пишет в существующий `Funding` cache. `FilterByWarmTier` — прежний per-call `List`. Predictive — bump `WarmTierMinutes`, без Dictionary/таймеров/подписок.
 
 ### Predictive v0.1.5 (2026-08-23) — Warm Tier 240 + journal lock
 
