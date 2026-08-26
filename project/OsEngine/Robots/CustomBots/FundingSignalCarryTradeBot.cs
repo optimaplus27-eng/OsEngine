@@ -72,7 +72,9 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterString _volumeType;
         private StrategyParameterDecimal _volume;
         private StrategyParameterDecimal _autoVolumeFreeFractionPct;
+        private StrategyParameterDecimal _maxNotionalUsdt;
         private StrategyParameterDecimal _minBookDepthCover;
+        private StrategyParameterInt _depthCoverPassPolls;
         private StrategyParameterString _tradeAssetInPortfolio;
         private StrategyParameterDecimal _slippagePct;
         private StrategyParameterDecimal _closeSlippagePct;
@@ -202,7 +204,9 @@ namespace OsEngine.Robots.Arbitrage
         internal StrategyParameterString VolumeType => _volumeType;
         internal StrategyParameterDecimal Volume => _volume;
         internal StrategyParameterDecimal AutoVolumeFreeFractionPct => _autoVolumeFreeFractionPct;
+        internal StrategyParameterDecimal MaxNotionalUsdt => _maxNotionalUsdt;
         internal StrategyParameterDecimal MinBookDepthCover => _minBookDepthCover;
+        internal StrategyParameterInt DepthCoverPassPolls => _depthCoverPassPolls;
         internal StrategyParameterDecimal SlippagePct => _slippagePct;
         internal StrategyParameterDecimal CloseSlippagePct => _closeSlippagePct;
         internal StrategyParameterInt CloseRepriceIntervalSec => _closeRepriceIntervalSec;
@@ -533,6 +537,14 @@ namespace OsEngine.Robots.Arbitrage
             // Auto-volume: notional = min(UI Volume, floor(min(freeLong,freeShort)×N/100)). 0 = выкл.
             // При перекосе бирж (~$86 BitGet vs ~$109 OKX) не ловить balance-filter skip.
             _autoVolumeFreeFractionPct = CreateParameter("Auto Volume Free %", 40m, 0m, 80m, 5m, tab);
+            // Жёсткий потолок notional ордера. Auto Volume — пол от free; это верх (STORJ $180 → $80).
+            _maxNotionalUsdt = CreateParameter(
+                "Max Notional USDT",
+                CarryTradeDepositGuardLogic.DefaultMaxNotionalUsdt,
+                0m,
+                10000m,
+                10m,
+                tab);
             _tradeAssetInPortfolio = CreateParameter("Asset in portfolio", "Prime", tab);
             _slippagePct = CreateParameter("Slippage %", 0.05m, 0.01m, 1m, 0.01m, tab);
             _closeSlippagePct = CreateParameter("Close Slippage %", 0.05m, 0.01m, 1m, 0.01m, tab);
@@ -553,6 +565,13 @@ namespace OsEngine.Robots.Arbitrage
             const string openFilters = "Open Filters";
             // Soft depth-gate: AvailableUsdt @slip ≥ k×order notional на обеих ногах. 0 = выкл.
             _minBookDepthCover = CreateParameter("Min Book Depth Cover (×)", 3m, 0m, 20m, 0.5m, openFilters);
+            _depthCoverPassPolls = CreateParameter(
+                "Depth Cover Pass Polls",
+                CarryTradeDepositGuardLogic.DefaultDepthCoverPassPolls,
+                1,
+                10,
+                1,
+                openFilters);
             _priorityMode = CreateParameter(
                 "Priority Mode",
                 "Score",
@@ -1716,6 +1735,8 @@ namespace OsEngine.Robots.Arbitrage
             {
                 if (previousIndex.TryGetValue(unchangedPair.SecurityName.Trim(), out var oldPair))
                 {
+                    unchangedPair.DepthCoverPassStreak = oldPair.DepthCoverPassStreak;
+                    unchangedPair.IncidentReentryBlock = oldPair.IncidentReentryBlock;
                     if (OpenPositionConnectionPolicy.PairHasOpenLegs(oldPair) || oldPair.TradingExitArmed)
                     {
                         OpenPositionConnectionPolicy.CarryOverPositionState(oldPair, unchangedPair);
@@ -2654,6 +2675,10 @@ namespace OsEngine.Robots.Arbitrage
                 }
 
                 pair.LastCloseReason = closeReason;
+                if (CarryTradeCoinCloseReentryLogic.IsIncidentCloseReason(closeReason))
+                {
+                    pair.IncidentReentryBlock = true;
+                }
 
                 // Троттлинг: при застрявшей residual-ноге (offline) close повторяется каждый poll —
                 // не спамить «🎯 … закрытие» (сам close вызывается безусловно ниже).
@@ -2729,7 +2754,11 @@ namespace OsEngine.Robots.Arbitrage
                         _coinLastCloseUtc,
                         coin,
                         DateTime.UtcNow,
-                        _coinReentryCooldownMin?.ValueInt ?? 0);
+                        CarryTradeCoinCloseReentryLogic.ResolveCloseCooldownMinutes(
+                            _coinReentryCooldownMin?.ValueInt ?? 0,
+                            pair.LastCloseReason,
+                            pair.IncidentReentryBlock));
+                    pair.IncidentReentryBlock = false;
                 }
             }
 
@@ -3261,6 +3290,41 @@ namespace OsEngine.Robots.Arbitrage
                                 $"(free min={Math.Min(freeLong, freeShort):F1}, frac={_autoVolumeFreeFractionPct.ValueDecimal:F0}%)",
                                 LogMessageType.System);
                         }
+                    }
+                }
+            }
+
+            decimal maxNotional = _maxNotionalUsdt?.ValueDecimal ?? 0m;
+            if (maxNotional > 0m && volume > 0m)
+            {
+                decimal askForCap = tLong.PriceBestAsk;
+                if (askForCap > 0m)
+                {
+                    decimal lot = 1m;
+                    if (StartProgram == StartProgram.IsOsTrader && tLong.Security?.Lot > 1)
+                    {
+                        lot = tLong.Security.Lot;
+                    }
+
+                    decimal cappedQty = CarryTradeAutoVolumeLogic.CapContractsByMaxNotionalUsdt(
+                        volume,
+                        askForCap,
+                        lot,
+                        maxNotional);
+                    if (cappedQty > 0m && cappedQty < volume - 0.0000001m)
+                    {
+                        decimal beforeQty = volume;
+                        volume = ApplyVolumeStep(tLong, cappedQty);
+                        SendBotLog(
+                            $"📉 max-notional {maxNotional:F0} USDT: qty {beforeQty}→{volume} " +
+                            $"(ask={askForCap:F6})",
+                            LogMessageType.System);
+                    }
+                    else if (cappedQty <= 0m)
+                    {
+                        reason = $"max-notional {maxNotional:F0} USDT: volume=0";
+                        volume = 0;
+                        return false;
                     }
                 }
             }

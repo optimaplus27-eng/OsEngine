@@ -18,14 +18,14 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.159", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.160", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
     [Fact]
     public void PnlBotVersion_IsSet()
     {
-        Assert.Equal("1.3.146", FundingSignalPnlBotVersion.Version);
+        Assert.Equal("1.3.147", FundingSignalPnlBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradePNLBot", FundingSignalPnlBotVersion.BotName);
     }
 
@@ -8393,5 +8393,122 @@ public class FundingSignalCarryTradeSupportTests
             positionsOpened: false,
             hasUnownedCarryLegsForCoin: false,
             hasEmergencySameExchangeLeftoverForCoin: false));
+    }
+
+    [Fact]
+    public void AutoVolume_HardMaxNotionalCapsUi()
+    {
+        Assert.Equal(80m, CarryTradeAutoVolumeLogic.CapHardMaxNotionalUsdt(180m, 80m));
+        Assert.Equal(45m, CarryTradeAutoVolumeLogic.CapHardMaxNotionalUsdt(45m, 80m));
+        Assert.Equal(180m, CarryTradeAutoVolumeLogic.CapHardMaxNotionalUsdt(180m, 0m));
+        decimal cappedQty = CarryTradeAutoVolumeLogic.CapContractsByMaxNotionalUsdt(
+            3476m, 0.05178m, 1m, 80m);
+        decimal cappedNotional = cappedQty * 0.05178m;
+        Assert.True(cappedNotional <= 80.01m && cappedNotional >= 79.99m);
+        Assert.True(cappedQty < 3476m);
+    }
+
+    [Fact]
+    public void BookDepthGate_RequiresConsecutivePassStreak()
+    {
+        var depth = new OrderBookPairDepth
+        {
+            OrderLongUsdt = 80m,
+            OrderShortUsdt = 80m,
+            Long = new OrderBookDepthSide { AvailableUsdt = 560m },
+            Short = new OrderBookDepthSide { AvailableUsdt = 800m }
+        };
+
+        int streak = 0;
+        Assert.True(CarryTradeBookDepthGateLogic.ShouldBlockEntryWithStreak(
+            2m, depth, 3, ref streak, out string reason1));
+        Assert.Equal(1, streak);
+        Assert.Contains("consecutive 1/3", reason1);
+
+        Assert.True(CarryTradeBookDepthGateLogic.ShouldBlockEntryWithStreak(
+            2m, depth, 3, ref streak, out _));
+        Assert.Equal(2, streak);
+
+        Assert.False(CarryTradeBookDepthGateLogic.ShouldBlockEntryWithStreak(
+            2m, depth, 3, ref streak, out _));
+        Assert.Equal(3, streak);
+
+        var thin = new OrderBookPairDepth
+        {
+            OrderLongUsdt = 80m,
+            OrderShortUsdt = 80m,
+            Long = new OrderBookDepthSide { AvailableUsdt = 40m },
+            Short = new OrderBookDepthSide { AvailableUsdt = 800m }
+        };
+        Assert.True(CarryTradeBookDepthGateLogic.ShouldBlockEntryWithStreak(
+            2m, thin, 3, ref streak, out _));
+        Assert.Equal(0, streak);
+    }
+
+    [Fact]
+    public void BookDepthGate_StreakFailOpenWhenNoBook()
+    {
+        int streak = 2;
+        var empty = new OrderBookPairDepth
+        {
+            OrderLongUsdt = 80m,
+            OrderShortUsdt = 80m
+        };
+        Assert.False(CarryTradeBookDepthGateLogic.ShouldBlockEntryWithStreak(
+            2m, empty, 3, ref streak, out _));
+        Assert.Equal(2, streak);
+    }
+
+    [Fact]
+    public void CoinCloseReentry_IncidentBlocks24hAfterOiOrRollback()
+    {
+        Assert.True(CarryTradeCoinCloseReentryLogic.IsIncidentCloseReason(
+            "OI long -22.6% since entry ≤ -15.0% (каскад)"));
+        Assert.True(CarryTradeCoinCloseReentryLogic.IsIncidentCloseReason("opening rollback residual"));
+        Assert.False(CarryTradeCoinCloseReentryLogic.IsIncidentCloseReason(
+            "PNL_trading=0.14 USDT > 0 (armed, до :50 UTC)"));
+        Assert.Equal(
+            CarryTradeCoinCloseReentryLogic.IncidentBlockMinutes,
+            CarryTradeCoinCloseReentryLogic.ResolveCloseCooldownMinutes(
+                90, "opening rollback residual", incidentFlag: false));
+
+        var closes = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        var opens = new Dictionary<string, List<DateTime>>(StringComparer.OrdinalIgnoreCase);
+        DateTime t0 = new DateTime(2026, 8, 25, 5, 15, 0, DateTimeKind.Utc);
+        CarryTradeCoinCloseReentryLogic.RegisterClose(
+            closes, "STORJ", t0, CarryTradeCoinCloseReentryLogic.IncidentBlockMinutes);
+
+        Assert.True(CarryTradeCoinCloseReentryLogic.IsBlocked(
+            closes, opens, "STORJ", t0.AddHours(20),
+            cooldownMinutes: 90, maxEntriesPer24h: 2, out string reason20h));
+        Assert.Contains("cooldown", reason20h, StringComparison.OrdinalIgnoreCase);
+        Assert.False(CarryTradeCoinCloseReentryLogic.IsBlocked(
+            closes, opens, "STORJ", t0.AddHours(24).AddMinutes(1),
+            cooldownMinutes: 90, maxEntriesPer24h: 2, out _));
+    }
+
+    [Fact]
+    public void DepositGuard_MarkMoveStop_StorjDump6pct()
+    {
+        // STORJ 25.08 entry 0.05178 → −6% = 0.04867; live dump went to −10.9%.
+        Assert.False(CarryTradeDepositGuardLogic.ShouldForceCloseMarkMove(
+            0.05178m, 0.05180m, 0.05000m, 0.05000m, 6m, out _));
+        Assert.True(CarryTradeDepositGuardLogic.ShouldForceCloseMarkMove(
+            0.05178m, 0.05180m, 0.04612m, 0.04521m, 6m, out string reason));
+        Assert.Contains("mark-move stop long", reason);
+        Assert.False(CarryTradeDepositGuardLogic.ShouldForceCloseMarkMove(
+            0.05178m, 0.05180m, 0.04612m, 0.04521m, 0m, out _));
+    }
+
+    [Fact]
+    public void DepositGuard_AdverseBasis_DoesNotCutStorjFavorableExpansion()
+    {
+        // 25.08 lock moved in favor (~+1.8%); mirror −1.1% would stop.
+        Assert.False(CarryTradeDepositGuardLogic.ShouldForceCloseAdverseBasis(
+            0.05178m, 0.05180m, 0.04612m, 0.04521m, 1.0m, out _));
+
+        Assert.True(CarryTradeDepositGuardLogic.ShouldForceCloseAdverseBasis(
+            0.05178m, 0.05180m, 0.04612m, 0.05180m, 1.0m, out string adverse));
+        Assert.Contains("adverse-basis", adverse);
     }
 }

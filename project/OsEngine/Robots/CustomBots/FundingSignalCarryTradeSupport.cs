@@ -20,7 +20,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.159";
+        public const string Version = "1.6.160";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -47,7 +47,7 @@ namespace OsEngine.Robots.Arbitrage
     /// </summary>
     public static class FundingSignalPnlBotVersion
     {
-        public const string Version = "1.3.146";
+        public const string Version = "1.3.147";
         public const string BotName = "FundingSignalCarryTradePNLBot";
     }
 
@@ -8266,6 +8266,7 @@ namespace OsEngine.Robots.Arbitrage
             pair.CloseSlippageLoggedLong = false;
             pair.CloseSlippageLoggedShort = false;
             pair.LastSettlementRateWaitLogUtc = DateTime.MinValue;
+            pair.DepthCoverPassStreak = 0;
         }
 
         public static void ClearOpeningInProgressFlagsOnly(CarryTradePair pair)
@@ -9623,6 +9624,8 @@ namespace OsEngine.Robots.Arbitrage
     public static class CarryTradeCoinCloseReentryLogic
     {
         public static readonly TimeSpan EntryWindow = TimeSpan.FromHours(24);
+        /// <summary>После OI cascade / opening-rollback residual — блок монеты 24ч (не 90 мин cooldown).</summary>
+        public const int IncidentBlockMinutes = 24 * 60;
 
         public static string NormalizeCoin(string coin) =>
             string.IsNullOrWhiteSpace(coin) ? string.Empty : coin.Trim().ToUpperInvariant();
@@ -9637,8 +9640,8 @@ namespace OsEngine.Robots.Arbitrage
                 var staleCloses = new List<string>();
                 foreach (var kv in lastCloseUtcByCoin)
                 {
-                    // ключи старше окна+cooldown не нужны; prune по 48ч чтобы не раздувать map
-                    if ((nowUtc - kv.Value.ToUniversalTime()).TotalHours > 48)
+                    // kv.Value = blocked-until (не TimeClose). Prune 48ч после until, чтобы map не рос.
+                    if ((nowUtc.ToUniversalTime() - kv.Value.ToUniversalTime()).TotalHours > 48)
                     {
                         staleCloses.Add(kv.Key);
                     }
@@ -9679,6 +9682,35 @@ namespace OsEngine.Robots.Arbitrage
             }
         }
 
+        public static bool IsIncidentCloseReason(string closeReason)
+        {
+            if (string.IsNullOrWhiteSpace(closeReason))
+            {
+                return false;
+            }
+
+            if (CarryTradeTradeHistoryArchiveLogic.IsOiCascadeDetail(closeReason))
+            {
+                return true;
+            }
+
+            return closeReason.IndexOf("opening rollback residual", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        public static int ResolveCloseCooldownMinutes(
+            int defaultCooldownMinutes,
+            string closeReason,
+            bool incidentFlag)
+        {
+            int minutes = defaultCooldownMinutes;
+            if (incidentFlag || IsIncidentCloseReason(closeReason))
+            {
+                minutes = Math.Max(minutes, IncidentBlockMinutes);
+            }
+
+            return minutes;
+        }
+
         public static void RegisterClose(
             IDictionary<string, DateTime> lastCloseUtcByCoin,
             string coin,
@@ -9696,7 +9728,12 @@ namespace OsEngine.Robots.Arbitrage
                 return;
             }
 
-            lastCloseUtcByCoin[key] = nowUtc.ToUniversalTime();
+            DateTime until = nowUtc.ToUniversalTime().AddMinutes(cooldownMinutes);
+            if (!lastCloseUtcByCoin.TryGetValue(key, out DateTime existing) ||
+                until > existing.ToUniversalTime())
+            {
+                lastCloseUtcByCoin[key] = until;
+            }
         }
 
         public static void RegisterOpen(
@@ -9742,15 +9779,14 @@ namespace OsEngine.Robots.Arbitrage
 
             DateTime now = nowUtc.ToUniversalTime();
 
-            if (cooldownMinutes > 0 &&
-                lastCloseUtcByCoin != null &&
-                lastCloseUtcByCoin.TryGetValue(key, out DateTime lastClose))
+            if (lastCloseUtcByCoin != null &&
+                lastCloseUtcByCoin.TryGetValue(key, out DateTime blockedUntil))
             {
-                DateTime until = lastClose.ToUniversalTime().AddMinutes(cooldownMinutes);
+                DateTime until = blockedUntil.ToUniversalTime();
                 if (until > now)
                 {
                     double left = (until - now).TotalMinutes;
-                    reason = $"coin cooldown после close ({left:F0} мин из {cooldownMinutes})";
+                    reason = $"coin cooldown после close ({left:F0} мин)";
                     return true;
                 }
             }
@@ -10263,6 +10299,17 @@ namespace OsEngine.Robots.Arbitrage
         /// <summary>true если OiChangeLookback* посчитаны от EntryOi (не rolling).</summary>
         public bool OiChangeFromEntryBaseline { get; set; }
 
+        /// <summary>
+        /// Runtime: сколько poll подряд depth-gate cover ≥ k (сброс при fail / ClearOpeningState).
+        /// </summary>
+        public int DepthCoverPassStreak { get; set; }
+
+        /// <summary>
+        /// Runtime: close по OI cascade / opening-rollback residual → 24h coin block.
+        /// Не сериализуется; не сбрасывать в ClearOpeningState до RegisterClose.
+        /// </summary>
+        public bool IncidentReentryBlock { get; set; }
+
         public string SaveStr() => string.Join("%",
             SecurityName, LongExIdx, ShortExIdx, LongExName, ShortExName,
             FundingLong, FundingShort, EstimatedPnl,
@@ -10457,6 +10504,8 @@ namespace OsEngine.Robots.Arbitrage
             target.EntryOiUsdtLong = source.EntryOiUsdtLong;
             target.EntryOiUsdtShort = source.EntryOiUsdtShort;
             target.OiChangeFromEntryBaseline = source.OiChangeFromEntryBaseline;
+            target.DepthCoverPassStreak = source.DepthCoverPassStreak;
+            target.IncidentReentryBlock = source.IncidentReentryBlock;
             if (source.EstimatedPnl != 0m && target.EstimatedPnl == 0m)
             {
                 target.EstimatedPnl = source.EstimatedPnl;
@@ -10858,6 +10907,48 @@ namespace OsEngine.Robots.Arbitrage
 
             return false;
         }
+
+        /// <summary>
+        /// Cover ≥ k должен держаться <paramref name="requiredConsecutivePasses"/> подряд poll'ов.
+        /// Нет стакана — fail-open (стрик не трогаем). Cover ниже k — стрик в 0.
+        /// required ≤ 1 — прежнее поведение (один poll).
+        /// </summary>
+        public static bool ShouldBlockEntryWithStreak(
+            decimal minCoverRatio,
+            OrderBookPairDepth depth,
+            int requiredConsecutivePasses,
+            ref int passStreak,
+            out string blockReason)
+        {
+            if (ShouldBlockEntry(minCoverRatio, depth, out blockReason))
+            {
+                passStreak = 0;
+                return true;
+            }
+
+            blockReason = string.Empty;
+            if (minCoverRatio <= 0m || depth == null)
+            {
+                return false;
+            }
+
+            if (!depth.Long.HasDepth && !depth.Short.HasDepth)
+            {
+                return false;
+            }
+
+            int required = requiredConsecutivePasses < 1 ? 1 : requiredConsecutivePasses;
+            passStreak++;
+            if (passStreak < required)
+            {
+                blockReason =
+                    $"depth-gate consecutive {passStreak}/{required} " +
+                    $"(long {depth.LongCoverRatio:F1}× short {depth.ShortCoverRatio:F1}×)";
+                return true;
+            }
+
+            return false;
+        }
     }
 
     /// <summary>
@@ -10895,6 +10986,149 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             return Math.Min(uiNotionalUsdt, cap);
+        }
+
+        /// <summary>
+        /// Жёсткий верх notional (USDT). 0 = выкл. Не вместо auto-volume: auto — пол от free, это потолок.
+        /// </summary>
+        public static decimal CapHardMaxNotionalUsdt(decimal notionalUsdt, decimal maxNotionalUsdt)
+        {
+            if (notionalUsdt <= 0m)
+            {
+                return 0m;
+            }
+
+            if (maxNotionalUsdt <= 0m)
+            {
+                return notionalUsdt;
+            }
+
+            return Math.Min(notionalUsdt, maxNotionalUsdt);
+        }
+
+        public static decimal CapContractsByMaxNotionalUsdt(
+            decimal contracts,
+            decimal price,
+            decimal lot,
+            decimal maxNotionalUsdt)
+        {
+            if (maxNotionalUsdt <= 0m || contracts <= 0m || price <= 0m)
+            {
+                return contracts;
+            }
+
+            decimal unit = lot > 1m ? price * lot : price;
+            if (unit <= 0m)
+            {
+                return contracts;
+            }
+
+            decimal notional = contracts * unit;
+            if (notional <= maxNotionalUsdt)
+            {
+                return contracts;
+            }
+
+            return maxNotionalUsdt / unit;
+        }
+    }
+
+    /// <summary>
+    /// Депозитная защита HOLD: стоп по ходу ноги от входа и adverse basis,
+    /// даже если PNL_funding ≥ 0 (зелёный funding не ARM'ит trading-exit).
+    /// </summary>
+    public static class CarryTradeDepositGuardLogic
+    {
+        public const decimal DefaultMaxNotionalUsdt = 80m;
+        public const int DefaultDepthCoverPassPolls = 3;
+        public const decimal DefaultMarkMoveStopPct = 6m;
+        public const decimal DefaultAdverseBasisStopPct = 1.0m;
+
+        /// <summary>
+        /// |Δmark/entry| ≥ порога на любой ноге. 0 порог = выкл. Нет цен — fail-open.
+        /// STORJ 25.08 long −10.9% при isolated liq ~10% @10x.
+        /// </summary>
+        public static bool ShouldForceCloseMarkMove(
+            decimal entryPriceLong,
+            decimal entryPriceShort,
+            decimal markPriceLong,
+            decimal markPriceShort,
+            decimal maxMovePct,
+            out string reason)
+        {
+            reason = string.Empty;
+            if (maxMovePct <= 0m)
+            {
+                return false;
+            }
+
+            if (entryPriceLong <= 0m || entryPriceShort <= 0m ||
+                markPriceLong <= 0m || markPriceShort <= 0m)
+            {
+                return false;
+            }
+
+            decimal longMovePct = (markPriceLong - entryPriceLong) / entryPriceLong * 100m;
+            decimal shortMovePct = (markPriceShort - entryPriceShort) / entryPriceShort * 100m;
+
+            if (Math.Abs(longMovePct) >= maxMovePct)
+            {
+                reason =
+                    $"mark-move stop long {longMovePct:F1}% (порог {maxMovePct:F1}% от входа)";
+                return true;
+            }
+
+            if (Math.Abs(shortMovePct) >= maxMovePct)
+            {
+                reason =
+                    $"mark-move stop short {shortMovePct:F1}% (порог {maxMovePct:F1}% от входа)";
+                return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Close-spread vs entry-spread ушёл против хеджа больше порога (доля от mid входа).
+        /// trading unit = (exitL−exitS)−(entryL−entryS); adverse = отрицательный.
+        /// STORJ 25.08 basis в плюс (~+1.8%) — не режем; зеркало −1% — режем.
+        /// </summary>
+        public static bool ShouldForceCloseAdverseBasis(
+            decimal entryPriceLong,
+            decimal entryPriceShort,
+            decimal exitPriceLong,
+            decimal exitPriceShort,
+            decimal maxAdversePct,
+            out string reason)
+        {
+            reason = string.Empty;
+            if (maxAdversePct <= 0m)
+            {
+                return false;
+            }
+
+            if (entryPriceLong <= 0m || entryPriceShort <= 0m ||
+                exitPriceLong <= 0m || exitPriceShort <= 0m)
+            {
+                return false;
+            }
+
+            decimal entryMid = (entryPriceLong + entryPriceShort) / 2m;
+            if (entryMid <= 0m)
+            {
+                return false;
+            }
+
+            decimal unit = (exitPriceLong - exitPriceShort) - (entryPriceLong - entryPriceShort);
+            decimal unitPct = unit / entryMid * 100m;
+            if (unitPct <= -maxAdversePct)
+            {
+                reason =
+                    $"adverse-basis stop {unitPct:F2}% (порог −{maxAdversePct:F1}% vs entry lock)";
+                return true;
+            }
+
+            return false;
         }
     }
 

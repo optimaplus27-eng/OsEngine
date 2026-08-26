@@ -1,10 +1,11 @@
 FundingSignalCarryTradePNLBot (production executor)
-Version: 1.3.146
+Version: 1.3.147
 Platform: OsEngine 2.0.1.8
-Date: 2026-08-24
+Date: 2026-08-26
 
-Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.159
+Base bot: FundingSignalCarryTradeBot (CarryTradeCore) v1.6.160
 
+Changes: v1.3.147 — HOLD deposit-guards: Mark Move Stop 6% + Adverse Basis Stop 1.0% even if PNL_funding≥0 (STORJ 25.08 −10.9% @10x до isolated liq). Core v1.6.160 notional/depth/24h. [Проверка памяти (finalize): чисто — 2 StrategyParameter; без новых коллекций/таймеров на боте; ResolvePairTabs per poll без кэша.]
 Changes: v1.3.146 — core v1.6.158: opening-rollback residual → force close (не PNL HOLD). BICO 24.08 naked long. [Проверка памяти (finalize): чисто — без новых коллекций на боте.]
 Changes: v1.3.145 — core v1.6.156: `UsesPnlExit` virtual (Predictive sibling наследует PNL-выход). Вход PricePNL не менялся. [Проверка памяти: без новых коллекций на боте.]
 Changes: v1.3.144 — core v1.6.155: restore Done-истории не в Active (COTI #863). [Проверка памяти: без новых коллекций на боте.]

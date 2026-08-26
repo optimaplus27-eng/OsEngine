@@ -13,7 +13,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.12`, **Executor PNL `v1.3.146`** (CarryTradeCore `v1.6.159`), **Predictive `v0.1.6`** (paper XOR live), **BasisSpread `v1.0.7`**, FundingSignals `v1.3.3`, **Smart Money Scanner `v1.4.7` / Executor `v1.9.2`**, **PumpDump Scanner `v0.4.7`**, **ManagerBot `v1.0.8`**. MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.12`, **Executor PNL `v1.3.147`** (CarryTradeCore `v1.6.160`), **Predictive `v0.1.6`** (paper XOR live), **BasisSpread `v1.0.7`**, FundingSignals `v1.3.3`, **Smart Money Scanner `v1.4.7` / Executor `v1.9.2`**, **PumpDump Scanner `v0.4.7`**, **ManagerBot `v1.0.8`**. MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -828,13 +828,28 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.12** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.159** |
-| FundingSignalCarryTradePNLBot | **1.3.146** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.160** |
+| FundingSignalCarryTradePNLBot | **1.3.147** |
 | FundingSignalPredictiveCarryTradeBot | **0.1.6** |
 | FundingSignalBasisSpreadBot | **1.0.7** |
 | FundingSignalsService | **1.3.3** |
 | SmartMoneyDivergenceScannerBot / ExecutorBot | **1.4.7 / 1.9.2** |
 | Microsoft.Playwright | 1.50.0 |
+
+### Carry v1.6.160 / PNL v1.3.147 (2026-08-26) — STORJ deposit-protection (×10)
+
+**Инцидент:** STORJ 25.08 +4.83 при dump −10.9%/−12.7% (Bybit long / Binance short, плечо ×10 isolated liq ≈10%). HOLD потому что `PNL_funding ≥ 0` не ARM. Выход по OI cascade −22.6%, не по цене. Depth-gate: 20+ skip 0.03–1.4×, затем один tick ×6.8 → EXECUTE, notional **$180** (~47% от $382). 26.08 rollback leftover −0.69 — следующий UTC-день, cooldown 90 мин и Max Coin 2/24h не блокировали.
+
+**Fix (A1+A2+A3+B*+B):**
+1. **Max Notional USDT** default **80** (0=выкл). Auto Volume Free % 40 — пол от free; это верх. ~21% equity; isolated liq % тот же, wipe $18→$8.
+2. **Depth Cover Pass Polls** default **3** — cover ≥ k три подряд poll (~20–30с). Нет стакана — fail-open. Стрик на `CarryTradePair` (CSV Unchanged copy).
+3. **24h coin block** после OI cascade / opening-rollback residual. Reuse `_coinLastCloseUtc` (until = now+1440). Обычный close — по-прежнему Coin Reentry Cooldown 90 мин.
+4. **Mark Move Stop %** default **6** — force close если `|Δmark|` любой ноги от входа ≥6%, даже при `PNL_funding ≥ 0` (до isolated liq ~10%).
+5. **Adverse Basis Stop %** default **1.0** — close-spread vs entry-spread против хеджа >1%. 25.08 basis в плюс (~+1.8%) не режется.
+
+Не меняли: mismatch tolerance 2%; REST; OI defer до 1-го settlement; Predictive 0.1.6.
+
+> **Память (finalize):** чисто. Нет новых Dictionary/таймеров/подписок на боте. 4 StrategyParameter (Max Notional, Depth Polls, Mark Move, Adverse Basis). `DepthCoverPassStreak` / `IncidentReentryBlock` — int/bool на `CarryTradePair`, не в `SaveStr`. `_coinLastCloseUtc` хранит until (prune каждый poll, 48ч после until, Clear в DeleteBot). Helpers `CarryTradeDepositGuardLogic` / `ShouldBlockEntryWithStreak` stateless. `ResolvePairTabs` на close-poll без кэша.
 
 ### Predictive v0.1.6 / Carry v1.6.159 (2026-08-25) — NextFundingTime roll-forward + Warm Tier 480
 

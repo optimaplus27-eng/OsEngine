@@ -34,8 +34,12 @@ namespace OsEngine.Robots.Arbitrage
             Hint("Volume", "Размер позиции в единицах Volume Type.");
             Hint("Auto Volume Free %",
                 "Cap notional = min(Volume, floor(min(freeLong,freeShort)×N/100)). 0=выкл. При перекосе бирж снижает skip balance-filter.");
+            Hint("Max Notional USDT",
+                "Жёсткий потолок notional ордера (USDT). 0=выкл. Default 80. Auto Volume — пол от free, это верх (~21% от $382 вместо 47%).");
             Hint("Min Book Depth Cover (×)",
                 "Не открывать, если AvailableUsdt @slip < k×order на любой ноге. 0=выкл. Режет тонкие альты при Volume↑.");
+            Hint("Depth Cover Pass Polls",
+                "Cover ≥ k должен пройти N подряд poll (~20–30с при N=3). 1 = один poll. Нет стакана — fail-open.");
             Hint("Asset in portfolio", "Имя актива в портфеле для расчёта Deposit percent (часто USDT/Prime).");
             Hint("Slippage %", "Допуск цены лимитного входа относительно ask/bid.");
             Hint("Close Slippage %", "Допуск цены лимитного закрытия + chase.");
@@ -154,6 +158,10 @@ namespace OsEngine.Robots.Arbitrage
                 "Окно rolling OI для entry-filter и fallback exit без EntryOi.");
             Hint("OI Cascade Sample Interval (min)",
                 "Как часто обновлять снимок OI для cascade-фильтра (мин).");
+            Hint("Mark Move Stop %",
+                "Force close если |Δmark| любой ноги от входа ≥ N% (даже при PNL_funding≥0). 0=выкл. Default 6 — до isolated liq ~10% @10x.");
+            Hint("Adverse Basis Stop %",
+                "Force close если close-spread vs entry-spread ушёл против хеджа > N% (даже при зелёном funding). 0=выкл. Default 1.0.");
         }
 
         public static void ApplyPredictive(ParamGuiSettings settings)

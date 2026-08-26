@@ -2327,14 +2327,21 @@ namespace OsEngine.Robots.Arbitrage
                             tLong,
                             tShort);
 
-                        if (CarryTradeBookDepthGateLogic.ShouldBlockEntry(
+                        int streak = pair.DepthCoverPassStreak;
+                        if (CarryTradeBookDepthGateLogic.ShouldBlockEntryWithStreak(
                                 minCover,
                                 depthProbe,
+                                _bot.DepthCoverPassPolls?.ValueInt
+                                    ?? CarryTradeDepositGuardLogic.DefaultDepthCoverPassPolls,
+                                ref streak,
                                 out string depthReason))
                         {
+                            pair.DepthCoverPassStreak = streak;
                             LogOpenSkip(pair.SecurityName, depthReason);
                             continue;
                         }
+
+                        pair.DepthCoverPassStreak = 0;
                     }
 
                     pair.EntryPriceLong = askLong;

@@ -20,6 +20,7 @@
  * v1.3.142: core v1.6.153 — Bitget L/S только BitgetLsOwner (очередь + crawler 2с).
  * v1.3.141: core v1.6.152 — Bitget/OKX L/S last-good 15 мин; open-gate Bitget 429 при живых стаканах.
  * v1.3.140: journal leftover при PositionsOnBoard=0 — DeletePosition, без ордера на биржу.
+ * v1.3.147: HOLD Mark Move 6% + Adverse Basis 1%; core v1.6.160 Max Notional 80 / depth 3 polls / 24h incident block.
  */
 using System;
 using System.Collections.Generic;
@@ -58,6 +59,8 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterDecimal _oiCascadeDropPct;
         private StrategyParameterInt _oiCascadeLookbackHours;
         private StrategyParameterInt _oiCascadeSampleIntervalMin;
+        private StrategyParameterDecimal _markMoveStopPct;
+        private StrategyParameterDecimal _adverseBasisStopPct;
 
         private readonly Dictionary<string, ArmedExitDiagnostics> _armedExitDiagnostics =
             new Dictionary<string, ArmedExitDiagnostics>(StringComparer.OrdinalIgnoreCase);
@@ -124,6 +127,20 @@ namespace OsEngine.Robots.Arbitrage
             _oiCascadeDropPct = CreateParameter("OI Cascade Drop %", 15m, 5m, 50m, 1m, "Exit");
             _oiCascadeLookbackHours = CreateParameter("OI Cascade Lookback (hours)", 1, 1, 6, 1, "Exit");
             _oiCascadeSampleIntervalMin = CreateParameter("OI Cascade Sample Interval (min)", 5, 1, 60, 1, "Exit");
+            _markMoveStopPct = CreateParameter(
+                "Mark Move Stop %",
+                CarryTradeDepositGuardLogic.DefaultMarkMoveStopPct,
+                0m,
+                20m,
+                0.5m,
+                "Exit");
+            _adverseBasisStopPct = CreateParameter(
+                "Adverse Basis Stop %",
+                CarryTradeDepositGuardLogic.DefaultAdverseBasisStopPct,
+                0m,
+                5m,
+                0.1m,
+                "Exit");
             ParamGuiSettings.Title = "Funding Signal Carry Trade PNL Bot";
             CarryTradeParameterUiHints.Apply(ParamGuiSettings, isPnlExecutor: true);
 
@@ -133,7 +150,9 @@ namespace OsEngine.Robots.Arbitrage
                 $"(дедлайн :{_pnlExitBeforeMinuteOfHour.ValueInt:D2} UTC); " +
                 $"Max Hold={_maxHoldHours.ValueInt}h; DeadBook={_deadBookForceCloseMinutes.ValueInt}m; " +
                 $"OI cascade exit ({_oiCascadeDropPct.ValueDecimal:F0}% since entry / entry-filter " +
-                $"{(_enableOiCascadeEntryFilter.ValueBool ? "On" : "Off")}); post-settlement отчёт в Telegram; " +
+                $"{(_enableOiCascadeEntryFilter.ValueBool ? "On" : "Off")}); " +
+                $"MarkStop={_markMoveStopPct.ValueDecimal:F0}%; BasisStop={_adverseBasisStopPct.ValueDecimal:F1}%; " +
+                $"post-settlement отчёт в Telegram; " +
                 $"funding ledger {CarryTradeFundingLedgerStore.DefaultDirectory}; " +
                 $"CSV/connect: {FundingSignalBotVersion.LogName} v{FundingSignalBotVersion.Version} (diff-only warm)",
                 LogMessageType.System);
@@ -341,6 +360,14 @@ namespace OsEngine.Robots.Arbitrage
             {
                 reason = deadBookReason;
                 SendBotLog($"⏰ {pair.SecurityName}: {deadBookReason}", LogMessageType.System);
+                pair.FundingOpenWindowMissed = true;
+                return true;
+            }
+
+            if (TryForceCloseDepositGuards(pair, out string depositReason))
+            {
+                reason = depositReason;
+                SendBotLog($"🛡️ {pair.SecurityName}: {depositReason}", LogMessageType.System);
                 pair.FundingOpenWindowMissed = true;
                 return true;
             }
@@ -1217,6 +1244,51 @@ namespace OsEngine.Robots.Arbitrage
             SendBotLog($"🛑 {pair.SecurityName}: {reason}", LogMessageType.System);
             pair.FundingOpenWindowMissed = true;
             return true;
+        }
+
+        /// <summary>
+        /// HOLD (PNL_funding ≥ 0): стоп по ходу ноги 6% и adverse basis 1% — до isolated liq ~10% @10x.
+        /// </summary>
+        private bool TryForceCloseDepositGuards(CarryTradePair pair, out string reason)
+        {
+            reason = string.Empty;
+            if (pair == null || pair.EntryPriceLong <= 0m || pair.EntryPriceShort <= 0m)
+            {
+                return false;
+            }
+
+            Connections.ResolvePairTabs(pair, out BotTabSimple tLong, out BotTabSimple tShort);
+            if (tLong == null || tShort == null)
+            {
+                return false;
+            }
+
+            if (!TryGetOiMarkPrice(tLong, out decimal markLong) ||
+                !TryGetOiMarkPrice(tShort, out decimal markShort))
+            {
+                return false;
+            }
+
+            if (CarryTradeDepositGuardLogic.ShouldForceCloseMarkMove(
+                    pair.EntryPriceLong,
+                    pair.EntryPriceShort,
+                    markLong,
+                    markShort,
+                    _markMoveStopPct?.ValueDecimal ?? CarryTradeDepositGuardLogic.DefaultMarkMoveStopPct,
+                    out reason))
+            {
+                return true;
+            }
+
+            decimal exitLong = tLong.PriceBestBid > 0m ? tLong.PriceBestBid : markLong;
+            decimal exitShort = tShort.PriceBestAsk > 0m ? tShort.PriceBestAsk : markShort;
+            return CarryTradeDepositGuardLogic.ShouldForceCloseAdverseBasis(
+                pair.EntryPriceLong,
+                pair.EntryPriceShort,
+                exitLong,
+                exitShort,
+                _adverseBasisStopPct?.ValueDecimal ?? CarryTradeDepositGuardLogic.DefaultAdverseBasisStopPct,
+                out reason);
         }
 
         /// <summary>
