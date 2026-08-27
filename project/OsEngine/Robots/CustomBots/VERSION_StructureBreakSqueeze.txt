@@ -1,0 +1,33 @@
+Structure Break Squeeze
+Platform: OsEngine 2.0.1.8
+Date: 2026-08-27
+
+Scanner: StructureBreakSqueezeScannerBot 0.3.2
+Executor: StructureBreakSqueezeExecutorBot 0.4.1
+Support: StructureBreakSqueezeSupport / ScanSupport / ExecutorSupport
+
+CSV: C:\FundingArbitrageSignalsBot\data\signals\structure_break_signals.csv
+Не смешивать с current.csv / pump_dump_signals.csv / smart_money_signals.csv.
+
+v0.4.2 / 0.3.2 / 0.4.1 Memory audit: чисто.
+  Scanner: один poll-timer; CTS scan/catalog Cancel+Dispose; _screeners.Clear; _dynamicTradFiBaseCoins=null;
+  hub/catalog не Clear; throttle tags sbs-scan-light/deep/klines (BeginSource); без static Dictionary.
+  Executor: один poll-timer Dispose; maps prune (confirm/reentry) + Clear в DeleteBot
+  (_openSlots, _confirmStates, _reentryBlockedUntilByCoin, _lastOfflineCloseWarnUtc, _loggedMissingTabSymbols,
+  _sessionExcludedCoinKeys, _lastReloadSecuritiesUtc, _lastConfirmLogKeys, _pendingRestoreComments);
+  _lastSignals replace (не append); persist file-only. Без новых таймеров/подписок.
+
+v0.4.1 Funding Abs Floor default 0 (фильтр funding off). 0 = не требовать экстремальный funding;
+  знак funding для направления сквиза остаётся.
+
+v0.4.0 Executor: paper-first, limit POC, TTL 90m, SL/TP1/TP2, max hold 360m, UniqueComment SBS_,
+  collision PD_/SM_/carry journal + persist files. Offline: не шлём ордер и не ClearOpenState.
+  Persist: Engine\Log\TradeHistory\structure_break_open_{bot}.txt. MaxOpen=1, exposure 25%.
+
+v0.3.0 Scanner: light REST → RankByLightOi cap 40 → deep metrics + H1 climax → M5 MSS → CSV только Armed.
+  Phase offset UTC :04. Catalog refresh 00:35,12:35. Throttle tags sbs-scan-light/deep/klines.
+  Память: один poll-timer; CTS/timer Dispose; _screeners.Clear; hub/catalog не Clear.
+
+v0.2.0 Overheat mapper: PumpDumpMetricsSnapshot / FundingMetricsRow (не CSV PD).
+
+v0.1.0 Pure logic: swing, FRVP, MSS, R:R, FSM, CSV roundtrip.

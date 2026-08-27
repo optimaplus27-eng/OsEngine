@@ -33,6 +33,8 @@ namespace OsEngine.Robots.Arbitrage
         public const int DefaultPumpDumpPhaseOffsetMin = 7;
         /// <summary>Разнос от PD Scanner (+7) и SM (+0): :12/:27/:42/:57 — не +1 мин к PD deep.</summary>
         public const int DefaultPumpDumpSnapshotPhaseOffsetMin = 12;
+        /// <summary>Разнос от SM (:00) / PD (:07) / Snapshot (:12): :04/:19/:34/:49.</summary>
+        public const int DefaultStructureBreakPhaseOffsetMin = 4;
 
         public static int NormalizePhaseOffset(int phaseOffsetMin, int intervalMin)
         {

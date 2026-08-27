@@ -1,0 +1,34 @@
+---
+description: Инварианты Structure Break Squeeze (перегрев + MSS, отдельно от PD/SM/carry)
+globs: project/OsEngine/Robots/CustomBots/StructureBreakSqueeze*.cs,project/OsEngine/Robots/CustomBots/FundingSignals/FundingKlineFetcher.cs
+alwaysApply: false
+---
+
+# Structure Break Squeeze
+
+Эталон: `StructureBreakSqueezeScannerBot` → `structure_break_signals.csv` → `StructureBreakSqueezeExecutorBot`.
+Читай `README_StructureBreakSqueeze.md`. **Не смешивать** с carry (`current.csv`), PumpDump (`pump_dump_signals.csv`), Smart Money (`smart_money_signals.csv`).
+
+| Слой | Файлы |
+|------|-------|
+| Support | `StructureBreakSqueezeSupport.cs`, `StructureBreakSqueezeScanSupport.cs`, `StructureBreakSqueezeExecutorSupport.cs` |
+| Scanner / Executor | `StructureBreakSqueezeScannerBot.cs`, `StructureBreakSqueezeExecutorBot.cs` |
+| Klines | `FundingSignals/FundingKlineFetcher.cs` (reuse, не PD CSV) |
+
+## Инварианты
+
+- Один scanner → один CSV → один executor. Atomic `File.Replace`. Writer бросает, если путь — чужой CSV. Reload по fingerprint. В CSV только **Armed**.
+- Scanner: REST + N `BotTabScreener` = Exchange Count (UI mapping; Catalog; без Select All). Phase offset default **4** (UTC :04/:19/:34/:49). Catalog refresh `00:35, 12:35`. Throttle: `sbs-scan-light` / `sbs-scan-deep` / `sbs-scan-klines`.
+- Overheat из `PumpDumpMetricsSnapshot` / hub (`StructureBreakOverheatMapper`), **не** из `pump_dump_signals.csv`. Квадрант цена×OI: Price↑ OI↓ = covering, не шорт. L/S crowding обязателен. `Funding Abs Floor` **0** = не требовать экстремальный funding; знак funding для направления сквиза остаётся. Bitget L/S REST только через `BitgetLsOwner`.
+- Paper default **true**. Вход: лимит **POC**, без chase. Fill long mark≤POC / short mark≥POC. TTL 90m → Dead + cooldown 180m. SL = `stop_px` (не %). TP1 50% → BE; TP2 remainder. Max hold 360m. UniqueComment `SBS_`.
+- Collision: не открывать монету с живым `PD_` / `SM_` / carry journal или persist `pump_dump_open_*` / `smart_money_open_*`. Persist свой: `structure_break_open_{bot}.txt`.
+- Hub/catalog общие на процесс — **не** Clear в `DeleteBot`. Один poll-timer; CTS/timer Dispose; maps Prune+Clear; `_screeners.Clear`.
+- Версии: `VERSION_StructureBreakSqueeze.txt`. Тесты: `FullyQualifiedName~StructureBreakSqueeze`. Сборка: `AGENTS.md`.
+
+## Антипаттерны
+
+- Писать в `current.csv` / `pump_dump_signals.csv` / `smart_money_signals.csv`. Два executor на один `structure_break_signals.csv`.
+- Слать `CloseAtMarket` при `!tab.IsConnected` **и** при этом `ClearOpenState`. Ждать reconnect; лог 1/мин.
+- Static Dictionary метрик/позиций без prune.
+- Второй poll timer или забытый Dispose.
+- `taskkill /F /IM OsEngine.exe` — см. `AGENTS.md`.

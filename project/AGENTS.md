@@ -11,6 +11,7 @@
 | Carry / PricePNL / Predictive / Basis | [`.cursor/rules/carry-trade-new-bot.mdc`](../.cursor/rules/carry-trade-new-bot.mdc) | `README_FundingCarryTradeBots.md` |
 | Smart Money Divergence | [`.cursor/rules/smart-money-divergence.mdc`](../.cursor/rules/smart-money-divergence.mdc) | `README_SmartMoneyDivergence.md` |
 | Pump/Dump Leading | [`.cursor/rules/pump-dump-leading.mdc`](../.cursor/rules/pump-dump-leading.mdc) | `README_PumpDumpLeading.md` |
+| Structure Break Squeeze | [`.cursor/rules/structure-break-squeeze.mdc`](../.cursor/rules/structure-break-squeeze.mdc) | `README_StructureBreakSqueeze.md` |
 
 Движок OsEngine (не CustomBots): `CONTEXT.md` и нужный `CONTEXT_*.md` по задаче.
 

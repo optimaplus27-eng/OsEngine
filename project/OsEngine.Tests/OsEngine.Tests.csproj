@@ -34,5 +34,9 @@
     <Compile Include="..\OsEngine\Robots\CustomBots\PumpDumpExecutorSupport.cs" Link="PumpDumpExecutorSupport.cs" />
     <Compile Include="..\OsEngine\Robots\CustomBots\PumpDumpSnapshotArchive.cs" Link="PumpDumpSnapshotArchive.cs" />
     <Compile Include="..\OsEngine\Robots\CustomBots\PumpDumpCalibrationLogic.cs" Link="PumpDumpCalibrationLogic.cs" />
+    <Compile Include="..\OsEngine\Robots\CustomBots\StructureBreakSqueezeSupport.cs" Link="StructureBreakSqueezeSupport.cs" />
+    <Compile Include="..\OsEngine\Robots\CustomBots\StructureBreakSqueezeScanSupport.cs" Link="StructureBreakSqueezeScanSupport.cs" />
+    <Compile Include="..\OsEngine\Robots\CustomBots\StructureBreakSqueezeExecutorSupport.cs" Link="StructureBreakSqueezeExecutorSupport.cs" />
+    <Compile Include="..\OsEngine\Robots\CustomBots\FundingSignals\FundingKlineFetcher.cs" Link="FundingSignals\FundingKlineFetcher.cs" />
   </ItemGroup>
 </Project>
