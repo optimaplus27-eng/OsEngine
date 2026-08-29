@@ -17,8 +17,8 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class SmartMoneyDivergenceVersion
     {
-        public const string ScannerVersion = "1.4.7";
-        public const string ExecutorVersion = "1.9.2";
+        public const string ScannerVersion = "1.4.8";
+        public const string ExecutorVersion = "1.9.5";
         public const string ScannerBotName = "SmartMoneyDivergenceScannerBot";
         public const string ExecutorBotName = "SmartMoneyDivergenceExecutorBot";
     }
@@ -1659,6 +1659,50 @@ namespace OsEngine.Robots.Arbitrage
 
         public static string FormatDirectionLabel(SmartMoneyDirection direction) =>
             direction == SmartMoneyDirection.Short ? "Short" : "Long";
+
+        /// <summary>
+        /// Open / Closing / ClosingFail с OpenVolume — живая нога (в т.ч. остаток после TP1).
+        /// Opening ведёт opening-monitor; Done / vol=0 не restore.
+        /// </summary>
+        public static bool IsRestorableLivePosition(string positionStateName, decimal openVolume)
+        {
+            if (!SmartMoneyExitOrderLogic.IsLivePositionStillOpen(positionStateName, openVolume))
+            {
+                return false;
+            }
+
+            return !SmartMoneyOpeningInProgressLogic.ShouldMonitorOpeningState(positionStateName);
+        }
+
+        /// <summary>
+        /// Частичный close уже был: SignalTypeClose=Tp1 или MaxVolume &gt; OpenVolume.
+        /// Restore должен поставить Tp1Done, иначе TP1 стрельнет по остатку ещё раз.
+        /// </summary>
+        public static bool IsTp1Remainder(decimal maxVolume, decimal openVolume, string signalTypeClose)
+        {
+            if (openVolume <= 0m)
+            {
+                return false;
+            }
+
+            if (!string.IsNullOrWhiteSpace(signalTypeClose) &&
+                signalTypeClose.IndexOf("Tp1", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return true;
+            }
+
+            return maxVolume > 0m && openVolume < maxVolume;
+        }
+
+        public static decimal ResolveRestoredInitialVolume(decimal maxVolume, decimal openVolume)
+        {
+            if (maxVolume > openVolume && maxVolume > 0m)
+            {
+                return maxVolume;
+            }
+
+            return openVolume > 0m ? openVolume : 0m;
+        }
     }
 
     /// <summary>
@@ -2205,6 +2249,7 @@ namespace OsEngine.Robots.Arbitrage
             public int DeepMetricsCount { get; set; }
             public int RestRequestCount { get; set; }
             public string UniverseSource { get; set; } = string.Empty;
+            public SmartMoneyScanFunnel Funnel { get; set; }
         }
 
         public static async Task<ScanResult> RunAsync(
@@ -2298,7 +2343,9 @@ namespace OsEngine.Robots.Arbitrage
 
             output.DeepMetricsCount = restResult.Metrics.Count;
             output.RestRequestCount = restResult.RequestCount;
-            output.Signals = SmartMoneyDivergenceLogic.BuildSignals(restResult.Metrics, signalConfig);
+            var funnel = new SmartMoneyScanFunnel();
+            output.Funnel = funnel;
+            output.Signals = SmartMoneyDivergenceLogic.BuildSignals(restResult.Metrics, signalConfig, nowUtc: null, funnel);
             return output;
         }
     }
@@ -2331,6 +2378,187 @@ namespace OsEngine.Robots.Arbitrage
         public decimal WeightDiv { get; set; } = 0.45m;
         public decimal WeightFunding { get; set; } = 0.30m;
         public decimal WeightOi { get; set; } = 0.25m;
+    }
+
+    public enum SmartMoneySignalDropReason
+    {
+        Ok,
+        InvalidRow,
+        OiLow,
+        LsMissing,
+        Funding,
+        NoDiv,
+        Composite
+    }
+
+    public sealed class SmartMoneyScanFunnelCounters
+    {
+        public int Rows { get; set; }
+        public int OiLow { get; set; }
+        public int LsMissing { get; set; }
+        public int Funding { get; set; }
+        public int NoDiv { get; set; }
+        public int Composite { get; set; }
+        public int Ok { get; set; }
+    }
+
+    /// <summary>Эфемерные счётчики скана (4 биржи × причины). GC вместе с ScanResult.</summary>
+    public sealed class SmartMoneyScanFunnel
+    {
+        private static readonly string[] PreferredOrder = { "binance", "bybit", "okx", "bitget" };
+
+        private readonly Dictionary<string, SmartMoneyScanFunnelCounters> _byExchange =
+            new Dictionary<string, SmartMoneyScanFunnelCounters>(StringComparer.OrdinalIgnoreCase);
+
+        public IReadOnlyDictionary<string, SmartMoneyScanFunnelCounters> ByExchange => _byExchange;
+
+        public SmartMoneyScanFunnelCounters Get(string exchangeId)
+        {
+            string key = NormalizeExchange(exchangeId);
+            if (!_byExchange.TryGetValue(key, out SmartMoneyScanFunnelCounters counters))
+            {
+                counters = new SmartMoneyScanFunnelCounters();
+            }
+
+            return counters;
+        }
+
+        public void Record(string exchangeId, SmartMoneySignalDropReason reason)
+        {
+            if (reason == SmartMoneySignalDropReason.InvalidRow)
+            {
+                return;
+            }
+
+            string key = NormalizeExchange(exchangeId);
+            if (!_byExchange.TryGetValue(key, out SmartMoneyScanFunnelCounters counters))
+            {
+                counters = new SmartMoneyScanFunnelCounters();
+                _byExchange[key] = counters;
+            }
+
+            counters.Rows++;
+            switch (reason)
+            {
+                case SmartMoneySignalDropReason.OiLow:
+                    counters.OiLow++;
+                    break;
+                case SmartMoneySignalDropReason.LsMissing:
+                    counters.LsMissing++;
+                    break;
+                case SmartMoneySignalDropReason.Funding:
+                    counters.Funding++;
+                    break;
+                case SmartMoneySignalDropReason.NoDiv:
+                    counters.NoDiv++;
+                    break;
+                case SmartMoneySignalDropReason.Composite:
+                    counters.Composite++;
+                    break;
+                case SmartMoneySignalDropReason.Ok:
+                    counters.Ok++;
+                    break;
+            }
+        }
+
+        public string FormatLogLine()
+        {
+            if (_byExchange.Count == 0)
+            {
+                return string.Empty;
+            }
+
+            var parts = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string ex in PreferredOrder)
+            {
+                if (_byExchange.TryGetValue(ex, out SmartMoneyScanFunnelCounters counters))
+                {
+                    parts.Add(FormatExchange(ex, counters));
+                    seen.Add(ex);
+                }
+            }
+
+            foreach (KeyValuePair<string, SmartMoneyScanFunnelCounters> pair in _byExchange
+                         .OrderBy(p => p.Key, StringComparer.OrdinalIgnoreCase))
+            {
+                if (seen.Contains(pair.Key))
+                {
+                    continue;
+                }
+
+                parts.Add(FormatExchange(pair.Key, pair.Value));
+            }
+
+            return "funnel " + string.Join(" | ", parts);
+        }
+
+        private static string FormatExchange(string exchangeId, SmartMoneyScanFunnelCounters c)
+        {
+            return $"{exchangeId} ls={c.LsMissing} oi={c.OiLow} fund={c.Funding} div={c.NoDiv} comp={c.Composite} sig={c.Ok}";
+        }
+
+        private static string NormalizeExchange(string exchangeId)
+        {
+            string key = (exchangeId ?? string.Empty).Trim().ToLowerInvariant();
+            return string.IsNullOrEmpty(key) ? "unknown" : key;
+        }
+    }
+
+    /// <summary>
+    /// UI-пороги сканера = Binance. Bybit/Bitget — мягче (account vs position).
+    /// OKX без оверлея (ближе к Binance top-trader).
+    /// </summary>
+    public static class SmartMoneyVenueConfigResolver
+    {
+        public const decimal LiveEntryMinOpenInterestUsdt = 1_000_000m;
+
+        public const decimal AltTopMinRatio = 1.10m;
+        public const decimal AltAccountsLongMax = 0.98m;
+        public const decimal AltAccountsShortMin = 1.02m;
+        public const decimal AltMinDivScore = 0.12m;
+
+        public static SmartMoneyDivergenceConfig Clone(SmartMoneyDivergenceConfig source)
+        {
+            source ??= new SmartMoneyDivergenceConfig();
+            return new SmartMoneyDivergenceConfig
+            {
+                TopMinRatio = source.TopMinRatio,
+                AccountsLongMax = source.AccountsLongMax,
+                AccountsShortMin = source.AccountsShortMin,
+                MinDivScore = source.MinDivScore,
+                MinCompositeScore = source.MinCompositeScore,
+                MinOpenInterestUsdt = source.MinOpenInterestUsdt,
+                MaxAbsFundingRate = source.MaxAbsFundingRate,
+                SignalTtlMinutes = source.SignalTtlMinutes,
+                WeightDiv = source.WeightDiv,
+                WeightFunding = source.WeightFunding,
+                WeightOi = source.WeightOi
+            };
+        }
+
+        public static SmartMoneyDivergenceConfig Resolve(string exchangeId, SmartMoneyDivergenceConfig global)
+        {
+            SmartMoneyDivergenceConfig copy = Clone(global);
+            string ex = (exchangeId ?? string.Empty).Trim().ToLowerInvariant();
+            if (ex != "bybit" && ex != "bitget")
+            {
+                return copy;
+            }
+
+            copy.TopMinRatio = AltTopMinRatio;
+            copy.AccountsLongMax = AltAccountsLongMax;
+            copy.AccountsShortMin = AltAccountsShortMin;
+            copy.MinDivScore = AltMinDivScore;
+            return copy;
+        }
+
+        public static SmartMoneyDivergenceConfig ForLiveEntry(string exchangeId, SmartMoneyDivergenceConfig global = null)
+        {
+            SmartMoneyDivergenceConfig copy = Clone(global);
+            copy.MinOpenInterestUsdt = LiveEntryMinOpenInterestUsdt;
+            return Resolve(exchangeId, copy);
+        }
     }
 
     public static class SmartMoneyDivergenceLogic
@@ -2436,7 +2664,8 @@ namespace OsEngine.Robots.Arbitrage
         public static SmartMoneySignalRecord TryBuildSignal(
             FundingMetricsRow row,
             SmartMoneyDivergenceConfig config,
-            DateTime nowUtc)
+            DateTime nowUtc,
+            SmartMoneyScanFunnel funnel = null)
         {
             config ??= new SmartMoneyDivergenceConfig();
             if (row == null || row.MarkPrice <= 0m)
@@ -2444,39 +2673,53 @@ namespace OsEngine.Robots.Arbitrage
                 return null;
             }
 
-            decimal oiUsdt = row.OpenInterest * row.MarkPrice;
-            if (oiUsdt < config.MinOpenInterestUsdt)
+            string exchangeId = (row.ExchangeId ?? string.Empty).Trim().ToLowerInvariant();
+            if (string.IsNullOrEmpty(exchangeId))
             {
+                exchangeId = "unknown";
+            }
+
+            SmartMoneyDivergenceConfig venue = SmartMoneyVenueConfigResolver.Resolve(exchangeId, config);
+
+            decimal oiUsdt = row.OpenInterest * row.MarkPrice;
+            if (oiUsdt < venue.MinOpenInterestUsdt)
+            {
+                funnel?.Record(exchangeId, SmartMoneySignalDropReason.OiLow);
                 return null;
             }
 
             if (row.LsRatioAccounts <= 0m || row.LsRatioTop <= 0m)
             {
+                funnel?.Record(exchangeId, SmartMoneySignalDropReason.LsMissing);
                 return null;
             }
 
-            if (Math.Abs(row.FundingRate) > config.MaxAbsFundingRate)
+            if (Math.Abs(row.FundingRate) > venue.MaxAbsFundingRate)
             {
+                funnel?.Record(exchangeId, SmartMoneySignalDropReason.Funding);
                 return null;
             }
 
-            SmartMoneyDirection direction = DetectDirection(row.LsRatioTop, row.LsRatioAccounts, config);
+            SmartMoneyDirection direction = DetectDirection(row.LsRatioTop, row.LsRatioAccounts, venue);
             if (direction == SmartMoneyDirection.None)
             {
+                funnel?.Record(exchangeId, SmartMoneySignalDropReason.NoDiv);
                 return null;
             }
 
             decimal divScore = CalculateDivScore(row.LsRatioTop, row.LsRatioAccounts);
-            decimal composite = CalculateCompositeScore(direction, divScore, row.FundingRate, row.OiChange24hPct, config);
-            if (composite < config.MinCompositeScore)
+            decimal composite = CalculateCompositeScore(direction, divScore, row.FundingRate, row.OiChange24hPct, venue);
+            if (composite < venue.MinCompositeScore)
             {
+                funnel?.Record(exchangeId, SmartMoneySignalDropReason.Composite);
                 return null;
             }
 
+            funnel?.Record(exchangeId, SmartMoneySignalDropReason.Ok);
             return new SmartMoneySignalRecord
             {
                 Symbol = FundingSymbolNormalizer.ToStandardSymbol(row.Symbol),
-                ExchangeId = row.ExchangeId.Trim().ToLowerInvariant(),
+                ExchangeId = exchangeId,
                 Direction = direction == SmartMoneyDirection.Long ? "Long" : "Short",
                 DivScore = divScore,
                 LsRatioAccounts = row.LsRatioAccounts,
@@ -2486,14 +2729,15 @@ namespace OsEngine.Robots.Arbitrage
                 CompositeScore = composite,
                 MarkPrice = row.MarkPrice,
                 CreatedAt = nowUtc,
-                ValidUntilUtc = nowUtc.AddMinutes(Math.Max(config.SignalTtlMinutes, 5))
+                ValidUntilUtc = nowUtc.AddMinutes(Math.Max(venue.SignalTtlMinutes, 5))
             };
         }
 
         public static List<SmartMoneySignalRecord> BuildSignals(
             IReadOnlyList<FundingMetricsRow> metrics,
             SmartMoneyDivergenceConfig config,
-            DateTime? nowUtc = null)
+            DateTime? nowUtc = null,
+            SmartMoneyScanFunnel funnel = null)
         {
             if (metrics == null || metrics.Count == 0)
             {
@@ -2504,7 +2748,7 @@ namespace OsEngine.Robots.Arbitrage
             config ??= new SmartMoneyDivergenceConfig();
 
             return metrics
-                .Select(row => TryBuildSignal(row, config, now))
+                .Select(row => TryBuildSignal(row, config, now, funnel))
                 .Where(s => s != null)
                 .OrderByDescending(s => s.CompositeScore)
                 .ThenBy(s => s.Symbol, StringComparer.OrdinalIgnoreCase)

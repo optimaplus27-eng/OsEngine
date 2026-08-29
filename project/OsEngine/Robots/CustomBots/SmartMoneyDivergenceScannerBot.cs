@@ -431,6 +431,12 @@ namespace OsEngine.Robots.Arbitrage
                     $"({scanResult.DeepMetricsCount} метрик, universe={scanResult.UniverseCount}{lightInfo}, " +
                     $"{scanResult.RestRequestCount} REST, source={_lastUniverseSource})",
                     LogMessageType.User);
+
+                string funnelLine = scanResult.Funnel?.FormatLogLine();
+                if (!string.IsNullOrEmpty(funnelLine))
+                {
+                    SendLog($"📊 SmartMoney {funnelLine}", LogMessageType.User);
+                }
             }
             catch (OperationCanceledException)
             {

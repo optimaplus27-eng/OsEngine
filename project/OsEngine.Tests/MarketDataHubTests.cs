@@ -436,6 +436,28 @@ public class MarketDataHubTests
     }
 
     [Fact]
+    public void BitgetLsOwnerLogic_AcctTopGapShorterThanInterval()
+    {
+        Assert.Equal(2000, BitgetLsOwnerLogic.IntervalMs);
+        Assert.True(BitgetLsOwnerLogic.AcctTopGapMs > 0);
+        Assert.True(BitgetLsOwnerLogic.AcctTopGapMs < BitgetLsOwnerLogic.IntervalMs);
+    }
+
+    [Fact]
+    public void BitgetLsOwnerQueue_ReofferAfterTake_RoundRobin()
+    {
+        var q = new BitgetLsOwnerQueue();
+        DateTime t0 = new DateTime(2026, 8, 22, 6, 0, 0, DateTimeKind.Utc);
+        Assert.True(q.Offer("BTC/USDT", t0, maxQueue: 10, maxAgeSec: 1800));
+        Assert.True(q.TryTake(t0.AddSeconds(1), maxAgeSec: 1800, out string taken));
+        Assert.Equal("BTC/USDT", taken);
+        Assert.Equal(0, q.Count);
+        Assert.True(q.Offer("BTC/USDT", t0.AddSeconds(2), maxQueue: 10, maxAgeSec: 1800));
+        Assert.Equal(1, q.Count);
+        Assert.True(q.Contains("BTC/USDT"));
+    }
+
+    [Fact]
     public async Task TryFetchLs_BitgetMiss_EnqueuesWithoutOwnerRest()
     {
         bool prev = BitgetLsOwner.AutoStart;

@@ -40,6 +40,7 @@ namespace OsEngine.Robots.Arbitrage
         private StrategyParameterString _perExchangeCoinMode;
         private StrategyParameterString _globalCoinMode;
         private StrategyParameterDecimal _minCompositeScore;
+        private StrategyParameterString _skipCoinsCsv;
         private StrategyParameterInt _maxSignalAgeMin;
         private StrategyParameterInt _confirmCycles;
         private StrategyParameterInt _reentryCooldownMin;
@@ -185,6 +186,7 @@ namespace OsEngine.Robots.Arbitrage
             _maxOpenPositions = CreateParameter("Max Open Positions", 1, 0, 32, 1, "Settings");
             _refetchLsBeforeEntry = CreateParameter("Re-fetch L/S Before Entry", true, "Open Filters");
             _minCompositeScore = CreateParameter("Min Composite Score", 0.70m, 0.1m, 1m, 0.05m, "Open Filters");
+            _skipCoinsCsv = CreateParameter("Skip Coins (CSV)", "INJ, HOME", "Open Filters");
             _maxSignalAgeMin = CreateParameter("Max Signal Age (min)", 5, 1, 120, 1, "Open Filters");
             _confirmCycles = CreateParameter("Confirm Cycles", 3, 1, 5, 1, "Open Filters");
             _reentryCooldownMin = CreateParameter("Reentry Cooldown (min)", 120, 0, 480, 5, "Open Filters");
@@ -236,7 +238,7 @@ namespace OsEngine.Robots.Arbitrage
             _takeProfitPct = CreateParameter("Take Profit %", 3m, 0.1m, 50m, 0.1m, "Exit");
             _trailingStopPct = CreateParameter("Trailing Stop %", 0m, 0m, 20m, 0.1m, "Exit");
             _tp1VolumePct = CreateParameter("TP1 Volume %", 50m, 0m, 99m, 1m, "Exit");
-            _tp1TriggerPct = CreateParameter("TP1 Trigger %", 1.2m, 0.1m, 50m, 0.1m, "Exit");
+            _tp1TriggerPct = CreateParameter("TP1 Trigger %", 1.5m, 0.1m, 50m, 0.1m, "Exit");
             _tp2TrailingPct = CreateParameter("TP2 Trailing %", 1m, 0m, 20m, 0.1m, "Exit");
             _smExitEnabled = CreateParameter("SM Exit Enabled", true, "Exit");
             _smExitPollSec = CreateParameter("SM Exit Poll (sec)", 90, 30, 600, 10, "Exit");
@@ -497,6 +499,7 @@ namespace OsEngine.Robots.Arbitrage
                 }
                 else if (SmartMoneyConfirmLogic.IsReady(state, confirmRequired) &&
                          record.CompositeScore >= _minCompositeScore.ValueDecimal &&
+                         !CoinSkipListLogic.IsSkipped(record.Symbol, _skipCoinsCsv.ValueString, _suffixesToStrip.ValueString) &&
                          SmartMoneyEntryValidationLogic.IsSignalFresh(record, now, _maxSignalAgeMin.ValueInt))
                 {
                     row.Status = "READY";
@@ -553,7 +556,9 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             if (slot.LivePosition != null &&
-                slot.LivePosition.State == PositionStateType.Open &&
+                SmartMoneyExitOrderLogic.IsLivePositionStillOpen(
+                    slot.LivePosition.State.ToString(),
+                    slot.LivePosition.OpenVolume) &&
                 slot.Slot.Signal != null)
             {
                 SmartMoneyDirection dir = ParseDirection(slot.Slot.Signal.Direction);
@@ -936,6 +941,7 @@ namespace OsEngine.Robots.Arbitrage
                     r.ValidUntilUtc.ToUniversalTime() > now &&
                     configuredExchanges.Contains(NormalizeExchangeId(r.ExchangeId)) &&
                     r.CompositeScore >= _minCompositeScore.ValueDecimal &&
+                    !CoinSkipListLogic.IsSkipped(r.Symbol, _skipCoinsCsv.ValueString, _suffixesToStrip.ValueString) &&
                     (!skipTradFi || !IsTradFiSignal(r)))
                 .ToList();
 
@@ -1347,7 +1353,7 @@ namespace OsEngine.Robots.Arbitrage
                 SmartMoneyEntryValidationResult validation = SmartMoneyEntryValidationLogic.ValidateLiveEntry(
                     csvSignal,
                     liveRow,
-                    new SmartMoneyDivergenceConfig(),
+                    SmartMoneyVenueConfigResolver.ForLiveEntry(csvSignal.ExchangeId),
                     _minCompositeScore.ValueDecimal,
                     DateTime.UtcNow,
                     _maxSignalAgeMin.ValueInt);
@@ -1700,7 +1706,9 @@ namespace OsEngine.Robots.Arbitrage
                     return;
                 }
 
-                if (livePosition.State != PositionStateType.Open)
+                if (!SmartMoneyExitOrderLogic.IsLivePositionStillOpen(
+                        livePosition.State.ToString(),
+                        livePosition.OpenVolume))
                 {
                     ClearOpenState(uniqueComment, signal?.Symbol, signal?.ExchangeId);
                     return;
@@ -2492,7 +2500,8 @@ namespace OsEngine.Robots.Arbitrage
 
             foreach (Position pos in tab.PositionsAll)
             {
-                if (pos == null || pos.State != PositionStateType.Open)
+                if (pos == null ||
+                    !SmartMoneyExitOrderLogic.IsLivePositionStillOpen(pos.State.ToString(), pos.OpenVolume))
                 {
                     continue;
                 }
@@ -2517,6 +2526,7 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             int restored = 0;
+            int tp1Remainders = 0;
             for (int idx = 0; idx < _screeners.Count; idx++)
             {
                 BotTabScreener screener = _screeners[idx];
@@ -2540,7 +2550,10 @@ namespace OsEngine.Robots.Arbitrage
 
                     foreach (Position pos in tab.PositionsAll)
                     {
-                        if (pos == null || pos.State != PositionStateType.Open)
+                        if (pos == null ||
+                            !SmartMoneyLiveRestoreLogic.IsRestorableLivePosition(
+                                pos.State.ToString(),
+                                pos.OpenVolume))
                         {
                             continue;
                         }
@@ -2563,6 +2576,13 @@ namespace OsEngine.Robots.Arbitrage
                         if (ApplyRestoredLivePosition(tab, pos, exchangeId, comment))
                         {
                             restored++;
+                            if (SmartMoneyLiveRestoreLogic.IsTp1Remainder(
+                                    pos.MaxVolume,
+                                    pos.OpenVolume,
+                                    pos.SignalTypeClose))
+                            {
+                                tp1Remainders++;
+                            }
                         }
                     }
                 }
@@ -2570,7 +2590,10 @@ namespace OsEngine.Robots.Arbitrage
 
             if (restored > 0)
             {
-                SendNewLogMessage($"♻️ SmartMoney live restored: {restored} position(s)", LogMessageType.System);
+                string extra = tp1Remainders > 0 ? $" ({tp1Remainders} TP1 remainder)" : string.Empty;
+                SendNewLogMessage(
+                    $"♻️ SmartMoney live restored: {restored} position(s){extra}",
+                    LogMessageType.System);
             }
         }
 
@@ -2605,6 +2628,10 @@ namespace OsEngine.Robots.Arbitrage
             };
 
             int exchangeIndex = ResolveExchangeIndex(exchangeId);
+            bool tp1Remainder = SmartMoneyLiveRestoreLogic.IsTp1Remainder(
+                position.MaxVolume,
+                position.OpenVolume,
+                position.SignalTypeClose);
             var runtimeSlot = new RuntimeOpenSlot
             {
                 Tab = tab,
@@ -2616,7 +2643,10 @@ namespace OsEngine.Robots.Arbitrage
                     ExchangeIndex = exchangeIndex,
                     EntryUtc = position.TimeOpen != DateTime.MinValue ? position.TimeOpen : DateTime.UtcNow,
                     PeakPnlPct = 0m,
-                    InitialVolume = position.OpenVolume,
+                    InitialVolume = SmartMoneyLiveRestoreLogic.ResolveRestoredInitialVolume(
+                        position.MaxVolume,
+                        position.OpenVolume),
+                    Tp1Done = tp1Remainder,
                     OpenInProgressUtc = DateTime.MinValue
                 }
             };

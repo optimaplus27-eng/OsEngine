@@ -971,7 +971,10 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
                 MarketMetricsHub.Set("bitget", "ls_acct", standardSymbol, acct);
             }
 
-            await Task.Delay(BitgetLsOwnerLogic.IntervalMs, cancellationToken).ConfigureAwait(false);
+            if (BitgetLsOwnerLogic.AcctTopGapMs > 0)
+            {
+                await Task.Delay(BitgetLsOwnerLogic.AcctTopGapMs, cancellationToken).ConfigureAwait(false);
+            }
 
             decimal top = await FetchBitgetLsRatioTopAsync(standardSymbol, options, cancellationToken)
                 .ConfigureAwait(false);

@@ -1,9 +1,13 @@
 SmartMoneyDivergenceScannerBot / SmartMoneyDivergenceExecutorBot
-Version: Scanner 1.4.7 / Executor 1.9.2
+Version: Scanner 1.4.8 / Executor 1.9.5
 Platform: OsEngine 2.0.1.8
-Date: 2026-08-22
+Date: 2026-08-29
 
+v1.4.8 Scanner: воронка drop-причин по бирже; `SmartMoneyVenueConfigResolver` (Bybit/Bitget мягче). Bitget owner ~2 с/монета + round-robin. **Память:** funnel Dictionary ≤4 ключа, GC с `ScanResult`; Clone конфига на строку — эфемерный; owner round-robin тот же Queue+Dictionary cap 400, без нового Task. Finalize: утечек нет.
+v1.9.5 Executor: live-entry `ForLiveEntry` (тот же Resolve + Min OI 1M). **Память: чисто** — стековый clone конфига на вход; без новых коллекций/таймеров. Finalize: утечек нет.
 v1.4.7 Scanner: пакет E — Bitget L/S не REST из deep-scan; очередь `BitgetLsOwner`. **Память:** без полей сканера (process-wide owner).
+v1.9.4 Executor: live restore/exit для `Closing` + OpenVolume (остаток после TP1). Не ClearOpenState на Closing; restore ставит Tp1Done если MaxVolume>OpenVolume / SignalTypeClose=Tp1. **Память: чисто** — без новых коллекций/таймеров; тот же `_openSlots`.
+v1.9.3 Executor: UI Skip Coins (CSV) default INJ, HOME; TP1 Trigger default 1.5. **Память: чисто** — один string-параметр; фильтр stateless (`CoinSkipListLogic`).
 v1.9.2 Executor: persist reentry cooldown на диск; ATR fail-open/pass лог (троттл); CSV remainder после TP1. **Память: чисто** — тот же `_reentryBlockedUntilByCoin` + overwrite `smart_money_reentry_{bot}.txt` (DeleteBot Clear map, файл не трогать); `_lastAtrRegimeLogKeys` prune по live CSV seenKeys + ResetConfirm + Clear DeleteBot (без orphan после async refetch); CSV без новых коллекций; без таймеров/static.
 v1.9.1 Executor: chop-часы не идут при thesis=Stale; порог пилы = max(0.25R, Chop Min Range % default 0.50). Paper persist ChopClockUtc (старые строки валидны). **Память:** DateTime на слот, Clear с `_openSlots`.
 v1.9.0 Executor: пакет A + ATR-фильтр входа. После TP1 пол SL = +fee+buffer (не полный R). Chop: 20 мин и range < 0.25R, если тезис не Intact. Close: urgency slip 0.05→0.15→0.30, нарезка ≤30% top-of-book за poll; opening-timeout — limit chase, не голый market. Вход блок, если ATR/median > 2.5 (мало свечей — fail-open). **Память:** без новых таймеров/static; slice/ramp stateless.

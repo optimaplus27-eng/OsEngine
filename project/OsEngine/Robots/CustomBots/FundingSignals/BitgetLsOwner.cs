@@ -2,6 +2,7 @@
  * Пакет E: один владелец Bitget L/S на процесс.
  * Сканеры / snapshot / squeeze только читают hub и ставят символ в очередь.
  * REST account-long-short / position-long-short — только этот crawler, вне funding-окна.
+ * После refresh символ кладётся в хвост (round-robin, cap 400) — ~2 с/монета (зазор acct/top AcctTopGapMs).
  *
  * Память: одна Queue+Dictionary (cap 400), один Task+CTS на процесс (как hub).
  * Не Clear в DeleteBot. AutoStart=false в тестах — цикл не стартует.
@@ -16,6 +17,8 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
     public static class BitgetLsOwnerLogic
     {
         public const int IntervalMs = 2000;
+        /// <summary>Зазор acct→top внутри монеты (throttle bitget ~60мс). Цикл 2с/монета, не 4с.</summary>
+        public const int AcctTopGapMs = 80;
         public const int MaxQueue = 400;
         public const int MaxQueuedAgeSec = 1800;
 
@@ -306,15 +309,26 @@ namespace OsEngine.Robots.Arbitrage.FundingSignals
                         continue;
                     }
 
-                    using (BeginOwnerScope())
-                    using (ExchangeRestThrottle.BeginBackgroundScope())
-                    using (ExchangeRestThrottle.BeginSource("bitget-ls-owner"))
+                    try
                     {
-                        await ExchangeMarketMetricsFetcher.RefreshBitgetLsOwnedAsync(
-                                symbol,
-                                FetchOptions,
-                                cancellationToken)
-                            .ConfigureAwait(false);
+                        using (BeginOwnerScope())
+                        using (ExchangeRestThrottle.BeginBackgroundScope())
+                        using (ExchangeRestThrottle.BeginSource("bitget-ls-owner"))
+                        {
+                            await ExchangeMarketMetricsFetcher.RefreshBitgetLsOwnedAsync(
+                                    symbol,
+                                    FetchOptions,
+                                    cancellationToken)
+                                .ConfigureAwait(false);
+                        }
+                    }
+                    finally
+                    {
+                        // Round-robin: держим universe в очереди (cap 400), не простаиваем до следующего scan Enqueue.
+                        if (!cancellationToken.IsCancellationRequested)
+                        {
+                            Enqueue(symbol);
+                        }
                     }
 
                     await Task.Delay(BitgetLsOwnerLogic.IntervalMs, cancellationToken)

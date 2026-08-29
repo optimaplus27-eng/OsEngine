@@ -26,6 +26,7 @@ namespace OsEngine.Robots.Arbitrage
             T("ATR Entry Max Ratio", "Порог ATR_now / ATR_median. Default 2.5 — блок входа при режиме ×2.5 и выше.");
             T("ATR Median Window", "Сколько последних ATR-значений для медианы (default 20). Нужно period+window свечей.");
             T("Min Composite Score", "Минимальный composite для входа (0–1). Выше = строже селекция. v1.7.5 default 0.70.");
+            T("Skip Coins (CSV)", "Базы монет через запятую — не открывать (INJ, HOME). Пусто = без бана. v1.9.3.");
             T("Max Signal Age (min)", "Макс. возраст сигнала CSV в минутах. Старые строки игнорируются. v1.7.5 default 5.");
             T("Confirm Cycles", "Сколько poll-циклов сигнал должен подтвердиться перед входом. v1.7.5 default 3.");
             T("Reentry Cooldown (min)", "Пауза после закрытия перед новым входом в ту же монету@биржу. v1.7.5 default 120.");
@@ -50,7 +51,7 @@ namespace OsEngine.Robots.Arbitrage
             T("Take Profit %", "Полный тейк-профит по цене. Работает только если TP1 Volume % = 0. При Scale TP — R×1.5.");
             T("Trailing Stop %", "Трейлинг всей позиции (отступ от peak PnL). Только если TP1 выключен. 0 — off.");
             T("TP1 Volume %", "Доля позиции для первого тейка (N%). 0 — staged exit выключен.");
-            T("TP1 Trigger %", "Fallback TP1 в % PnL, если Scale TP выключен или R ещё 0. v1.7.5 default 1.2.");
+            T("TP1 Trigger %", "Fallback TP1 в % PnL, если Scale TP выключен или R ещё 0. v1.9.3 default 1.5.");
             T("TP2 Trailing %", "Fallback трейлинг остатка после TP1, если Scale TP выключен.");
             T("SM Exit Enabled", "Выход по live Smart Money (L/S). При включении — Full close при ослаблении тезиса.");
             T("SM Exit Poll (sec)", "Как часто опрашивать live L/S для открытых позиций (сек).");

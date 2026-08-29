@@ -5634,6 +5634,172 @@ public class FundingSignalCarryTradeSupportTests
     }
 
     [Fact]
+    public void SmartMoneyScanFunnel_LsMissing_RecordsByExchange()
+    {
+        var funnel = new SmartMoneyScanFunnel();
+        var row = new FundingMetricsRow
+        {
+            ExchangeId = "bybit",
+            Symbol = "BTC/USDT",
+            MarkPrice = 100000m,
+            OpenInterest = 100m,
+            FundingRate = 0.0001m,
+            LsRatioTop = 0m,
+            LsRatioAccounts = 0m
+        };
+
+        var signal = SmartMoneyDivergenceLogic.TryBuildSignal(
+            row,
+            new SmartMoneyDivergenceConfig { MinOpenInterestUsdt = 1_000_000m },
+            DateTime.UtcNow,
+            funnel);
+
+        Assert.Null(signal);
+        Assert.Equal(1, funnel.Get("bybit").LsMissing);
+        Assert.Equal(0, funnel.Get("bybit").Ok);
+        Assert.Contains("funnel bybit ls=1", funnel.FormatLogLine());
+    }
+
+    [Fact]
+    public void SmartMoneyScanFunnel_AlignedCrowd_NoDiv()
+    {
+        var funnel = new SmartMoneyScanFunnel();
+        var row = new FundingMetricsRow
+        {
+            ExchangeId = "binance",
+            Symbol = "BTC/USDT",
+            MarkPrice = 100000m,
+            OpenInterest = 100m,
+            FundingRate = 0.0001m,
+            LsRatioTop = 1.25m,
+            LsRatioAccounts = 1.22m
+        };
+
+        var signal = SmartMoneyDivergenceLogic.TryBuildSignal(
+            row,
+            new SmartMoneyDivergenceConfig(),
+            DateTime.UtcNow,
+            funnel);
+
+        Assert.Null(signal);
+        Assert.Equal(1, funnel.Get("binance").NoDiv);
+    }
+
+    [Fact]
+    public void SmartMoneyVenueConfigResolver_Binance_MatchesGlobal()
+    {
+        var global = new SmartMoneyDivergenceConfig
+        {
+            TopMinRatio = 1.2m,
+            AccountsLongMax = 0.95m,
+            MinDivScore = 0.18m,
+            MinCompositeScore = 0.45m,
+            MinOpenInterestUsdt = 1_000_000m
+        };
+
+        SmartMoneyDivergenceConfig resolved = SmartMoneyVenueConfigResolver.Resolve("binance", global);
+
+        Assert.Equal(global.TopMinRatio, resolved.TopMinRatio);
+        Assert.Equal(global.AccountsLongMax, resolved.AccountsLongMax);
+        Assert.Equal(global.MinDivScore, resolved.MinDivScore);
+        Assert.Equal(global.MinOpenInterestUsdt, resolved.MinOpenInterestUsdt);
+    }
+
+    [Fact]
+    public void SmartMoneyVenueConfigResolver_Okx_MatchesGlobal()
+    {
+        var global = new SmartMoneyDivergenceConfig { TopMinRatio = 1.2m, MinDivScore = 0.18m };
+        SmartMoneyDivergenceConfig resolved = SmartMoneyVenueConfigResolver.Resolve("okx", global);
+        Assert.Equal(1.2m, resolved.TopMinRatio);
+        Assert.Equal(0.18m, resolved.MinDivScore);
+    }
+
+    [Fact]
+    public void SmartMoneyVenueConfigResolver_Bybit_PassesMildDivergenceRejectedOnBinance()
+    {
+        var global = new SmartMoneyDivergenceConfig
+        {
+            MinOpenInterestUsdt = 1_000_000m,
+            MinCompositeScore = 0.45m
+        };
+
+        var row = new FundingMetricsRow
+        {
+            ExchangeId = "bybit",
+            Symbol = "BTC/USDT",
+            MarkPrice = 100000m,
+            OpenInterest = 100m,
+            FundingRate = -0.0002m,
+            LsRatioTop = 1.15m,
+            LsRatioAccounts = 0.96m,
+            OiChange24hPct = 5m
+        };
+
+        Assert.Null(SmartMoneyDivergenceLogic.TryBuildSignal(
+            new FundingMetricsRow
+            {
+                ExchangeId = "binance",
+                Symbol = row.Symbol,
+                MarkPrice = row.MarkPrice,
+                OpenInterest = row.OpenInterest,
+                FundingRate = row.FundingRate,
+                LsRatioTop = row.LsRatioTop,
+                LsRatioAccounts = row.LsRatioAccounts,
+                OiChange24hPct = row.OiChange24hPct
+            },
+            global,
+            DateTime.UtcNow));
+
+        var signal = SmartMoneyDivergenceLogic.TryBuildSignal(row, global, DateTime.UtcNow);
+        Assert.NotNull(signal);
+        Assert.Equal("bybit", signal.ExchangeId);
+        Assert.Equal("Long", signal.Direction);
+    }
+
+    [Fact]
+    public void SmartMoneyEntryValidation_LiveOi2M_PassesWith1MMin_FailsDefault5M()
+    {
+        var csv = new SmartMoneySignalRecord
+        {
+            Symbol = "BTC/USDT",
+            ExchangeId = "binance",
+            Direction = "Long",
+            CreatedAt = DateTime.UtcNow
+        };
+
+        var live = new FundingMetricsRow
+        {
+            ExchangeId = "binance",
+            Symbol = "BTC/USDT",
+            MarkPrice = 100000m,
+            OpenInterest = 20m,
+            FundingRate = -0.0002m,
+            LsRatioTop = 1.35m,
+            LsRatioAccounts = 0.88m,
+            OiChange24hPct = 5m
+        };
+
+        var fail = SmartMoneyEntryValidationLogic.ValidateLiveEntry(
+            csv,
+            live,
+            new SmartMoneyDivergenceConfig(),
+            minCompositeScore: 0.45m,
+            DateTime.UtcNow,
+            maxSignalAgeMinutes: 10);
+        Assert.False(fail.IsValid);
+        Assert.Contains("live OI", fail.BlockReason);
+
+        var pass = SmartMoneyEntryValidationLogic.ValidateLiveEntry(
+            csv,
+            live,
+            SmartMoneyVenueConfigResolver.ForLiveEntry("binance"),
+            minCompositeScore: 0.45m,
+            DateTime.UtcNow,
+            maxSignalAgeMinutes: 10);
+        Assert.True(pass.IsValid);
+    }
+
+    [Fact]
     public void SmartMoneyDivergence_BuildSignal_RejectsAlignedCrowd()
     {
         var row = new FundingMetricsRow
@@ -6991,6 +7157,35 @@ public class FundingSignalCarryTradeSupportTests
     {
         Assert.Equal("BTC/USDT", SmartMoneyLiveRestoreLogic.BuildSignalSymbol("BTCUSDT", ".P, USDT"));
         Assert.Equal("ETH/USDT", SmartMoneyLiveRestoreLogic.BuildSignalSymbol("ETH-USDT-SWAP", ".P, -USDT-SWAP, USDT"));
+    }
+
+    [Fact]
+    public void SmartMoneyLiveRestoreLogic_IsRestorableLivePosition_IncludesClosingRemainder()
+    {
+        Assert.True(SmartMoneyLiveRestoreLogic.IsRestorableLivePosition("Open", 1m));
+        Assert.True(SmartMoneyLiveRestoreLogic.IsRestorableLivePosition("Closing", 86.3m));
+        Assert.True(SmartMoneyLiveRestoreLogic.IsRestorableLivePosition("ClosingFail", 1m));
+        Assert.False(SmartMoneyLiveRestoreLogic.IsRestorableLivePosition("Opening", 1m));
+        Assert.False(SmartMoneyLiveRestoreLogic.IsRestorableLivePosition("Done", 1m));
+        Assert.False(SmartMoneyLiveRestoreLogic.IsRestorableLivePosition("Closing", 0m));
+    }
+
+    [Fact]
+    public void SmartMoneyLiveRestoreLogic_IsTp1Remainder_FromCloseSignalOrPartialVolume()
+    {
+        Assert.True(SmartMoneyLiveRestoreLogic.IsTp1Remainder(70m, 66m, "SmartMoneyTp1"));
+        Assert.True(SmartMoneyLiveRestoreLogic.IsTp1Remainder(2021m, 1650m, "SmartMoneyTp1"));
+        Assert.True(SmartMoneyLiveRestoreLogic.IsTp1Remainder(172.6m, 86.3m, null));
+        Assert.False(SmartMoneyLiveRestoreLogic.IsTp1Remainder(70m, 70m, "SmartMoneyClose"));
+        Assert.False(SmartMoneyLiveRestoreLogic.IsTp1Remainder(70m, 0m, "SmartMoneyTp1"));
+    }
+
+    [Fact]
+    public void SmartMoneyLiveRestoreLogic_ResolveRestoredInitialVolume_KeepsMaxAfterTp1()
+    {
+        Assert.Equal(70m, SmartMoneyLiveRestoreLogic.ResolveRestoredInitialVolume(70m, 66m));
+        Assert.Equal(32m, SmartMoneyLiveRestoreLogic.ResolveRestoredInitialVolume(32m, 32m));
+        Assert.Equal(16m, SmartMoneyLiveRestoreLogic.ResolveRestoredInitialVolume(0m, 16m));
     }
 
     [Fact]

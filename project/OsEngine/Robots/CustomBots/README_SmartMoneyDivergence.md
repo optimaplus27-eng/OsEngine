@@ -4,12 +4,15 @@
 
 | Роль | Бот | CSV |
 |------|-----|-----|
-| **Scanner (writer)** | `SmartMoneyDivergenceScannerBot` v1.4.7 | `smart_money_signals.csv` |
-| **Executor (reader)** | `SmartMoneyDivergenceExecutorBot` v1.9.2 | читает тот же файл |
+| **Scanner (writer)** | `SmartMoneyDivergenceScannerBot` v1.4.8 | `smart_money_signals.csv` |
+| **Executor (reader)** | `SmartMoneyDivergenceExecutorBot` v1.9.5 | читает тот же файл |
 
 Связь — только через CSV. Не смешивать с `FundingSignalCarryTradeBot` / `current.csv`.
 
+> **v1.4.8** — Scanner: воронка drop-причин по бирже; `SmartMoneyVenueConfigResolver` (Bybit/Bitget мягче Binance). Bitget owner ~2 с/монета + round-robin. Память: funnel GC со сканом; owner cap 400.  
+> **v1.9.5** — Executor: live-entry тот же `Resolve` + Min OI 1M (не дефолт 5M). Память: чисто, без коллекций.  
 > **v1.4.7** — Scanner: Bitget L/S только `BitgetLsOwner` (пакет E). Без новых полей сканера.  
+> **v1.9.4** — Executor: restore/exit `Closing`+OpenVolume (остаток TP1); Tp1Done на restore. Без новых коллекций.  
 > **v1.9.2** — Executor: persist reentry cooldown; ATR fail-open/pass лог; CSV remainder после TP1.  
 > **v1.9.1** — Executor: chop-часы не идут при Stale; порог пилы max(0.25R, 0.50%). `ChopClockUtc` на слоте. Без новых таймеров.  
 > **v1.9.0** — Executor: BE-buffer после TP1, chop 20м/0.25R (не Intact), urgency close + slice, ATR-фильтр входа. Без новых таймеров.  
@@ -89,15 +92,17 @@ flowchart LR
 
 ## Логика входа (`SmartMoneyDivergenceLogic`)
 
-**LONG:** `ls_top ≥ 1.2`, `ls_accounts ≤ 0.95`, `div_score ≥ 0.18`
+UI-пороги сканера = **Binance**. Bybit/Bitget — `SmartMoneyVenueConfigResolver` (top ≥ 1.10, accounts ≤ 0.98, |div| ≥ 0.12). OKX без оверлея.
 
-**SHORT:** `ls_top ≤ 0.83`, `ls_accounts ≥ 1.05`, `div_score ≤ -0.18`
+**LONG (Binance):** `ls_top ≥ 1.2`, `ls_accounts ≤ 0.95`, `div_score ≥ 0.18`
+
+**SHORT (Binance):** `ls_top ≤ 0.83`, `ls_accounts ≥ 1.05`, `div_score ≤ -0.18`
 
 `div_score = ln(ls_top) - ln(ls_accounts)`
 
 `composite = 0.45·div + 0.30·funding_align + 0.25·oi_align`
 
-**Фильтры:** OI_usdt ≥ 5M, |funding| ≤ 0.15%, min composite ≥ 0.45
+**Фильтры:** OI_usdt ≥ Min OI сканера (live 1M; UI default 5M), |funding| ≤ 0.15%, min composite ≥ UI. Live-entry исполнителя — тот же Resolve + Min OI 1M.
 
 ---
 
@@ -227,6 +232,7 @@ Offline-connector close hardening (v1.7.1): если вкладка биржи o
 | Suffixes to Strip | .P, -USDT-SWAP, USDT, /USDT |
 | Regime | Off / On / OnlyClose |
 | Min Composite Score | **0.70** |
+| Skip Coins (CSV) | **INJ, HOME** |
 | ATR Entry Filter | **true** |
 | ATR Entry Max Ratio | 2.5 |
 | ATR Median Window | 20 |
@@ -245,7 +251,7 @@ Offline-connector close hardening (v1.7.1): если вкладка биржи o
 | Take Profit % | 3 (если TP1 Volume = 0 и Scale Off) |
 | Trailing Stop % | 0 (off; если TP1 Volume = 0) |
 | TP1 Volume % | 50 (0 = staged off) |
-| TP1 Trigger % | **1.2** |
+| TP1 Trigger % | **1.5** |
 | TP2 Trailing % | 1 (после TP1) |
 | SM Exit Enabled | **true** |
 | SM Exit Poll (sec) | 90 |
@@ -384,7 +390,7 @@ Offline-connector close hardening (v1.7.1): если вкладка биржи o
 | Компонент | Что делает |
 |-----------|-----------|
 | `ExchangeRestThrottle` | Глобальный per-host троттл в единой точке `FundingRestFetcher.GetJsonDocumentAsync` + backoff на 429/418. Min-интервалы: binance 40мс (~25/s), bybit 50мс (~20/s), **okx 130мс (~7.7/s — узкое место, лимит 10/s IP)**, bitget 60мс (~16/s). |
-| `MarketMetricsHub` | Общий кэш L/S / OI / volume. Fresh TTL: L/S **300с**, OI/vol **120с**. Bitget/OKX L/S при 429 — last-good до **15 мин** (`TryGetAllowStale`). Bitget L/S REST — только `BitgetLsOwner` (2 с, вне funding-окна). `Set(≤0)` no-op. Prune cutoff ≥ stale TTL, cap 20000. |
+| `MarketMetricsHub` | Общий кэш L/S / OI / volume. Fresh TTL: L/S **300с**, OI/vol **120с**. Bitget/OKX L/S при 429 — last-good до **15 мин** (`TryGetAllowStale`). Bitget L/S REST — только `BitgetLsOwner` (~2 с/монета, зазор acct/top 80мс, round-robin в хвост очереди, вне funding-окна). `Set(≤0)` no-op. Prune cutoff ≥ stale TTL, cap 20000. |
 | `SharedTradableInstrumentsRegistry` | Один общий `TradableInstrumentsCache` на процесс — каталоги инструментов тянутся 1×, а не по разу на каждого сканера. |
 
 ### Разнесение расписаний сканов (single-instance)
@@ -409,6 +415,20 @@ Offline-connector close hardening (v1.7.1): если вкладка биржи o
 ---
 
 ## Changelog
+
+### Scanner v1.4.8 / Executor v1.9.5 (2026-08-29) — Bybit/OKX/Bitget сигналы
+
+- Воронка скана: `ls_missing` / `oi_low` / `funding` / `no_div` / `composite` / `sig` по бирже → лог `📊 SmartMoney funnel …`. Эфемерный `ScanResult.Funnel`, без файла дампа.
+- `SmartMoneyVenueConfigResolver`: Binance/OKX = UI; Bybit/Bitget мягче (account vs position). Тот же Resolve на live-entry.
+- Executor live OI min **1M** (`ForLiveEntry`), не класс-дефолт 5M.
+- BitgetLsOwner: зазор acct/top 80мс (не 2с), после refresh символ в хвост очереди (round-robin, cap 400). Deep-scan по-прежнему без прямого Bitget L/S REST.
+- **Память:** funnel Dictionary ≤4 ключа, GC с `ScanResult`; Clone на строку эфемерный; Bitget owner round-robin — тот же cap 400, без нового Task/таймера. Finalize: утечек нет.
+
+### Executor v1.9.4 (2026-08-28) — restore/exit для Closing после TP1
+
+- После TP1 OsEngine ставит `State=Closing` при OpenVolume>0. Executor больше не делает `ClearOpenState` на Closing — exit (SL/TP2/chop/SM Exit) и chase TP1 продолжают работать.
+- Live restore подхватывает Closing/ClosingFail с объёмом, не только `Open`. Если уже был частичный close (`SmartMoneyTp1` или MaxVolume>OpenVolume) — `Tp1Done=true`, чтобы TP1 не стрельнул по остатку.
+- **Память: чисто** — без новых коллекций/таймеров; тот же `_openSlots`.
 
 ### Executor v1.9.2 (2026-08-22) — persist cooldown + ATR лог + CSV remainder
 
@@ -444,7 +464,7 @@ Offline-connector close hardening (v1.7.1): если вкладка биржи o
 ### Executor v1.7.5 (2026-08-12) — ужесточение entry defaults (anti mass SL)
 
 - Цель: меньше массовых stop-loss от слабой селекции входа (paper sink ~−120 USDT на SL).
-- Defaults: Max Open Positions **1**; Min Composite **0.70**; Max Signal Age **5**; Confirm Cycles **3**; Reentry Cooldown **120**; Max Open Priority Score **`< 4`**; Global Coin Mode **One coin only**; Stop Loss **2.0**; TP1 Trigger **1.2**; SM Exit Min Composite **0.40**; Volume **25**; Max Portfolio Exposure **25%**.
+- Defaults: Max Open Positions **1**; Min Composite **0.70**; Skip Coins **INJ, HOME**; Max Signal Age **5**; Confirm Cycles **3**; Reentry Cooldown **120**; Max Open Priority Score **`< 4`**; Global Coin Mode **One coin only**; Stop Loss **2.0**; TP1 Trigger **1.5**; SM Exit Min Composite **0.40**; Volume **25**; Max Portfolio Exposure **25%**.
 - Синхронизирован runtime `Engine/SmartMoneyParametrs.txt`.
 - **Память: чисто** — без новых коллекций/таймеров/static; Max Open 1 снижает потолок `_openSlots`; DeleteBot без изменений.
 
