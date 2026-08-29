@@ -1,9 +1,10 @@
 SmartMoneyDivergenceScannerBot / SmartMoneyDivergenceExecutorBot
-Version: Scanner 1.4.8 / Executor 1.9.6
+Version: Scanner 1.4.8 / Executor 1.9.7
 Platform: OsEngine 2.0.1.8
 Date: 2026-08-29
 
 v1.4.8 Scanner: воронка drop-причин по бирже; `SmartMoneyVenueConfigResolver` (Bybit/Bitget мягче). Bitget owner ~2 с/монета + round-robin. **Память:** funnel Dictionary ≤4 ключа, GC с `ScanResult`; Clone конфига на строку — эфемерный; owner round-robin тот же Queue+Dictionary cap 400, без нового Task. Finalize: утечек нет.
+v1.9.7 Executor: не терять live-ноги после RAM-kill. Restore `Done`+OpenVolume; `ClearOpenState` только если журнал и PositionsOnBoard пусты (board unknown ≠ 0); live persist каждый poll (остаток TP1); пустой RAM-снимок не стирает open-store; overlay Peak/VolBase/TpR/Tp1 из store. [Проверка памяти (finalize): чисто — `_lastLiveKeepSlotLogUtc` DateTime 1/мин; SnapshotBoardRows эфемерный List на вызов; без новых Dictionary/таймеров; тот же `smart_money_open_{bot}.txt`. Finalize: утечек нет.]
 v1.9.6 Executor: confirm-лог/Telegram 1/мин (глобальный throttle). Open-store сохраняет live-слоты (`IsLive`); restore из журнала, leftover — лог flatten, без fake-open. [Проверка памяти (finalize): чисто — `_lastConfirmProgressLogUtc` DateTime, reset DeleteBot; без нового Dictionary (`_lastConfirmLogKeys` Remove как раньше); тот же `smart_money_open_{bot}.txt`. Finalize: утечек нет.]
 v1.9.5 Executor: live-entry `ForLiveEntry` (тот же Resolve + Min OI 1M). **Память: чисто** — стековый clone конфига на вход; без новых коллекций/таймеров. Finalize: утечек нет.
 v1.4.7 Scanner: пакет E — Bitget L/S не REST из deep-scan; очередь `BitgetLsOwner`. **Память:** без полей сканера (process-wide owner).

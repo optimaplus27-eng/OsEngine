@@ -5,11 +5,12 @@
 | Роль | Бот | CSV |
 |------|-----|-----|
 | **Scanner (writer)** | `SmartMoneyDivergenceScannerBot` v1.4.8 | `smart_money_signals.csv` |
-| **Executor (reader)** | `SmartMoneyDivergenceExecutorBot` v1.9.6 | читает тот же файл |
+| **Executor (reader)** | `SmartMoneyDivergenceExecutorBot` v1.9.7 | читает тот же файл |
 
 Связь — только через CSV. Не смешивать с `FundingSignalCarryTradeBot` / `current.csv`.
 
 > **v1.4.8** — Scanner: воронка drop-причин по бирже; `SmartMoneyVenueConfigResolver` (Bybit/Bitget мягче Binance). Bitget owner ~2 с/монета + round-robin. Память: funnel GC со сканом; owner cap 400.  
+> **v1.9.7** — Executor: контроль live после RAM-kill — restore Done+объём, не ClearOpenState при остатке на бирже, persist TP1 каждый poll, live-store не wipe при пустых слотах. Память: `_lastLiveKeepSlotLogUtc` DateTime; SnapshotBoardRows эфемерный. Finalize: утечек нет.  
 > **v1.9.6** — Executor: confirm 1/мин; live-слоты в open-store (`IsLive`); leftover — лог flatten. Память: DateTime throttle, тот же файл. Finalize: утечек нет.  
 > **v1.9.5** — Executor: live-entry тот же `Resolve` + Min OI 1M (не дефолт 5M). Память: чисто, без коллекций.  
 > **v1.4.7** — Scanner: Bitget L/S только `BitgetLsOwner` (пакет E). Без новых полей сканера.  
@@ -416,6 +417,15 @@ Offline-connector close hardening (v1.7.1): если вкладка биржи o
 ---
 
 ## Changelog
+
+### Executor v1.9.7 (2026-08-29) — не терять контроль live-ног после restart
+
+- Инцидент 29.08: RAM-kill при живых Binance-ногах → журнал `Done` / mid-TP1, `ClearOpenState` снимал слот, пустой persist стирал `smart_money_open_*.txt`, ComparePositions видел `robots=0`.
+- Restore: `Done` + `OpenVolume>0` — живая нога (не Opening). Overlay из store: Peak / VolBase / TpR / Chop / Tp1 / InitialVolume.
+- `TryClearLiveOpenState`: не сбрасывать слот, пока журнал или `PositionsOnBoard` держат объём; `PositionsOnBoard==null` (reconnect) ≠ ноль.
+- Live persist каждый poll (остаток после TP1 не пропадает из store, как NIL). Пустой RAM-снимок **не** стирает live-файл (вкладки ещё не готовы). Paper по-прежнему wipe при нуле слотов.
+- `IsLivePositionStillOpen`: `Done` с объёмом — ещё открыта (exit/chase продолжается).
+- **Память (finalize):** чисто — `_lastLiveKeepSlotLogUtc` DateTime (1/мин, reset DeleteBot); `SnapshotBoardRows` — локальный List на вызов; без новых Dictionary/таймеров; тот же `smart_money_open_{bot}.txt`. Finalize: утечек нет.
 
 ### Executor v1.9.6 (2026-08-29) — confirm throttle + live open-store
 

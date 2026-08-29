@@ -24,15 +24,16 @@ alwaysApply: false
 - Chop: часы не стартуют при `thesis=Stale`; порог = max(0.25R, Chop Min Range % default 0.50); Intact не режется. `ChopClockUtc` на open slot / paper.
 - Reentry cooldown persist: `smart_money_reentry_{bot}.txt` (`key|untilIso`); `DeleteBot` Clear map, файл оставить. ATR fail-open/pass лог — `_lastAtrRegimeLogKeys` prune по live CSV seenKeys + ResetConfirm + Clear DeleteBot.
 - TradeHistory: TP1-строка не полный archive; remainder после TP1 — вторая строка (`unique_comment`+`close_time_utc`).
-- Restore/exit: `Closing` + OpenVolume>0 — живая нога. Не ClearOpenState. Restore ставит Tp1Done если MaxVolume>OpenVolume / SignalTypeClose содержит Tp1.
+- Restore/exit: `Open`/`Closing`/`ClosingFail`/`Done` + OpenVolume>0 — живая нога. Не `ClearOpenState`, пока журнал или PositionsOnBoard держат объём (`PositionsOnBoard==null` ≠ 0). Restore ставит Tp1Done если MaxVolume>OpenVolume / SignalTypeClose содержит Tp1. Overlay stop-полей из open-store.
+- Live open-store: persist каждый poll; пустой RAM-снимок live **не** wipe файл (только paper). Leftover без ноги — лог flatten, не OpenPaper.
 - Paper default **true**. Live: Max Open default **1**; не открывать дубль `symbol@exchange` / одной базы.
 - CSV default: `C:\FundingArbitrageSignalsBot\data\signals\smart_money_signals.csv`. Схема колонок — README; roundtrip-тест при изменении.
 - Telegram (Smart Money) — отдельный token, не OsEngine и не carry.
 - `SharedTradableInstrumentsRegistry` / hub — общие на процесс, **не** Clear в `DeleteBot`. Bitget/OKX L/S: fresh 300с, при 429 last-good до 15 мин. Bitget L/S REST — только `BitgetLsOwner` (не sm-scan-deep); ~2 с/монета, round-robin в хвост очереди.
-- Воронка скана (`SmartMoneyScanFunnel`) — эфемерные счётчики на `ScanResult` (≤4 ключа), без persist. Live-entry: `SmartMoneyVenueConfigResolver.ForLiveEntry` (Min OI 1M), не голый `new SmartMoneyDivergenceConfig()`. v1.4.8/1.9.6 Finalize: утечек нет (funnel GC со сканом; owner cap 400; confirm throttle DateTime; без новых таймеров).
+- Воронка скана (`SmartMoneyScanFunnel`) — эфемерные счётчики на `ScanResult` (≤4 ключа), без persist. Live-entry: `SmartMoneyVenueConfigResolver.ForLiveEntry` (Min OI 1M), не голый `new SmartMoneyDivergenceConfig()`. v1.4.8/1.9.7 Finalize: утечек нет (funnel GC со сканом; owner cap 400; confirm throttle DateTime; SnapshotBoardRows эфемерный; без новых таймеров).
 - Confirm-лог/Telegram ConfirmProgress — **1/мин** на процесс (`SmartMoneyConfirmLogThrottle`), не на каждый `signalKey:cycle`.
 - Open-store: paper **и** live (`IsLive`). Restore live из журнала; store leftover без ноги — лог flatten, не OpenPaper. `DeleteBot` Clear maps + DateTime throttle; файл open-store не трогать при живых слотах.
-- Память: один `_pollTimer`; CTS/timer/TG Dispose в `DeleteBot`; maps Prune + Clear; без static Dictionary без prune. `ChopClockUtc` — DateTime на слоте, GC вместе с `_openSlots`. Reentry — тот же Dictionary + один файл; ATR-log bounded live CSV. Confirm — `_lastConfirmProgressLogUtc` DateTime.
+- Память: один `_pollTimer`; CTS/timer/TG Dispose в `DeleteBot`; maps Prune + Clear; без static Dictionary без prune. `ChopClockUtc` — DateTime на слоте, GC вместе с `_openSlots`. Reentry — тот же Dictionary + один файл; ATR-log bounded live CSV. Confirm — `_lastConfirmProgressLogUtc` DateTime. Keep-slot лог — `_lastLiveKeepSlotLogUtc` DateTime (1/мин, reset DeleteBot). `SnapshotBoardRows` — локальный List на вызов.
 - TradFi: Skip default On; Skip=Off — session/halt. Manual/CoinGlass при Skip On тоже фильтровать.
 - Версии: `VERSION_SmartMoneyDivergence.txt` + README. Тесты в `OsEngine.Tests`. Сборка: `AGENTS.md`.
 
@@ -41,7 +42,8 @@ alwaysApply: false
 - Писать в `current.csv` / `pump_dump_signals.csv` или читать carry-пары.
 - Два executor на один `smart_money_signals.csv`.
 - Слать close на `tab.IsConnected==false` (ждать reconnect, лог 1/мин).
-- `ClearOpenState` на `Closing` с OpenVolume>0 (остаток после TP1 становится сиротой, exposure держит счёт).
+- `ClearOpenState` на `Closing`/`Done` с OpenVolume>0 или при ненулевом PositionsOnBoard (сирота на бирже, ComparePositions robots=0).
+- Live persist `TryClear` когда `_openSlots` пуст (вкладки не поднялись — wipe ledger; Binance leftovers 29.08).
 - Второй poll timer или забытый Dispose.
 - Chop-часы от `EntryUtc` при Stale (L/S ещё нет — ложные 20-мин пилы).
 - Тот же Telegram token, что у carry.

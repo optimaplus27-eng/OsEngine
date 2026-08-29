@@ -13,7 +13,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.12`, **Executor PNL `v1.3.147`** (CarryTradeCore `v1.6.161`), **Predictive `v0.1.6`** (paper XOR live), **BasisSpread `v1.0.7`**, FundingSignals `v1.3.3`, **Smart Money Scanner `v1.4.8` / Executor `v1.9.6`**, **PumpDump Scanner `v0.4.7`**, **ManagerBot `v1.0.9`**. MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.12`, **Executor PNL `v1.3.147`** (CarryTradeCore `v1.6.161`), **Predictive `v0.1.6`** (paper XOR live), **BasisSpread `v1.0.7`**, FundingSignals `v1.3.3`, **Smart Money Scanner `v1.4.8` / Executor `v1.9.7`**, **PumpDump Scanner `v0.4.7`**, **ManagerBot `v1.0.9`**. MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -833,7 +833,7 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | FundingSignalPredictiveCarryTradeBot | **0.1.6** |
 | FundingSignalBasisSpreadBot | **1.0.7** |
 | FundingSignalsService | **1.3.3** |
-| SmartMoneyDivergenceScannerBot / ExecutorBot | **1.4.8 / 1.9.6** |
+| SmartMoneyDivergenceScannerBot / ExecutorBot | **1.4.8 / 1.9.7** |
 | ManagerBot | **1.0.9** |
 | Microsoft.Playwright | 1.50.0 |
 
@@ -848,7 +848,7 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 
 **ManagerBot (v1.0.9):** defer kill при live Open/Opening/Closing и funding-окне; Memory — compact+remeasure; defaults 2800×20 / uptime 45.
 
-**Память (аудит v1.6.161 / 1.0.9 / SM 1.9.6):** чисто.
+**Память (аудит v1.6.161 / 1.0.9 / SM 1.9.7):** чисто.
 - нет новых Dictionary / таймеров / event-подписок;
 - reuse `_lastAutoTrimUtc`; Manager — DateTime defer-лог + эфемерный List на probe;
 - SM confirm — DateTime; live persist в тот же open-store файл.

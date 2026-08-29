@@ -3,6 +3,7 @@
  */
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -140,6 +141,7 @@ namespace OsEngine.Robots.Arbitrage
         private readonly Dictionary<string, string> _lastConfirmLogKeys = new Dictionary<string, string>(StringComparer.Ordinal);
         private readonly Dictionary<string, string> _lastConfirmReadyLogKeys = new Dictionary<string, string>(StringComparer.Ordinal);
         private DateTime _lastConfirmProgressLogUtc = DateTime.MinValue;
+        private DateTime _lastLiveKeepSlotLogUtc = DateTime.MinValue;
         private readonly Dictionary<string, string> _lastAtrRegimeLogKeys = new Dictionary<string, string>(StringComparer.Ordinal);
         private volatile bool _refetchInProgress;
         private volatile bool _smExitMetricsInProgress;
@@ -663,6 +665,11 @@ namespace OsEngine.Robots.Arbitrage
             }
 
             ReportThrottle429Sources(now);
+            if (!_usePaperTrading.ValueBool)
+            {
+                PersistPaperPositions();
+            }
+
             _ui.UpdateAllTables();
         }
 
@@ -1635,10 +1642,20 @@ namespace OsEngine.Robots.Arbitrage
 
             if (livePosition.State == PositionStateType.OpeningFail)
             {
+                if (HasExchangeResidual(runtimeSlot.Tab, livePosition))
+                {
+                    runtimeSlot.Slot.OpenInProgressUtc = SmartMoneyOpeningInProgressLogic.Confirm();
+                    SendNewLogMessage(
+                        $"⚠️ SmartMoney opening-fail but residual — keep slot: {signal?.Symbol} @ {signal?.ExchangeId}",
+                        LogMessageType.Error);
+                    PersistPaperPositions();
+                    return;
+                }
+
                 SendNewLogMessage(
                     $"↩️ SmartMoney opening fail: {signal?.Symbol} @ {signal?.ExchangeId}",
                     LogMessageType.System);
-                ClearOpenState(uniqueComment, signal?.Symbol, signal?.ExchangeId);
+                TryClearLiveOpenState(runtimeSlot.Tab, livePosition, uniqueComment, signal?.Symbol, signal?.ExchangeId);
                 return;
             }
 
@@ -1694,7 +1711,7 @@ namespace OsEngine.Robots.Arbitrage
             SendNewLogMessage(
                 $"↩️ SmartMoney opening timeout ({SmartMoneyOpeningInProgressLogic.OpeningTimeout.TotalSeconds:F0}s): {symbol} @ {exchangeId}",
                 LogMessageType.System);
-            ClearOpenState(uniqueComment, symbol, exchangeId);
+            TryClearLiveOpenState(tab, livePosition, uniqueComment, symbol, exchangeId);
         }
 
         private void TryManageExitForSlot(RuntimeOpenSlot runtimeSlot)
@@ -1716,9 +1733,10 @@ namespace OsEngine.Robots.Arbitrage
 
             if (paper == null)
             {
+                tab ??= ResolveTab(signal?.Symbol, signal?.ExchangeId);
                 if (livePosition == null)
                 {
-                    ClearOpenState(uniqueComment, signal?.Symbol, signal?.ExchangeId);
+                    TryClearLiveOpenState(tab, null, uniqueComment, signal?.Symbol, signal?.ExchangeId);
                     return;
                 }
 
@@ -1732,8 +1750,10 @@ namespace OsEngine.Robots.Arbitrage
                         livePosition.State.ToString(),
                         livePosition.OpenVolume))
                 {
-                    ClearOpenState(uniqueComment, signal?.Symbol, signal?.ExchangeId);
-                    return;
+                    if (TryClearLiveOpenState(tab, livePosition, uniqueComment, signal?.Symbol, signal?.ExchangeId))
+                    {
+                        return;
+                    }
                 }
 
                 runtimeSlot.Slot.OpenInProgressUtc = SmartMoneyOpeningInProgressLogic.Confirm();
@@ -2060,11 +2080,18 @@ namespace OsEngine.Robots.Arbitrage
 
             if (!stillOpen)
             {
-                // TP1 закрыл всё — слот закрыт.
-                ClearCloseThrottleForPosition(runtimeSlot.Tab, livePosition);
-                runtimeSlot.Slot.Tp1CloseInProgressUtc = SmartMoneyExitOrderLogic.ClearCloseInProgress();
-                runtimeSlot.Slot.Tp1Done = true;
-                ClearOpenState(uniqueComment, signal?.Symbol, signal?.ExchangeId);
+                if (TryClearLiveOpenState(
+                        runtimeSlot.Tab,
+                        livePosition,
+                        uniqueComment,
+                        signal?.Symbol,
+                        signal?.ExchangeId))
+                {
+                    ClearCloseThrottleForPosition(runtimeSlot.Tab, livePosition);
+                    runtimeSlot.Slot.Tp1CloseInProgressUtc = SmartMoneyExitOrderLogic.ClearCloseInProgress();
+                    runtimeSlot.Slot.Tp1Done = true;
+                }
+
                 return;
             }
 
@@ -2158,9 +2185,17 @@ namespace OsEngine.Robots.Arbitrage
 
             if (!stillOpen)
             {
-                ClearCloseThrottleForPosition(runtimeSlot.Tab, livePosition);
-                runtimeSlot.Slot.CloseInProgressUtc = SmartMoneyExitOrderLogic.ClearCloseInProgress();
-                ClearOpenState(uniqueComment, signal?.Symbol, signal?.ExchangeId);
+                if (TryClearLiveOpenState(
+                        runtimeSlot.Tab,
+                        livePosition,
+                        uniqueComment,
+                        signal?.Symbol,
+                        signal?.ExchangeId))
+                {
+                    ClearCloseThrottleForPosition(runtimeSlot.Tab, livePosition);
+                    runtimeSlot.Slot.CloseInProgressUtc = SmartMoneyExitOrderLogic.ClearCloseInProgress();
+                }
+
                 return;
             }
 
@@ -2547,6 +2582,8 @@ namespace OsEngine.Robots.Arbitrage
                 return;
             }
 
+            ProvisionLiveStoreSymbols();
+
             int restored = 0;
             int tp1Remainders = 0;
             for (int idx = 0; idx < _screeners.Count; idx++)
@@ -2795,6 +2832,8 @@ namespace OsEngine.Robots.Arbitrage
                 }
             };
 
+            OverlayStoreFields(runtimeSlot.Slot, uniqueComment);
+
             lock (_sync)
             {
                 if (_openSlots.Any(s =>
@@ -2806,6 +2845,178 @@ namespace OsEngine.Robots.Arbitrage
                 _openSlots.Add(runtimeSlot);
             }
 
+            return true;
+        }
+
+        private void ProvisionLiveStoreSymbols()
+        {
+            if (string.IsNullOrWhiteSpace(_botInstanceName))
+            {
+                return;
+            }
+
+            if (!SmartMoneyOpenPositionStore.TryLoadAll(
+                    _botInstanceName,
+                    out List<SmartMoneyPaperPosition> papers,
+                    out _))
+            {
+                return;
+            }
+
+            for (int i = 0; i < papers.Count; i++)
+            {
+                SmartMoneyPaperPosition paper = papers[i];
+                if (paper == null || !paper.IsLive || string.IsNullOrWhiteSpace(paper.Symbol))
+                {
+                    continue;
+                }
+
+                EnsureCoinProvisioned(paper.Symbol, paper.ExchangeId);
+            }
+        }
+
+        private void OverlayStoreFields(SmartMoneyOpenSlot slot, string uniqueComment)
+        {
+            if (slot == null || string.IsNullOrWhiteSpace(_botInstanceName) || string.IsNullOrWhiteSpace(uniqueComment))
+            {
+                return;
+            }
+
+            if (!SmartMoneyOpenPositionStore.TryLoadAll(
+                    _botInstanceName,
+                    out List<SmartMoneyPaperPosition> papers,
+                    out List<decimal> peaks))
+            {
+                return;
+            }
+
+            for (int i = 0; i < papers.Count; i++)
+            {
+                SmartMoneyPaperPosition paper = papers[i];
+                if (paper == null ||
+                    !string.Equals(paper.UniqueComment, uniqueComment, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                decimal peak = i < peaks.Count ? peaks[i] : 0m;
+                if (peak > slot.PeakPnlPct)
+                {
+                    slot.PeakPnlPct = peak;
+                }
+
+                if (paper.VolBaseStopPct > 0m)
+                {
+                    slot.VolBaseStopPct = paper.VolBaseStopPct;
+                }
+
+                if (paper.TpRPct > 0m)
+                {
+                    slot.TpRPct = paper.TpRPct;
+                }
+
+                if (paper.ChopClockUtc != default)
+                {
+                    slot.ChopClockUtc = paper.ChopClockUtc;
+                }
+
+                slot.Tp1Done = slot.Tp1Done || paper.Tp1Done;
+                if (paper.InitialVolume > slot.InitialVolume)
+                {
+                    slot.InitialVolume = paper.InitialVolume;
+                }
+
+                if (paper.EntryUtc != default)
+                {
+                    slot.EntryUtc = paper.EntryUtc;
+                }
+
+                if (paper.EntryPrice > 0m && slot.Signal != null && slot.Signal.MarkPrice <= 0m)
+                {
+                    slot.Signal.MarkPrice = paper.EntryPrice;
+                }
+
+                if (paper.CompositeScoreAtEntry != 0m && slot.Signal != null)
+                {
+                    slot.Signal.CompositeScore = paper.CompositeScoreAtEntry;
+                }
+
+                break;
+            }
+        }
+
+        private static List<(string SecurityNameCode, decimal ValueCurrent)> SnapshotBoardRows(BotTabSimple tab)
+        {
+            if (tab?.PositionsOnBoard == null)
+            {
+                return null;
+            }
+
+            var rows = new List<(string SecurityNameCode, decimal ValueCurrent)>(tab.PositionsOnBoard.Count);
+            for (int i = 0; i < tab.PositionsOnBoard.Count; i++)
+            {
+                PositionOnBoard row = tab.PositionsOnBoard[i];
+                if (row == null)
+                {
+                    continue;
+                }
+
+                rows.Add((row.SecurityNameCode, row.ValueCurrent));
+            }
+
+            return rows;
+        }
+
+        private bool HasExchangeResidual(BotTabSimple tab, Position livePosition)
+        {
+            decimal journalVol = livePosition == null ? 0m : livePosition.OpenVolume;
+            List<(string SecurityNameCode, decimal ValueCurrent)> rows = SnapshotBoardRows(tab);
+            bool boardKnown = rows != null;
+            decimal boardAbs = 0m;
+            if (boardKnown)
+            {
+                string needle = tab.Security?.Name ?? livePosition?.SecurityName ?? string.Empty;
+                boardAbs = SmartMoneyLiveRestoreLogic.SumBoardAbsQty(needle, rows);
+            }
+
+            return SmartMoneyLiveRestoreLogic.ShouldBlockClearOpenState(journalVol, boardKnown, boardAbs);
+        }
+
+        private bool TryClearLiveOpenState(
+            BotTabSimple tab,
+            Position livePosition,
+            string uniqueComment,
+            string symbol,
+            string exchangeId)
+        {
+            if (HasExchangeResidual(tab, livePosition))
+            {
+                decimal boardAbs = 0m;
+                List<(string SecurityNameCode, decimal ValueCurrent)> rows = SnapshotBoardRows(tab);
+                if (rows != null)
+                {
+                    string needle = tab.Security?.Name ?? livePosition?.SecurityName ?? symbol ?? string.Empty;
+                    boardAbs = SmartMoneyLiveRestoreLogic.SumBoardAbsQty(needle, rows);
+                }
+
+                DateTime nowUtc = DateTime.UtcNow;
+                if (_lastLiveKeepSlotLogUtc == DateTime.MinValue ||
+                    (nowUtc - _lastLiveKeepSlotLogUtc).TotalMinutes >= 1)
+                {
+                    _lastLiveKeepSlotLogUtc = nowUtc;
+                    SendNewLogMessage(
+                        "SmartMoney live-keep-slot: comment=" + uniqueComment +
+                        " journalVol=" + (livePosition == null ? 0m : livePosition.OpenVolume).ToString("0.####", CultureInfo.InvariantCulture) +
+                        " boardAbs=" + boardAbs.ToString("0.####", CultureInfo.InvariantCulture) +
+                        " state=" + (livePosition == null ? "null" : livePosition.State.ToString()) +
+                        " — слот не сбрасываем, биржа ещё держит позицию",
+                        LogMessageType.System);
+                }
+                PersistPaperPositions();
+                return false;
+            }
+
+            ClearOpenState(uniqueComment, symbol, exchangeId);
             return true;
         }
 
@@ -2926,7 +3137,8 @@ namespace OsEngine.Robots.Arbitrage
 
             if (papers.Count == 0)
             {
-                if (SmartMoneyOpenPositionStore.Exists(_botInstanceName))
+                if (SmartMoneyLiveOpenStoreLogic.ShouldWipeStoreWhenPersistEmpty(_usePaperTrading.ValueBool) &&
+                    SmartMoneyOpenPositionStore.Exists(_botInstanceName))
                 {
                     SmartMoneyOpenPositionStore.TryClear(_botInstanceName);
                 }
@@ -2954,18 +3166,20 @@ namespace OsEngine.Robots.Arbitrage
                 return p;
             }
 
-            if (s.LivePosition == null)
+            SmartMoneySignalRecord signal = s.Slot.Signal ?? new SmartMoneySignalRecord();
+            if (string.IsNullOrWhiteSpace(signal.Symbol))
             {
                 return null;
             }
 
-            SmartMoneySignalRecord signal = s.Slot.Signal ?? new SmartMoneySignalRecord();
             SmartMoneyDirection direction = string.Equals(signal.Direction, "Short", StringComparison.OrdinalIgnoreCase)
                 ? SmartMoneyDirection.Short
                 : SmartMoneyDirection.Long;
-            decimal entryPrice = s.LivePosition.EntryPrice > 0m
-                ? s.LivePosition.EntryPrice
-                : (s.Tab?.PriceBestAsk ?? 0m);
+            decimal liveEntry = s.LivePosition == null ? 0m : s.LivePosition.EntryPrice;
+            decimal liveVol = s.LivePosition == null ? 0m : s.LivePosition.OpenVolume;
+            decimal entryPrice = liveEntry > 0m
+                ? liveEntry
+                : (signal.MarkPrice > 0m ? signal.MarkPrice : (s.Tab?.PriceBestAsk ?? 0m));
 
             return new SmartMoneyPaperPosition
             {
@@ -2974,8 +3188,8 @@ namespace OsEngine.Robots.Arbitrage
                 ExchangeId = signal.ExchangeId,
                 Direction = direction,
                 EntryPrice = entryPrice,
-                Volume = s.LivePosition.OpenVolume > 0m ? s.LivePosition.OpenVolume : s.Slot.InitialVolume,
-                InitialVolume = s.Slot.InitialVolume > 0m ? s.Slot.InitialVolume : s.LivePosition.OpenVolume,
+                Volume = liveVol > 0m ? liveVol : s.Slot.InitialVolume,
+                InitialVolume = s.Slot.InitialVolume > 0m ? s.Slot.InitialVolume : liveVol,
                 Tp1Done = s.Slot.Tp1Done,
                 EntryUtc = s.Slot.EntryUtc,
                 EntrySignal = signal,
@@ -4278,6 +4492,7 @@ namespace OsEngine.Robots.Arbitrage
             _lastConfirmLogKeys.Clear();
             _lastConfirmReadyLogKeys.Clear();
             _lastConfirmProgressLogUtc = DateTime.MinValue;
+            _lastLiveKeepSlotLogUtc = DateTime.MinValue;
             _lastAtrRegimeLogKeys.Clear();
             lock (_sync)
             {

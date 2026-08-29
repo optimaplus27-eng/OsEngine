@@ -18,7 +18,7 @@ namespace OsEngine.Robots.Arbitrage
     public static class SmartMoneyDivergenceVersion
     {
         public const string ScannerVersion = "1.4.8";
-        public const string ExecutorVersion = "1.9.6";
+        public const string ExecutorVersion = "1.9.7";
         public const string ScannerBotName = "SmartMoneyDivergenceScannerBot";
         public const string ExecutorBotName = "SmartMoneyDivergenceExecutorBot";
     }
@@ -1627,6 +1627,10 @@ namespace OsEngine.Robots.Arbitrage
 
         public static DateTime ClearCloseInProgress() => DateTime.MinValue;
 
+        /// <summary>
+        /// OpenVolume&gt;0 — нога жива, даже если журнал уже Done (RAM-kill mid-close 29.08).
+        /// Deleted / нулевой объём — закрыта.
+        /// </summary>
         public static bool IsLivePositionStillOpen(string positionStateName, decimal openVolume)
         {
             if (openVolume <= 0m)
@@ -1639,8 +1643,7 @@ namespace OsEngine.Robots.Arbitrage
                 return true;
             }
 
-            return !string.Equals(positionStateName, "Done", StringComparison.OrdinalIgnoreCase)
-                   && !string.Equals(positionStateName, "Deleted", StringComparison.OrdinalIgnoreCase);
+            return !string.Equals(positionStateName, "Deleted", StringComparison.OrdinalIgnoreCase);
         }
 
         public static string FormatLimitCloseLog(
@@ -1679,16 +1682,71 @@ namespace OsEngine.Robots.Arbitrage
 
         /// <summary>
         /// Open / Closing / ClosingFail с OpenVolume — живая нога (в т.ч. остаток после TP1).
-        /// Opening ведёт opening-monitor; Done / vol=0 не restore.
+        /// Done с OpenVolume&gt;0 — журнал обогнал биржу (RAM-kill 29.08); всё равно restore.
+        /// Opening ведёт opening-monitor.
         /// </summary>
         public static bool IsRestorableLivePosition(string positionStateName, decimal openVolume)
         {
-            if (!SmartMoneyExitOrderLogic.IsLivePositionStillOpen(positionStateName, openVolume))
+            if (openVolume <= 0m)
             {
                 return false;
             }
 
-            return !SmartMoneyOpeningInProgressLogic.ShouldMonitorOpeningState(positionStateName);
+            if (SmartMoneyOpeningInProgressLogic.ShouldMonitorOpeningState(positionStateName))
+            {
+                return false;
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Не снимать слот/store, пока журнал или PositionsOnBoard ещё держат объём.
+        /// boardKnown=false (reconnect) — не трактовать как 0.
+        /// </summary>
+        public static bool ShouldBlockClearOpenState(
+            decimal journalOpenVolume,
+            bool boardKnown,
+            decimal boardAbsQty)
+        {
+            if (journalOpenVolume > 0m)
+            {
+                return true;
+            }
+
+            if (!boardKnown)
+            {
+                return true;
+            }
+
+            return boardAbsQty > 0m;
+        }
+
+        public static decimal SumBoardAbsQty(
+            string securityName,
+            IReadOnlyList<(string SecurityNameCode, decimal ValueCurrent)> boardRows)
+        {
+            if (boardRows == null || boardRows.Count == 0)
+            {
+                return 0m;
+            }
+
+            decimal abs = 0m;
+            string needle = (securityName ?? string.Empty).Trim();
+            for (int i = 0; i < boardRows.Count; i++)
+            {
+                (string code, decimal value) = boardRows[i];
+                if (!string.IsNullOrWhiteSpace(needle) &&
+                    !string.IsNullOrWhiteSpace(code) &&
+                    code.IndexOf(needle, StringComparison.OrdinalIgnoreCase) < 0)
+                {
+                    continue;
+                }
+
+                abs += value >= 0m ? value : -value;
+            }
+
+            return abs;
         }
 
         /// <summary>
@@ -3949,6 +4007,12 @@ namespace OsEngine.Robots.Arbitrage
             bool alreadyInOpenSlots,
             bool foundInJournal) =>
             isLive && !alreadyInOpenSlots && !foundInJournal;
+
+        /// <summary>
+        /// Live: пустой RAM-снимок слотов не должен стирать open-store
+        /// (вкладки ещё не поднялись / restore не успел). Paper: пусто = все закрыты.
+        /// </summary>
+        public static bool ShouldWipeStoreWhenPersistEmpty(bool paperMode) => paperMode;
     }
 
     /// <summary>

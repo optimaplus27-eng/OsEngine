@@ -7244,7 +7244,9 @@ public class FundingSignalCarryTradeSupportTests
     {
         Assert.True(SmartMoneyExitOrderLogic.IsLivePositionStillOpen("Open", 1m));
         Assert.True(SmartMoneyExitOrderLogic.IsLivePositionStillOpen("Closing", 1m));
-        Assert.False(SmartMoneyExitOrderLogic.IsLivePositionStillOpen("Done", 1m));
+        Assert.True(SmartMoneyExitOrderLogic.IsLivePositionStillOpen("Done", 1m));
+        Assert.False(SmartMoneyExitOrderLogic.IsLivePositionStillOpen("Done", 0m));
+        Assert.False(SmartMoneyExitOrderLogic.IsLivePositionStillOpen("Deleted", 1m));
         Assert.False(SmartMoneyExitOrderLogic.IsLivePositionStillOpen("Open", 0m));
     }
 
@@ -7262,8 +7264,23 @@ public class FundingSignalCarryTradeSupportTests
         Assert.True(SmartMoneyLiveRestoreLogic.IsRestorableLivePosition("Closing", 86.3m));
         Assert.True(SmartMoneyLiveRestoreLogic.IsRestorableLivePosition("ClosingFail", 1m));
         Assert.False(SmartMoneyLiveRestoreLogic.IsRestorableLivePosition("Opening", 1m));
-        Assert.False(SmartMoneyLiveRestoreLogic.IsRestorableLivePosition("Done", 1m));
+        Assert.True(SmartMoneyLiveRestoreLogic.IsRestorableLivePosition("Done", 1m));
+        Assert.False(SmartMoneyLiveRestoreLogic.IsRestorableLivePosition("Done", 0m));
         Assert.False(SmartMoneyLiveRestoreLogic.IsRestorableLivePosition("Closing", 0m));
+    }
+
+    [Fact]
+    public void SmartMoneyLiveRestoreLogic_BlockClear_WhenJournalOrBoardResidual()
+    {
+        Assert.True(SmartMoneyLiveRestoreLogic.ShouldBlockClearOpenState(1m, boardKnown: true, boardAbsQty: 0m));
+        Assert.True(SmartMoneyLiveRestoreLogic.ShouldBlockClearOpenState(0m, boardKnown: false, boardAbsQty: 0m));
+        Assert.True(SmartMoneyLiveRestoreLogic.ShouldBlockClearOpenState(0m, boardKnown: true, boardAbsQty: 150m));
+        Assert.False(SmartMoneyLiveRestoreLogic.ShouldBlockClearOpenState(0m, boardKnown: true, boardAbsQty: 0m));
+        Assert.Equal(150m, SmartMoneyLiveRestoreLogic.SumBoardAbsQty(
+            "ACEUSDT",
+            new[] { ("ACEUSDT", 127.94m), ("ACEUSDT_LONG", 22.06m) }));
+        Assert.False(SmartMoneyLiveOpenStoreLogic.ShouldWipeStoreWhenPersistEmpty(paperMode: false));
+        Assert.True(SmartMoneyLiveOpenStoreLogic.ShouldWipeStoreWhenPersistEmpty(paperMode: true));
     }
 
     [Fact]
