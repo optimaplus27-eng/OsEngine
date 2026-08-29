@@ -18,7 +18,7 @@ public class FundingSignalCarryTradeSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.6.160", FundingSignalBotVersion.Version);
+        Assert.Equal("1.6.161", FundingSignalBotVersion.Version);
         Assert.Equal("FundingSignalCarryTradeBot", FundingSignalBotVersion.BotName);
     }
 
@@ -1976,6 +1976,53 @@ public class FundingSignalCarryTradeSupportTests
             interval: TimeSpan.FromMinutes(30)));
         Assert.False(CarryTradeScreenerTrimLogic.ShouldReloadTabsDuringTrim(safeMode: true));
         Assert.True(CarryTradeScreenerTrimLogic.ShouldReloadTabsDuringTrim(safeMode: false));
+    }
+
+    [Fact]
+    public void ScreenerTrim_PeriodicIdle_WhenNoOpenAndLargeScreener()
+    {
+        DateTime now = new DateTime(2026, 7, 28, 4, 0, 0, DateTimeKind.Utc);
+        Assert.False(CarryTradeScreenerTrimLogic.ShouldRunPeriodicIdleTrim(
+            screenerTabCount: 180,
+            hasOpenCarryLegs: false,
+            hasUnownedCarryLegs: false,
+            lastTrimUtc: DateTime.MinValue,
+            nowUtc: now,
+            interval: TimeSpan.FromMinutes(15)));
+        Assert.True(CarryTradeScreenerTrimLogic.ShouldRunPeriodicIdleTrim(
+            screenerTabCount: 181,
+            hasOpenCarryLegs: false,
+            hasUnownedCarryLegs: false,
+            lastTrimUtc: DateTime.MinValue,
+            nowUtc: now,
+            interval: TimeSpan.FromMinutes(15)));
+        Assert.False(CarryTradeScreenerTrimLogic.ShouldRunPeriodicIdleTrim(
+            screenerTabCount: 800,
+            hasOpenCarryLegs: true,
+            hasUnownedCarryLegs: false,
+            lastTrimUtc: DateTime.MinValue,
+            nowUtc: now,
+            interval: TimeSpan.FromMinutes(15)));
+        Assert.True(CarryTradeScreenerTrimLogic.ShouldSkipTrimForFundingWindow(
+            new DateTime(2026, 8, 29, 8, 3, 0, DateTimeKind.Utc)));
+        Assert.False(CarryTradeScreenerTrimLogic.ShouldSkipTrimForFundingWindow(
+            new DateTime(2026, 8, 29, 8, 30, 0, DateTimeKind.Utc)));
+    }
+
+    [Fact]
+    public void ScreenerTrim_RemoveCurrentByRef_DoesNotThrowWhenAlreadyGone()
+    {
+        var list = new List<string> { "a", "b", "c" };
+        string gone = "b";
+        list.Remove("b");
+        int next = CarryTradeScreenerTrimLogic.RemoveCurrentByRef(list, 1, gone);
+        Assert.Equal(0, next);
+        Assert.Equal(new[] { "a", "c" }, list);
+
+        var still = new List<string> { "a", "b", "c" };
+        next = CarryTradeScreenerTrimLogic.RemoveCurrentByRef(still, 1, "b");
+        Assert.Equal(0, next);
+        Assert.Equal(new[] { "a", "c" }, still);
     }
 
     [Fact]
@@ -6673,11 +6720,60 @@ public class FundingSignalCarryTradeSupportTests
             Assert.Equal(2.4m, loaded.VolBaseStopPct);
             Assert.Equal(2.4m, loaded.TpRPct);
             Assert.Equal(entryUtc.AddMinutes(8), loaded.ChopClockUtc);
+            Assert.False(loaded.IsLive);
         }
         finally
         {
             SmartMoneyOpenPositionStore.TryClear(botName);
         }
+    }
+
+    [Fact]
+    public void SmartMoneyOpenPositionStore_Roundtrip_PreservesLiveFlag()
+    {
+        string botName = "UnitTestLive_" + Guid.NewGuid().ToString("N");
+        try
+        {
+            DateTime entryUtc = new DateTime(2026, 8, 29, 10, 0, 0, DateTimeKind.Utc);
+            var paper = new SmartMoneyPaperPosition
+            {
+                UniqueComment = "SM_BEAT_live",
+                Symbol = "BEAT/USDT",
+                ExchangeId = "binance",
+                Direction = SmartMoneyDirection.Long,
+                EntryPrice = 1.2m,
+                Volume = 10m,
+                InitialVolume = 10m,
+                EntryUtc = entryUtc,
+                IsLive = true
+            };
+
+            Assert.True(SmartMoneyOpenPositionStore.TrySave(paper, 0m, botName));
+            Assert.True(SmartMoneyOpenPositionStore.TryLoad(botName, out SmartMoneyPaperPosition loaded, out _));
+            Assert.True(loaded.IsLive);
+            Assert.True(SmartMoneyLiveOpenStoreLogic.ShouldSkipPaperRestore(loaded.IsLive));
+            Assert.True(SmartMoneyLiveOpenStoreLogic.ShouldWarnFlattenOnExchange(
+                isLive: true,
+                alreadyInOpenSlots: false,
+                foundInJournal: false));
+            Assert.False(SmartMoneyLiveOpenStoreLogic.ShouldWarnFlattenOnExchange(
+                isLive: true,
+                alreadyInOpenSlots: true,
+                foundInJournal: false));
+        }
+        finally
+        {
+            SmartMoneyOpenPositionStore.TryClear(botName);
+        }
+    }
+
+    [Fact]
+    public void SmartMoneyConfirmLogThrottle_OnePerMinute()
+    {
+        DateTime now = new DateTime(2026, 8, 29, 12, 0, 0, DateTimeKind.Utc);
+        Assert.True(SmartMoneyConfirmLogThrottle.ShouldEmit(DateTime.MinValue, now, 60));
+        Assert.False(SmartMoneyConfirmLogThrottle.ShouldEmit(now, now.AddSeconds(59), 60));
+        Assert.True(SmartMoneyConfirmLogThrottle.ShouldEmit(now, now.AddSeconds(60), 60));
     }
 
     [Fact]

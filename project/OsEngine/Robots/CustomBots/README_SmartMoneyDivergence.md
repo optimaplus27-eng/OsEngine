@@ -5,11 +5,12 @@
 | Роль | Бот | CSV |
 |------|-----|-----|
 | **Scanner (writer)** | `SmartMoneyDivergenceScannerBot` v1.4.8 | `smart_money_signals.csv` |
-| **Executor (reader)** | `SmartMoneyDivergenceExecutorBot` v1.9.5 | читает тот же файл |
+| **Executor (reader)** | `SmartMoneyDivergenceExecutorBot` v1.9.6 | читает тот же файл |
 
 Связь — только через CSV. Не смешивать с `FundingSignalCarryTradeBot` / `current.csv`.
 
 > **v1.4.8** — Scanner: воронка drop-причин по бирже; `SmartMoneyVenueConfigResolver` (Bybit/Bitget мягче Binance). Bitget owner ~2 с/монета + round-robin. Память: funnel GC со сканом; owner cap 400.  
+> **v1.9.6** — Executor: confirm 1/мин; live-слоты в open-store (`IsLive`); leftover — лог flatten. Память: DateTime throttle, тот же файл. Finalize: утечек нет.  
 > **v1.9.5** — Executor: live-entry тот же `Resolve` + Min OI 1M (не дефолт 5M). Память: чисто, без коллекций.  
 > **v1.4.7** — Scanner: Bitget L/S только `BitgetLsOwner` (пакет E). Без новых полей сканера.  
 > **v1.9.4** — Executor: restore/exit `Closing`+OpenVolume (остаток TP1); Tp1Done на restore. Без новых коллекций.  
@@ -415,6 +416,12 @@ Offline-connector close hardening (v1.7.1): если вкладка биржи o
 ---
 
 ## Changelog
+
+### Executor v1.9.6 (2026-08-29) — confirm throttle + live open-store
+
+- Confirm-лог и Telegram ConfirmProgress — **не чаще 1/мин** на процесс (`_lastConfirmProgressLogUtc`), не на каждый `signalKey:cycles`.
+- `smart_money_open_{bot}.txt` сохраняет **live** слоты (`IsLive=1`). Paper restore пропускает live-строки. После journal-restore leftover в store без ноги на бирже — лог flatten, без fake-open.
+- **Память (finalize):** чисто — один DateTime; без нового Dictionary; DeleteBot сбрасывает throttle. Утечек нет.
 
 ### Scanner v1.4.8 / Executor v1.9.5 (2026-08-29) — Bybit/OKX/Bitget сигналы
 

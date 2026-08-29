@@ -32,7 +32,8 @@ Smart Money / PumpDump — свои CSV и свои rules, не смешиват
 - PNL bot: HOLD → ARMED → close по `PNL_trading` / `:50` UTC. После hold сдвигать `TargetFundingUtc`. Funding ledger — **модель**, не факт биржи.
 - Мутации `TradePairs` / fingerprint / open-state — `lock (_bot.Sync)`. Open: **long first**, rollback short. `UniqueComment`: `COIN_yyyyMMdd_HHmmssfff_SEQ`. Opening timeout **120s**.
 - Hedge только если нога исчезла из **journal**, не по `IsConnected`. Disconnect ≠ hedge. **Не** suppress hedge только потому что пропавшая нога `CarryTrade*` Done — выжившая Open = сирота (BICO 24.08). Opening rollback residual sweep после `ClearOpeningInProgressFlagsOnly`. Partial-fill grace **60s**.
-- Screener: on-demand `EnsureCoinProvisioned`, без Select All. Safe trim при open/unowned — **без** `TryReLoadTabs`.
+- Screener: on-demand `EnsureCoinProvisioned`, без Select All. Safe trim при open/unowned — **без** `TryReLoadTabs`. Idle full trim tabs>180 когда нет open/unowned. Trim **не** в ±10 мин hourly funding UTC. После `Delete()` снимать вкладку по ссылке, не `RemoveAt(i)` (AOR).
+- ManagerBot watchdog (v1.0.9): не kill при live Open/Opening/Closing и funding-окне; перед Memory-kill — LOH compact + повторный WS; defaults 2800 MB × 20 мин, min uptime 45. **Память:** DateTime defer-лог; Count журналов эфемерен на probe.
 - `SharedTradableInstrumentsRegistry` / `MarketDataHub` — общие на процесс; **не** Clear в `DeleteBot`.
 - Hub L/S: fresh TTL **300с**; Bitget/OKX при 429 — last-good до **15 мин** (`TryGetAllowStale`). `Set(≤0)` no-op. Prune cutoff ≥ stale TTL; cap 20000.
 - Bitget L/S REST — только `BitgetLsOwner` (2 с/запрос, пауза в funding-окне, очередь cap 400). Сканеры/snapshot/squeeze: hub + enqueue, без `account-long-short`.
@@ -48,6 +49,7 @@ Smart Money / PumpDump — свои CSV и свои rules, не смешиват
 - Predictive Shadow (Phase 0, PricePNL): observe CSV velocity/kill-zone **без** trade gate на PricePNL; только active pairs; zero-new-REST. Не писать полный catalog. IC eval ~7d (v1.6.154): **keep_shadow_only** на PricePNL. Отдельный бот `FundingSignalPredictiveCarryTradeBot` — sibling, не gate внутри PricePNL.
 - Predictive bot (v0.1.6): тот же `current.csv`; вход `EvaluateBotGate`; Paper XOR Live с PricePNL. Warm-cap без clock-imminent (rank velocity); gate warm 15м; seed из `PredictiveBotShadow`; Max Velocity 0=off; cap 24; Warm Tier ctor ≥480. Shadow + `gate_reason`. Journal `PositionController.Activate` — lock (не двойной Task.Start). Core: NextFundingTime roll-forward 1/4/8h + grace 20м (не REST). **Память (finalize): чисто** — skip-reason prune+Clear; ring Core; seed file-only; без новых таймеров.
 - Deposit-protection (Carry v1.6.160 / PNL v1.3.147, STORJ 25–26.08 ×10): **Max Notional USDT 80**; depth-gate **3 подряд poll** (стрик на паре, не Dictionary); **24h** блок монеты после OI cascade / opening-rollback residual (`_coinLastCloseUtc` until); HOLD **Mark Move 6%** + **Adverse Basis 1%** даже если `PNL_funding ≥ 0`. Не расширять mismatch 2%. Не стоп «монета −8%» отдельно от mark-move. Isolated liq % не двигается размером — только стопом. **Память (finalize): чисто** — 4 StrategyParameter; int/bool на паре; prune until 48ч + Clear DeleteBot; без новых Dictionary/таймеров/подписок.
+- Carry v1.6.161: idle trim tabs>180 без open; TryReLoadTabs AOR-safe. **Память (finalize): чисто** — reuse `_lastAutoTrimUtc`.
 - Recovery single-leg: перед force-close — `TryRebindMissingJournalLegs` по UniqueComment. `ClearBothGone` / close-complete **не** сбрасывать ownership при `PositionsOnBoard` residual по монете; flatten `CarryTradeExchangeResidualFlatten` (инцидент WAL/OKX 15.08).
 - Flatten residual: только Close / `reduceOnly` по фактическому hedge-слоту (`CloseAtMarket` / `CloseAtLimit`). **Не** `BuyAtMarket`/`SellAtMarket` (Open, Bybit `reduceOnly=false` → вторая сторона на той же бирже, COW/WAL 16.08). Гибрид: journal + один слот → `SubmitCloseOrder` chase **20 с**; оба слота (board **или** journal Buy+Sell) / нет journal / synthetic remainder → market reduceOnly. Offline — reconnect, ордер не слать.
 - Closing без ног: `State=Closing` и нет owned carry-ног → `WaitingFunding` (`CarryTradeClosingStateRecoveryLogic`). Не держать цикл в Closing часами.
@@ -83,5 +85,7 @@ Smart Money / PumpDump — свои CSV и свои rules, не смешиват
 - Hard 180м при still-favorable basis — кристаллизует fees; закрывать hard только если тезис мёртв или нет котировок.
 - Подставлять entry вместо `exit=0` в archive PnL (сделка «4»: +1.36).
 - Копировать `SmartMoneyDynamicStopLogic` (ATR×OI) в Basis.
+- `Tabs.RemoveAt(i)` сразу после `tab.Delete()` — список уже мог выбросить вкладку → AOR (29.08). Снимать по `ReferenceEquals`.
+- Watchdog RAM-kill при live Open/Opening/Closing или в ±10 мин funding UTC (срывает ноги / settlement).
 - `taskkill /F /IM OsEngine.exe` — см. `AGENTS.md`.
 - HOLD до следующего funding при `PNL_funding ≥ 0` без стопа по цене (STORJ 25.08 −10.9% @10x, isolated liq ~10%). Mark Move 6% + Adverse Basis 1% на HOLD-пути.

@@ -1518,6 +1518,7 @@ namespace OsEngine.Robots.Arbitrage
 
             Connections.TryRunPendingAutoTrim();
             Connections.TryRunPeriodicSafeModeTrim();
+            Connections.TryRunPeriodicIdleTrim();
             Connections.TrimFundingCaches();
             LogWatchdogHeartbeat();
         }

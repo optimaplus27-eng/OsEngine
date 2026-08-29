@@ -13,7 +13,7 @@
 
 > **Production (ваша схема):** `FundingShortListSignalCarryTradeBot` (scanner) + **`FundingSignalCarryTradePNLBot`** (executor PricePNL). Ядро — **`FundingSignalCarryTradeBot`** (CarryTradeCore); PNL наследует его и переопределяет закрытие. В ядре сохранён fallback time-exit (`Exit After Hour`); FullBot удалён.
 
-> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.12`, **Executor PNL `v1.3.147`** (CarryTradeCore `v1.6.160`), **Predictive `v0.1.6`** (paper XOR live), **BasisSpread `v1.0.7`**, FundingSignals `v1.3.3`, **Smart Money Scanner `v1.4.7` / Executor `v1.9.2`**, **PumpDump Scanner `v0.4.7`**, **ManagerBot `v1.0.8`**. MCP health: `server_management_get_health`.
+> **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). Версии: Scanner `v1.8.12`, **Executor PNL `v1.3.147`** (CarryTradeCore `v1.6.161`), **Predictive `v0.1.6`** (paper XOR live), **BasisSpread `v1.0.7`**, FundingSignals `v1.3.3`, **Smart Money Scanner `v1.4.8` / Executor `v1.9.6`**, **PumpDump Scanner `v0.4.7`**, **ManagerBot `v1.0.9`**. MCP health: `server_management_get_health`.
 
 ### Разработка и правки кода
 
@@ -828,13 +828,31 @@ Leg Integrity смотрит на **journal** (`PositionsAll`), а не на `Is
 | Компонент | Версия |
 |-----------|--------|
 | FundingShortListSignalCarryTradeBot | **1.8.12** |
-| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.160** |
+| FundingSignalCarryTradeBot (CarryTradeCore) | **1.6.161** |
 | FundingSignalCarryTradePNLBot | **1.3.147** |
 | FundingSignalPredictiveCarryTradeBot | **0.1.6** |
 | FundingSignalBasisSpreadBot | **1.0.7** |
 | FundingSignalsService | **1.3.3** |
-| SmartMoneyDivergenceScannerBot / ExecutorBot | **1.4.7 / 1.9.2** |
+| SmartMoneyDivergenceScannerBot / ExecutorBot | **1.4.8 / 1.9.6** |
+| ManagerBot | **1.0.9** |
 | Microsoft.Playwright | 1.50.0 |
+
+### Carry v1.6.161 (2026-08-29) — idle trim + TryReLoadTabs AOR
+
+**Задача:** Tabs[] росли в idle (Select All / refresh), а `TryReLoadTabs` падал AOR после `Delete()` (список уже выбросил вкладку). Watchdog 2000×10 убивал процесс при живых ногах.
+
+**Executor Core (v1.6.161):**
+- Periodic **idle** full trim: tabs>180, нет open/unowned, throttle 15 мин.
+- Trim (pending / safeMode / idle) **не** в ±10 мин hourly funding UTC.
+- `TryReLoadTabs`: после Clear/Delete снимать вкладку по `ReferenceEquals`, не `RemoveAt(i)`.
+
+**ManagerBot (v1.0.9):** defer kill при live Open/Opening/Closing и funding-окне; Memory — compact+remeasure; defaults 2800×20 / uptime 45.
+
+**Память (аудит v1.6.161 / 1.0.9 / SM 1.9.6):** чисто.
+- нет новых Dictionary / таймеров / event-подписок;
+- reuse `_lastAutoTrimUtc`; Manager — DateTime defer-лог + эфемерный List на probe;
+- SM confirm — DateTime; live persist в тот же open-store файл.
+- Finalize: утечек нет.
 
 ### Carry v1.6.160 / PNL v1.3.147 (2026-08-26) — STORJ deposit-protection (×10)
 
@@ -2002,6 +2020,13 @@ Fallback из v1.3.109 требовал `(longRateOk || shortRateOk)` — хот
 
 - **Наследует core v1.6.31:** dead-code cleanup + сохранён fallback time-exit в ядре. Логика двухфазного PNL-выхода без изменений.
 - UI Version: `1.3.15 (core 1.6.31)`.
+
+### ManagerBot v1.0.9 (2026-08-29) — watchdog без вреда торговле
+
+- Defer РЕ-СТАРТ при live Open/Opening/Closing и ±10 мин hourly funding UTC.
+- Перед Memory-kill: LOH CompactOnce + `GC.Collect`, повторный WS; отмена если уже ниже порога.
+- Defaults: **2800 MB × 20 мин**, min uptime **45**.
+- **Память:** `_lastWatchdogDeferLogUtc`; Count журналов эфемерен на probe; тот же Timer. Утечек нет.
 
 ### ManagerBot v1.0.7 (2026-07-12) — отчёт БОТЫ: пустые поля
 

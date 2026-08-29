@@ -72,6 +72,8 @@ namespace OsEngine.Robots.Arbitrage
         private static readonly TimeSpan AutoTrimThrottle = CarryTradeScreenerTrimLogic.DefaultAutoTrimThrottle;
         private static readonly TimeSpan PeriodicSafeModeTrimInterval =
             CarryTradeScreenerTrimLogic.DefaultPeriodicSafeModeTrimInterval;
+        private static readonly TimeSpan PeriodicIdleTrimInterval =
+            CarryTradeScreenerTrimLogic.DefaultPeriodicIdleTrimInterval;
         private DateTime _lastStaleTabWakeUtc = DateTime.MinValue;
         private static readonly TimeSpan StaleTabWakeThrottle = CarryTradeStaleTabWakeLogic.DefaultWakeThrottle;
         private DateTime _lastExchangeHealthProbeUtc = DateTime.MinValue;
@@ -2261,9 +2263,14 @@ namespace OsEngine.Robots.Arbitrage
                 return;
             }
 
+            DateTime now = DateTime.UtcNow;
+            if (CarryTradeScreenerTrimLogic.ShouldSkipTrimForFundingWindow(now))
+            {
+                return;
+            }
+
             bool hasOpen = _bot.PositionLifecycle?.HasOpenCarryLegs() ?? false;
             bool hasUnowned = _bot.PositionLifecycle?.HasUnownedCarryLegs() ?? false;
-            DateTime now = DateTime.UtcNow;
             if (!CarryTradeScreenerTrimLogic.ShouldRunPendingAutoTrim(
                     _autoTrimPending,
                     hasOpen,
@@ -2298,6 +2305,11 @@ namespace OsEngine.Robots.Arbitrage
             bool hasOpen = _bot.PositionLifecycle?.HasOpenCarryLegs() ?? false;
             bool hasUnowned = _bot.PositionLifecycle?.HasUnownedCarryLegs() ?? false;
             DateTime now = DateTime.UtcNow;
+            if (CarryTradeScreenerTrimLogic.ShouldSkipTrimForFundingWindow(now))
+            {
+                return;
+            }
+
             if (!CarryTradeScreenerTrimLogic.ShouldRunPeriodicSafeModeTrim(
                     CountScreenerTabs(),
                     hasOpen,
@@ -2311,6 +2323,42 @@ namespace OsEngine.Robots.Arbitrage
 
             _bot.SendBotLog(
                 $"🧹 Periodic safeMode trim queued (tabs={CountScreenerTabs()}, open legs)",
+                LogMessageType.System);
+            TrimScreenerToActiveCoins();
+        }
+
+        /// <summary>
+        /// Idle full trim без open legs: Tabs[] иначе растут после Select All / refresh.
+        /// Skip в hourly funding buffer.
+        /// </summary>
+        public void TryRunPeriodicIdleTrim()
+        {
+            if (_shared.IsDisposed)
+            {
+                return;
+            }
+
+            DateTime now = DateTime.UtcNow;
+            if (CarryTradeScreenerTrimLogic.ShouldSkipTrimForFundingWindow(now))
+            {
+                return;
+            }
+
+            bool hasOpen = _bot.PositionLifecycle?.HasOpenCarryLegs() ?? false;
+            bool hasUnowned = _bot.PositionLifecycle?.HasUnownedCarryLegs() ?? false;
+            if (!CarryTradeScreenerTrimLogic.ShouldRunPeriodicIdleTrim(
+                    CountScreenerTabs(),
+                    hasOpen,
+                    hasUnowned,
+                    _lastAutoTrimUtc,
+                    now,
+                    PeriodicIdleTrimInterval))
+            {
+                return;
+            }
+
+            _bot.SendBotLog(
+                $"🧹 Periodic idle trim queued (tabs={CountScreenerTabs()})",
                 LogMessageType.System);
             TrimScreenerToActiveCoins();
         }

@@ -20,7 +20,7 @@ namespace OsEngine.Robots.Arbitrage
 {
     public static class FundingSignalBotVersion
     {
-        public const string Version = "1.6.160";
+        public const string Version = "1.6.161";
         /// <summary>Идентификатор типа в OsEngine ([Bot], GetNameStrategyType).</summary>
         public const string BotName = "FundingSignalCarryTradeBot";
         /// <summary>Имя core-слоя в логах (не путать с отдельным экземпляром бота).</summary>
@@ -892,6 +892,8 @@ namespace OsEngine.Robots.Arbitrage
     public static class CarryTradeScreenerTrimLogic
     {
         public const int DefaultLargeScreenerTabThreshold = 500;
+        public const int DefaultIdleTrimTabThreshold = 180;
+        public const int DefaultFundingBufferMinutes = 10;
 
         public static bool ShouldRecommendTrim(int screenerTabCount) =>
             screenerTabCount > DefaultLargeScreenerTabThreshold;
@@ -1038,6 +1040,54 @@ namespace OsEngine.Robots.Arbitrage
         /// (без платформенного TryReLoadTabs).
         /// </summary>
         public static readonly TimeSpan DefaultPeriodicSafeModeTrimInterval = TimeSpan.FromMinutes(30);
+        public static readonly TimeSpan DefaultPeriodicIdleTrimInterval = TimeSpan.FromMinutes(15);
+
+        /// <summary>
+        /// После Clear/Delete вкладка могла уже выпасть из Tabs — RemoveAt(i) даёт AOR.
+        /// Возвращает index-1 для продолжения цикла for.
+        /// </summary>
+        public static int RemoveCurrentByRef<T>(IList<T> list, int index, T item) where T : class
+        {
+            if (list == null)
+            {
+                return index - 1;
+            }
+
+            int found = -1;
+            if (item != null)
+            {
+                for (int k = 0; k < list.Count; k++)
+                {
+                    if (ReferenceEquals(list[k], item))
+                    {
+                        found = k;
+                        break;
+                    }
+                }
+            }
+
+            if (found >= 0)
+            {
+                list.RemoveAt(found);
+            }
+
+            return index - 1;
+        }
+
+        public static bool IsInHourlyFundingBuffer(DateTime utcNow, int bufferMinutes = DefaultFundingBufferMinutes)
+        {
+            if (bufferMinutes <= 0)
+            {
+                return false;
+            }
+
+            DateTime utc = utcNow.Kind == DateTimeKind.Local ? utcNow.ToUniversalTime() : utcNow;
+            int minute = utc.Minute;
+            return minute < bufferMinutes || minute >= 60 - bufferMinutes;
+        }
+
+        public static bool ShouldSkipTrimForFundingWindow(DateTime utcNow, int bufferMinutes = DefaultFundingBufferMinutes) =>
+            IsInHourlyFundingBuffer(utcNow, bufferMinutes);
 
         public static bool ShouldRunPendingAutoTrim(
             bool pending,
@@ -1081,6 +1131,38 @@ namespace OsEngine.Robots.Arbitrage
             int tabThreshold = DefaultLargeScreenerTabThreshold)
         {
             if (!hasOpenCarryLegs && !hasUnownedCarryLegs)
+            {
+                return false;
+            }
+
+            if (screenerTabCount <= tabThreshold)
+            {
+                return false;
+            }
+
+            if (interval > TimeSpan.Zero
+                && lastTrimUtc.Year > 1970
+                && (nowUtc - lastTrimUtc) < interval)
+            {
+                return false;
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Idle full trim: нет open/unowned, но Tabs[] раздуты (Select All / без pending flag).
+        /// </summary>
+        public static bool ShouldRunPeriodicIdleTrim(
+            int screenerTabCount,
+            bool hasOpenCarryLegs,
+            bool hasUnownedCarryLegs,
+            DateTime lastTrimUtc,
+            DateTime nowUtc,
+            TimeSpan interval,
+            int tabThreshold = DefaultIdleTrimTabThreshold)
+        {
+            if (hasOpenCarryLegs || hasUnownedCarryLegs)
             {
                 return false;
             }

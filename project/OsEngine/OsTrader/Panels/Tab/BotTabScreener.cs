@@ -984,6 +984,39 @@ namespace OsEngine.OsTrader.Panels.Tab
         public bool NeedToReloadTabs = false;
 
         /// <summary>
+        /// После Clear/Delete элемент мог уже выпасть из Tabs — RemoveAt(i) даёт AOR.
+        /// </summary>
+        private void RemoveTabFromListSafe(BotTabSimple tab, int fallbackIndex)
+        {
+            if (Tabs == null)
+            {
+                return;
+            }
+
+            int found = -1;
+            if (tab != null)
+            {
+                for (int k = 0; k < Tabs.Count; k++)
+                {
+                    if (ReferenceEquals(Tabs[k], tab))
+                    {
+                        found = k;
+                        break;
+                    }
+                }
+            }
+
+            if (found >= 0)
+            {
+                Tabs.RemoveAt(found);
+                return;
+            }
+
+            // уже удалён Delete() — не трогать другой индекс
+            _ = fallbackIndex;
+        }
+
+        /// <summary>
         /// Reload tabs
         /// </summary>
         /// <param name="allowDeleteOrphanTabs">false = только досоздание вкладок (carry open legs)</param>
@@ -1045,7 +1078,7 @@ namespace OsEngine.OsTrader.Panels.Tab
                         }
                     }
 
-                    Tabs.RemoveAt(i);
+                    RemoveTabFromListSafe(tab, i);
                     i--;
                     deleteSomeTabs = true;
                 }
@@ -1054,11 +1087,12 @@ namespace OsEngine.OsTrader.Panels.Tab
                 {
                     for (int i = 0; i < Tabs.Count; i++)
                     {
-                        UpdateTabSettings(Tabs[i]);
+                        BotTabSimple tab = Tabs[i];
+                        UpdateTabSettings(tab);
 
-                        if (TabIsAlive(SecuritiesNames, TimeFrame, Tabs[i]) == false)
+                        if (TabIsAlive(SecuritiesNames, TimeFrame, tab) == false)
                         {
-                            string chartName = Tabs[i].TabName + "_Engine";
+                            string chartName = tab.TabName + "_Engine";
 
                             for (int i2 = 0; _chartEngines != null && i2 < _chartEngines.Count; i2++)
                             {
@@ -1069,9 +1103,16 @@ namespace OsEngine.OsTrader.Panels.Tab
                                 }
                             }
 
-                            Tabs[i].Clear();
-                            Tabs[i].Delete();
-                            Tabs.RemoveAt(i);
+                            try
+                            {
+                                tab.Clear();
+                                tab.Delete();
+                            }
+                            catch
+                            {
+                            }
+
+                            RemoveTabFromListSafe(tab, i);
                             i--;
                             deleteSomeTabs = true;
                         }

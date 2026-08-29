@@ -3,7 +3,7 @@ Version: 0.1.6
 Platform: OsEngine 2.0.1.8
 Date: 2026-08-25
 
-Base bot: FundingSignalCarryTradePNLBot v1.3.147 (CarryTradeCore v1.6.160)
+Base bot: FundingSignalCarryTradePNLBot v1.3.147 (CarryTradeCore v1.6.161)
 
 Changes: v0.1.6 — Warm Tier ctor 240→480 (8h монеты не Cold в щели после settlement). Core roll-forward NextFundingTime + grace 20м. [Проверка памяти (finalize): чисто — без новых коллекций/таймеров; bump параметра Warm Tier.]
 Changes: v0.1.5 — Warm Tier ctor 120→240; Journal `PositionController.Activate` lock (гонка Task.Start при старте многих вкладок). [Проверка памяти (finalize): чисто — +1 Dictionary `_lastPredictiveSkipReason` prune keep-set + Clear DeleteBot/cycle; ring Core max 60/ключ; seed/hour/ToArray эфемерны; без новых таймеров/подписок.]

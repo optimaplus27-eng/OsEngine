@@ -1,9 +1,10 @@
 FundingSignalCarryTradeBot (CarryTradeCore)
-Version: 1.6.160
+Version: 1.6.161
 Platform: OsEngine 2.0.1.8
-Date: 2026-08-26
+Date: 2026-08-29
 
 Base bot: FundingSignalCarryTradeBot
+Changes: v1.6.161 — TryReLoadTabs AOR: RemoveAt after Delete только по ReferenceEquals. Periodic idle trim tabs>180 без open/unowned (не в ±10 мин funding UTC). SafeMode trim тоже skip funding buffer. [Проверка памяти (finalize): чисто — нет новых Dictionary/таймеров/подписок; reuse `_lastAutoTrimUtc`; idle trim не держит keep-set. Finalize: утечек нет.]
 Changes: v1.6.160 — STORJ deposit-protection: Max Notional USDT 80; depth-gate 3 consecutive polls (streak on pair); 24h coin block after OI cascade / opening-rollback residual (reuse `_coinLastCloseUtc` until). [Проверка памяти (finalize): чисто — нет новых Dictionary/таймеров/подписок; 2 StrategyParameter (Max Notional, Depth Polls); streak/IncidentReentryBlock int/bool на паре, не в SaveStr; `_coinLastCloseUtc` until prune 48ч + Clear DeleteBot; helpers stateless.]
 Changes: v1.6.159 — NextFundingTime: observe later past slot (CSV 08:00 бьёт кэш 04:00); roll-forward 1/4/8h если слот просрочен ≤60м (не CSV 480); warm-tier grace 20м после :00 пока нет будущего слота. Лог «просрочен HH:mm» vs «нет». [Проверка памяти (finalize): чисто — stateless helpers; без новых коллекций/таймеров/подписок.]
 Changes: v1.6.158 — BICO orphan 24.08: hedge не suppress по Done bot-close пропавшей ноги; rollback residual sweep после ClearOpeningInProgressFlagsOnly; partial-fill grace 15→60s; TabMayHaveOpenPositions NRE-safe. [Проверка памяти (finalize): чисто — без новых коллекций/таймеров/подписок; stateless helpers; per-tick ToList не удерживается.]

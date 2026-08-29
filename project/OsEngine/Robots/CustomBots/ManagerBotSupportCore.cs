@@ -14,7 +14,7 @@ namespace OsEngine.Robots.Management
 {
     public static class ManagerBotVersion
     {
-        public const string Version = "1.0.8";
+        public const string Version = "1.0.9";
         public const string BotName = "ManagerBot";
         public const string LogName = "ManagerBot";
     }
@@ -1567,17 +1567,119 @@ namespace OsEngine.Robots.Management
     }
 
     /// <summary>
+    /// Почему watchdog не убивает процесс, хотя Evaluate уже вернул Memory/Zombie.
+    /// </summary>
+    public enum ManagerWatchdogDeferReason
+    {
+        None = 0,
+        LiveOpen = 1,
+        FundingWindow = 2
+    }
+
+    /// <summary>
     /// Чистая логика watchdog планового рестарта: порог RAM (sustain) и частота HARD zombie Connect.
     /// </summary>
     public static class ManagerPlannedRestartLogic
     {
-        public const int DefaultMemoryThresholdMb = 2000;
-        public const int DefaultMemorySustainMin = 10;
+        public const int DefaultMemoryThresholdMb = 2800;
+        public const int DefaultMemorySustainMin = 20;
         public const int DefaultZombieHardThreshold = 6;
         public const int DefaultZombieWindowMin = 30;
-        public const int DefaultMinUptimeMin = 20;
+        public const int DefaultMinUptimeMin = 45;
         public const int DefaultProbeIntervalSec = 60;
         public const int DefaultLogTailLines = 4000;
+        public const int DefaultFundingBufferMinutes = 10;
+        public const int DefaultDeferLogIntervalSec = 300;
+
+        public static bool IsLiveWatchdogState(string state)
+        {
+            if (string.IsNullOrWhiteSpace(state))
+            {
+                return false;
+            }
+
+            return string.Equals(state, "Open", StringComparison.OrdinalIgnoreCase)
+                   || string.Equals(state, "Opening", StringComparison.OrdinalIgnoreCase)
+                   || string.Equals(state, "Closing", StringComparison.OrdinalIgnoreCase)
+                   || string.Equals(state, "ClosingFail", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static int CountLiveFromStates(IEnumerable<string> states)
+        {
+            if (states == null)
+            {
+                return 0;
+            }
+
+            int count = 0;
+            foreach (string state in states)
+            {
+                if (IsLiveWatchdogState(state))
+                {
+                    count++;
+                }
+            }
+
+            return count;
+        }
+
+        public static bool IsInHourlyFundingBuffer(DateTime utcNow, int bufferMinutes)
+        {
+            if (bufferMinutes <= 0)
+            {
+                return false;
+            }
+
+            DateTime utc = utcNow.Kind == DateTimeKind.Local ? utcNow.ToUniversalTime() : utcNow;
+            int minute = utc.Minute;
+            return minute < bufferMinutes || minute >= 60 - bufferMinutes;
+        }
+
+        public static ManagerWatchdogDeferReason ResolveDefer(
+            int liveOpenCount,
+            DateTime utcNow,
+            int fundingBufferMinutes)
+        {
+            if (liveOpenCount > 0)
+            {
+                return ManagerWatchdogDeferReason.LiveOpen;
+            }
+
+            if (IsInHourlyFundingBuffer(utcNow, fundingBufferMinutes))
+            {
+                return ManagerWatchdogDeferReason.FundingWindow;
+            }
+
+            return ManagerWatchdogDeferReason.None;
+        }
+
+        public static bool ShouldCancelMemoryRestartAfterCompact(long workingSetAfterMb, int thresholdMb) =>
+            thresholdMb > 0 && workingSetAfterMb < thresholdMb;
+
+        public static bool ShouldLogDefer(DateTime lastLogUtc, DateTime nowUtc, int intervalSeconds)
+        {
+            if (intervalSeconds <= 0 || lastLogUtc.Year <= 1970)
+            {
+                return true;
+            }
+
+            return (nowUtc - lastLogUtc).TotalSeconds >= intervalSeconds;
+        }
+
+        public static string FormatDeferMessage(
+            ManagerWatchdogDeferReason reason,
+            int liveOpenCount,
+            DateTime utcNow)
+        {
+            return reason switch
+            {
+                ManagerWatchdogDeferReason.LiveOpen =>
+                    $"🩺 Watchdog defer: live Open/Opening/Closing={liveOpenCount} — рестарт отложен",
+                ManagerWatchdogDeferReason.FundingWindow =>
+                    $"🩺 Watchdog defer: hourly funding buffer (minute={utcNow.Minute:D2} UTC)",
+                _ => string.Empty
+            };
+        }
 
         public static bool IsMemoryBreached(long workingSetMb, int thresholdMb) =>
             thresholdMb > 0 && workingSetMb >= thresholdMb;

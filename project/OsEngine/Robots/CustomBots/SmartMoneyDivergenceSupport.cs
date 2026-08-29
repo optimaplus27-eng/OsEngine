@@ -18,7 +18,7 @@ namespace OsEngine.Robots.Arbitrage
     public static class SmartMoneyDivergenceVersion
     {
         public const string ScannerVersion = "1.4.8";
-        public const string ExecutorVersion = "1.9.5";
+        public const string ExecutorVersion = "1.9.6";
         public const string ScannerBotName = "SmartMoneyDivergenceScannerBot";
         public const string ExecutorBotName = "SmartMoneyDivergenceExecutorBot";
     }
@@ -141,6 +141,8 @@ namespace OsEngine.Robots.Arbitrage
         public decimal TpRPct { get; set; }
         /// <summary>UTC старта chop-часов (тезис перестал быть Stale). Default = часы не запущены.</summary>
         public DateTime ChopClockUtc { get; set; }
+        /// <summary>true = live-нога на бирже (не paper). Restore идёт из журнала, не OpenPaper.</summary>
+        public bool IsLive { get; set; }
     }
 
     public static class SmartMoneyUniqueComment
@@ -1300,6 +1302,21 @@ namespace OsEngine.Robots.Arbitrage
         public string SignalKey { get; set; } = string.Empty;
         public int CycleCount { get; set; }
         public DateTime LastSeenUtc { get; set; }
+    }
+
+    public static class SmartMoneyConfirmLogThrottle
+    {
+        public const int DefaultIntervalSeconds = 60;
+
+        public static bool ShouldEmit(DateTime lastUtc, DateTime nowUtc, int intervalSeconds)
+        {
+            if (intervalSeconds <= 0 || lastUtc.Year <= 1970)
+            {
+                return true;
+            }
+
+            return (nowUtc - lastUtc).TotalSeconds >= intervalSeconds;
+        }
     }
 
     public static class SmartMoneyConfirmLogic
@@ -3921,6 +3938,20 @@ namespace OsEngine.Robots.Arbitrage
     }
 
     /// <summary>
+    /// Live-строки в open-store: не OpenPaper; если журнала нет — только лог flatten.
+    /// </summary>
+    public static class SmartMoneyLiveOpenStoreLogic
+    {
+        public static bool ShouldSkipPaperRestore(bool isLive) => isLive;
+
+        public static bool ShouldWarnFlattenOnExchange(
+            bool isLive,
+            bool alreadyInOpenSlots,
+            bool foundInJournal) =>
+            isLive && !alreadyInOpenSlots && !foundInJournal;
+    }
+
+    /// <summary>
     /// Persist open paper position across executor restarts (cleared on close).
     /// </summary>
     public static class SmartMoneyOpenPositionStore
@@ -4128,7 +4159,8 @@ namespace OsEngine.Robots.Arbitrage
                 initialVolume.ToString(CultureInfo.InvariantCulture),
                 paper.VolBaseStopPct.ToString(CultureInfo.InvariantCulture),
                 paper.TpRPct.ToString(CultureInfo.InvariantCulture),
-                paper.ChopClockUtc == default ? string.Empty : FormatIso(paper.ChopClockUtc)
+                paper.ChopClockUtc == default ? string.Empty : FormatIso(paper.ChopClockUtc),
+                paper.IsLive ? "1" : "0"
             });
         }
 
@@ -4190,7 +4222,8 @@ namespace OsEngine.Robots.Arbitrage
                 InitialVolume = parts.Length > 20 ? ParseDecimal(parts[20]) : volume,
                 VolBaseStopPct = parts.Length > 21 ? ParseDecimal(parts[21]) : 0m,
                 TpRPct = parts.Length > 22 ? ParseDecimal(parts[22]) : 0m,
-                ChopClockUtc = parts.Length > 23 ? ParseDateTime(parts[23]) ?? default : default
+                ChopClockUtc = parts.Length > 23 ? ParseDateTime(parts[23]) ?? default : default,
+                IsLive = parts.Length > 24 && parts[24] == "1"
             };
             if (paper.InitialVolume <= 0m)
             {

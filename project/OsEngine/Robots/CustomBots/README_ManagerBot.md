@@ -4,7 +4,7 @@
 
 | Версия | Файл |
 |--------|------|
-| **ManagerBot `v1.0.8`** | `ManagerBot.cs`, `ManagerBotSupportCore.cs`, `ManagerBotSupport.cs` (OsTrader adapter) |
+| **ManagerBot `v1.0.9`** | `ManagerBot.cs`, `ManagerBotSupportCore.cs`, `ManagerBotSupport.cs` (OsTrader adapter) |
 
 > **Платформа:** OsEngine `2.0.1.8` (`net10.0-windows`). MCP health: `server_management_get_health`. Вся логика в `CustomBots`, ядро не модифицируется.
 
@@ -35,19 +35,21 @@ Telegram-клавиатура: `⏹ СТОП` | `🔄 РЕ-СТАРТ` / `🖥 �
 8. UI: вкладка **«Управление»** — те же команды с подсказками (ToolTip).
 9. Вкладка **Watchdog** — плановый РЕ-СТАРТ по памяти / zombie Connect (см. ниже). Требует **Regime = On**.
 
-### Planned Restart Watchdog (v1.0.8)
+### Planned Restart Watchdog (v1.0.9)
 
-Автоматический штатный РЕ-СТАРТ (тот же путь, что кнопка **РЕ-СТАРТ**), если процесс деградирует.
+Автоматический штатный РЕ-СТАРТ (тот же путь, что кнопка **РЕ-СТАРТ**), если процесс деградирует. **Не** рестартует при живых ногах и в окне hourly funding.
 
 | Параметр | Default | Смысл |
 |----------|---------|--------|
 | Planned Restart Watchdog | On | Вкл/выкл контроля |
-| Memory Restart Threshold MB | 2000 | WorkingSet ≥ порога |
-| Memory Sustain (min) | 10 | Порог должен держаться N минут |
+| Memory Restart Threshold MB | 2800 | WorkingSet ≥ порога |
+| Memory Sustain (min) | 20 | Порог должен держаться N минут |
 | Zombie HARD Restart Count | 6 | Число `HARD … zombie Connect` в логах |
 | Zombie Window (min) | 30 | Окно подсчёта HARD |
-| Min Uptime Before Restart (min) | 20 | Не рестартить сразу после старта |
+| Min Uptime Before Restart (min) | 45 | Не рестартить сразу после старта |
 | Watchdog Probe (sec) | 60 | Интервал проверки |
+
+Перед kill: defer если journal Open/Opening/Closing **или** минута UTC &lt;10 / ≥50; на Memory — LOH CompactOnce + GC, повторный WS, отмена если уже ниже порога. Defer-лог ≤1/5 мин.
 
 Источники zombie: tail дневных `PricePNLLog_*.txt` / `BasisSpreadBotLog_*.txt` (`Engine\Log`). Перед рестартом — лог + Telegram (если доп. TG настроен).
 
@@ -69,7 +71,7 @@ Telegram-клавиатура: `⏹ СТОП` | `🔄 РЕ-СТАРТ` / `🖥 �
 |------|------------|
 | `ManagerBot.cs` | BotPanel: UI, Telegram, делегирование команд |
 | `ManagerBotSupportCore.cs` | Testable-логика: статус, bat, reboot, whitelist, маршрутизация, отчёт |
-| `ManagerBotSupport.cs` | OsTrader-адаптер: `ManagerBotsReportCollector` + `ServerMaster` |
+| `ManagerBotSupport.cs` | OsTrader-адаптер: `ManagerBotsReportCollector`, `ManagerLivePositionCounter` |
 | `ManagerBotSupportTests.cs` | Unit-тесты (OsEngine.Tests, линк на Core) |
 | `VERSION_ManagerBot.txt` | История версий |
 
@@ -88,6 +90,7 @@ dotnet test project/OsEngine.Tests/OsEngine.Tests.csproj --filter "FullyQualifie
 - `DeleteBot`: отписка от событий, `Dispose` UI, `SecondaryTelegramNotifier`, `TelegramFanoutNotifier` (осн./доп.), `_watchdogTimer`.
 - Worker-потоки команд — `IsBackground`.
 - `SecondaryTelegramNotifier` — long-poll Telegram; `_watchdogTimer` — probe планового рестарта.
+- **v1.0.9:** Watchdog defer live/funding + GC compact перед Memory-kill; defaults 2800×20 / uptime 45. `_lastWatchdogDeferLogUtc`; Count журналов эфемерен. Утечек нет.
 - **v1.0.8:** Planned Restart Watchdog — Timer + `ManagerPlannedRestartLogic`; чтение логов `TakeLast` без накопления. Утечек не добавлено.
 - **v1.0.7:** отчёт БОТЫ — `ManagerBotLogMatch` (raw line + age); Heartbeat/сканер age по timestamp; версии PNL/SmartMoney — init по всему дневному логу + fallback; `File.ReadLines` без накопления. Утечек не добавлено.
 - **v1.0.6:** `ManagerBotSupportCore` + тонкий OsTrader-адаптер; unit-тесты без `ProjectReference` на OsEngine.dll; эфемерный `List` на `Collect()`. Утечек не добавлено.

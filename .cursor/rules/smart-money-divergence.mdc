@@ -29,8 +29,10 @@ alwaysApply: false
 - CSV default: `C:\FundingArbitrageSignalsBot\data\signals\smart_money_signals.csv`. Схема колонок — README; roundtrip-тест при изменении.
 - Telegram (Smart Money) — отдельный token, не OsEngine и не carry.
 - `SharedTradableInstrumentsRegistry` / hub — общие на процесс, **не** Clear в `DeleteBot`. Bitget/OKX L/S: fresh 300с, при 429 last-good до 15 мин. Bitget L/S REST — только `BitgetLsOwner` (не sm-scan-deep); ~2 с/монета, round-robin в хвост очереди.
-- Воронка скана (`SmartMoneyScanFunnel`) — эфемерные счётчики на `ScanResult` (≤4 ключа), без persist. Live-entry: `SmartMoneyVenueConfigResolver.ForLiveEntry` (Min OI 1M), не голый `new SmartMoneyDivergenceConfig()`. v1.4.8/1.9.5 Finalize: утечек нет (funnel GC со сканом; owner cap 400; без новых таймеров).
-- Память: один `_pollTimer`; CTS/timer/TG Dispose в `DeleteBot`; maps Prune + Clear; без static Dictionary без prune. `ChopClockUtc` — DateTime на слоте, GC вместе с `_openSlots`. Reentry — тот же Dictionary + один файл; ATR-log bounded live CSV.
+- Воронка скана (`SmartMoneyScanFunnel`) — эфемерные счётчики на `ScanResult` (≤4 ключа), без persist. Live-entry: `SmartMoneyVenueConfigResolver.ForLiveEntry` (Min OI 1M), не голый `new SmartMoneyDivergenceConfig()`. v1.4.8/1.9.6 Finalize: утечек нет (funnel GC со сканом; owner cap 400; confirm throttle DateTime; без новых таймеров).
+- Confirm-лог/Telegram ConfirmProgress — **1/мин** на процесс (`SmartMoneyConfirmLogThrottle`), не на каждый `signalKey:cycle`.
+- Open-store: paper **и** live (`IsLive`). Restore live из журнала; store leftover без ноги — лог flatten, не OpenPaper. `DeleteBot` Clear maps + DateTime throttle; файл open-store не трогать при живых слотах.
+- Память: один `_pollTimer`; CTS/timer/TG Dispose в `DeleteBot`; maps Prune + Clear; без static Dictionary без prune. `ChopClockUtc` — DateTime на слоте, GC вместе с `_openSlots`. Reentry — тот же Dictionary + один файл; ATR-log bounded live CSV. Confirm — `_lastConfirmProgressLogUtc` DateTime.
 - TradFi: Skip default On; Skip=Off — session/halt. Manual/CoinGlass при Skip On тоже фильтровать.
 - Версии: `VERSION_SmartMoneyDivergence.txt` + README. Тесты в `OsEngine.Tests`. Сборка: `AGENTS.md`.
 
@@ -43,5 +45,7 @@ alwaysApply: false
 - Второй poll timer или забытый Dispose.
 - Chop-часы от `EntryUtc` при Stale (L/S ещё нет — ложные 20-мин пилы).
 - Тот же Telegram token, что у carry.
+- Paper persist `TryClear` когда нет paper, но есть live-слоты (wipe ledger; Binance leftovers 29.08). Сохранять live как `IsLive`.
+- Confirm N/3 в лог/Telegram на каждый poll × каждый signalKey (десятки строк/мин). Throttle 1/мин.
 - `taskkill /F /IM OsEngine.exe` — см. `AGENTS.md`.
 - TradFi при Skip=Off без session/halt; Manual/CoinGlass при Skip On без фильтра TradFi.

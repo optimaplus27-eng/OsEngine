@@ -10,7 +10,7 @@ public class ManagerBotSupportTests
     [Fact]
     public void Version_IsSet()
     {
-        Assert.Equal("1.0.8", ManagerBotVersion.Version);
+        Assert.Equal("1.0.9", ManagerBotVersion.Version);
         Assert.Equal("ManagerBot", ManagerBotVersion.BotName);
     }
 
@@ -149,6 +149,73 @@ public class ManagerBotSupportTests
         DateTime since = ManagerPlannedRestartLogic.UpdateBreachSinceUtc(true, DateTime.MinValue, now);
         Assert.Equal(now, since);
         Assert.Equal(DateTime.MinValue, ManagerPlannedRestartLogic.UpdateBreachSinceUtc(false, since, now));
+    }
+
+    [Fact]
+    public void PlannedRestart_Defaults_AreRaisedForRamWithoutHarmingTrade()
+    {
+        Assert.Equal(2800, ManagerPlannedRestartLogic.DefaultMemoryThresholdMb);
+        Assert.Equal(20, ManagerPlannedRestartLogic.DefaultMemorySustainMin);
+        Assert.Equal(45, ManagerPlannedRestartLogic.DefaultMinUptimeMin);
+        Assert.Equal(10, ManagerPlannedRestartLogic.DefaultFundingBufferMinutes);
+    }
+
+    [Fact]
+    public void PlannedRestart_CountLiveFromStates_OpenOpeningClosing()
+    {
+        Assert.Equal(0, ManagerPlannedRestartLogic.CountLiveFromStates(null));
+        Assert.Equal(3, ManagerPlannedRestartLogic.CountLiveFromStates(
+            new[] { "Open", "Opening", "Closing", "Done", "OpeningFail" }));
+        Assert.True(ManagerPlannedRestartLogic.IsLiveWatchdogState("ClosingFail"));
+        Assert.False(ManagerPlannedRestartLogic.IsLiveWatchdogState("Done"));
+    }
+
+    [Fact]
+    public void PlannedRestart_ResolveDefer_LiveOpenBeatsFundingWindow()
+    {
+        DateTime fundingMinute = new DateTime(2026, 8, 29, 8, 3, 0, DateTimeKind.Utc);
+        Assert.Equal(
+            ManagerWatchdogDeferReason.LiveOpen,
+            ManagerPlannedRestartLogic.ResolveDefer(2, fundingMinute, 10));
+        Assert.Equal(
+            ManagerWatchdogDeferReason.FundingWindow,
+            ManagerPlannedRestartLogic.ResolveDefer(0, fundingMinute, 10));
+        DateTime midHour = new DateTime(2026, 8, 29, 8, 30, 0, DateTimeKind.Utc);
+        Assert.Equal(
+            ManagerWatchdogDeferReason.None,
+            ManagerPlannedRestartLogic.ResolveDefer(0, midHour, 10));
+    }
+
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(9, true)]
+    [InlineData(10, false)]
+    [InlineData(30, false)]
+    [InlineData(50, true)]
+    [InlineData(59, true)]
+    public void PlannedRestart_HourlyFundingBuffer(int minute, bool expected)
+    {
+        DateTime utc = new DateTime(2026, 8, 29, 12, minute, 0, DateTimeKind.Utc);
+        Assert.Equal(expected, ManagerPlannedRestartLogic.IsInHourlyFundingBuffer(utc, 10));
+    }
+
+    [Fact]
+    public void PlannedRestart_CompactCancelsWhenWsDropsBelowThreshold()
+    {
+        Assert.True(ManagerPlannedRestartLogic.ShouldCancelMemoryRestartAfterCompact(2100, 2800));
+        Assert.False(ManagerPlannedRestartLogic.ShouldCancelMemoryRestartAfterCompact(2800, 2800));
+        Assert.False(ManagerPlannedRestartLogic.ShouldCancelMemoryRestartAfterCompact(3000, 2800));
+    }
+
+    [Fact]
+    public void PlannedRestart_DeferLog_ThrottledFiveMinutes()
+    {
+        DateTime now = new DateTime(2026, 8, 29, 12, 0, 0, DateTimeKind.Utc);
+        Assert.True(ManagerPlannedRestartLogic.ShouldLogDefer(DateTime.MinValue, now, 300));
+        Assert.False(ManagerPlannedRestartLogic.ShouldLogDefer(now, now.AddMinutes(4), 300));
+        Assert.True(ManagerPlannedRestartLogic.ShouldLogDefer(now, now.AddMinutes(5), 300));
+        Assert.Contains("live Open", ManagerPlannedRestartLogic.FormatDeferMessage(
+            ManagerWatchdogDeferReason.LiveOpen, 2, now));
     }
 
     [Fact]

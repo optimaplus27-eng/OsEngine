@@ -1,6 +1,8 @@
 Bot: ManagerBot
-Version: 1.0.8
+Version: 1.0.9
 Role: Управление платформой OsEngine и Windows-сервером (не торгует). Команды из Telegram и UI: стоп/рестарт OsEngine, перезагрузка сервера, статус, краткий отчёт по ботам. Плановый рестарт по RAM / zombie Connect.
+
+Changes: v1.0.9 — Watchdog не убивает процесс при live Open/Opening/Closing и в ±10 мин hourly funding UTC. Перед kill по Memory: LOH CompactOnce + GC.Collect, повторный замер WS — если ниже порога, рестарт отменяется. Defaults: RAM 2800 MB × 20 мин; min uptime 45 мин. Defer-лог ≤1/5 мин. [Проверка памяти (finalize): чисто — `_lastWatchdogDeferLogUtc` DateTime; `ManagerLivePositionCounter.Count()` эфемерный List на probe, не поле; тот же `_watchdogTimer` Dispose в DeleteBot; без новых Dictionary/подписок. Finalize: утечек нет.]
 
 Changes: v1.0.8 — Planned Restart Watchdog (вкладка Watchdog): контроль WorkingSet (порог MB + sustain мин) и частота HARD zombie Connect в логах PricePNL/BasisSpread; при срабатывании — штатный РЕ-СТАРТ + Telegram/лог. Defaults: RAM 2000 MB × 10 мин; zombie HARD ≥6 / 30 мин; min uptime 20 мин; probe 60 сек. Требует Regime=On. Логика в ManagerPlannedRestartLogic (unit-тесты). Память: один Timer Dispose в DeleteBot; без static-коллекций; чтение логов TakeLast без накопления.
 

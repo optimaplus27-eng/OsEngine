@@ -6,6 +6,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
+using System.Runtime;
 using System.Threading;
 using System.Windows.Forms;
 using System.Windows.Forms.Integration;
@@ -43,6 +44,7 @@ namespace OsEngine.Robots.CustomBots
         private System.Threading.Timer _watchdogTimer;
         private DateTime _memoryBreachSinceUtc = DateTime.MinValue;
         private DateTime _lastWatchdogLogUtc = DateTime.MinValue;
+        private DateTime _lastWatchdogDeferLogUtc = DateTime.MinValue;
         private volatile bool _plannedRestartTriggered;
 
         private StrategyParameterBool _secondTgEnabled;
@@ -391,6 +393,38 @@ namespace OsEngine.Robots.CustomBots
                     return;
                 }
 
+                int liveOpenCount = ManagerLivePositionCounter.Count();
+                ManagerWatchdogDeferReason defer = ManagerPlannedRestartLogic.ResolveDefer(
+                    liveOpenCount,
+                    nowUtc,
+                    ManagerPlannedRestartLogic.DefaultFundingBufferMinutes);
+                if (defer != ManagerWatchdogDeferReason.None)
+                {
+                    MaybeLogWatchdogDefer(defer, liveOpenCount, nowUtc);
+                    return;
+                }
+
+                if (reason == ManagerPlannedRestartReason.Memory)
+                {
+                    TryCompactLohOnce();
+                    ManagerStatusSnapshot afterStatus = ManagerStatusCollector.Collect();
+                    long afterMb = afterStatus.CurrentWorkingSetMb > 0
+                        ? afterStatus.CurrentWorkingSetMb
+                        : afterStatus.OsEngineWorkingSetMb;
+                    if (ManagerPlannedRestartLogic.ShouldCancelMemoryRestartAfterCompact(
+                            afterMb,
+                            _memoryRestartThresholdMb.ValueInt))
+                    {
+                        _memoryBreachSinceUtc = DateTime.MinValue;
+                        SendLog(
+                            $"🩺 Watchdog: GC compact, WS {workingSetMb}→{afterMb} MB < {_memoryRestartThresholdMb.ValueInt} — рестарт отменён",
+                            LogMessageType.System);
+                        return;
+                    }
+
+                    workingSetMb = afterMb;
+                }
+
                 TriggerPlannedRestart(reason, workingSetMb, zombieCount);
             }
             catch (Exception ex)
@@ -399,6 +433,39 @@ namespace OsEngine.Robots.CustomBots
                 {
                     SendLog($"⚠️ Planned restart watchdog: {ex.Message}", LogMessageType.Error);
                 }
+            }
+        }
+
+        private static void TryCompactLohOnce()
+        {
+            try
+            {
+                GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+                GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+            }
+            catch
+            {
+            }
+        }
+
+        private void MaybeLogWatchdogDefer(
+            ManagerWatchdogDeferReason defer,
+            int liveOpenCount,
+            DateTime nowUtc)
+        {
+            if (!ManagerPlannedRestartLogic.ShouldLogDefer(
+                    _lastWatchdogDeferLogUtc,
+                    nowUtc,
+                    ManagerPlannedRestartLogic.DefaultDeferLogIntervalSec))
+            {
+                return;
+            }
+
+            _lastWatchdogDeferLogUtc = nowUtc;
+            string message = ManagerPlannedRestartLogic.FormatDeferMessage(defer, liveOpenCount, nowUtc);
+            if (!string.IsNullOrWhiteSpace(message))
+            {
+                SendLog(message, LogMessageType.System);
             }
         }
 
